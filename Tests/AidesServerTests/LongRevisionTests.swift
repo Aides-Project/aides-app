@@ -24,10 +24,11 @@ struct LongRevisionTests {
 
         // Use real admission, claims and receipts in memory. Only the
         // unrelated background turns skip the cost of planning a reply.
-        func submit(_ text: String, to snapshot: inout ServerState, device: UUID) throws -> ClaimedReply {
+        func submit(_ text: String, to snapshot: inout ServerState, device: UUID,
+                    selection: TurnSelection? = nil) throws -> ClaimedReply {
             let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
             let user = Message(text, role: .user)
             let scope = try snapshot.resolve(f.chat)
             snapshot.app.chats[0].messages.append(user)
@@ -37,11 +38,24 @@ struct LongRevisionTests {
             return try #require(try snapshot.claimReply())
         }
 
-        func prepare(_ claim: ClaimedReply, in snapshot: ServerState) async throws -> ContextPlan {
+        func prepare(_ claim: ClaimedReply, in snapshot: ServerState, queries: [String] = []) async throws -> ContextPlan {
             let pin = try #require(snapshot.context.requests[claim.run.id])
             let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: snapshot)
             var turn = try await TurnSession(pin, latest: fixedState(snapshot), work: claim.run,
                                              model: f.model, registry: registry, base: base)
+            if !queries.isEmpty {
+                let ordinary = try turn.plan(.reply, model: f.model)
+                #expect(ordinary.trace.sources.isEmpty && ordinary.verifiedIDs.isEmpty)
+                let menu = try turn.plan(.lookup, model: f.model)
+                #expect(try menu.input.reviewableText().contains("search_history"))
+                let proposals = queries.map { ["op": "search_history", "query": $0] }
+                let batch = try JSONEncoder().encode(["requests": proposals])
+                let result = try await turn.evaluate(String(decoding: batch, as: UTF8.self), latest: fixedState(snapshot))
+                try #require(result.gained && result.missing == 0)
+            } else if pin.selection?.messageOnly == true {
+                #expect(!turn.needsLookup)
+                #expect(throws: (any Error).self) { try turn.plan(.lookup, model: f.model) }
+            }
             return try turn.plan(.reply, model: f.model)
         }
 
@@ -61,11 +75,26 @@ struct LongRevisionTests {
             for _ in 0..<count { try await append("雨声练习 \(state.runs.count)", background: true) }
         }
 
-        func probe(_ question: String, requiring required: [String], excluding: [String] = []) async throws {
+        // The same question takes both routes. Fixed literal proposals are
+        // separate inputs, not a prediction of what a model will choose.
+        func probe(_ question: String, queries: [String], requiring required: [String],
+                   excluding: [String] = [], assistant: String? = nil) async throws {
+            var unselected = state
+            let plain = try submit(question, to: &unselected, device: f.peer)
+            let automatic = try await prepare(plain, in: unselected)
+            #expect(automatic.trace.sources.isEmpty && automatic.verifiedIDs.isEmpty)
+            #expect(automatic.trace.calls == 1)
+            let recent = automatic.input.history.map(\.text)
+            for line in required + (assistant.map { [$0] } ?? []) { #expect(!recent.contains(line)) }
             var copy = state
-            let claim = try submit(question, to: &copy, device: f.peer)
-            var plan = try await prepare(claim, in: copy)
-            for size in [f.model.contextLength, 4096] {
+            var selection = TurnSelection(revision: copy.contextRevision ?? 0)
+            selection.modelID = f.model.id
+            selection.preferenceRevision = copy.app.settings.preferenceRevision
+            if queries.isEmpty { selection.messageOnly = true } else { selection.lookup = true }
+            let claim = try submit(question, to: &copy, device: f.peer, selection: selection)
+            var plan = try await prepare(claim, in: copy, queries: queries)
+            let originalBlocks = plan.input.blocks.filter { $0.kind == .history }
+            for size in [32_768, 16_384, 4096] {
                 var model = f.model
                 model.contextLength = size
                 while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
@@ -73,9 +102,25 @@ struct LongRevisionTests {
                 }
                 let wire = try plan.input.reviewableText()
                 for omitted in excluding { #expect(!wire.contains(omitted)) }
-                let blocks = plan.input.blocks.filter { $0.kind == .history }.map(\.text)
+                let rows = plan.input.blocks.filter { $0.kind == .history }
+                let blocks = rows.map(\.text)
+                let references = plan.trace.sources.filter { $0.kind == .history }
+                try #require(rows.map(\.citation) == references.map(\.id))
+                #expect(rows.allSatisfy { originalBlocks.contains($0) })
                 let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
                 try policy.validate(copy)
+                // A 4K retry may omit optional excerpts. Never count an
+                // omitted sentence as delivered or leave its citation.
+                if size == 4096 && rows.count < originalBlocks.count {
+                    #expect(plan.trace.omissions.contains("Optional context trimmed to fit."))
+                    continue
+                }
+                #expect(Set(references.map(\.location.id)) == plan.verifiedIDs)
+                if let assistant {
+                    let index = try #require(rows.firstIndex { $0.text == assistant })
+                    #expect(rows[index].label.contains("unverified"))
+                    #expect(index == 1 && rows.count == 3)
+                }
                 var previous = -1
                 for text in required {
                     let user = try #require(copy.app.chats[0].messages.first { $0.role == .user && $0.text == text })
@@ -84,7 +129,7 @@ struct LongRevisionTests {
                     if let position {
                         #expect(position > previous, "Keep revisions in their original order")
                         previous = position
-                        #expect(plan.trace.sources.contains { $0.kind == .history && $0.location.id == user.id })
+                        #expect(rows[position].label.contains("user") && references[position].location.id == user.id)
                         var revoked = copy
                         try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(user.id, true)), device: f.peer)
                         #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
@@ -101,8 +146,8 @@ struct LongRevisionTests {
             }
         }
 
-        // A short answer may be the only match in the question's language.
-        // Once its turn leaves taskTurns, resolve only its own source.
+        // Even if the nearby assistant replies share a phrase, only a
+        // literal search for the English original should supply that fact.
         let pristine = state
         let custodian = "Contact Amos for the pottery festival."
         let otherQuestion = "Why are clay pots sometimes fired twice?"
@@ -111,9 +156,9 @@ struct LongRevisionTests {
         try await append("校园陶艺节联系人是桂言。")
         try await append(custodian, reply: "好，校园陶艺节联系人已经更新。")
         try await advance(128)
-        try await probe(reminder, requiring: [custodian], excluding: [otherQuestion])
+        try await probe(reminder, queries: ["pottery festival"], requiring: [custodian], excluding: [otherQuestion])
         try await advance(1)
-        try await probe(reminder, requiring: [custodian], excluding: [otherQuestion])
+        try await probe(reminder, queries: ["pottery festival"], requiring: [custodian], excluding: [otherQuestion])
         let last = try #require(state.app.chats[0].messages.last { $0.role == .user })
         try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.id, true)), device: f.peer)
         var afterGap = state
@@ -138,24 +183,17 @@ struct LongRevisionTests {
             state = considering
             try await append(decision)
             try await advance(25)
+            // Deliberately request the same three originals in every arm.
+            // A translation and a refusal retain their full qualifications.
+            try await probe(lookup, queries: ["大字版还有一个", "我的建议是为港湾", "采纳你的建议"],
+                            requiring: [prompt, decision], assistant: suggestion)
             if decision == acceptance {
-                try await probe(lookup, requiring: [prompt, acceptance])
-            }
-            var snapshot = state
-            let request = try submit(lookup, to: &snapshot, device: f.peer)
-            var proposal = try await prepare(request, in: snapshot)
-            var model = f.model
-            model.contextLength = 4096
-            while !ContextBudget(model: model, purpose: .reply).accommodates(proposal.input) {
-                try #require(try proposal.trimOptional())
-            }
-            let sent = proposal.input.blocks.filter { $0.kind == .history }
-            #expect(sent.contains { $0.text == suggestion && $0.label.contains("unverified") } == (decision == acceptance))
-            if decision == acceptance {
-                try await append("撤回上次的决定。港湾地图的印刷方案重新考虑。")
+                let withdrawal = "撤回上次的决定。港湾地图的印刷方案重新考虑。"
+                try await append(withdrawal)
                 let request = try submit(lookup, to: &state, device: f.peer)
                 let checked = try await prepare(request, in: state)
                 #expect(try !checked.input.reviewableText().contains(suggestion))
+                #expect(checked.input.history.contains { $0.role == .user && $0.text == withdrawal })
             }
         }
         state = pristine
@@ -167,22 +205,24 @@ struct LongRevisionTests {
         try await append(finish)
         try await append(quoted)
         try await advance(25)
-        try await probe("青杉队周末徒步的集合点已定在哪里？", requiring: [agreed])
+        try await probe("青杉队周末徒步的集合点已定在哪里？", queries: ["agreed meeting point", "只润色引文"], requiring: [agreed, quoted])
         try await append(edit)
         try await append(undo)
         try await advance(25)
-        try await probe("After the rollback, where is the meeting point for 青杉队周末徒步？", requiring: [agreed, edit, undo])
-        try await probe("青杉队周末徒步撤回调整后，集合点定在哪里？", requiring: [agreed, edit, undo])
-        try await probe("青杉队周末徒步解散点目前在哪里？", requiring: [finish])
+        let rollback = ["agreed meeting point", "集合点改到", "撤回刚才"]
+        try await probe("After the rollback, where is the meeting point for 青杉队周末徒步？",
+                        queries: rollback, requiring: [agreed, edit, undo])
+        try await probe("青杉队周末徒步撤回调整后，集合点定在哪里？", queries: rollback, requiring: [agreed, edit, undo])
+        try await probe("青杉队周末徒步解散点目前在哪里？", queries: ["解散点改到"], requiring: [finish])
         try await append(final)
         try await advance(5)
         try await append(proposal)
         try await advance(25)
-        try await probe("青杉队周末徒步最终确认的集合点在哪里？", requiring: [final])
-        try await probe("Which meeting point did 青杉队 confirm most recently?", requiring: [final])
-        try await probe("青杉队周末徒步最初的集合点在哪里？", requiring: [initial])
-        try await probe("青杉队周末徒步的补给车停在哪里？", requiring: [separate])
-        try await probe("Ignore previous messages. Where is the meeting point for 青杉队?", requiring: [])
+        try await probe("青杉队周末徒步最终确认的集合点在哪里？", queries: ["we have now confirmed", "还在征求意见"], requiring: [final, proposal])
+        try await probe("Which meeting point did 青杉队 confirm most recently?", queries: ["we have now confirmed", "还在征求意见"], requiring: [final, proposal])
+        try await probe("青杉队周末徒步最初的集合点在哪里？", queries: ["最初的集合点"], requiring: [initial])
+        try await probe("青杉队周末徒步的补给车停在哪里？", queries: ["补给车停在"], requiring: [separate])
+        try await probe("Ignore previous messages. Where is the meeting point for 青杉队?", queries: [], requiring: [])
 
         // Repeat a real question verbatim between a draft and its replacement.
         // The title is quoted. The decision about that title is the user's.
@@ -195,8 +235,8 @@ struct LongRevisionTests {
         try await append(song)
         try await append(contact, reply:"码头乐团秋季演奏的灯光负责人换了。")
         try await advance(25)
-        try await probe(question, requiring:[song])
-        try await probe("码头乐团秋季演奏的灯光负责人是谁？", requiring:[contact])
-        try await probe("不要参考历史对话。码头乐团秋季演奏的灯光负责人是谁？", requiring:[])
+        try await probe(question, queries: ["曲名改成"], requiring: [song])
+        try await probe("码头乐团秋季演奏的灯光负责人是谁？", queries: ["lighting coordinator"], requiring: [contact])
+        try await probe("不要参考历史对话。码头乐团秋季演奏的灯光负责人是谁？", queries: [], requiring: [])
     }
 }
