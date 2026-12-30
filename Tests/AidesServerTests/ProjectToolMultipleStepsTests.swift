@@ -130,6 +130,38 @@ struct ProjectToolMultipleStepsTests {
         return String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
     }
 
+    @Test func projectProposalIsNotPermissionForAnOrdinaryLookup() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let turn = try await Turn(f, question: Self.question)
+        let claim = turn.claim
+        let store = f.service.store
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[turn.task])
+        let model = try #require(state.app.models.first { $0.id == pin.modelID })
+        try #require(pin.basis?.selectionPolicy == 1 && pin.editIntent != nil)
+        #expect(!pin.explicitLookup(local: true))
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let offer = try await OperationGateway(registry: registry)
+            .projectToolOffer(claim: claim, model: model, store: store)
+        let plan = try offer.planning(.init(role: .user, text: Self.question), pin: pin, model: model, state: state)
+        let checked = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+        try checked.validate(state)
+        var dependencies = plan.dependencies
+        dependencies.projectTool = nil
+        let unbound = ContextPlan(purpose: .lookup, input: plan.input, trace: plan.trace, dependencies: dependencies)
+        let other = DispatchPolicy(claim: claim, model: model, plan: unbound, registry: registry)
+        #expect(throws: ApprovalExpired.self) { try other.validate(state) }
+        var legacy = state
+        legacy.context.requests[turn.task]?.basis?.selectionPolicy = nil
+        #expect(throws: (any Error).self) { try checked.validate(legacy) }
+        try await Self.revoke(f)
+        let revoked = await store.snapshot()
+        #expect(throws: (any Error).self) { try checked.validate(revoked) }
+        #expect(revoked.context.calls.isEmpty)
+        #expect(try Data(contentsOf: turn.file) == Self.bytes("one two three"))
+    }
+
     @Test func threeChangesToOneLineSurviveReplayAndReverseAsOneFile() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

@@ -18,6 +18,7 @@ struct DispatchPolicy: Sendable {
     let plan: ContextPlan
     let registry: ComponentRegistry
     var agentToolStep: Int?
+    var documentJob: DocumentReview.Job?
     var browseCheck: (@Sendable (ServerState, UUID?) throws -> Void)?
     #if DEBUG
     // Injected only by the offline two-device fixture. A regular lookup
@@ -302,10 +303,33 @@ struct DispatchPolicy: Sendable {
                       text == turn.modelFacts(available: false) || (available && text == turn.modelFacts(available: true))
                 else { throw invalid }
             }
-            if plan.purpose == .lookup {
-                guard let pin, pin.explicitLookup(local: model.kind.isLocal) || pin.permitsSubagents ||
-                    (claim.isHomeResearch && comparison != nil && subagent != nil && pin.permitsResearchSubagents)
-                else { throw invalid }
+            // Lookup accounting is shared with two narrowly scoped calls.
+            // Neither a file grant nor a document job authorizes discovery.
+            if let job = documentJob {
+                let source = SourceUse.document(job.document, job.version, .full)
+                guard plan.purpose == .lookup, plan.dependencies.projectTool == nil,
+                      subagent == nil, comparison == nil, !claim.isHomeResearch,
+                      let choice = pin?.selection, choice.analysisDocuments?.contains(job.document) == true,
+                      choice.acceptsAnalysis(local: model.kind.isLocal),
+                      plan.dependencies.mandatory == [source], plan.dependencies.uses == [source],
+                      plan.dependencies.lookup.isEmpty, input.responseFunctions == nil,
+                      input.blocks.contains(where: { $0.kind == .reference }),
+                      input.blocks.allSatisfy({ block in
+                          if block.citation == DeviceTurn.citation { return pin?.deviceTurn != nil && block.kind == .progress }
+                          return block.kind == .reference && plan.dependencies.blocks[block.citation] == [source]
+                      }) else { throw invalid }
+            } else if plan.purpose == .lookup {
+                guard let pin else { throw invalid }
+                if plan.dependencies.projectTool != nil {
+                    // Dispatch.validate has just rebuilt this exact offer and
+                    // rechecked its sealed edit, attempt, live grant and files.
+                    guard pin.editIntent != nil, claim.run.editSeal != nil, input.responseFunctions == nil,
+                          subagent == nil, comparison == nil, !claim.isHomeResearch else { throw invalid }
+                } else {
+                    guard pin.explicitLookup(local: model.kind.isLocal) || pin.permitsSubagents ||
+                        (claim.isHomeResearch && comparison != nil && subagent != nil && pin.permitsResearchSubagents)
+                    else { throw invalid }
+                }
             }
         case .title:
             guard let first = ChatTitleGeneration.source(for: claim, in: state),

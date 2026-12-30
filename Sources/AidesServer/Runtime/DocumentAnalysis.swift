@@ -62,6 +62,7 @@ private struct DocumentWorker: Sendable {
              deadline: ContinuousClock.Instant, bind: (UUID) throws -> Void) async throws -> Result {
         var policy = DispatchPolicy(claim: preparation.claim, model: model, plan: plan, registry: preparation.registry)
         let until = min(deadline, preparation.clock.now() + LookupLimits.callDuration)
+        policy.documentJob = job
         policy.lookupDeadline = until
         policy.clock = preparation.clock
         do {
