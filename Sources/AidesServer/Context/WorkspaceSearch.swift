@@ -351,15 +351,18 @@ extension OperationGateway {
                   live.disabledMemory?.isDisjoint(with: reader.scope.path) != false,
                   reader.scope.path.allSatisfy({ live.automaticEpochs?[$0] == state.automaticEpochs?[$0] })
             else { throw Denied() }
-            let body = try await CurrentChatPositions.$current.withValue(index) {
+            let text = try await CurrentChatPositions.$current.withValue(index) {
                 try reader.check(source, in: state)
-                let text = try await adapter.read(source, access: access)
-                return try observed("read_workspace", scope: reader.subject, target: source.id, key: String(source.version)) {
+                return try await adapter.read(source, access: access)
+            }
+            // Operation callbacks must not inherit the immutable read pass.
+            let body = try observed("read_workspace", scope: reader.subject, target: source.id, key: String(source.version)) {
+                try CurrentChatPositions.$current.withValue(index) {
                     try reader.check(source, in: state)
-                    guard text.utf8.count <= ReviewedInterval.messageBytes else { throw Denied() }
-                    try CloudBoundary.validate(text, local: reader.local)
-                    return text
                 }
+                guard text.utf8.count <= ReviewedInterval.messageBytes else { throw Denied() }
+                try CloudBoundary.validate(text, local: reader.local)
+                return text
             }
             _ = try await checkpoint()
             return body

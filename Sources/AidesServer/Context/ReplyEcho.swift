@@ -172,20 +172,25 @@ extension ServerState {
     /// use this object. A failed walk never contributes partial successes.
     final class EchoPass: Sendable {
         private let state: ServerState
+        private let messages: [Message]
         private let legacy: Set<UUID>
         private let verified = Mutex(Set<UUID>())
 
         init(_ state: ServerState, chat: Chat) {
             self.state = state
+            messages = chat.messages
             legacy = state.excludedLegacyCopies(in: chat)
         }
 
         // Each call site binds the index only over the snapshot that built
         // it. In particular, a live side check or a new handoff must never
         // be wrapped in an earlier pass, even after a restore.
-        func matchesEpoch(of live: ServerState) -> Bool {
+        func matches(_ live: ServerState, chat: Chat) -> Bool {
             state.workspaceID == live.workspaceID && state.app.revision == live.app.revision &&
-                state.contextRevision == live.contextRevision && state.contextVisibility == live.contextVisibility
+                state.contextRevision == live.contextRevision && state.contextVisibility == live.contextVisibility &&
+                state.context.requests.sharesRows(with: live.context.requests) &&
+                state.context.traces.sharesRows(with: live.context.traces) &&
+                (state.contextVisibility?.isEmpty != false || messages == chat.messages)
         }
 
         func permits(_ task: UUID) -> Bool {

@@ -42,7 +42,7 @@ struct CurrentChatPositions: Sendable {
     // Only for an ordinary, unfiltered ancestor walk. Do not use
     // these results for a forward replay or a caller's omitted range.
     static func copies(in chat: Chat, state: ServerState) -> ServerState.EchoPass? {
-        guard let current, current.chat == chat.id, current.copies.matchesEpoch(of: state) else { return nil }
+        guard let current, current.chat == chat.id, current.copies.matches(state, chat: chat) else { return nil }
         return current.copies
     }
 

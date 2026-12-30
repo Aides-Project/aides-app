@@ -83,6 +83,13 @@ struct CurrentChatBatchTests {
         try #require(pin.basisVersion == 13 && pin.selection?.chatBrowse == selection.chatBrowse)
 
         let audit = ReadAudit(ComponentRegistry(workspace: host.directory))
+        var observed = audit.registry
+        let record = observed.onOperation
+        observed.onOperation = { event in
+            if event.action == "read_workspace" { #expect(CurrentChatPositions.current == nil) }
+            record?(event)
+        }
+        let observedRegistry = observed
         let reached = Mutex<[UUID]>([])
         let beforeSide: @Sendable (UUID) async throws -> Void = { source in
             reached.withLock { $0.append(source) }
@@ -127,7 +134,7 @@ struct CurrentChatBatchTests {
                                    localModels: service.localModels, client: client)
         let status = await ChatReader.$beforeReadingSide.withValue(beforeSide) {
             await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                               registry: audit.registry, useLoop: true).run()
+                               registry: observedRegistry, useLoop: true).run()
         }
         let end = await service.store.snapshot()
         let sent = bodies.withLock { $0 }

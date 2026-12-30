@@ -42,6 +42,11 @@ struct CurrentChatEchoTests {
             }
         }
         try check(snapshot, expected: true)
+        let old = try #require(CurrentChatPositions(snapshot, chat: chat.id, count: 32))
+        try CurrentChatPositions.$current.withValue(old) {
+            let pass = try #require(CurrentChatPositions.copies(in: chat, state: snapshot))
+            try #require(pass.permits(end))
+        }
         for change in 0...3 {
             var broken = snapshot
             switch change {
@@ -50,9 +55,13 @@ struct CurrentChatEchoTests {
             case 2: broken.context.traces[source] = nil
             default: broken.context.requests[second] = nil
             }
+            #expect(broken.app.revision == snapshot.app.revision)
+            #expect(broken.contextRevision == snapshot.contextRevision)
+            CurrentChatPositions.$current.withValue(old) {
+                #expect(CurrentChatPositions.copies(in: chat, state: broken) == nil)
+            }
             try check(broken, expected: false)
         }
-        let old = try #require(CurrentChatPositions(snapshot, chat: chat.id, count: 32))
         for excluded in [true, false] {
             try await fixture.service.store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .exclude(a.claim.origin, excluded)),
