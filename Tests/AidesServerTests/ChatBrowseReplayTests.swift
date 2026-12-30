@@ -378,7 +378,9 @@ struct ChatBrowseReplayTests {
         #expect(wire[0]["instructions"]?.stringValue?.contains(guidance) == true)
         #expect(!result.frames.dropFirst().contains { $0.contains(guidance) })
         let focus = "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."
-        #expect(!result.frames[0].contains(focus))
+        let detail = "If asked about one detail, leave other details out of both the quotation and the answer. Quote just the relevant words unless the full text is requested."
+        #expect(!result.frames[0].contains(focus) && !result.frames[0].contains(detail))
+        #expect(wire.dropFirst().allSatisfy { $0["instructions"]?.stringValue?.contains(focus + " " + detail) == true })
         #expect(wire.dropFirst().allSatisfy { $0["instructions"]?.stringValue?.contains(focus) == true })
         #expect(tools.allSatisfy { $0["strict"]?.boolValue == true })
         #expect(!result.frames[0].contains("MuralDiary"))

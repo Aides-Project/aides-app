@@ -9,6 +9,32 @@ import Testing
 /// Exercise the dedicated submission and ordinary scheduler with a synthetic
 /// subscription. The first and last pairs are valid history but not selected.
 struct CurrentChatLoopTests {
+    @Test func followUpOnlyUsesSlackAfterTheOriginalFits() throws {
+        var model = ModelProfile(name: "Cloud", kind: .openAI, endpoint: "", model: "test")
+        model.contextLength = 16384
+        let budget = ContextBudget(model: model, purpose: .reply)
+        func plan(_ count: Int) -> ModelContext {
+            ModelContext(applicationInstructions: "Host", currentMessage:
+                .init(role: .user, text: String(repeating: "x", count: count), sourceMessageID: UUID()))
+        }
+        // Fit the previous guidance right at the actual encoded cost boundary.
+        let note = ChatBrowseLoop.followUpGuidance
+        var lo = 0, hi = budget.limit * 8
+        while hi - lo > 1 {
+            let mid = (lo + hi)/2
+            if budget.accommodates(try plan(mid).appendingInstructions(note)) { lo = mid } else { hi = mid }
+        }
+        let original = plan(lo)
+        let optional = ChatBrowseLoop.advised(original, within: budget)
+        #expect(optional.applicationInstructions == "Host\n" + note)
+        #expect(optional.currentMessage.text == original.currentMessage.text)
+        let full = plan(hi)
+        #expect(budget.accommodates(full))
+        let plain = ChatBrowseLoop.advised(full, within: budget)
+        #expect(plain.applicationInstructions == "Host")
+        #expect(plain.currentMessage.text == full.currentMessage.text)
+    }
+
     enum Scenario: CaseIterable, Sendable {
         case open, answer, limit, revokeDuringLookup, revokeDuringReply, differentChat
     }
@@ -124,7 +150,7 @@ struct CurrentChatLoopTests {
         #expect(status == .completed && message?.text == answer)
         let trace = try #require(end.context.traces[task])
         #expect(trace.restricted && trace.approved && trace.calls == sent.count && trace.inputTokens == 27 * sent.count)
-        let note = ChatBrowseLoop.followUpGuidance
+        let note = ChatBrowseLoop.followUpGuidance + " " + ChatBrowseLoop.detailGuidance
         #expect(!sent[0].contains(note))
         if scenario == .differentChat {
             #expect(sent.dropFirst().allSatisfy { $0.contains(note) })
