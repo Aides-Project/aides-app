@@ -178,6 +178,13 @@ struct AreaHandoffDeliveryTests {
         }
         if selectLater {
             #expect(delivered.runs.count == 1 && delivered.context.requests[record.targetTaskID] == nil)
+            var lost = delivered
+            lost.handoffs?.records[id] = nil
+            let targetIndex = try #require(lost.app.chats.firstIndex { $0.id == record.targetChatID })
+            #expect(throws: (any Error).self) {
+                try lost.admitHandoff(record, target: targetIndex, confirmed: nil)
+            }
+            #expect(lost.runs.count == 1 && lost.context.requests[record.targetTaskID] == nil)
             await #expect(throws: (any Error).self) {
                 _ = try await gateway.startHandoff(id, deviceID: UUID(), modelID: local.id,
                                                   approveCloud: false, store: store)

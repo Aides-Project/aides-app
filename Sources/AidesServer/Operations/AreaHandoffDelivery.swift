@@ -25,7 +25,6 @@ extension OperationGateway {
                   let route = ChatModelRoute(model, in: state.app),
                   approveCloud == !model.kind.isLocal, expectedRoute == route || (expectedRoute == nil && !approveCloud)
             else { throw Abort(.conflict, reason: "Review the destination model and its connection again.") }
-            try state.validateHandoffEndpoints(record)
             let status = try state.admitHandoff(record, target: target, confirmed: route)
             guard status == .delivered else {
                 throw Abort(.conflict, reason: "Review the target permissions and model for this request.")
@@ -42,6 +41,16 @@ extension OperationGateway {
 extension ServerState {
     mutating func admitHandoff(_ record: AreaHandoffRecord, target: Int,
                                confirmed: ChatModelRoute?) throws -> AreaHandoffStatus {
+        // A matching signed workspace locator alone does not issue a transfer.
+        // Only the destination of a pre-existing record may take a queue slot.
+        guard let saved = handoffs?.records[record.id], try saved.digest() == record.digest(),
+              saved.status == record.status, saved.receipt == nil,
+              saved.status.needsInput || saved.status == .delivered,
+              app.chats.indices.contains(target), app.chats[target].id == record.targetChatID,
+              !runs.contains(where: { $0.id == record.targetTaskID || $0.handoffID == record.id }) else {
+            throw ObsoleteAttempt()
+        }
+        try validateHandoffEndpoints(saved)
         let chat = app.chats[target]
         guard let selected = chat.modelID ?? app.settings.defaultModelID,
               let model = app.models.first(where: { $0.id == selected && app.canUse($0, interactively: true) })

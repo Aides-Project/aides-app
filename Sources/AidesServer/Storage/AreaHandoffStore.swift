@@ -92,6 +92,9 @@ extension ServerState {
         try validateHandoffChats(record)
         guard let pin = context.requests[record.sourceTaskID] else { throw ObsoleteAttempt() }
         try validateHandoffSource(record.proposal, for: pin)
+        if case .rename = record.proposal.action {
+            _ = try record.proposal.renameDestination(in: self)
+        }
     }
 
     /// Must be repeated by the target executor at each approval/dispatch boundary.
