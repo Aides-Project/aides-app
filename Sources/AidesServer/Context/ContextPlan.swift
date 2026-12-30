@@ -124,7 +124,7 @@ struct ContextPlan: Sendable {
     /// direct template. The wording of the question never selects one.
     var prefersDirectLocalResponse: Bool {
         guard purpose == .reply else { return false }
-        if presentationOffer != nil { return true }
+        if presentationOffer?.allowsTextPreview == false { return true }
         return verifiedReport && sideQuestionID == nil && input.attachments.isEmpty &&
             input.excerpts.isEmpty && input.blocks.allSatisfy { $0.kind == .progress } &&
             verifiedIDs.isEmpty && unresolved == 0
@@ -323,34 +323,5 @@ struct ContextPlan: Sendable {
         restrictUpdates()
         input = next
         return true
-    }
-}
-
-extension ContextPlan {
-    /// A correction is another local reply with the same fitted evidence and
-    /// user message. It gets a fresh offer and never trims or adds sources.
-    func correctingCanvas(_ issue: CanvasReplyIssue, model: ModelProfile, previous: CallResult) -> Self? {
-        guard model.kind == .mlx, dependencies.local, purpose == .reply,
-              trace.calls == 1, !trace.restricted, !trace.approved, !dependencies.mail,
-              !dependencies.deviceOperation, dependencies.lookup.isEmpty, dependencies.canvasRevision == nil,
-              canvasInput == nil, coverage.missing == 0, let plainInput,
-              let offer = presentationOffer, offer.kinds == ["canvas", "markdown"], offer.sources.isEmpty,
-              let correction = issue.repairInstructions else { return nil }
-        var next = self
-        next.input = plainInput
-        next.plainInput = nil
-        next.presentationOffer = nil
-        next.selectPresentation(for: model)
-        guard let revised = next.presentationOffer, revised.kinds == offer.kinds,
-              revised.sources.isEmpty, revised.chinese == offer.chinese,
-              let enriched = try? next.input.appendingInstructions(correction),
-              ContextBudget(model: model, purpose: .reply).accommodates(enriched),
-              let bytes = try? enriched.inputBytes() else { return nil }
-        next.input = enriched
-        next.plainInput = nil
-        next.trace.calls += 1
-        next.trace.inputTokens += previous.output.inputTokens ?? 0
-        next.trace.estimatedBytes = bytes
-        return next
     }
 }

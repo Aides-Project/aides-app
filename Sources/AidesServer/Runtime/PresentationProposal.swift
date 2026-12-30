@@ -13,7 +13,9 @@ struct PresentationOffer: Sendable {
     let kinds: Set<String>
     let sources: Set<String>
     let chinese: Bool
-    private let projectDrafts: Bool
+    let projectDrafts: Bool
+    /// Source-free optional display neither pre-fills nor replaces ordinary text.
+    var allowsTextPreview: Bool { sources.isEmpty && kinds.contains("chart") && kinds.contains("canvas") }
     private let token = PresentationHeader()
     var header: String { token.line }
     var creationHeader: PresentationHeader? {
@@ -22,7 +24,7 @@ struct PresentationOffer: Sendable {
 
     init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false,
          projectDrafts: Bool = false) {
-        self.projectDrafts = projectDrafts && kinds == ["code"] && sources.isEmpty
+        self.projectDrafts = projectDrafts && kinds.contains("code") && sources.isEmpty
         let tokens = sources.filter { token in
             (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
         }
@@ -34,8 +36,8 @@ struct PresentationOffer: Sendable {
 
     // Only a code-only draft offer can label a block as a candidate.
     // These presentation IDs never designate a destination or an operation.
-    fileprivate func blockID(_ index: Int) -> String {
-        projectDrafts ? "draft.\(index)" : "b\(index)"
+    fileprivate func blockID(_ index: Int, draft: Bool) -> String {
+        draft ? "draft.\(index)" : "b\(index)"
     }
 
     fileprivate static func tokenByte(_ byte: UInt8) -> Bool {
@@ -46,6 +48,19 @@ struct PresentationOffer: Sendable {
 
     var instruction: String {
         guard !kinds.isEmpty else { return "" }
+        if allowsTextPreview {
+            let drafts = projectDrafts
+                ? " For complete proposed file contents only, add fileDrafts:true at top level and use only code blocks, one per file in order, preserving newlines. No paths or operations."
+                : ""
+            return """
+            Answer normally in plain text or Markdown. Only for requested interactive or rich display, use this exact first line then one JSON object:
+            \(header)
+            {"summary":"Short answer","blocks":[{"kind":"…","fallback":"Plain description","payload":{}}]}
+            No source, tools, IDs or action claims. Use text instead of payload for markdown, math, mermaid or code.\(drafts)
+            For supplied numbers or examples only: table payload has columns and rows; chart has kind, title, sample:true and points [{label,y}]. Never invent measurements.
+            For an example canvas: payload has version:1, title, purpose, summary, interaction, controls [{id,kind,label}], initialState, script. Initialize each control. JS body (input,state,event) returns {state}. No network, external resources or host APIs.
+            """
+        }
         if projectDrafts {
             return """
             Draft complete file contents for display only. No files are selected, read or changed. \
@@ -106,12 +121,24 @@ struct PresentationOffer: Sendable {
 struct PresentationStreamFilter: Sendable {
     private var pending = ""
     private var withheld = false
+    private var started = false
 
     mutating func append(_ delta: String) -> String {
         guard !withheld, !delta.isEmpty else { return "" }
         let marker = PresentationOffer.marker
         let text = pending.isEmpty ? delta : pending + delta
         pending = ""
+        if !started {
+            if PresentationProposal.isBareDisplay(text) {
+                withheld = true
+                return ""
+            }
+            if text.drop(while: { $0.isWhitespace }).first == "{", text.utf8.count < 32 {
+                pending = text
+                return ""
+            }
+            started = true
+        }
         if let match = text.range(of: marker, options: [.literal, .caseInsensitive]) {
             withheld = true
             return String(text[..<match.lowerBound])
@@ -170,6 +197,13 @@ struct PresentationProposal: Sendable {
         ) != nil
     }
 
+    fileprivate static func isBareDisplay(_ text: String) -> Bool {
+        let line = text.drop(while: { $0.isWhitespace })
+        return line.first == "{" && line.prefix(128).range(
+            of: #"(?i)^\{\s*"(summary|blocks|initialState|script|payload)"\s*:"#,
+            options: .regularExpression) != nil
+    }
+
     static func parse(_ answer: String, offer: PresentationOffer?) -> Self {
         let invalid = Self(text: offer?.chinese == true
                            ? "无法显示这份回答。请重试或要求纯文字回答。"
@@ -182,7 +216,12 @@ struct PresentationProposal: Sendable {
             // Some providers omit the negotiated first line. Never try to
             // repair a missing token by activating a bare object or code fence.
             guard let offer else { return Self(text: answer, isPlainAnswer: true) }
-            guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
+            guard !offer.containsNonce(answer) else { return invalid }
+            if offer.allowsTextPreview {
+                // Preserve arbitrary JSON and code in ordinary text. Never activate
+                // unframed proposals or publish a leaked canvas script as prose.
+                if Self.isBareDisplay(answer) { return invalid }
+            } else if resemblesUnframedProposal(answer) { return invalid }
             // Plain text cannot bind a source or create a block. A token
             // shaped like a citation may itself be a literal in the answer.
             if offer.kinds.contains("canvas"), offer.hasInternalText(answer) ||
@@ -199,19 +238,24 @@ struct PresentationProposal: Sendable {
         let body = response[response.index(after: delimiter)...]
         guard let document = try? ComponentJSONDocument.decode(
             Data(body.utf8), path: "presentation", maxDepth: MessagePresentationLimits.maxDepth
-        ), let fields = document.objectValue, fields.count == 2,
+        ), let fields = document.objectValue,
               let summary = offer.plain(fields["summary"]),
               let items = fields["blocks"]?.arrayValue,
               (1...MessagePresentationLimits.maxBlocks).contains(items.count) else { return invalid }
 
+        let drafts = offer.projectDrafts && (offer.kinds == ["code"] || fields["fileDrafts"] == .bool(true))
+        guard fields.count == 2 || (drafts && fields.count == 3 && fields["fileDrafts"] == .bool(true)) else {
+            return invalid
+        }
         if offer.kinds.contains("canvas"), CanvasAuthoringGuidance.echoesExample(
             summary: summary,
             scripts: items.compactMap { $0["payload"]?["script"]?.stringValue },
             revision: offer.canvasDraft
         ) { return invalid }
         let blocks = items.enumerated().map { offset, item in
-            offer.block(item, id: offer.blockID(offset + 1))
+            offer.block(item, id: offer.blockID(offset + 1, draft: drafts))
         }
+        if drafts, blocks.count > 16 || blocks.contains(where: { $0.kind != "code" }) { return invalid }
         if offer.canvasDraft, blocks.count != 1 || blocks.first?.kind != "canvas" { return invalid }
         return Self(text: summary, blocks: blocks)
     }

@@ -134,7 +134,7 @@ struct CanvasInputGrantTests {
         selection.record = UUID()
         #expect(selection.scopedCanvasSummary == nil)
         var ordinary = try await f.session()
-        #expect(try ordinary.plan(.reply, model: f.model).presentationOffer == nil)
+        #expect(try ordinary.plan(.reply, model: f.model).canvasInput == nil)
     }
 
     @Test func refuseExtraColumnsRawDetailsAndMalformedTotals() throws {
