@@ -12,6 +12,7 @@ actor HostTerminal: TerminalAccess {
         var busy = false
         var failed = false
         var monitor: Task<Void, Never>?
+        var readTimer: Task<Void, Error>?
 
         init(_ process: TerminalProcess, deadline: ContinuousClock.Instant) {
             self.process = process
@@ -20,6 +21,7 @@ actor HostTerminal: TerminalAccess {
 
         func stop(timeout: Bool = false) {
             monitor?.cancel()
+            readTimer?.cancel()
             process.terminate(timeout: timeout)
             process.closeDescriptors()
             output.finish()
@@ -81,12 +83,19 @@ actor HostTerminal: TerminalAccess {
 
     func read(id: UUID) async throws -> TerminalFrame { try await exchange(id: id) }
 
+    /// A read deadline does not extend the session or terminate a quiet command.
+    func read(id: UUID, waitSeconds: Int) async throws -> TerminalFrame {
+        guard [1, 5, 15, 30].contains(waitSeconds) else { throw TerminalAccessError.invalid }
+        return try await exchange(id: id, readWait: .seconds(waitSeconds))
+    }
+
     /// Exact PTY bytes. Callers must include a newline to submit a line.
     func write(id: UUID, input: String) async throws -> TerminalFrame {
         try await exchange(id: id, input: input)
     }
 
-    private func exchange(id: UUID, input: String? = nil, launching: Bool = false) async throws -> TerminalFrame {
+    private func exchange(id: UUID, input: String? = nil, launching: Bool = false,
+                          readWait: Duration? = nil) async throws -> TerminalFrame {
         guard !closed else { throw TerminalAccessError.closed }
         guard let session = sessions[id] else { throw TerminalAccessError.missing }
         guard !session.busy else { throw TerminalAccessError.busy }
@@ -113,11 +122,27 @@ actor HostTerminal: TerminalAccess {
                 guard session.input.count + input.utf8.count <= 64 * 1024 else { throw TerminalAccessError.busy }
                 session.input.append(contentsOf: input.utf8)
             }
-            let until = ContinuousClock.now + .milliseconds(250)
-            while !closed && session.process.exitCode == nil && .now < until {
-                let received = session.output.hasOutput
-                try await Task.sleep(for: .milliseconds(15))
-                if received { break }
+            if let readWait {
+                if session.process.exitCode == nil && !session.output.hasOutput {
+                    // The existing PTY monitor wakes this one reader. Cancelling
+                    // its timer on output is distinct from cancelling the caller.
+                    let deadline = ContinuousClock.now + readWait
+                    let timer = Task { try await Task.sleep(until: deadline, clock: .continuous) }
+                    session.readTimer = timer
+                    await withTaskCancellationHandler {
+                        _ = await timer.result
+                    } onCancel: {
+                        timer.cancel()
+                    }
+                    session.readTimer = nil
+                }
+            } else {
+                let until = ContinuousClock.now + .milliseconds(250)
+                while !closed && session.process.exitCode == nil && .now < until {
+                    let received = session.output.hasOutput
+                    try await Task.sleep(for: .milliseconds(15))
+                    if received { break }
+                }
             }
             await session.process.cleanup?.value
             try Task.checkCancellation()
@@ -156,6 +181,7 @@ actor HostTerminal: TerminalAccess {
         guard !closed, let session = sessions[id], session.process.exitCode == nil else { return nil }
         do {
             let active = drain(session)
+            if session.output.hasOutput { session.readTimer?.cancel() }
             try session.process.poll()
             if session.process.exitCode != nil {
                 _ = drain(session)
