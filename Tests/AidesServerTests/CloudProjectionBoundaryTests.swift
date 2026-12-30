@@ -27,7 +27,7 @@ struct CloudProjectionBoundaryTests {
     private func send(_ question: String, from f: OperationFixture, to route: ChatModelRoute,
                       approved: [UUID] = [], method: UUID? = nil, lookup: Bool = false,
                       revoke: UUID? = nil, destination: Chat? = nil,
-                      withdrawNote: UUID? = nil) async throws -> [String] {
+                      withdrawNote: UUID? = nil, workspace: WorkspaceSource? = nil) async throws -> [String] {
         let service = f.service
         let start = await service.store.snapshot()
         var selection = TurnSelection(revision: try #require(start.contextRevision))
@@ -38,10 +38,11 @@ struct CloudProjectionBoundaryTests {
         selection.approved = approved
         selection.lookup = lookup
         selection.skill = method
+        selection.workspaceSources = workspace.map { [$0] }
         let input = NewMessage(text: question, modelID: route.modelID, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil,
-            selection: approved.isEmpty && !lookup ? nil : selection, expectedRoute: route)
+            selection: approved.isEmpty && !lookup && workspace == nil ? nil : selection, expectedRoute: route)
         _ = try await service.message(in: destination?.id ?? f.chat.id, input: input, deviceID: f.peer)
         if let revoke {
             try await service.store.update { state in
@@ -385,5 +386,41 @@ extension CloudProjectionBoundaryTests {
         model.contextLength = 4096
         let budget = ContextBudget(model: model, purpose: .reply)
         #expect(throws: ModelExecutionError.inputLimit) { try budget.fit(input, blocks: blocks, scores: [:]) }
+    }
+}
+
+extension CloudProjectionBoundaryTests {
+    @Test(arguments: [true, false])
+    func aWorkspacePickDoesNotGrantAmbientFacts(_ includeOther: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let route = try await switchToCloud(f)
+        let (one, two) = try await f.service.store.update { state -> (UUID, UUID) in
+            let first = ContextNote(scope: .project(f.project.id), topic: "Wisteria", value: "Wisteria VL38.")
+            let second = ContextNote(scope: .project(f.project.id), topic: "Rain", value: "Rain NB62.")
+            for var note in [first, second] {
+                note.eligible = true
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            }
+            return (first.id, second.id)
+        }
+        let registry = ComponentRegistry(workspace: f.service.host.directory)
+        let gateway = OperationGateway(registry: registry)
+        let state = await f.service.store.snapshot()
+        let draft = OptionsRequest(f.chat)
+        let search = WorkspaceSearchRequest(workspace: try #require(state.workspaceID),
+                                            draft: draft, query: "Wisteria", kind: .memory)
+        let page = try await gateway.searchWorkspace(search, caller: .page(device: f.peer, draft: draft), in: state)
+        let source = try #require(page.hits.first { $0.source.id == one }?.source)
+        let sent = try await send("Compare with Rain.", from: f, to: route,
+                                  approved: includeOther ? [two] : [], workspace: source)
+        try #require(sent.count == 1)
+        #expect(sent[0].components(separatedBy: "VL38").count == 2)
+        #expect(sent[0].contains("NB62") == includeOther)
+        let finish = await f.service.store.snapshot()
+        let task = try #require(finish.runs.first { $0.chatID == f.chat.id && $0.status == .completed }?.id)
+        let trace = try #require(finish.context.traces[task])
+        #expect(trace.sources.filter { $0.kind == .memory }.map { $0.location.id } == (includeOther ? [two] : []))
+        #expect(trace.sources.contains { $0.kind == .reference && $0.location.workspaceSource == source })
     }
 }
