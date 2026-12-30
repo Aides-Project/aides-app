@@ -15,7 +15,11 @@ extension ChatBrowseLoop {
         // Reuse only identical ordinary-text classifications within this one
         // reviewed reply. Resolve the signed window anew at each checkpoint.
         try await HistoryClassification.$current.withValue(HistoryClassification()) {
-            try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
+            guard let question = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.last,
+                  question.id == pin.origin, claim.run.matches(question) else { throw ObsoleteAttempt() }
+            try await ChatBrowseAccess.CheckedText.$current.withValue(.init(question.text)) {
+                try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
+            }
         }
     }
 

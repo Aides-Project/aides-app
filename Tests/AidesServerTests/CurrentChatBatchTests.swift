@@ -9,6 +9,22 @@ import Testing
 /// A second paired device acts between the two reads of the first pair.
 /// Drive the normal v13 submission and scheduler, including the call ledger.
 struct CurrentChatBatchTests {
+    @Test func analysisMatchesBytesAndNeverTransfersToAnotherInput() {
+        let question = "What did we choose for the café?"
+        let analysis = ChatBrowseAccess.CheckedText(question)
+        #expect(analysis.matches(question))
+        #expect(!analysis.matches(question.decomposedStringWithCanonicalMapping))
+        ChatBrowseAccess.CheckedText.$current.withValue(analysis) {
+            #expect(ChatBrowseAccess.allows(question))
+            #expect(ChatBrowseAccess.CheckedText.permitsReading(question))
+            let restricted = "Use only this message. " + question
+            #expect(!ChatBrowseAccess.allows(restricted))
+            #expect(!ChatBrowseAccess.CheckedText.permitsReading(restricted))
+            #expect(!ChatBrowseAccess.allows("Do not read previous chats. " + question))
+        }
+        #expect(ChatBrowseAccess.CheckedText.current == nil)
+    }
+
     enum Change: CaseIterable, Sendable {
         case unchanged, revoke, revokeAndRestore, cancel
     }

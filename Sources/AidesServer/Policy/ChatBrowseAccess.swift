@@ -8,7 +8,35 @@ enum ChatBrowseAccess {
     /// A dedicated, one-message grant narrows discovery to signed chat
     /// originals. An ordinary lookup flag never supplies these permissions.
     static func allows(_ text: String) -> Bool {
-        barrier(text) == nil
+        if let input = CheckedText.current, input.matches(text) { return input.discoverable }
+        return barrier(text) == nil
+    }
+
+    /// One subscription attempt, one exact question. Only predicates of the
+    /// text alone belong here. This holds no approval, history or route.
+    struct CheckedText: Sendable {
+        @TaskLocal static var current: CheckedText?
+        private let question: String
+        fileprivate let discoverable: Bool
+        private let readable: Bool
+
+        init(_ text: String) {
+            question = text
+            discoverable = ChatBrowseAccess.barrier(text) == nil
+            readable = Self.checkReader(text)
+        }
+
+        func matches(_ text: String) -> Bool { question.utf8.elementsEqual(text.utf8) }
+
+        static func permitsReading(_ text: String) -> Bool {
+            if let current, current.matches(text) { return current.readable }
+            return checkReader(text)
+        }
+
+        private static func checkReader(_ text: String) -> Bool {
+            TurnOmission(text) == nil && !RecallDirections(text).excludeChat &&
+                CloudBoundary.classify(text) == .ordinary && HistoryClassification.mayReuseUserInput(text)
+        }
     }
 
     // Diagnosis is local. Never record the original message, quote, titles

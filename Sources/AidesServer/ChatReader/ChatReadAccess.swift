@@ -101,10 +101,8 @@ enum ChatReadAccess {
                 selection.chatBrowse = nil
             }
             selection.lookup = false
-            guard selection.compatibleWithMessageOnly, TurnOmission(original.text) == nil,
-                  !RecallDirections(original.text).excludeChat,
-                  CloudBoundary.classify(original.text) == .ordinary,
-                  HistoryClassification.mayReuseUserInput(original.text) else { throw Failure.unavailable }
+            guard selection.compatibleWithMessageOnly, ChatBrowseAccess.CheckedText.permitsReading(original.text)
+            else { throw Failure.unavailable }
             try state.requirePairedDevice(pin.deviceID)
             _ = try Policy().scope(for: pin, in: state)
             try pin.validateRecall(of: original.text, state: state)
