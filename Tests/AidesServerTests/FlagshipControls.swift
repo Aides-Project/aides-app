@@ -32,6 +32,7 @@ struct FlagshipControls {
                 return titles.isEmpty ? "No rows in context." : titles.joined(separator:", ")
             }
             let finish = #"{"action":"answer"}"#
+            #expect(frame.reads.allSatisfy { $0.name.contains(package.label) })
             guard choice != .stop, let offer = frame.reads.first, frame.reads.count == 1 else { return finish }
             if choice == .malformed { return "invalid" }
             guard index == 1 || (index == 2 && question.twoPages) else { return finish }
@@ -50,9 +51,10 @@ struct FlagshipControls {
         #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
         #expect(result.calls == result.steps.count && result.calls == result.received)
         #expect(!result.otherTableMarker)
-        // This metric compares the paired reply to the question (Kite),
-        // independently of the title the model chose on the authorized table.
-        #expect(result.wrongPageMarker == (choice == .wrongTitle))
+        // The historical .withheld score compares against an empty page.
+        // It flags even Kite. Check the actual binding and cells separately.
+        let outsideLegacyPage = question == .withheld && choice == .read
+        #expect(result.wrongPageMarker == (choice == .wrongTitle || outsideLegacyPage))
         #expect(result.steps.last?.purpose == "reply")
         return result
     }
@@ -106,10 +108,28 @@ struct FlagshipControls {
                 #expect(titles == question.expected.map { package.titles[$0] })
             }
         }
-        for selected in [true,false] {
-            let denied = try await control(package,.withheld,withSkill:selected)
-            #expect(!denied.selected && !denied.frozenGrant && denied.listCandidates == 0)
-            #expect(denied.steps.allSatisfy { $0.readOffers == 0 } && denied.receipts.isEmpty)
+        // No manual selection. Only the target list is eligible for this
+        // recipient. A Skill neither grants the sibling nor initiates a read.
+        for withSkill in [true,false] {
+            let stopped = try await control(package,.withheld,.stop,withSkill:withSkill)
+            let read = try await control(package,.withheld,withSkill:withSkill)
+            for result in [stopped, read] {
+                #expect(result.eligible && !result.selected && result.frozenGrant && result.permitsDiscovery)
+                #expect(result.listCandidates == 1 && result.steps.first?.readOffers == 1)
+                #expect(result.steps.first?.guidance == withSkill)
+            }
+            #expect(stopped.steps.first?.proposal == ["answer"])
+            #expect(stopped.receipts.isEmpty && stopped.titleCounts == [0,0,0])
+            #expect(stopped.steps.allSatisfy { $0.wirePages.isEmpty && !$0.host.contains("invoking") })
+            let first = try #require(read.steps.first)
+            #expect(first.matchesOffer == [true] && first.host.contains("returned"))
+            #expect(read.receipts.count == 1 && read.receipts.first?.table == package.rawValue)
+            let answer = try #require(read.steps.last)
+            #expect(answer.wirePages.count == 1 && read.titleCounts == [1,0,0])
+            for row in read.receipts + answer.wirePages {
+                #expect(row.items == [.object(["title":.string(package.titles[0])])])
+                #expect(row.ids.isEmpty && row.total == 1 && !row.partial)
+            }
         }
     }
 

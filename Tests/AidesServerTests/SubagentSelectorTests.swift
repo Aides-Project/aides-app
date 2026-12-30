@@ -65,7 +65,10 @@ actor ColumnChecks {
                 return (table,offer)
             }
             let menu = Set(offers.map { $0.0 })
-            #expect(menu == grants)
+            // Both fixture lists are eligible in this Area. A reviewed team
+            // stays within its selection. Solo can propose any offered list.
+            let expectedMenu = solo ? Set(Table.allCases) : grants
+            #expect(menu == expectedMenu && offers.count == expectedMenu.count)
             menus.append(menu)
             var jobs = [CJ]()
             for (table,op) in offers where !proposed.contains(table) {
@@ -100,7 +103,7 @@ actor ColumnChecks {
         if Flagship.Frame.isLookup(rules) { return #"{"action":"answer"}"# }
         let delegated = rules.contains("Read-only subagent")
         let references = frame.blocks.filter { $0.kind == .reference }
-        let expected = failure == nil ? columns.keys.filter { grants.contains($0) }.count : 0
+        let expected = failure == nil ? columns.keys.filter { solo || grants.contains($0) }.count : 0
         #expect(references.count == (delegated ? 1 : expected))
         #expect(Set(references.map(\.citation)).count == references.count)
         for ref in references {
