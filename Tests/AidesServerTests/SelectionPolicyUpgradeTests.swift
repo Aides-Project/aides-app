@@ -81,18 +81,20 @@ struct SelectionPolicyUpgradeTests {
             if mode == .tools {
                 let current = try #require(choice.agentTools?.offer)
                 var offered = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
-                offered["version"] = 1
-                let previous = try JSONDecoder().decode(AgentToolOffer.self, from: JSONSerialization.data(withJSONObject: offered))
-                var reused = input
-                reused.selection?.agentTools = AgentToolGrant(offer: previous, web: true, terminal: true, terminalVersion: 2)
-                await #expect(throws: Abort.self) {
-                    _ = try await service.message(in: chat.id, input: reused, deviceID: owner,
-                                                  agentToolRoute: true, terminalVersion: 2)
+                for retired in [1, 2] {
+                    offered["version"] = retired
+                    let previous = try JSONDecoder().decode(AgentToolOffer.self, from: JSONSerialization.data(withJSONObject: offered))
+                    var reused = input
+                    reused.selection?.agentTools = AgentToolGrant(offer: previous, web: true, terminal: true, terminalVersion: 2)
+                    await #expect(throws: Abort.self) {
+                        _ = try await service.message(in: chat.id, input: reused, deviceID: owner,
+                                                      agentToolRoute: true, terminalVersion: 2)
+                    }
                 }
             }
             let before = await service.store.snapshot()
             try #require(before.runs.isEmpty && before.context.calls.isEmpty)
-            // Both failures must precede consumption of the one-shot local proof.
+            // All failures must precede consumption of the one-shot local proof.
             _ = try await service.message(in: chat.id, input: input, deviceID: owner, agentToolRoute: mode == .tools,
                                           terminalVersion: choice.agentTools?.terminalVersion)
             let queued = await service.store.snapshot()
@@ -206,8 +208,8 @@ struct SelectionPolicyUpgradeTests {
         #expect(try f.readBack(policyVersion: policyVersion).context.calls.isEmpty)
     }
 
-    @Test(arguments: [Mode.local, .cloud], [true, false])
-    func interruptedRetryNeedsCurrentPolicy(_ mode: Mode, previous: Bool) async throws {
+    @Test(arguments: [Mode.local, .cloud], [nil, 1, AppState.currentInputPolicy] as [Int?])
+    func interruptedRetryNeedsCurrentPolicy(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await Fixture(root, mode: mode)
@@ -215,16 +217,16 @@ struct SelectionPolicyUpgradeTests {
         try await f.service.store.update { state in
             try state.stopReply(claim, status: .waiting, reason: "interrupted")
         }
-        if previous {
-            try await f.writePreviousFormat()
-            #expect(try f.readBack().runs.first?.status == .waiting)
+        if policyVersion != AppState.currentInputPolicy {
+            try await f.writePreviousFormat(policyVersion: policyVersion)
+            #expect(try f.readBack(policyVersion: policyVersion).runs.first?.status == .waiting)
             do {
                 _ = try await f.service.resumeTask(f.task, deviceID: f.owner)
                 Issue.record("Previous policy was retried")
             } catch let error as Abort {
                 #expect(error.status == .conflict)
             }
-            let old = try f.readBack()
+            let old = try f.readBack(policyVersion: policyVersion)
             #expect(old.runs.first?.status == .waiting)
             #expect(old.context.requests[f.task]?.attemptID == claim.owner.attemptID)
             #expect(old.context.calls.isEmpty)
