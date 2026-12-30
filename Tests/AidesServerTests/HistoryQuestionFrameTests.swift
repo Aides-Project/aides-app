@@ -16,7 +16,7 @@ struct HistoryQuestionFrameTests {
         let text = RecallPolicy.direct(question).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !lookedUp, ReadOrder.asksAboutSpeech(text), text.last == "?" || text.last == "？",
               !text.dropLast().contains(where:{ ".!?;。！？；，,".contains($0) }),
-              frame.blocks.allSatisfy({ $0.kind == .progress && $0.label == "Lookup status" }),
+              frame.blocks.allSatisfy({ $0.kind == .progress && ($0.label == "Lookup status" || ($0.label == "Device scope" && $0.citation == "device")) }),
               roles.last == "user" else { return .unknown }
         if roles.count == 1 { return .absent }
         guard roles.count % 2 == 1, roles.indices.allSatisfy({
@@ -32,13 +32,14 @@ struct HistoryQuestionFrameTests {
                         "What priority does the task named Kite have?",
                         "What priority does the task named Kite have? Ask me first.",
                         "任务「Pine」的状态我问过没有？等我确认再查。"]
-        let earlier = [["What is the short name of our project?", "The original name is Ember."]]
+        let earlier = (0..<8).map { ["What is the short name for project \($0)?", "The original name is Ember \($0)."] }
         for (index,text) in (past + controls).enumerated() {
-            for seeded in index < past.count ? [false,true] : [false] {
+            for count in index < past.count ? [0,3,8] : [0] {
+                let seed = Array(earlier.prefix(count))
                 let seen = Mutex(false)
                 let trial = Flagship.Single(id:"historyFrame",question:text,skill:"none",tables:["tasks","notes"])
                 let report = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:trial,
-                                                     historyFixture:seeded ? earlier : []) { n,purpose,frame in
+                                                     historyFixture:seed) { n,purpose,frame in
                     guard purpose == .reply else { return #"{"action":"answer"}"# }
                     let data = try #require(JSONSerialization.jsonObject(with:frame.roles) as? [String:Any])
                     let instructions = try #require(data["instructions"] as? String)
@@ -46,12 +47,13 @@ struct HistoryQuestionFrameTests {
                     let roles = wire.compactMap { $0["role"] as? String }
                     try #require(roles.count == wire.count)
                     let prior = wire.dropLast().compactMap { $0["content"] as? String }
-                    #expect(prior == (seeded ? earlier[0] : []))
+                    let tail = seed.suffix(6).flatMap { $0 }
+                    #expect(prior == tail)
                     let scope = Self.coverage(text,roles:roles,frame:frame,lookedUp:n > 1)
                     let lookup = frame.blocks.contains { $0.text.contains("Lookup incomplete.") }
                     let guide = instructions.contains("At least one list was approved")
-                    let expected: Coverage = index >= past.count ? .unknown : (seeded ? .excerpt : .absent)
-                    let shape = frame.blocks.map { "\($0.kind.rawValue)_\($0.label == "Lookup status")" }.joined(separator:"-")
+                    let expected: Coverage = index >= past.count ? .unknown : (count > 0 ? .excerpt : .absent)
+                    let shape = frame.blocks.map { "\($0.kind.rawValue)_\($0.citation == "device")" }.joined(separator:"-")
                     let question = ReadOrder.asksAboutSpeech(RecallPolicy.direct(text))
                     print("evidence-frame n=\(n) blocks=\(shape) speech=\(question) sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
                     #expect(scope == expected)
