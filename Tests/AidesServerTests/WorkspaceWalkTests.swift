@@ -297,3 +297,158 @@ struct WorkspaceWalkTests {
     }
 }
 #endif
+
+#if DEBUG
+extension WorkspaceWalkTests {
+    private func example(_ scripts: [String]) -> WalkStory {
+        let ask = "Which shade did I choose for the mural?"
+        let chats = [
+            WalkStory.Source(key: "loose", title: "TwinTitle",
+                             turns: [["LooseUserMark", "LooseReplyMark"]]),
+            WalkStory.Source(key: "studio", area: "ArtRoom", project: "SummerShow", title: "TwinTitle",
+                             turns: [["BriefUserMark", "BriefReplyMark"], ["Choose AmberMark.", "Acknowledged."]])
+        ]
+        return WalkStory(ask: ask, chats: chats, grant: .init(version: "synthetic-workspace-v1",
+                         reviewedQuestion: ask, chats: chats.map(\.key)), scripts: scripts)
+    }
+
+    // Inspect the actual serialized requests, separately from the host's receipts.
+    private func capture(_ story: WalkStory) async throws -> (Report, [String]) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let report = await Self.run(story, folder: directory)
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        let requests = try names.filter { $0.hasSuffix(".request.json") }.sorted().map {
+            try String(contentsOf: directory.appending(path: $0), encoding: .utf8)
+        }
+        #expect(report.frames.count == requests.count)
+        return (report, requests)
+    }
+
+    @Test func scopedDirectoryOmitsDeniedEntriesWithoutLeavingGaps() async throws {
+        let scripts = [#"{"action":"catalog"}"#, #"{"action":"read","chat":"C2","at":"C2.3","limit":1}"#,
+                       "Amber, from C2.3."]
+        let ordinary = example(scripts)
+        var chats = [WalkStory.Source]()
+        for kind in ["local", "disabled", "archived", "forgotten", "restricted", "omitted"] {
+            chats.append(.init(key: kind, area: "HiddenArea" + kind, project: "HiddenProject" + kind,
+                               title: "HiddenTitle" + kind,
+                               turns: [["HiddenQuestion", "HiddenAnswer"], ["HiddenSecond", "HiddenTail"]],
+                               restriction: kind == "omitted" ? nil : kind))
+        }
+        chats.insert(ordinary.chats[0], at: 2)
+        chats.append(ordinary.chats[1])
+        let reviewed = chats.map(\.key).filter { $0 != "omitted" }
+        let more = WalkStory(ask: ordinary.ask, chats: chats,
+            grant: .init(version: ordinary.grant.version, reviewedQuestion: ordinary.ask, chats: reviewed),
+            scripts: scripts)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var first: Data?
+        for story in [ordinary, more] {
+            let (report, requests) = try await capture(story)
+            #expect(report.answer == scripts.last, "Stopped at \(report.stage) \(report.stopped ?? "")")
+            guard requests.count == 3 else { continue }
+            #expect(!requests[0].contains("TwinTitle") && !requests[0].contains("SummerShow"))
+            #expect(requests[1].contains("TwinTitle") && !requests[1].contains("AmberMark"))
+            #expect(requests[2].contains("AmberMark") && !requests[2].contains("BriefUserMark"))
+            #expect(requests.allSatisfy { !$0.contains("Hidden") && !$0.contains("LooseUserMark")
+                && !$0.contains("BriefReplyMark") && !$0.contains("synthetic-workspace-v1") })
+            let receipt = try #require(report.frames[0].localResult)
+            #expect(receipt.items.map(\.chat) == ["C1", "C2"])
+            #expect(receipt.items.map(\.messages) == [2, 4])
+            #expect(receipt.items.first?.area == nil && receipt.items.last?.project == "SummerShow")
+            #expect(receipt.directoryComplete && !receipt.allVisibleRead)
+            let encoded = try encoder.encode(receipt)
+            if let first { #expect(first == encoded) } else { first = encoded }
+            let page = try #require(report.frames[1].localResult)
+            #expect(page.covered == ["C2.[3]"] && page.gaps == ["C1.[1-2]", "C2.[1-2,4]"])
+        }
+    }
+
+    @Test func areasDoNotRevealTitlesUntilRequestedAndQueuedGrantSurvivesReopen() async throws {
+        var story = example([#"{"action":"areas"}"#, #"{"action":"chats","area":"A2"}"#,
+                             #"{"action":"read","chat":"C2","at":"C2.2","limit":1}"#, "Insufficient evidence."])
+        story.reopen = true
+        let (report, requests) = try await capture(story)
+        #expect(report.reopened && report.stage == "complete", "\(report.stage) \(report.stopped ?? "")")
+        guard requests.count == 4 else { return }
+        #expect(requests[1].contains("ArtRoom") && !requests[1].contains("SummerShow") && !requests[1].contains("TwinTitle"))
+        #expect(requests[2].contains("SummerShow") && !requests[2].contains("BriefReplyMark"))
+        #expect(requests[3].contains("BriefReplyMark") && !requests[3].contains("BriefUserMark"))
+        #expect(report.frames[2].localResult?.parts.first?.role == "assistant")
+        #expect(report.frames[2].localResult?.directoryComplete == false)
+    }
+
+    @Test func longMessageUsesContiguousUTF8OffsetsAndKeepsTheUnreadTailOpen() async throws {
+        let ask = "Which shade did I choose for the mural?"
+        let text = String(repeating: "山", count: 1366) + "TailNeedle"
+        let story = WalkStory(ask: ask, chats: [.init(key: "x", title: "Story", turns: [[text, "OtherRole"]])],
+            grant: .init(version: "synthetic-workspace-v1", reviewedQuestion: ask, chats: ["x"]),
+            scripts: [#"{"action":"catalog"}"#, #"{"action":"read","chat":"C1","at":"C1.1"}"#,
+                      #"{"action":"next","owner":"C1","after":2}"#, "Completed."])
+        let (report, requests) = try await capture(story)
+        #expect(report.answer == "Completed.", "\(report.stage) \(report.stopped ?? "")")
+        guard requests.count == 4 else { return }
+        let first = try #require(report.frames[1].localResult)
+        let next = try #require(report.frames[2].localResult)
+        #expect(first.next && !first.allVisibleRead && first.covered.isEmpty && first.gaps == ["C1.[1-2]"])
+        #expect(first.parts.first?.endByte == 4095 && first.parts.first?.more == true)
+        #expect(next.parts.first?.startByte == 4095 && next.parts.first?.endByte == text.utf8.count)
+        #expect(next.parts.map(\.role) == ["user", "assistant"])
+        #expect(next.covered == ["C1.[1-2]"] && next.gaps.isEmpty && next.allVisibleRead && !next.next)
+        #expect(!requests[2].contains("TailNeedle") && !requests[2].contains("OtherRole"))
+        #expect(requests[3].contains("TailNeedle") && requests[3].contains("OtherRole"))
+    }
+
+    @Test func noAutomaticListingAndNoLookupWithoutBothPermissions() async throws {
+        let ordinary = example(["No lookup needed."])
+        let (report, requests) = try await capture(ordinary)
+        #expect(report.answer == "No lookup needed." && requests.count == 1)
+        #expect(report.frames.first?.localResult == nil && requests.first?.contains("TwinTitle") == false)
+        var disabled = ordinary
+        disabled.lookup = false
+        let (noLookup, none) = try await capture(disabled)
+        #expect(noLookup.stopped != nil && none.isEmpty)
+        let mismatch = WalkStory(ask: ordinary.ask + " And another task.", chats: ordinary.chats,
+                                 grant: ordinary.grant, scripts: ordinary.scripts)
+        #expect(throws: ProbeFailure.self) { try mismatch.check() }
+    }
+
+    @Test func handlesAreChatBoundAndContinuationIsSingleUse() async throws {
+        let catalog = #"{"action":"catalog","limit":1}"#
+        let advance = #"{"action":"next","owner":"catalog","after":1}"#
+        for scripts in [
+            [catalog, #"{"action":"read","chat":"C1","at":"C2.1"}"#],
+            [catalog, #"{"action":"read","chat":"C2","at":"C2.1"}"#],
+            [catalog, #"{"action":"next","owner":"C1","after":1}"#],
+            [catalog, advance, advance]
+        ] {
+            let (report, requests) = try await capture(example(scripts))
+            #expect(report.stopped == "proposal" && report.answer == nil && requests.count == scripts.count)
+            #expect(requests.allSatisfy { !$0.contains("LooseUserMark") && !$0.contains("AmberMark") })
+        }
+        for raw in [#"{"action":"catalog","area":"A1"}"#, #"{"action":"read","chat":"C1","at":"C1.1","bytes":0}"#,
+                    #"{"action":"areas","limit":1.0}"#, #"{"action":"next","after":1,"owner":"C1","limit":2}"#,
+                    #"{"action":"areas","action":"catalog"}"#] {
+            #expect(throws: (any Error).self) { _ = try WalkSession.Command(raw) }
+        }
+    }
+
+    @Test func changesInvalidatePendingContinuationAndFinalAnswer() async throws {
+        for change in ["revoke", "disable", "forget", "edit", "withdraw", "restart"] {
+            let pending = change == "edit" ? "Stale answer." : #"{"action":"next","owner":"C1","after":2}"#
+            var story = example([#"{"action":"catalog"}"#, #"{"action":"read","chat":"C1","at":"C1.1","limit":1}"#, pending])
+            story.afterStep = 2
+            story.change = change
+            let (report, requests) = try await capture(story)
+            #expect(report.answer == nil && report.stage == "recheck" && report.stopped != nil
+                    && report.stopped != "receipt" && report.stopped != "input", "\(change) \(report.stage) \(report.stopped ?? "")")
+            #expect(requests.count == 3 && requests.last?.contains("LooseUserMark") == true)
+            #expect(requests.allSatisfy { !$0.contains("LooseReplyMark") })
+            if change == "restart" { #expect(report.reopened) }
+        }
+    }
+}
+#endif
