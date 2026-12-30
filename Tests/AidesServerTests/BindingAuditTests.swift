@@ -205,3 +205,71 @@ extension BindingAuditTests {
         #expect((await live()).agentReceipts(claim.run.id).count == 2)
     }
 }
+
+extension BindingAuditTests {
+    /// One account, two operations. Their result labels and page sizes must
+    /// follow the actual proposal even when menu and dispatch order differ.
+    @Test(arguments:[false,true],[false,true])
+    func siblingPagesKeepTheirOwnActionKey(_ reversed: Bool, _ holdsFirst: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed,claim) = try await prepare(f,"Compare the two samples.",siblings:true,
+                                             reversed:reversed,titles:true)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        _ = try turn.prepareLookup(model:f.model)
+        let order = holdsFirst ? ["holds","loans"] : ["loans","holds"]
+        let sizes = ["loans":1,"holds":5]
+        var expected = [String:String]()
+        var batch = [String]()
+        for key in order {
+            let op = try #require(turn.catalog.operations.first { $0.id == key })
+            let offer = try #require(turn.offers.first { $0.op == "read_operation" && $0.handle.hasPrefix(op.handle + "-") })
+            let limit = try #require(sizes[key])
+            let request = #"{"op":"read_operation","handle":"\#(offer.handle)","column":"tags","input":{"limit":\#(limit)}}"#
+            let read = try #require(try Lookup.parse(#"{"requests":[\#(request)]}"#).first)
+            expected[key] = try read.key(for:op.location)
+            batch.append(request)
+        }
+        _ = try await turn.evaluate(#"{"requests":[\#(batch.joined(separator:","))]}"#,latest:live)
+        let rows = await live().agentReceipts(claim.run.id)
+        try #require(rows.count == 2 && Set(expected.values).count == 2)
+        let proof = try turn.evidence()
+        let saved = try AppJSON.decoder().decode(VerifiedEvidence.self,from:AppJSON.encoder().encode(proof))
+        var resumed = seed
+        try await resumed.restore(saved,latest:live)
+        for var session in [turn,resumed] {
+            let plan = try session.plan(.reply,model:f.model)
+            let reads = try #require(plan.fittedReads?.reads)
+            try #require(reads.count == 2)
+            let refs = plan.input.blocks.filter { $0.kind == .reference }
+            #expect(refs.count == 2 && Set(refs.map(\.citation)).count == 2)
+            for key in order {
+                let read = try #require(reads.first { $0.target?.position == key })
+                #expect(read.fingerprint == expected[key])
+                let record = try #require(rows.first { $0.1["actionKey"]?.text == read.fingerprint }?.1)
+                #expect(record["binding"]?.uuid == read.target?.id)
+                let source = try #require(plan.trace.sources.first { $0.location == read.points.first?.location })
+                let sent = try #require(refs.first { $0.citation == source.id })
+                #expect(sent.text == record["preview"]?.stringValue)
+                let page = try AppJSON.decoder().decode(CJ.self,from:Data(sent.text.utf8))
+                let count = try #require(sizes[key])
+                let cell = CJ.object(["tags":.string("Private-" + key)])
+                #expect(page["items"] == .array(Array(repeating:cell,count:count)))
+                #expect(page["total"] == .int(5) && page["partial"] == .bool(count < 5))
+            }
+        }
+        // A checked page cannot be paired with its sibling's stored excerpt.
+        var changed = await live()
+        for i in 0...1 {
+            var entry = try #require(rows[i].1.objectValue)
+            entry["actionKey"] = rows[1-i].1["actionKey"]
+            changed.components.receipts[rows[i].0] = .object(entry)
+        }
+        var invalid = seed
+        let stale = fixedState(changed)
+        await #expect(throws:(any Error).self) { try await invalid.restore(saved,latest:stale) }
+        #expect((await live()).agentReceipts(claim.run.id).count == 2)
+    }
+}
