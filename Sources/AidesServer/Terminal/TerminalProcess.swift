@@ -20,6 +20,12 @@ final class TerminalProcess {
         // Darwin flushes unread output on the last slave close, including short-lived commands.
         self.slave = slave
         do {
+            // Text frames already handle CR and LF. Avoid Darwin inserting a
+            // second CR when the kernel retries a newline at a PTY queue boundary.
+            var mode = termios()
+            guard tcgetattr(slave, &mode) == 0 else { throw TerminalAccessError.failed }
+            mode.c_oflag &= ~tcflag_t(ONLCR)
+            guard tcsetattr(slave, TCSANOW, &mode) == 0 else { throw TerminalAccessError.failed }
             let current = fcntl(master, F_GETFL)
             guard current >= 0, fcntl(master, F_SETFL, current | O_NONBLOCK) == 0,
                   fcntl(master, F_SETFD, FD_CLOEXEC) == 0, fcntl(slave, F_SETFD, FD_CLOEXEC) == 0

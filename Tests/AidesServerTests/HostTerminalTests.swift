@@ -5,7 +5,7 @@ import Testing
 
 @Suite(.serialized)
 struct HostTerminalTests {
-    private func isolated(timeout: Duration = .seconds(10),
+    func isolated(timeout: Duration = .seconds(10),
                           _ run: (HostTerminal, URL) async throws -> Void) async throws {
         let root = URL(fileURLWithPath: "/private/tmp/aides-terminal-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -21,7 +21,7 @@ struct HostTerminalTests {
         await terminal.close()
     }
 
-    private func collect(_ terminal: HostTerminal, _ first: TerminalFrame,
+    func collect(_ terminal: HostTerminal, _ first: TerminalFrame,
                          until marker: String? = nil) async throws -> (String, Int32?) {
         var frame = first
         var output = ""
