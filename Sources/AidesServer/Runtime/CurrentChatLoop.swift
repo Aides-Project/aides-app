@@ -17,9 +17,7 @@ extension ChatBrowseLoop {
         try await HistoryClassification.$current.withValue(HistoryClassification()) {
             guard let question = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.last,
                   question.id == pin.origin, claim.run.matches(question) else { throw ObsoleteAttempt() }
-            try await ChatBrowseAccess.CheckedText.$current.withValue(.init(question.text)) {
-                try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
-            }
+            try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
         }
     }
 

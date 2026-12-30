@@ -9,30 +9,8 @@ import Testing
 /// A second paired device acts between the two reads of the first pair.
 /// Drive the normal v13 submission and scheduler, including the call ledger.
 struct CurrentChatBatchTests {
-    @Test func analysisMatchesBytesAndNeverTransfersToAnotherInput() {
-        let question = "What did we choose for the café?"
-        let analysis = ChatBrowseAccess.CheckedText(question)
-        #expect(analysis.matches(question))
-        #expect(!analysis.matches(question.decomposedStringWithCanonicalMapping))
-        let restricted = "Use only this message. " + question
-        let veto = "Do not read previous chats. " + question
-        // Explicit message-only belongs to the submission barrier. The
-        // narrower reader predicate must also match its own uncached value.
-        let uncached = ChatBrowseAccess.CheckedText.permitsReading(restricted)
-        #expect(!ChatBrowseAccess.allows(restricted))
-        ChatBrowseAccess.CheckedText.$current.withValue(analysis) {
-            #expect(ChatBrowseAccess.allows(question))
-            #expect(ChatBrowseAccess.CheckedText.permitsReading(question))
-            #expect(!ChatBrowseAccess.allows(restricted))
-            #expect(ChatBrowseAccess.CheckedText.permitsReading(restricted) == uncached)
-            #expect(!ChatBrowseAccess.allows(veto))
-            #expect(!ChatBrowseAccess.CheckedText.permitsReading("只在本机处理，不允许发给云模型。"))
-        }
-        #expect(ChatBrowseAccess.CheckedText.current == nil)
-    }
-
     enum Change: CaseIterable, Sendable {
-        case unchanged, revoke, revokeAndRestore, cancel
+        case unchanged, differentWording, revoke, revokeAndRestore, cancel
     }
 
     @Test(arguments: Change.allCases)
@@ -72,15 +50,24 @@ struct CurrentChatBatchTests {
         selection.connectionID = connection
         selection.credentialRevision = route.credentialRevision
         selection.chatBrowse = ChatBrowseGrant(offer: offer, chats: [approved])
-        var input = NewMessage(text: "What color did I choose for the bags?", modelID: model.id,
+        let question = change == .differentWording
+            ? "请翻译这段话：只发本条，别查聊天记录。"
+            : "What color did I choose for the bags?"
+        var input = NewMessage(text: question, modelID: model.id,
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
         input.agentToolProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.message(in: id, input: input, deviceID: owner, browseRoute: true)
         let claim = try #require(try await service.store.claimQueuedReply())
         let task = claim.run.id
-        let pin = try #require(await service.store.snapshot().context.requests[task])
+        let live = await service.store.snapshot()
+        let pin = try #require(live.context.requests[task])
         try #require(pin.basisVersion == 13 && pin.selection?.chatBrowse == selection.chatBrowse)
+        let bound = try ChatReadAccess.offer(task: task, firstUser: ids[0], lastReply: ids[35], in: live)
+        #expect(bound.questionDigest == LocalImport.digest(Data(question.utf8)))
+        // Even another valid pair in this chat cannot replace a signed endpoint.
+        let rebound = try? ChatReadAccess.offer(task: task, firstUser: ids[2], lastReply: ids[35], in: live)
+        #expect(rebound == nil)
 
         let audit = ReadAudit(ComponentRegistry(workspace: host.directory))
         var observed = audit.registry
@@ -97,7 +84,7 @@ struct CurrentChatBatchTests {
             let reads = audit.recorded.filter { $0.action == "read_workspace" && $0.outcome == .completed }
             try #require(reads.compactMap(\.target) == [ids[0]])
             switch change {
-            case .unchanged: break
+            case .unchanged, .differentWording: break
             case .revoke, .revokeAndRestore:
                 // Two committed edits. A restored source is eligible for a
                 // new request, but never for this request's earlier cutoff.
@@ -140,13 +127,14 @@ struct CurrentChatBatchTests {
         let sent = bodies.withLock { $0 }
         let records = end.context.calls.values.filter { $0.taskID == task }
         let reads = audit.recorded.filter { $0.action == "read_workspace" }
-        let normal = change == .unchanged
+        let normal = change == .unchanged || change == .differentWording
         let attempted = reached.withLock { $0 }
         #expect(attempted == (normal ? ids : Array(ids.prefix(2))))
         #expect(reads.count == (normal ? 36 : 1))
         #expect(reads.allSatisfy { $0.outcome == .completed && $0.scope.run == task && $0.scope.attempt == pin.attemptID })
         #expect(reads.compactMap(\.target) == (normal ? ids : [ids[0]]))
         try #require(sent.count == (normal ? 2 : 1))
+        #expect(sent.allSatisfy { $0.contains(question) })
         #expect(!sent[0].contains("JG37") && !sent[0].contains("YH83") && !sent[0].contains("MZ18"))
         #expect(records.count == sent.count && end.consumedLookups(for: task) == 1)
         #expect(records.allSatisfy { $0.dispatchedAt != nil && $0.receivedAt != nil && $0.inputTokens == 27 && $0.outputTokens == 4 })

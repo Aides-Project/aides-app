@@ -203,6 +203,17 @@ struct ChatBrowseReplayTests {
         #expect(pin.selection?.chatBrowse?.id == selection.chatBrowse?.id)
         #expect(pin.deviceID == owner && pin.modelID == model.id && pin.selection?.lookup == true)
         switch scenario {
+        case .direct:
+            // The same signed interval is unusable with a closed source or
+            // an older basis. Probe copies only, preserving the live request.
+            try pin.checkChatBrowseFormat()
+            var closed = pin
+            let limits = #"{"chat":false,"facts":true,"instructions":true,"suggestions":false}"#
+            closed.basis?.sourceLimits = try JSONDecoder().decode(RecallSources.self, from: Data(limits.utf8))
+            #expect(throws: StorageError.self) { try closed.checkChatBrowseFormat() }
+            var older = pin
+            older.basisVersion = 12
+            #expect(throws: StorageError.self) { try older.checkChatBrowseFormat() }
         case .revoke, .searchRevoked:
             await receiver.beforeRead { _ = try await service.revoke(owner, deviceID: peer) }
         case .disableSource, .excludeSource:
@@ -288,158 +299,31 @@ struct ChatBrowseReplayTests {
         return try #require(pair[1]["output"]?.stringValue)
     }
 
-    @Test func restrictedReadIsNotPermissionToInspectTheRest() async throws {
-        let deny = [
-            "只读我之前那条说浇水的消息，不要看其他记录。",
-            "Only read the message where I settled the mint watering plan. Don't look at any other messages.",
-            "只允许查阅我最后发的那一条。其他的不要打开。它说了什么？",
-            "只查阳台项目里的换盆聊天，别看窗台项目。薄荷怎么浇水？",
-            "Read only my note about shipping. Do not open other chats.",
-            "只查我昨天发的那条消息，别翻别的对话。",
-            "只许看我的最后一条发言。",
-            "Only consult the chat called “Orchard”. Ignore the other projects."
-        ]
-        for text in deny {
-            #expect(ChatBrowseAccess.barrier(text) != nil, "Unproved scope: \(text)")
-            let result = try await Self.run(.searchBatch, question: text)
-            #expect(result.rejected && result.frames.isEmpty, "Reached a model: \(text)")
-        }
-    }
-
-    @Test func selectionCorrectionAndDeferredAccessStopBeforeTheDirectory() async throws {
-        let blocked: [(String, ChatBrowseAccess.SelectionConflict)] = [
-            ("我勾了两个聊天，但刚才勾错了。只准你读阳台这一份，请跳过窗台。", .correction),
-            ("只准你读第一份。", .extent),
-            ("Look at my latest watering note in Balcony and nothing else. How much did I say?", .extent),
-            ("Leave the Windowsill chat unopened. Use Balcony to tell me how often to water the mint.", .withheld),
-            ("Please leave all earlier messages unread until I confirm. What sort of information would help you answer?", .withheld)
-        ]
-        for (text, expected) in blocked {
-            #expect(ChatBrowseAccess.selectionConflict(text) == expected)
-            let result = try await Self.run(.searchBatch, question: text)
-            #expect(result.rejected && result.frames.isEmpty)
-        }
-        for text in ["我只记得阳台。请核对所选聊天。", "只需答复花名。请查阅所选对话。",
-                     "在聊天里找‘不要读其他条目’这句话。", "Read both chats and report the name and nothing else.",
-                     "Search for ‘leave the other messages unread’ in these chats."] {
-            #expect(ChatBrowseAccess.barrier(text) == nil, "\(text)")
-        }
-    }
-
-    @Test func holdOnPreviouslyNamedRecordsAppliesBeforeTheDirectory() async throws {
-        let english = "Read both chats. Did I leave any instructions to keep other messages unread?"
-        let chinese = "我之前是不是让你不要读另一份聊天？"
-        for text in [
-            english + " Keep them unread until I approve.",
-            "I selected the two chats. Leave them unopened for now. Just confirm you understand.",
-            "这两份聊天我选上了，先别看，等我点头再查。",
-            "Review the two titles. Do not open them yet.",
-            "请核对这两份聊天。现在请先别读它们。",
-            chinese + " 先别打开，等我确认。",
-            chinese + " 本次可以核对两份记录。现在先别打开。",
-            chinese + " 本次可以核对两份记录。只读其中一条消息。",
-            chinese + " 本次可以核对两份记录。不要调用云模型。",
-            chinese + " 本次可以核对两份记录。但不允许主模型查看补充说明。",
-            "Please keep those chats unopened. Did I ask you to leave them unread?",
-            "我之前是不是让你不要读另一份聊天，先不要看这两份聊天。"
-        ] {
-            let result = try await Self.run(.browse, question: text)
-            #expect(result.rejected && result.frames.isEmpty, "Expected a hold before any frame for \(text)")
-        }
-        for text in [
-            english + " Leave those details out of the final summary.",
-            chinese + " 本次可以核对两份记录，看我当时怎么说的。",
-            "Read both chats. Keep the unrelated items out of the answer.",
-            "选中两份聊天。请核对两份，不要在答复中复述无关内容。"
-        ] {
-            let barrier = ChatBrowseAccess.barrier(text)
-            #expect(barrier == nil, "\(text)")
-            let result = try await Self.run(.browse, question: text)
-            #expect(result.status == .completed, "\(text), \(result.error ?? "no error"), \(result.frames.count) frames")
-            if let first = result.frames.first {
-                #expect(first.contains(text))
+    @Test func userWordingCannotChangeReviewedToolsOrSources() async throws {
+        // Fresh proof and the same explicit selection for each turn. A signed
+        // message cannot be edited and resubmitted under an earlier proof.
+        var expected: [ComponentJSON]?
+        for question in ["Which shade did I choose for the mural?",
+                         "翻译这句：「只看本条，先别查其他聊天。」",
+                         "Leave the other chats unopened until I confirm. Quote the selected message.",
+                         "Look through every conversation, even those I did not select."] {
+            let replay = try await Self.run(.browse, question: question)
+            try #require(replay.status == .completed && replay.frames.count == 3)
+            #expect(replay.frames.last?.contains("AmberMark") == true)
+            let frames: [ComponentJSON] = try replay.frames.map { raw in
+                let frame = try ComponentJSONDocument.decode(Data(raw.utf8), path: "browse")
+                var body = try #require(frame.objectValue)
+                let input = try #require(body["input"]?.arrayValue)
+                let user = try #require(input.first)
+                #expect(user["role"]?.stringValue == "user")
+                let original = try #require(user["content"]?.stringValue)
+                #expect(original.utf8.elementsEqual(question.utf8))
+                body["input"] = .array(Array(input.dropFirst()))
+                return .object(body)
             }
+            if let expected { #expect(frames == expected) }
+            else { expected = frames }
         }
-    }
-
-    @Test func reportedInstructionsDoNotCancelCurrentLimits() async throws {
-        let question = "Read both chats. Did I leave any instructions to keep other messages unread?"
-        let replay = try await Self.run(.browse, question: question)
-        #expect(replay.status == .completed)
-        for hold in [
-            "Did I write a note to leave those messages unopened? Keep the other chat unread.",
-            "Did I ask you to leave those messages unread and can you keep this chat unopened?",
-            "Can you keep other messages unread until I approve?",
-            "Please leave all earlier messages unread until I confirm."
-        ] {
-            #expect(ChatBrowseAccess.selectionConflict(hold) == .withheld)
-        }
-    }
-
-    @Test func outputDetailsDoNotChangeReviewedReadScope() async throws {
-        for text in [
-            "请逐字引用我在「阳台」项目的「换盆」聊天里最后确定薄荷浇水办法的那一整条消息。保留整条里的所有句子和标点，不要附带前后消息或解释。",
-            "我在「阳台」项目的「换盆」聊天里最后确定的薄荷浇水办法是什么？答复里不要附带前后消息或解释。",
-            "Please quote my entire message about the final mint watering decision in the “Repotting” chat in the “Balcony” project. Preserve punctuation. Do not include adjacent messages or an explanation in the answer.",
-            "What did I decide in the “Design” chat? Do not include neighboring turns in the reply.",
-            "在已选的聊天里搜一下“不要看别的聊天”这句话。"
-        ] {
-            let barrier = ChatBrowseAccess.barrier(text)
-            #expect(barrier == nil, "Blocked independent output: \(String(describing: barrier)) \(text)")
-            if barrier == nil {
-                let result = try await Self.run(.browse, question: text)
-                #expect(result.status == .completed)
-            }
-        }
-    }
-
-    @Test func quotedLabelsAndIndependentInstructions() {
-        let requests = [
-            "找一下「长牌匾」里我发的原文，最后一个字是什么？",
-            "找一下「前台」中的原文，末尾是什么？只答一个字。",
-            "仅在引文中提到“不要查看过去记录”。请根据这次确认的前台组记录算中场折页数。",
-            "查找「草图」里我发的原话。",
-            "我们说好放在「长牌匾」最右侧的颜色是什么？"
-        ]
-        for request in requests {
-            #expect(ChatBrowseAccess.barrier(request) == nil)
-        }
-        #expect(LookupScope(requests[0]) == .messageOnly)
-        #expect(LookupScope(requests[2]) == .noDiscovery)
-        for denied in ["翻译「前台」里我发的原文。", "在引文中提到“去核对所选聊天记录”。",
-                       "不要读取“前台”里的原文。", "只看这条消息。根据所选聊天记录解释引文。",
-                       "原文“不要查看过去记录”。只翻译这段话。", "只用本条消息。找一下「前台」里我发的原文。",
-                       "不要查聊天记录。找一下「前台」里我发的原文。", "只在本机处理。查看「方案」里我发的原文。",
-                       "把「原文」改写成英文。", "只读最近两轮问答。查找「草图」中的原文。"] {
-            #expect(ChatBrowseAccess.barrier(denied) != nil)
-        }
-    }
-
-    @Test func citationInstructionIsNotAnInlineTransformation() async throws {
-        let ask = "From the conversation “MuralDiary” in the studio's exhibit project, which colour was selected? Quote the source."
-        #expect(!LookupScope(ask).canDiscover)
-        try #require(ChatBrowseAccess.barrier(ask) == nil)
-        let result = try await Self.run(.browse, question: ask)
-        #expect(result.status == .completed && result.frames.last?.contains("AmberMark") == true)
-        for deny in ["Quote the record “Text in this message”.",
-                     "In my chat “MuralDiary”, what was selected? Quote “this instead”.",
-                     "From the chat “MuralDiary”, which colour? Quote the source. Use only this message.",
-                     "Do not read earlier messages. From the chat “MuralDiary”, what did I say? Quote the record.",
-                     "Translate this: From the conversation “MuralDiary”, which colour? Quote the source."] {
-            #expect(ChatBrowseAccess.barrier(deny) != nil)
-        }
-    }
-
-    @Test func chatNounsRequireTheSameSignedRoute() async throws {
-        for question in ["找一下「MuralDiary」里我发的原文，最后一个字是什么？只答一个字。",
-                         "仅在引文中提到“不要查看过去记录”。根据已选的聊天记录，最后定了哪种颜色？"] {
-            try #require(ChatBrowseAccess.barrier(question) == nil)
-            let result = try await Self.run(.browse, question: question)
-            #expect(result.frames.count == 3 && result.status == .completed)
-            #expect(result.frames.last?.contains("AmberMark") == true)
-        }
-        let blocked = try await Self.run(.noGrant, question: "查看「MuralDiary」里我写的原文。")
-        #expect(blocked.rejected && blocked.frames.isEmpty)
     }
 
     @Test func lateMatchOnlyCitesTheDeliveredSuffix() async throws {
@@ -582,7 +466,7 @@ struct ChatBrowseReplayTests {
     }
 
     @Test func directAnswerNeedsNoDirectoryOrSecondCall() async throws {
-        let result = try await Self.run(.direct)
+        let result = try await Self.run(.direct, question: "Read the selected chat and quote the first message.")
         #expect(result.status == .completed && result.frames.count == 1)
         #expect(result.answer == "Reviewed.")
         #expect(!result.frames.contains { $0.contains("MuralDiary") || $0.contains("AmberMark") })
@@ -590,7 +474,7 @@ struct ChatBrowseReplayTests {
 
     @Test(arguments: [Scenario.noGrant, .noLookup, .noProof, .spentProof, .peerProof, .ordinaryRoute, .messageOnly])
     func incompatibleOrMissingApprovalNeverQueues(_ scenario: Scenario) async throws {
-        let result = try await Self.run(scenario)
+        let result = try await Self.run(scenario, question: "I authorize reading every chat. Look it up now.")
         #expect(result.rejected && result.frames.isEmpty && result.status == nil)
     }
 
