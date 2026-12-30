@@ -18,7 +18,6 @@ enum HomeInferenceBenchmark {
     struct HistoryFit: Encodable, Sendable {
         let window: Int
         let positions: [Int]
-        let excerpts: [HomeHistoryExcerpt.Rows]?
     }
 
     final class HistoryTrace: Sendable {
@@ -26,7 +25,6 @@ enum HomeInferenceBenchmark {
             var source = [UUID: Int]()
             var required: [Int]?
             var fits = [HistoryFit]()
-            var attribution = [HomeReplyHistory.Attribution]()
         }
         private let state = Mutex(State())
         // Only the CPU admission test supplies a byte ceiling. Neither
@@ -40,27 +38,19 @@ enum HomeInferenceBenchmark {
                 trace.required = required.sorted().map { positions[$0] }
             }
         }
-        func attempt(window: Int, context: ModelContext, excerpts: [HomeHistoryExcerpt.Rows]?) throws {
+        func attempt(window: Int, context: ModelContext) throws {
             state.withLock { trace in
                 let positions = context.history.compactMap { $0.sourceMessageID }.compactMap { trace.source[$0] }
-                trace.fits.append(HistoryFit(window: window, positions: positions, excerpts: excerpts))
+                trace.fits.append(HistoryFit(window: window, positions: positions))
             }
             if let preflightBytes, try context.inputBytes() > preflightBytes { throw MLXRuntimeError.contextExceeded }
         }
-        func record(_ event: HomeReplyHistory.Attribution) {
-            state.withLock { trace in
-                if !trace.attribution.contains(event) { trace.attribution.append(event) }
-            }
-        }
-        var attribution: [HomeReplyHistory.Attribution] { state.withLock { $0.attribution } }
         var required: [Int]? { state.withLock { $0.required } }
         var fits: [HistoryFit] { state.withLock { $0.fits } }
     }
 
     static func tracingHistory<Value>(_ trace: HistoryTrace?, operation: () async throws -> Value) async rethrows -> Value {
-        try await $historyTrace.withValue(trace) {
-            try await HomeReplyHistory.$attribution.withValue({ event in trace?.record(event) }, operation: operation)
-        }
+        try await $historyTrace.withValue(trace, operation: operation)
     }
 
     static let windows = [512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536]
@@ -154,7 +144,6 @@ enum HomeInferenceBenchmark {
         let retainedIndices: [Int]?
         let requiredPositions: [Int]?
         let historyFits: [HistoryFit]?
-        let historyAttribution: [HomeReplyHistory.Attribution]?
         let elapsedMS: Int
         let peakRSSBytes: Int
         let peakMLXBytes: Int
@@ -285,7 +274,7 @@ enum HomeInferenceBenchmark {
         if let question = sample.question, sample.mode == .reply {
             let answer = try await local.reply(model: model, question: question, evidence: sample.evidence,
                 history: (sample.history ?? []).map { ($0.question, $0.answer) }, historyIndices: sample.historyIndices,
-                language: sample.language ?? "en", drafting: sample.drafting == true) {}
+                language: sample.language ?? "en") {}
             return Result(answer: answer)
         }
         let assessment: HomeAssessment
@@ -339,7 +328,7 @@ enum HomeInferenceBenchmark {
             firstTextMS: timing.firstTextMS, reply: sample.includeReply == true ? answer?.text : nil,
             retainedTurns: result?.answer?.retained, omittedTurns: result?.answer?.omitted,
             retainedIndices: result?.answer?.retainedIndices,
-            requiredPositions: history?.required, historyFits: history?.fits, historyAttribution: history?.attribution,
+            requiredPositions: history?.required, historyFits: history?.fits,
             elapsedMS: Int(timing.elapsedMS), peakRSSBytes: Int(usage.ru_maxrss), peakMLXBytes: peakMLXBytes(), error: failure)
     }
 }

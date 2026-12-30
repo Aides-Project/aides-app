@@ -364,12 +364,8 @@ extension ServerState {
                   current.values.allSatisfy({ $0.status != .waiting || visibleTasks.contains($0.reference.taskID) })
             else { return nil }
             let conversation = record.projecting(current)
-            let currentRoute = record.pendingOrigin.map { anchor in
-                let index = anchor.cursor.page
-                return anchor.awaitingRole != nil && conversation.turns.indices.contains(index) &&
-                    conversation.turns[index].updatedTaskIDs?.isEmpty != false
-            } ?? false
-            if record.pendingLookup != nil || currentRoute,
+            if let list = record.editableList,
+               conversation.turns[list.cursor.page].updatedTaskIDs?.isEmpty != false,
                let edit = homeScopeCorrection(record, caller: device, choices: &choices) {
                 corrections[record.value.id] = edit
             }

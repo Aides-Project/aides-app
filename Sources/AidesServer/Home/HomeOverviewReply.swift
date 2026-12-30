@@ -2,255 +2,22 @@ import AidesCore
 import Foundation
 
 extension HomeOverviewPage {
-    /// Only an unbound conversation may use unconstrained prose as its
-    /// answer. A request to write or revise a draft is a separate channel.
-    /// Task state, wait reasons and receipts belong to the host.
-    var allowsFreeAnswer: Bool { focus == .general && rows.isEmpty && completeForModel }
-
-    /// Keep source order and wording under host control even when the model
-    /// omits or reorders an item. The model has no authority to change a pin.
-    func answer(chinese zh: Bool, interpretation: String? = nil) -> String {
-        var sections = lines(chinese: zh, forModel: false)
-        if focus == .progress, !continuation, issue == nil, totalMatches != nil,
-           replyCount == nil, !rows.isEmpty, !namedLookup || countOnly || hasMore {
-            // A one-row or status-filtered inventory can also be partial.
-            // Never consult the existence or number of hidden sources.
-            sections.append(zh ? "仅统计主页可核实的任务。可到原对话查证。" :
-                "Home only counts verified tasks. Check original chats for details.")
-        }
-        if needsExternalReceipt && !rows.contains(where: { $0.item == nil && $0.task?.status == .completed }) {
-            sections.append(zh ? "任务状态无法证明操作已执行或送达。请到原任务核对回执。" :
-                "Task status cannot confirm execution or delivery. Check the original task’s receipt.")
-        }
-        let facts = sections.joined(separator: "\n")
-        guard allowsFreeAnswer, let extra = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !extra.isEmpty else { return facts }
-        return extra
-    }
-
     func lines(chinese zh: Bool, forModel: Bool) -> [String] {
-        if forModel && !completeForModel { return [] }
-        if issue == .changed {
-            return [zh ? "上次列表的范围或内容有变化。请重新查询，再选择要看的事项。" :
-                "The earlier list changed or can no longer be verified. Run the search again before choosing an item."]
+        // An explicit list is host-rendered. Only a selected item can
+        // supply evidence to a local model. Never send management labels.
+        if forModel && focus != .detail { return [] }
+        var lines = [String]()
+        if let total = totalMatches {
+            lines.append(zh ? "已核实 \(total) 项匹配任务，显示 \(rows.count) 项。" :
+                "Verified matches: \(total). Showing \(rows.count).")
         }
-        if receiptOnly {
-            return [zh ? "仅凭回复状态无法确认操作是否已执行或送达。请到原任务核对操作回执。" :
-                "Reply status does not prove execution or delivery. Check the action receipts in the original tasks."]
-        }
-        if issue == .uncertainFilter {
-            return [zh ? "我无法确认筛选范围。请用引号标出任务名，或只指定状态和设备。" :
-                "I can’t verify the filter. Quote a task title or specify just the status and device."]
-        }
-        if issue == .narrow {
-            return [zh ? "我能核对主页可见的任务状态，无法仅凭状态核实每项结果。请限定任务名称或发起设备。" :
-                "I can verify task status in Home. To check results, narrow the scope by name or originating device."]
-        }
-        if issue == .unavailable {
-            return [zh ? "当前列表里找不到这一项。请核对序号或指定任务名称。" :
-                "That position is outside the verified list. Check the number or name the task."]
-        }
-        if focus == .general {
-            return forModel ? [] : [zh ? "本地模型当前不可用。我仍可以查找任务进度、最近的回复和待你处理的事项。"
-                : "The local model is unavailable. I can still check task progress, recent replies and decisions waiting for you."]
-        }
-        if let devicePrompt { return [devicePrompt.message(chinese: zh)] }
-        if focus == .choose {
-            return [zh ? "你想核对哪项任务？请用引号标出任务名。"
-                : "Which task do you mean? Put its title in quotes."]
-        }
-        var lines: [String] = []
-        if replyCount != nil && totalMatches == 0 {
-            return [zh ? "本次可核实的范围内没有任务，无法确认回复或执行情况。" :
-                "There are no tasks in the verified scope. I can’t confirm replies or actions."]
-        }
-        if let replyCount, let total = totalMatches, total > 0 {
-            let missing = total - replyCount
-            let origin = verifiedOrigin.map { zh ? "\($0) 发起的 " : " from \($0)" } ?? ""
-            if missing == 0 {
-                if total == 1 {
-                    return [zh ? "\(origin)这项任务已核实有回复。外部操作请到原任务核对回执。" :
-                        "The verified task\(origin) had a reply. Check the original receipt for any external action."]
-                }
-                return [zh ? "\(origin)\(total) 项任务都已核实有回复。外部操作请到原任务核对回执。" :
-                    "All \(total) verified tasks\(origin) had replies. Check the original receipts for external actions."]
-            }
-            lines.append(zh ? "\(origin)\(total) 项任务中，以下 \(missing) 项尚未确认有回复，\(replyCount) 项已有回复。" :
-                "Of \(total) verified tasks\(origin), \(missing) had no confirmed reply. \(replyCount) had replies.")
-        }
-        if rows.isEmpty {
-            if continuation && totalMatches == 0 {
-                return [zh ? "上次查询没有能核实的匹配项。请核对任务名称或重新说明筛选条件。" :
-                    "The previous search had no verified matches. Check the task name or try a different filter."]
-            }
-            if continuation { return lines + [zh ? "没有更多可核实的匹配项。" : "There are no more verified matches."] }
-            if namedLookup && !countOnly && totalMatches == 0 {
-                return [zh ? "主页这次查不到符合条件的同名任务。可修改条件，或到原对话核对。" :
-                    "I couldn’t verify a task with that title and these filters. Try different filters or check the original chat."]
-            }
-            if attentionQuery == .interrupted && totalMatches == 0 {
-                return [zh ? "在当前可查的任务中，主页能核实的中断有 0 项。" :
-                    "Home can verify 0 interrupted tasks among the tasks it can check."]
-            }
-            if countOnly && totalMatches == 0 {
-                return [zh ? "提问时可核实的匹配项共 0 项。" : "I can verify 0 matches in the current scope."]
-            }
-            switch relation {
-            case .crossArea:
-                return [zh ? "在当前可查看的事项中，我还无法核实跨领域依赖。仅凭相同名称不能确认关联。"
-                    : "I can’t verify a cross-Area dependency in the items I can currently see. Matching names alone aren’t enough."]
-            case .any:
-                return [zh ? "当前可查看的事项中没有足够的依据核实任务关联。"
-                    : "I can’t verify a dependency from the items currently available to me."]
-            case .advancedEvent:
-                return [zh ? "我没有可核实的关联日程变更，无法计算提前了多久。"
-                    : "I can’t verify both times for a linked event, so I can’t calculate how much earlier it starts."]
-            case nil: break
-            }
-            if focus == .review {
-                return [zh ? "主页可核实的待办中有 0 项匹配。" : "Home can verify 0 matching items waiting for your input."]
-            }
-            if let status {
-                let what: String
-                switch status {
-                case .running: what = zh ? "运行中的任务" : "running tasks"
-                case .queued: what = zh ? "排队中的任务" : "queued tasks"
-                case .scheduled: what = zh ? "已安排的任务" : "scheduled tasks"
-                case .completed: what = zh ? "已生成的回复" : "finished replies"
-                case .failed: what = zh ? "失败的任务" : "failed tasks"
-                case .cancelled: what = zh ? "已取消的任务" : "canceled tasks"
-                case .waiting, .waitingApproval: what = zh ? "待确认的事项" : "pending decisions"
-                }
-                let period = recent ? (zh ? "过去 24 小时内，" : " in the last 24 hours") : ""
-                return [zh ? "\(period)我能查看的范围内没有匹配的\(what)。"
-                    : "I found no matching \(what)\(period) in the tasks I can check."]
-            }
-            return [zh ? "在当前可查看的任务中找不到匹配进度。可以提供任务名或发起设备名称。"
-                : "I found no matching status in the tasks I can check. Try a task title or the name of the originating device."]
-        }
-
-        if !forModel, replyCount == nil, let verifiedOrigin, countOnly || continuation || hasMore {
-            lines.append(zh ? "只查由 \(verifiedOrigin) 发起的任务。" :
-                "This covers only tasks started from \(verifiedOrigin).")
-        }
-        if !forModel, replyCount == nil, relation != .advancedEvent, let total = totalMatches, countOnly || hasMore || continuation || issue != nil {
-            if hasMore || continuation {
-                lines.append(zh ? "提问时可核实的匹配项共 \(total) 项，本页显示 \(rows.count) 项。" :
-                    "There are \(total) verified matches as of your question. This page shows \(rows.count).")
-            } else {
-                lines.append(zh ? "提问时可核实的匹配项共 \(total) 项。" :
-                    (total == 1 ? "There is 1 verified match as of your question." : "There are \(total) verified matches as of your question."))
-            }
-        }
-        if let origins, !origins.isEmpty {
-            lines.append(zh ? "按发起设备统计" : "Tasks by originating device")
-            for name in origins.keys.sorted() {
-                let count = origins[name, default: 0]
-                lines.append(zh ? "\(name) 发起 \(count) 项" : "\(name) · \(count)")
-            }
-        }
-        if retryAdvice {
-            lines.append(zh ? "没有重新执行。仅凭当前状态无法判断重试是否安全，请先在原任务核对上一次的回执。" :
-                "No retry was started. Status alone cannot establish whether a retry is safe. Check the last receipt in the original task.")
-        } else if focus == .change {
-            lines.append(zh ? "我没有执行或批准任何操作。请在原任务中核对。" :
-                "I haven’t changed or approved anything. Review the original task first.")
-        } else if relation == .crossArea {
-            lines.append(zh ? "当前能核实的跨领域依赖" : "Verified cross-Area dependencies")
-        } else if relation == .any {
-            lines.append(zh ? "当前能核实的关联" : "Verified dependencies")
-        } else if relation == .advancedEvent {
-            lines.append(zh ? "关联日程的时间变化" : "Time changes for linked events")
-        } else if deviceRole == .execution {
-            lines.append(zh ? "按任务记录的执行设备筛选。实际结果请查看原任务回执。" :
-                "Filtered by the assigned execution device. Check the original receipt for the actual result.")
-        } else if !continuation && !countOnly && (focus == .review || wantsPriority) {
-            lines.append(priority(chinese: zh))
-        } else if recent {
-            lines.append(zh ? "过去 24 小时内的任务更新" : "Task updates in the last 24 hours")
-        }
-        // A model evidence block maps to exactly one displayed row. Exclude
-        // pagination controls and keep the ranking reason with the top item.
-        let context = forModel ? lines.popLast() : nil
-        for (index, row) in rows.enumerated() {
-            var prefix = rows.count == 1 ? "" : "\(index + 1). "
-            if forModel, priorPositions.indices.contains(index) {
-                prefix += zh ? "上一份列表第 \(priorPositions[index] + 1) 项 · " : "Earlier item \(priorPositions[index] + 1) · "
-            }
-            let repeated = !forModel && replyCount != nil && verifiedOrigin == row.task?.origin
-            var text = row.task?.label(chinese: zh, includeOrigin: !repeated) ?? ""
-            if !forModel, let match = row.connectionMatch, let name = match.name, match.count > 0 {
-                if match.count == 1 { text = zh ? "匹配到“\(name)”" : "Matched “\(name)”" }
-                else {
-                    text = zh ? "名称匹配 \(match.count) 项，包括“\(name)”" :
-                        "\(match.count) automation names match, including “\(name)”"
-                }
-            }
+        for row in rows {
+            let label = row.task?.label(chinese: zh) ?? ""
             let details = row.item.map { explanation($0, zone: row.eventZone, chinese: zh, forModel: forModel) }
                 ?? row.task?.statusText(chinese: zh) ?? ""
-            if !text.isEmpty { text += " · " }
-            let heading = index == 0 ? context.map { $0 + "\n" } ?? "" : ""
-            lines.append(heading + prefix + text + details)
-        }
-        if !forModel, !needsExternalReceipt, !retryAdvice, replyCount == nil, issue == nil,
-           !countOnly, rows.count == 1, let row = rows.first, row.item == nil,
-           let state = row.task?.status {
-            switch state {
-            case .queued, .scheduled:
-                lines.append(zh ? "可在原任务查看安排，暂时无需重新提交。" :
-                    "Check the original task for scheduling details. No need to submit it again.")
-            case .running:
-                lines.append(zh ? "可在原任务查看最新进展。" :
-                    "Open the original task for the latest progress.")
-            default: break
-            }
-        }
-        if replyCount != nil && !forModel {
-            lines.append(zh ? "外部操作请到原任务核对回执。" : "Check the original receipts for external actions.")
-        }
-        if issue == .ambiguous {
-            let names = rows.compactMap { $0.task?.origin }
-            if namedLookup, !hasMore, rows.count == 2, names.count == 2,
-               names[0].lowercased() != names[1].lowercased() {
-                lines.append(zh ? "你指哪台设备发起的任务，\(names[0]) 还是 \(names[1])？" :
-                    "Which device started the task, \(names[0]) or \(names[1])?")
-            } else {
-                lines.append(zh ? "有多项同名任务。请指定发起设备、目标设备，或选定一项。" :
-                    "More than one item matches the name. Specify the origin or target device, or choose one item.")
-            }
-        }
-        if hasMore || continuation {
-            lines.append(zh ? "本页不能代表全部结果。要比较或起草，请按名称或设备缩小范围。" :
-                "This page covers only part of the list. Narrow by name or device before comparing or drafting.")
-            if hasMore { lines.append(zh ? "可以问“还有哪些？”" : "For more matches, ask “What else?”") }
+            lines.append(label.isEmpty ? details : label + " · " + details)
         }
         return lines
-    }
-
-    private func priority(chinese zh: Bool) -> String {
-        if firstDeadline {
-            return zh ? "首项的可核实截止时间最早，请先打开原审批确认。" :
-                "The first item has the earliest verified deadline. Open its approval to check it."
-        }
-        if wantsPriority || hasMore {
-            return zh ? "目前没有充分依据判断哪一项最紧急。" :
-                "I can’t verify that one item is more urgent than the others."
-        }
-        guard let top = rows.first?.item else { return "" }
-        if top.followUntil != nil {
-            return zh ? "先看你正在关注的这项。" : "Start with the item you’re following."
-        }
-        if top.blockedCount > 0 {
-            return zh ? "建议先看阻塞后续任务的这一项。" : "Start with the item holding up other tasks."
-        }
-        if top.count > 1 {
-            return zh ? "建议先检查影响多项自动化的连接。" : "Start with the connection affecting multiple automations."
-        }
-        if rows.count > 1 {
-            return zh ? "这几项都需要查看，暂时没有充分依据判断哪项更急。" :
-                "These items need review. I can’t verify that one is more urgent than the others."
-        }
-        return zh ? "当前有一项需要查看。" : "One item needs review."
     }
 
     private func explanation(_ item: HomeAgentItem, zone: TimeZone?, chinese zh: Bool, forModel: Bool) -> String {
@@ -311,10 +78,10 @@ extension HomeOverviewPage {
 }
 
 private extension HomeOverviewTask {
-    func label(chinese zh: Bool, includeOrigin: Bool = true) -> String {
+    func label(chinese zh: Bool) -> String {
         var parts = [title, project, area].compactMap { $0 }
-        if includeOrigin, let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
-        if let target, target != origin { parts.append(zh ? "目标设备 \(target)" : "target device \(target)") }
+        if let origin { parts.append(zh ? "由 \(origin) 发起" : "from \(origin)") }
+        if let target { parts.append(zh ? "目标设备 \(target)" : "target device \(target)") }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: zh ? "zh_CN" : "en_US")
         formatter.timeZone = .current

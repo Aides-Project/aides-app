@@ -25,11 +25,7 @@ struct HomeAggregate: Codable, Equatable, Sendable {
 
 extension HomeAgentLedger.Conversation {
     mutating func rememberAggregate(_ page: HomeOverviewPage, chinese: Bool, offsets: inout [UUID: Int]) {
-        guard let scope = page.scope, let total = page.totalMatches, total > page.rows.count,
-              page.issue == nil || page.issue == .ambiguous,
-              page.hasMore || page.continuation || page.countOnly || page.replyCount != nil else { return }
-        // Calendar and approval versions already have a per-viewer watch.
-        sources.formUnion(page.aggregateItems)
+        guard let scope = page.scope, let total = page.totalMatches, total > page.rows.count else { return }
         guard !page.aggregateTasks.isEmpty else { return }
         offsets.merge(page.aggregateTasks) { _, latest in latest }
         var aggregate = totals?[scope.digest] ?? HomeAggregate(tasks: Set(page.aggregateTasks.keys))
@@ -39,26 +35,18 @@ extension HomeAgentLedger.Conversation {
 }
 
 extension HomeAgentLedger.Conversation {
-    /// Pre-membership histories contain only the displayed citations. The
-    /// missing members cannot be reconstructed from today's permissions.
-    /// Retire only host-formatted summaries, keeping questions and live
-    /// links. Non-aggregate and general turns retain their original text.
+    /// An older ledger can have an aggregate with no permission proof.
+    /// Only structural markers identify those totals, never the wording of
+    /// a user question or a generated answer.
     mutating func retireUnverifiedTotals() {
         guard totals == nil else { return }
         totals = [:]
         var legacy = HomeAggregate(tasks: [])
         for (index, turn) in value.turns.enumerated() {
-            let header = turn.answer.prefix { $0 != "\n" }
-            let chinese = header.hasPrefix("当前可核实的匹配项共") || header.hasPrefix("可核实的 ") ||
-                header.hasPrefix("提问时可核实的")
-            let english = ["There are ", "There is ", "Of ", "All ", "At query time, all "].contains(where: header.hasPrefix) &&
-                header.contains("verified")
-            guard chinese || english else { continue }
-            let query = HomeOverviewQuery(turn.question)
             let count = max(turn.tasks?.count ?? 0, turn.itemVersions?.count ?? 0)
-            guard count == HomeOverviewPage.limit || query.replyCheck || query.distribution ||
-                  query.focus == .more || header.contains("本页") || header.contains("This page shows") else { continue }
-            legacy.turns[index] = chinese
+            guard count == HomeOverviewPage.limit || (overviewScope?.partial == true && overviewCursor?.page == index)
+                else { continue }
+            legacy.turns[index] = false
         }
         legacy.withdraw(from: &value)
     }
