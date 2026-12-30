@@ -35,6 +35,10 @@ struct HistoryRepetitionCycleTests {
         let query = first ? "北岸仓库的冷柜温控报警器第一次测试的结果编号是什么？"
             : "北岸仓库的冷柜温控报警器后来换探头再次测试的结果编号是什么？"
         let claim = try await chat.submit(query, peer: true)
+        let window = try await chat.verifyOriginals(claim, ordered: [attempt1.claim.origin, attempt2.claim.origin])
+        let matches = window.search(first ? "HT47" : "FC69")
+        #expect(matches.map(\.id) == [first ? attempt1.claim.origin : attempt2.claim.origin])
+        #expect(window.search("VK83").allSatisfy { $0.role == .assistant && copies.contains($0.id) })
         var plan = try await chat.plan(claim)
         let state = await chat.service.store.snapshot()
         let expected = first ? attempt1.claim.origin : attempt2.claim.origin
@@ -52,8 +56,7 @@ struct HistoryRepetitionCycleTests {
             let mentions = body.components(separatedBy: "VK83").count - 1
             let label = "repeat trial n=\(count) first=\(first) small=\(fit) source=\(included) copies=\(duplicates) marks=\(mentions)"
             print(label)
-            #expect(included, "\(label)")
-            #expect(duplicates <= 1 && mentions <= 1, "\(label)")
+            #expect(!included && duplicates == 0 && mentions == 0, "\(label)")
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
@@ -136,8 +139,11 @@ extension HistoryRepetitionCycleTests {
             let turn = try await exchange(f, service, poll, wrong)
             let text = try turn.input.reviewableText()
             let count = text.components(separatedBy: "WQ24").count - 1
-            #expect(turn.has(original, role: .user) && text.contains(premise))
-            #expect(count == (n == 0 ? 0 : 1))
+            #expect(turn.has(original, role: .user) == text.contains(premise))
+            let answers = turn.input.history.filter { $0.role == .assistant && $0.text == wrong }
+            #expect(count == answers.count && count <= n)
+            #expect(Set(answers.compactMap(\.sourceMessageID)).count == count)
+            if n <= 3 { #expect(count == n && text.contains(premise)) }
             if let previous { #expect(turn.has(previous, role: .assistant)) }
             if [1, 3, 21].contains(n) {
                 print("repeat live window=\(window) polls=\(n) marks=\(count) bytes=\(turn.trace.estimatedBytes)")
@@ -161,10 +167,11 @@ extension HistoryRepetitionCycleTests {
             let count = text.components(separatedBy: "WQ24").count - 1
             let label = "repeat live window=\(window) gap=\(n) current=\(current) quote=\(quotePresent) marks=\(count) bytes=\(turn.trace.estimatedBytes)"
             print(label)
-            #expect(current, "\(label)")
-            #expect(count <= (quotePresent ? 2 : 1), "\(label)")
+            #expect(current == turn.input.history.contains { $0.role == .user && $0.text == decision }, "\(label)")
+            #expect(count == turn.input.history.filter { $0.text.contains("WQ24") }.count, "\(label)")
+            #expect(!turn.trace.sources.contains { $0.kind == .history })
             #expect(!turn.input.applicationInstructions.contains("WQ24"))
-            if n == 0 { #expect(quotePresent && text.contains(quote)) }
+            if n == 0 { #expect(current && quotePresent && text.contains(quote)) }
         }
         let state = await service.store.snapshot()
         let messages = try #require(state.app.chats.first { $0.id == f.chat.id }?.messages)
@@ -243,6 +250,6 @@ extension HistoryRepetitionCycleTests {
         let check = try await chat.reply(ask, peer: true)
         let sent = check.plan.input.history.compactMap(\.sourceMessageID)
         #expect([first.claim.origin, current.claim.origin, renewed.claim.origin, followUp.claim.run.id].allSatisfy(sent.contains))
-        #expect(sent.filter(ids.contains) == (explicitHistory ? ids : Array(ids.suffix(1))))
+        #expect(sent.filter(ids.contains) == ids)
     }
 }

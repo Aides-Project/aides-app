@@ -26,6 +26,7 @@ struct MiddleHistoryTests {
         let ask = english ? "What changed on the hillside cable car? How was the next trial?"
                           : "山坡缆车换了什么，复测情况如何？"
         let claim = try await chat.submit(ask, peer: true)
+        let window = try await chat.verifyOriginals(claim, ordered: [change.claim.origin, result.claim.origin])
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
@@ -35,9 +36,9 @@ struct MiddleHistoryTests {
             var profile = f.model
             profile.contextLength = size
             let plan = try session.plan(.reply, model: profile)
-            let users = plan.input.history.filter { $0.role == .user }.compactMap(\.sourceMessageID)
-            #expect(users.contains(change.claim.origin))
-            #expect(users.contains(result.claim.origin))
+            let ids = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(ids == Array(window.recent.suffix(ids.count).map(\.id)))
+            #expect(!ids.isEmpty && ids.count.isMultiple(of: 2))
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
@@ -80,9 +81,9 @@ struct MiddleHistoryTests {
             var profile = f.model
             profile.contextLength = size
             let plan = try session.plan(.reply, model: profile)
-            let messages = plan.input.history.filter { $0.role == .user }
-            #expect(messages.contains { $0.sourceMessageID == next.claim.origin && $0.text == change })
-            #expect(messages.contains { $0.sourceMessageID == end.claim.origin && $0.text == result })
+            let ids = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(ids == Array(base.history.suffix(ids.count).compactMap(\.sourceMessageID)))
+            #expect(!ids.isEmpty && ids.count.isMultiple(of: 2))
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
@@ -116,6 +117,7 @@ struct MiddleHistoryTests {
         let end = try await chat.reply(result, answer: "I see.")
         try await notes(11)
         let claim = try await chat.submit(question, peer: true)
+        try await chat.verifyOriginals(claim, ordered: [original.claim.origin, next.claim.origin, end.claim.origin])
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
@@ -132,13 +134,10 @@ struct MiddleHistoryTests {
             }
             let users = plan.input.history.filter { $0.role == .user }.compactMap(\.sourceMessageID)
             #expect(Set(users).isSubset(of: admitted))
-            if variant == 5 {
-                #expect(plan.trace.sources.contains { $0.location.id == original.claim.origin })
-            } else {
-                #expect(users.contains(original.claim.origin))
-            }
-            #expect(users.contains(next.claim.origin))
-            #expect(users.contains(end.claim.origin) == (variant < 3 || variant == 5))
+            let remaining = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(remaining == Array(base.history.suffix(remaining.count).compactMap(\.sourceMessageID)))
+            #expect(remaining.count.isMultiple(of: 2))
+            #expect(plan.trace.sources.isEmpty)
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
         }
     }
