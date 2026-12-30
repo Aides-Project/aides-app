@@ -79,7 +79,8 @@ struct CurrentChatLoopTests {
             }
             let text = step < commands.count ? commands[step] : answer
             let response: [String: Any] = ["status": "completed",
-                "output": [["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]],
+                "output": [["type": "message", "role": "assistant", "status": "completed",
+                            "content": [["type": "output_text", "text": text]]]],
                 "usage": ["input_tokens": 27, "output_tokens": 4]]
             var event = Data("data: ".utf8)
             event.append(try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": response]))
