@@ -198,14 +198,23 @@ struct PresentationProposal: Sendable {
         // Inspect complete objects, including fenced examples, only to
         // withhold protocol data. Never render the decoded value.
         if answer.contains("{") {
+            // Escaped scripts can also appear inside a quoted JSON string.
+            if answer.contains("\\\""), answer.range(
+                of: #"(?i)\\"(?:blocks|initialState|script|fileDrafts)\\"\s*:"#,
+                options: .regularExpression
+            ) != nil { return true }
             var candidate = answer.trimmingCharacters(in: .whitespacesAndNewlines)[...]
-            let fence = candidate.prefix(3)
+            let fence = String(candidate.prefix(3))
             if (fence == "```" || fence == "~~~"), candidate.hasSuffix(fence),
                let newline = candidate.firstIndex(where: \.isNewline) {
-                candidate = candidate[newline...].dropLast(3)
+                candidate = candidate[newline...].dropLast(3).drop(while: \.isWhitespace)
             }
+            // The strict decoder requires an object root. An array needs
+            // one inspection-only wrapper and one extra nesting level.
+            let array = candidate.first == "["
+            let bytes = array ? Data("{\"items\":\(candidate)}".utf8) : Data(candidate.utf8)
             if let data = try? ComponentJSONDocument.decode(
-                Data(candidate.utf8), path: "text", maxDepth: MessagePresentationLimits.maxDepth
+                bytes, path: "text", maxDepth: MessagePresentationLimits.maxDepth + (array ? 1 : 0)
             ) {
                 return containsDisplayData(data)
             }
