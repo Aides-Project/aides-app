@@ -41,7 +41,7 @@ A terminal case can use the following input.
   "terminal": true,
   "scripts": [
     "{\"action\":\"terminal_start\",\"command\":\"read colour\"}",
-    "{\"action\":\"terminal_read\",\"session\":\"T1\"}",
+    "{\"action\":\"terminal_read\",\"session\":\"T1\",\"waitSeconds\":5}",
     "{\"action\":\"terminal_write\",\"session\":\"T1\",\"input\":\"blue\\n\"}",
     "Sent blue."
   ]
@@ -52,9 +52,17 @@ These proposals go only to an in-memory fixture. It reports `FAKE-READY`, `FAKE-
 
 ## Native Responses calls
 
-Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes all remaining arguments without adding defaults. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only the seven known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.
+Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes the remaining arguments. Only in the script adapter, a legacy terminal read without a wait maps to a null wait. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only the seven known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.
 
-Each simulated cloud frame also writes `NN.response.json` with its provider response before stream wrapping. For a native call, inspect the next request's `input` array. A `function_call` and its `function_call_output` must share the same `call_id`. Check `parallel_tool_calls` is false, function schemas are strict and the terminal input and stop actions become available only while the session is live.
+Each simulated cloud frame also writes `NN.response.json` with its provider response before stream wrapping. For a replayable approved call, inspect the next request's `input` array. A `function_call` and its `function_call_output` must share the same `call_id`. Check `parallel_tool_calls` is false, function schemas are strict and the terminal input and stop actions become available only while the session is live.
+
+The API route offers native functions on an explicitly approved turn. The subscription route uses its pre-existing single-text-message stream. Unexpected provider functions in a subscription tool turn fail closed. Non-tool turns have no function catalog. No request is retried in a different protocol.
+
+On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. The final answer request has an empty catalog. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input.
+
+An opened HTTPS page reports `offset` and `endOffsetExclusive` in UTF-8 bytes of the extracted text. Follow its `nextOffset` on the returned URL while `endOfPage` is false. The end of a snapshot does not fill an earlier gap. Search snippets are separate from opened pages.
+
+Only `terminal_read` accepts `waitSeconds`. Native calls must include the key. Use null for a brief poll or an integer 1, 5, 15 or 30. Text mode also accepts omission for a brief poll. Waiting does not restart the command, extend its session or consume a model call. A running command that did not produce output by the deadline is still running.
 
 ## Permission and cancellation controls
 
@@ -113,6 +121,12 @@ The **terminal control** starts a real session in a fresh temporary directory. O
 ```sh
 AIDES_AGENT_TOOL_PTY=fixed /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --filter AgentToolReplayTests/fixedTerminal
 ```
+
+The bounded wait and revocation checks use fixed temporary sessions running only sleep and printf. They check one start, one read, and no subsequent frame after cancellation or loss of the host grant.
+
+~~~sh
+AIDES_AGENT_TOOL_PTY=fixed /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --no-parallel --filter AgentToolReplayTests/fixedQuietCommandAndInFlightRevocation
+~~~
 
 The **public page control** makes a real HTTPS request. Run only when access to [example.org](https://example.org/) has been authorized. It permits one initial `open_url` on that fixed URL, no search, no further pages and no terminal. It checks that the example text reaches the simulated receiver and that the final reply includes the source.
 

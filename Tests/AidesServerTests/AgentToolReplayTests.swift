@@ -50,9 +50,20 @@ struct AgentToolReplayTests {
         var terminalClosed = false
     }
 
-    // Not Decodable or part of Story. Only the two explicit integration
-    // controls below can select a real adapter, never the replay CLI.
-    private enum Fixed: Sendable { case shell, page }
+    // Only fixed integration tests can select real adapters. Not Decodable
+    // and never part of Story or CLI input.
+    private enum Fixed: Sendable {
+        case shell, page, quiet, revokeWaiting, cancelWaiting
+
+        var command: String? {
+            switch self {
+            case .shell: return Tools.command
+            case .page: return nil
+            case .quiet: return #"sleep 2.25; printf 'DELAY-%s\n' READY"#
+            case .revokeWaiting, .cancelWaiting: return #"sleep 12; printf 'DELAY-%s\n' READY"#
+            }
+        }
+    }
 
     private actor Tools: WebAccess, TerminalAccess {
         static let publicExample = "https://example.org/"
@@ -62,11 +73,14 @@ struct AgentToolReplayTests {
         private let fixed: Fixed?
         private let terminal: (any TerminalAccess)?
         private var written = false
+        private var interrupt: (@Sendable () async throws -> Void)?
+
+        func onRead(_ callback: (@Sendable () async throws -> Void)?) { interrupt = callback }
 
         init(fixed: Fixed?, directory: URL, longOutput: Bool) throws {
             self.longOutput = longOutput
             self.fixed = fixed
-            if fixed == .shell {
+            if fixed?.command != nil {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
                 terminal = HostTerminal(directory: directory)
@@ -114,9 +128,9 @@ struct AgentToolReplayTests {
             actions.append("terminal_start")
             guard id == nil, !closed else { throw TerminalAccessError.busy }
             if let fixed {
-                guard fixed == .shell, let terminal, actions.count == 1,
-                      command.utf8.elementsEqual(Self.command.utf8) else { throw TerminalAccessError.invalid }
-                let frame = try await terminal.start(command: Self.command)
+                guard let literal = fixed.command, let terminal, actions.count == 1,
+                      command.utf8.elementsEqual(literal.utf8) else { throw TerminalAccessError.invalid }
+                let frame = try await terminal.start(command: literal)
                 id = frame.id
                 return frame
             }
@@ -133,6 +147,12 @@ struct AgentToolReplayTests {
             if let terminal {
                 guard self.id == id else { throw TerminalAccessError.missing }
                 actions.append("terminal_read")
+                if let interrupt {
+                    async let pending = terminal.read(id: id, waitSeconds: waitSeconds)
+                    try await Task.sleep(for: .milliseconds(180))
+                    try await interrupt()
+                    return try await pending
+                }
                 return try await terminal.read(id: id, waitSeconds: waitSeconds)
             }
             return try await read(id: id)
@@ -411,6 +431,12 @@ struct AgentToolReplayTests {
                 if step == 1 && event == .cancelSecond { _ = try await service.cancelTask(task, deviceID: owner) }
             }
         }
+        if fixed == .revokeWaiting || fixed == .cancelWaiting {
+            await tools.onRead {
+                if fixed == .revokeWaiting { _ = try await service.revoke(owner, deviceID: peer) }
+                else { _ = try await service.cancelTask(task, deviceID: owner) }
+            }
+        }
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
@@ -423,7 +449,8 @@ struct AgentToolReplayTests {
             return try await receiver.local(request)
         }) { await runtime.run() }
         let terminalClosed = await tools.closed
-        if fixed == .shell && !terminalClosed { await tools.close() }
+        await tools.onRead(nil)
+        if fixed?.command != nil && !terminalClosed { await tools.close() }
         review.cancel()
         await receiver.onProposal(nil)
         report.reviews = try await review.value
@@ -928,6 +955,34 @@ struct AgentToolReplayTests {
             #expect(result.terminalClosed)
             #expect(bodies.dropFirst().contains { $0.contains("PTY-READY") })
             #expect(bodies.dropFirst(2).contains { $0.contains("PTY-VALUE:teal") })
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PTY"] == "fixed"),
+          arguments: [Route.api, .subscription])
+    func fixedQuietCommandAndInFlightRevocation(_ route: Route) async throws {
+        for mode in [Fixed.quiet, .revokeWaiting, .cancelWaiting] {
+            let command = try #require(mode.command)
+            let start = try JSONEncoder().encode(["action": "terminal_start", "command": command])
+            let story = Story(route: route, ask: "Run the fixed quiet terminal check.",
+                web: false, terminal: true, scripts: [
+                    String(decoding: start, as: UTF8.self),
+                    #"{"action":"terminal_read","session":"T1","waitSeconds":5}"#,
+                    "Checked."])
+            let before = ContinuousClock.now
+            try await check(story, fixed: mode) { report, bodies in
+                #expect(report.actions == ["terminal_start", "terminal_read"])
+                #expect(report.terminalClosed)
+                if mode == .quiet {
+                    try #require(report.stage == "complete" && bodies.count == 3)
+                    #expect(!bodies[1].contains("DELAY-READY") && bodies[2].contains("DELAY-READY"))
+                    #expect(bodies[2].contains("waitSeconds"))
+                } else {
+                    #expect(before.duration(to: .now) < .seconds(4))
+                    #expect(report.committedStatus == "cancelled")
+                    #expect(bodies.count == 2 && report.peerAnswer == nil)
+                }
+            }
         }
     }
 

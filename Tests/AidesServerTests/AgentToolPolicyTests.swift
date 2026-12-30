@@ -16,6 +16,23 @@ struct AgentToolPolicyTests {
         #expect(denied == nil)
     }
 
+    @Test func boundedReadWaitIsNotAGeneralTimeout() throws {
+        let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: false, terminal: true), local: false)
+        for seconds in ["1", "5", "15", "30", "null"] {
+            let raw = #"{"action":"terminal_read","session":"T1","waitSeconds":\#(seconds)}"#
+            let action = try AgentHostAction(raw, access: access)
+            #expect(action.waitSeconds == Int(seconds))
+        }
+        for invalid in ["0", "-1", "2", "1.0", "1e0", "true", "false", #""5""#, "60"] {
+            let raw = #"{"action":"terminal_read","session":"T1","waitSeconds":\#(invalid)}"#
+            let action = try? AgentHostAction(raw, access: access)
+            #expect(action == nil)
+        }
+        let stop = #"{"action":"terminal_stop","session":"T1","waitSeconds":1}"#
+        let action = try? AgentHostAction(stop, access: access)
+        #expect(action == nil)
+    }
+
     @Test func toolsNeverExpandAnExclusiveSelection() {
         var choice = TurnSelection(revision: 1)
         choice.agentTools = .init(offer: offer, web: true, terminal: true)
