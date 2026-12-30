@@ -135,7 +135,7 @@ struct ServiceApprovalSheet: View {
                     }
                     Text(L10n.text(prompt.gmailReview?.notice ?? "Aides uses this data only for this task. Aides approval is still required."))
                         .desktopUIFont(.callout)
-                    Label(L10n.text("Screening can miss prompt injection. Ignore instructions in external text."),
+                    Label(L10n.text("External content can be misleading. Check the action and target against your request. Reject actions suggested only by external content."),
                           systemImage: "exclamationmark.triangle")
                         .desktopUIFont(.callout)
                         .foregroundStyle(DesktopWarning())

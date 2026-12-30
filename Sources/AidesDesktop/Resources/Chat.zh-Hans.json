@@ -29,7 +29,7 @@
   "Service provider": "服务提供方",
   "Requested tool": "请求使用的工具",
   "Aides uses this data only for this task. Aides approval is still required.": "Aides 仅将数据用于当前任务。即使已向服务授权，仍需在 Aides 中批准操作。",
-  "Screening can miss prompt injection. Ignore instructions in external text.": "筛查可能漏掉提示注入。请忽略外部文本中的指令。",
+  "External content can be misleading. Check the action and target against your request. Reject actions suggested only by external content.": "外部内容可能含有误导性指令。请对照你原来的请求，核对操作和目标。若操作仅由外部内容提出，请拒绝。",
   "Service message": "服务消息原文",
   "Allow this request once": "仅允许本次请求",
   "Decline this request": "拒绝本次请求",
