@@ -8,27 +8,30 @@ import Testing
 struct HomeRevocationTests {
     @Test(arguments: [false, true])
     func aCommittedRevocationCancelsGenerationButUnrelatedWritesDoNot(revoking: Bool) async throws {
-        let f = try await OperationFixture()
+        let approval = try await ActionFixture(cloud: false, storageOnly: true)
+        let f = approval.base
         defer { f.cleanup() }
+        try await approval.proposeChange()
         let store = f.service.store
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await ReviewTestLibrary(root: root, store: store)
-        let active = try await ContinuityConversation(fixture: f).submit("Prepare the opening notes", peer: true)
+        let active = approval.claim
         let snapshot = try await f.service.homeSnapshot(f.owner)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx })
         var select = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .settings)
         select.settings = snapshot.settings
         select.settings?.modelID = model.id
         _ = try await f.service.homeAction(select, device: f.owner)
-        var ask = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+        let item = try #require(snapshot.items.first)
+        var ask = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item)
         ask.conversationID = UUID()
         ask.question = "Explain which tasks are running and why."
         let status = try await HomeReplyPlan(ask, in: store.snapshot(), device: f.owner, now: .now)
-        #expect(!status.supportsGeneration && status.tasks.map(\.taskID) == [active.run.id])
+        #expect(status.supportsGeneration && status.items == [item.version])
         ask.question = "Draft a status update for the running tasks."
         let plan = try await HomeReplyPlan(ask, in: store.snapshot(), device: f.owner, now: .now)
-        try #require(plan.supportsGeneration && plan.tasks.map(\.taskID) == [active.run.id])
+        try #require(plan.supportsGeneration && plan.items == status.items)
         let called = Mutex(0)
         let cancelled = Mutex(false)
         let client = ModelClient(exchange: { _ in
@@ -46,7 +49,7 @@ struct HomeRevocationTests {
             }
             if revoking {
                 try await store.update { state in
-                    state.context.forgotten[active.origin] = true
+                    state.app.chats.removeAll { $0.id == active.run.chatID }
                     state.revise()
                 }
             }
@@ -132,7 +135,7 @@ extension HomeRevocationTests {
                 let result = try await plan.generate(using: inference, model: model, store: store)
                 boundaries.append(clock())
                 let answer = plan.answer(interpretation: result.text)
-                try await store.commitHomeReply(plan, text: answer.text, isDraft: false, generated: result, now: .now)
+                try await store.commitHomeReply(plan, text: answer, generated: result, now: .now)
                 boundaries.append(clock())
                 let visible = try await f.service.homeSnapshot(owner)
                 boundaries.append(clock())

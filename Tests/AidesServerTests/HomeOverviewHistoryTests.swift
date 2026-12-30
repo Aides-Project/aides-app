@@ -27,7 +27,7 @@ struct HomeOverviewHistoryTests {
         _ = try await f.service.message(in: other, input: input, deviceID: f.peer)
         let id = UUID()
         let list = try await ask("Which tasks are queued or running?", in: f, id: id)
-        let first = try await f.service.homeAction(list, device: f.owner)
+        let first = try await f.service.fixtureHomeHistory(list, device: f.owner)
         let original = try #require(first.conversations.first?.turns.first)
         let prior = try #require(original.tasks)
         try #require(prior.count == 2 && prior[1].taskID == active.run.id)
@@ -60,8 +60,8 @@ struct HomeOverviewHistoryTests {
         let conversation = try #require(response.conversations.first { $0.id == id })
         #expect(conversation.turns.count == 2 && conversation.turns.first == historical)
         let last = try #require(conversation.turns.last)
-        #expect(last.tasks == [current[1]] && last.updatedTaskIDs == nil)
-        #expect(last.answer.contains("回复") && !last.answer.contains("Body that"))
+        #expect(last.tasks == nil && last.updatedTaskIDs == nil)
+        #expect(!last.answer.contains("Body that"))
     }
 
     @Test func reopeningRetainsUpdateMarkersButForgettingTheSourceRemovesAllDerivedTurns() async throws {
@@ -71,7 +71,7 @@ struct HomeOverviewHistoryTests {
         let active = try await chat.submit("Prepare a summary", peer: true)
         let id = UUID()
         let action = try await ask("哪些任务在运行？", in: f, id: id)
-        let initial = try await f.service.homeAction(action, device: f.owner)
+        let initial = try await f.service.fixtureHomeHistory(action, device: f.owner)
         let plan = try await chat.plan(active)
         try await chat.complete(active, plan, answer: "Private final answer")
         let reopened = try await AidesService(host: f.service.host)
@@ -112,7 +112,7 @@ struct HomeOverviewHistoryTests {
                                toolkitResourceID: nil, toolkitMailAccountID: nil)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let action = try await ask("Which tasks are queued?", in: f, id: UUID())
-        let reply = try await f.service.homeAction(action, device: f.owner)
+        let reply = try await f.service.fixtureHomeHistory(action, device: f.owner)
         let pin = try #require(reply.conversations.first?.turns.first?.tasks?.first)
         var legacy = await f.service.store.snapshot()
         legacy.homeAgent?.conversations[0].taskAccess = nil
@@ -136,7 +136,7 @@ struct HomeOverviewHistoryTests {
         defer { f.cleanup() }
         let claim = try await ContinuityConversation(fixture: f).submit("Check the schedule", peer: true)
         let action = try await ask("Which tasks are running?", in: f, id: UUID())
-        _ = try await f.service.homeAction(action, device: f.owner)
+        _ = try await f.service.fixtureHomeHistory(action, device: f.owner)
         var state = await f.service.store.snapshot()
         state.homeAgent?.settings.enabled = false
         state.reconcileHome(now: .now, force: true)

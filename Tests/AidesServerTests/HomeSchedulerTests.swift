@@ -216,7 +216,7 @@ struct HomeSchedulerTests {
             let link = try #require(snapshot.items.first { $0.version == work.item.version })
             #expect(!link.suggested && !link.eligible && link.connectionID == work.item.connectionID)
             #expect(link.count == 2 && link.sourceNames.count == 2)
-            var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask)
+            var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: link)
             let id = UUID()
             action.conversationID = id
             action.question = "有哪些跨领域依赖？"

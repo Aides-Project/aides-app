@@ -18,7 +18,7 @@ struct HomeAgentTests {
         ask.language = "zh"
         ask.conversationID = UUID()
         let reply = try await service.homeAction(ask, device: device)
-        #expect(reply.conversations.first?.turns.first?.answer.contains("0") == true)
+        #expect(reply.conversations.first?.turns.first?.answer.contains("本地模型") == true)
         let state = await service.store.snapshot()
         #expect(state.runs.isEmpty && state.app.chats.isEmpty && state.app.areas.isEmpty)
         #expect(state.context.calls.isEmpty)

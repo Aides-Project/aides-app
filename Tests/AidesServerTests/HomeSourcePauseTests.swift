@@ -18,7 +18,7 @@ struct HomeSourcePauseTests {
         ask.question = "哪些任务在运行？"
         ask.language = "zh"
         ask.conversationID = UUID()
-        let first = try await f.service.homeAction(ask, device: f.owner)
+        let first = try await f.service.fixtureHomeHistory(ask, device: f.owner)
         let turn = try #require(first.conversations.first?.turns.first)
         try #require(turn.tasks?.first?.taskID == active.run.id)
         try await change(f.service, .project(f.project.id), enabled: false, by: f.peer)
@@ -40,19 +40,25 @@ struct HomeSourcePauseTests {
         #expect(try await reopened.homeSnapshot(f.peer).conversations.isEmpty)
         let result = try await reopened.homeAction(ask, device: f.owner)
         let answer = try #require(result.conversations.first?.turns.last)
-        #expect(answer.tasks == history.tasks && answer.answer.contains("取消"))
+        #expect(answer.tasks == nil && answer.itemVersions == nil)
     }
 
     @Test func rapidResumeInvalidatesOnlyAnInFlightReplyThatUsedThePausedPath() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
-        let active = try await ContinuityConversation(fixture: f).submit("Draft an outline", peer: true)
-        var ask = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .ask)
+        // An explicitly selected waiting item is the only route that supplies
+        // its task evidence to a live Home model.
+        let approval = try await ActionFixture(cloud: false, storageOnly: true)
+        defer { approval.base.cleanup() }
+        try await approval.proposeChange()
+        let snapshot = try await approval.service.homeSnapshot(approval.base.owner)
+        let item = try #require(snapshot.items.first)
+        var ask = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item)
         ask.question = "Which tasks are running?"
         ask.conversationID = UUID()
+        let f = approval.base
         var state = await f.service.store.snapshot()
         let lookup = try HomeReplyPlan(ask, in: state, device: f.owner, now: .now)
-        try #require(lookup.tasks.first?.taskID == active.run.id)
+        try #require(lookup.items == [item.version])
+        ask = .init(workspaceID: snapshot.workspaceID, action: .ask)
         ask.question = "Write a birthday card."
         ask.conversationID = UUID()
         let free = try HomeReplyPlan(ask, in: state, device: f.owner, now: .now)
@@ -80,7 +86,7 @@ struct HomeSourcePauseTests {
         var ask = HomeAgentAction(workspaceID: active.owner.workspaceID, action: .ask)
         ask.question = "Which tasks are running?"
         ask.conversationID = UUID()
-        _ = try await f.service.homeAction(ask, device: f.owner)
+        _ = try await f.service.fixtureHomeHistory(ask, device: f.owner)
         try await change(f.service, .global, enabled: false, by: f.peer)
         let paused = await f.service.store.snapshot()
         try #require(paused.homeAgent?.conversations.count == 1)

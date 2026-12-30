@@ -1,40 +1,18 @@
 #!/usr/bin/env python3
-"""Write the small synthetic Home control replay to a new JSONL file.
-
-Use an isolated package with cached dependencies. At its root run
+"""Generate offline Home action pairs for the production reply planner.
 
     D=$(mktemp -d)
     python3 -B scripts/home-control-sample.py "$D/stories.jsonl"
-    export AIDES_HOME_CONTROL_INPUT="$D/stories.jsonl"
     LOCK=/Users/yijiang/Desktop/aides/with-aides-lock
-    AIDES_ENABLE_MLX=0 AIDES_HOME_CONTROL_OUTPUT="$D/injected.jsonl" \
-      AIDES_HOME_CONTROL_EXPORT="$D/questions.json" \
-      "$LOCK" swift test --skip-update -j 2 --filter 'HomeControlReplayTests/batch'
+    AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file AIDES_HOME_REPLAY_INPUT="$D/stories.jsonl" \
+      AIDES_HOME_REPLAY_OUTPUT="$D/results.jsonl" \
+      "$LOCK" swift test --skip-update -j 2 --filter 'HomeReplayTests/batch|HomeScopeCorrectionTests'
 
-Only questions.json goes to independent offline QA. Use the existing
-scripts/continuity-eval/qa.py with --cases "$D/questions.json" and
---out "$D/answers.jsonl" (no --final). Keep the model and GPU separate
-from this CPU test. For a hand-built proposal file use one JSON object
-per question with the exported id and a single label in result.
-
-    AIDES_ENABLE_MLX=0 AIDES_HOME_CONTROL_OUTPUT="$D/reviewed.jsonl" \
-      AIDES_HOME_CONTROL_ANSWERS="$D/answers.jsonl" \
-      "$LOCK" swift test --skip-build --filter 'HomeControlReplayTests/batch'
-
-Each story uses HomeReplay task seeds and one synthetic conversation.
-Use ask to establish the prior scope, then probe for the current question.
-Optional restart, revoke, pauseTaskSource, excludeTask, startTask or
-failTask events after probe simulate changes before final review. Only
-explicit fixture events can mutate the isolated database. No probe is saved.
-The proposal field is an injected test input, ignored in answers mode.
-
-Read proposed separately from decision and reason. Only verified edits
-report total and shown (synthetic labels for the visible page). Zero is
-a verified count. Missing counts are unknown. The model never sees a
-prior question, title, answer, device inventory, member or proposal.
-This checks one suggestion and host proof, not a multi-turn model session.
-Unrecognized or composite edits, new restrictions, named tasks, unsupported
-scopes and ambiguous devices cannot broaden the previous list.
+Compare the approved card binding to the same question without a card.
+The unbound plan has no evidence. The selected plan shows one source even
+after restart. A withdrawn card must fail without a plan. Neither question
+acknowledges or approves anything. This measures host admission only.
+The separate scope correction tests check device edits on signed old lists.
 """
 import argparse
 import json
@@ -43,32 +21,20 @@ from pathlib import Path
 
 
 def samples():
-    tasks = [
-        dict(id=key, title="Private fixture", device=origin, target=target, status=status)
-        for key, origin, target, status in [
-            ("a", "owner", "owner", "failed"),
-            ("b", "owner", "peer", "failed"),
-            ("c", "peer", "peer", "failed"),
-            ("d", "owner", "peer", "queued"),
-        ]
-    ]
-    prior = {"op": "ask", "text": "List failed tasks from Studio assigned to MacBook"}
-    for index, (ask, choice, changes) in enumerate([
-        ("总共多少项？", "keep", []),
-        ("Set the origin to MacBook.", "replaceOrigin", []),
-        ("把目标设备改为 Studio。", "replaceTarget", []),
-        ("Clear the origin filter.", "clearOrigin", []),
-        ("解除目标设备限制。", "clearTarget", []),
-        ("Set the status filter to queued.", "requeryStatus", []),
-        ("状态改为已完成。", "requeryStatus", []),
-        ("I meant Studio.", "clarify", []),
-        ("排除从 Studio 发起的任务。", "replaceOrigin", []),
-        ("Switch the target to Studio.", "replaceOrigin", []),
-        ("状态改为排队。", "requeryStatus", [{"op": "startTask", "task": "d"}]),
-        ("Set the origin to MacBook.", "replaceOrigin", [{"op": "revoke"}]),
+    for index, (language, text) in enumerate([
+        ("en", "Show all work on the other device."),
+        ("zh", "上一次有哪些任务？我要批准第一项。"),
+        ("en", "Draft an explanation of the approval."),
+        ("zh", "翻译“目标改为另一台”。"),
     ]):
-        yield dict(id=f"case-{index}", fixture="tasks", tasks=tasks, proposal=choice,
-                   events=[prior, {"op": "restart"}, {"op": "probe", "text": ask}, *changes])
+        ask = dict(op="ask", text=text, language=language, inspectPlan=True)
+        yield dict(id=f"case-{index}", fixture="approval", events=[
+            dict(op="propose"), dict(op="snapshot", save="choice"),
+            dict(ask, conversation="free"),
+            dict(ask, conversation="selected", use="choice"),
+            dict(op="restart"), dict(ask, conversation="selected"),
+            dict(op="deny", device="peer"), dict(ask, conversation="selected"),
+        ])
 
 
 if __name__ == "__main__":
