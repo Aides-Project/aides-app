@@ -25,6 +25,16 @@ struct ModelContentTests {
         }
     }
 
+    @Test func bearerCredentialsAreDelimitedEvenAfterHanText() {
+        for value in ["Bearer abc-123", "请核对Bearer abc-123", "凭证ｂＥＡＲＥＲ abc-123", "use: Bearer x"] {
+            #expect(ModelContent.classify(value) == .credential)
+        }
+        for text in ["Bearer", "说明Bearer", "Bearer 凭据格式", "StandardBearer guide",
+                     "v2Bearer example", String(repeating: "a", count: 2048) + "Bearer sensitive"] {
+            #expect(ModelContent.classify(text) == .ordinary)
+        }
+    }
+
     @Test func identityNumbersKeepTheirOwnMarkers() {
         for text in ["护照 VISA", "证件 PAPER", "信用卡 DEBIT", "护照 VISA 2026"] {
             #expect(ModelContent.classify(text) == .ordinary, "\(text)")

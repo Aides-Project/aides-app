@@ -17,7 +17,9 @@ public enum ModelContent {
         #"\bhttp://127\.0\.0\.1:[0-9]{1,5}/oauth/[a-z0-9_-]+\?(?:[^\s#]*&)?(?:code|state)=[^\s&]+"#,
         #"(?:https?|imaps?)://[^\s/]+:[^\s/]+@"#,
         #"\bauthorization[\s"']*:\s*(?:bearer|basic)\s+[^\s",]+"#,
-        #"\bbearer\s+[a-z0-9._~+/-]+=*"#
+        // A scheme can follow Han text without a space. Keep it distinct
+        // from the suffix of a Latin identifier, just like tokenField.
+        #"(?<![a-z0-9])bearer\s+[a-z0-9._~+/-]+=*"#
     ])
 
     // An HTTP Basic value encodes user:password. A standalone scheme name

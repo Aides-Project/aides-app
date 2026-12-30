@@ -23,6 +23,15 @@ struct ChatCardDocumentTests {
         #expect(projected.partial)
         #expect(projected.rows == [["items.text": .string(prefix + "…")]])
         #expect(try project(text + "Bearer sensitive").rows.isEmpty)
+        for value in ["说明Bearer abc-123", "Bearer abc-123\n" + text,
+                      text + "\nBearer abc-123", text + "密码：x", text + " SSN 000-12-3456"] {
+            let protected = try project(value)
+            #expect(protected.partial && protected.rows.isEmpty)
+        }
+        for suffix in ["诊断：测试", "说明Bearer", " StandardBearer guide"] {
+            let ordinary = try project(text + suffix)
+            #expect(ordinary.partial && ordinary.rows == projected.rows)
+        }
         #expect(try project(text, document: false).rows.isEmpty)
     }
 
