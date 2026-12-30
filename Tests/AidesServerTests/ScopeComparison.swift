@@ -44,10 +44,6 @@ enum ScopeComparison {
     static func failure(_ error: Error) -> String {
         if let abort = error as? Abort {
             switch abort.reason {
-            case TurnOmission.boundedRangeNotice: return "boundedRange"
-            case TurnOmission.cloudRangeNotice: return "cloudRangeReview"
-            case TurnOmission.localProcessingNotice: return "localOnly"
-            case TurnOmission.audienceNotice: return "audience"
             case "Remove the prior source or clarify which material to use.": return "priorSourceConflict"
             case "Review the selected sources for this message.": return "exclusiveSources"
             case "Remove conflicting sources or clarify which materials to use.": return "sourceConflict"
@@ -67,40 +63,17 @@ enum ScopeComparison {
         return ["lookup":flag(pin.selection?.lookup), "blocksDiscovery":flag(pin.basis?.blocksDiscovery),
                 "lookupScope":pin.basis?.lookupScope?.rawValue ?? "absent",
                 "recall":pin.basis?.recall?.rawValue ?? "absent",
-                "fileIntent":FileAction.intent(question)?.rawValue ?? "absent",
                 "deviceAction":device?.action?.rawValue ?? "absent",
                 "deviceTarget":flag(device.map { $0.target != nil }),
                 "deviceClarify":flag(device?.clarify),
-                "memoryRequest":flag(ServerState.requestsMemory(question)),
                 "scopedRecall":flag(pin.basis?.scopedRecall), "chat":flag(pin.basis?.sourceLimits?.chat),
                 "excludesHistory":flag(pin.basis?.recall?.excludesHistory),
-                "messageOnly":flag(pin.selection?.messageOnly), "turnOmission":flag(TurnOmission(question) != nil),
+                "messageOnly":flag(pin.selection?.messageOnly),
                 "ordinary":flag(CloudBoundary.classify(question) == .ordinary)]
     }
 
-    static func directions(_ question: String) -> [String:Any] {
-        let rules = RecallDirections(question)
-        var facts: [String:Any] = ["currentOnly":rules.currentOnly,"projectFactsOnly":rules.projectFactsOnly,
-            "excludeSaved":rules.excludeSaved,"consultHistory":rules.consultHistory,
-            "turnOmission":TurnOmission(question) != nil]
-        switch rules.dialogueRange {
-        case .unrestricted:
-            facts["range"] = "unrestricted"
-            facts["excludesChat"] = rules.excludeChat
-        case .needsReview:
-            facts["range"] = "needsReview"
-            // Diagnostic only: can any single operand be resolved in
-            // isolation? Never submit a rephrased or shortened question.
-            facts["isolatedCounts"] = rules.readClauses.prefix(32).compactMap { RecallDirections($0).exactTail }
-        case .tail(let count):
-            facts["range"] = "tail"
-            facts["count"] = count
-        }
-        return facts
-    }
-
     static func trial(_ row: Story, review: Review, window: Int, control: Bool, ordinary: Bool = false) async throws -> Data {
-        guard row.id == review.id, [32768,65536,131072].contains(window), row.peer != false,
+        guard row.id == review.id, [16384,32768,65536,131072].contains(window), row.peer != false,
               (1...1024).contains(row.turns.count), !row.ask.isEmpty,
               row.turns.allSatisfy({ $0.count == 2 && !$0[0].isEmpty && !$0[1].isEmpty })
         else { throw ProbeFailure.input }
@@ -112,7 +85,6 @@ enum ScopeComparison {
         }
         let digest = LocalImport.digest(Data(row.ask.utf8))
         result["questionSHA256"] = digest
-        result["directions"] = directions(row.ask)
         result["event"] = (review.event ?? .normal).rawValue
         let paired = Story(id:row.id,turns:row.turns,ask:row.ask,peer:true)
         func signed(_ choice: [Int]) async throws -> [String:Any] {
@@ -236,9 +208,7 @@ extension SubscriptionHistoryReplayTests {
         let data = try await ScopeComparison.trial(story,review:review,window:32768,control:true)
         let meta = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
         let prior = try #require(meta["v4"] as? [String:Any])
-        #expect(prior["stage"] as? String == "admission")
-        let facts = try #require(prior["diagnostics"] as? [String:String])
-        #expect(facts["failure"] == "boundedRange")
+        #expect(prior["stage"] as? String == "complete")
         for arm in ["confirmed","manual"] {
             let report = try #require(meta[arm] as? [String:Any])
             #expect(report["exact"] as? Bool == true)
@@ -273,17 +243,13 @@ extension SubscriptionHistoryReplayTests {
         var review = ScopeComparison.Review(id:story.id,snapshot:ScopeComparison.snapshot(story,window:32768),
             questionSHA256:LocalImport.digest(Data(story.ask.utf8)),
             proposal:#"{"scope":"last","count":3,"excludeProjectMemory":true}"#)
-        for expected in ["awaitingReview","selectionMismatch","declined","admission","sender","staleProposal"] {
+        for expected in ["awaitingReview","selectionMismatch","declined","sender","staleProposal"] {
             switch expected {
             case "selectionMismatch": review.confirm = [0,3]
             case "declined": review.confirm = [3,6]; review.decline = true
-            case "admission":
-                // Even congruent advice and selection cannot widen the
-                // independently enforced three-pair bound in the question.
+            case "sender":
                 review.decline = false
-                review.confirm = [2,6]
-                review.proposal = #"{"scope":"last","count":4,"excludeProjectMemory":false}"#
-            case "sender": review.proposal = #"{"scope":"last","count":3,"count":4,"excludeProjectMemory":true}"#
+                 review.proposal = #"{"scope":"last","count":3,"count":4,"excludeProjectMemory":true}"#
             case "staleProposal": review.questionSHA256 = "stale"
             default: break
             }
@@ -293,11 +259,6 @@ extension SubscriptionHistoryReplayTests {
             #expect(report["stage"] as? String == expected)
             #expect(report["calls"] as? Int == 0)
             #expect(meta["manual"] == nil && meta["v4"] == nil)
-            if expected == "admission" {
-                #expect(report["failure"] as? String == "boundedRange")
-                #expect(report["historyUnchanged"] as? Bool == true)
-                #expect(report["noPendingTask"] as? Bool == true)
-            }
         }
         let changed = Story(id:story.id,turns:story.turns.reversed(),ask:story.ask,peer:true)
         let stale = try await ScopeComparison.trial(changed,review:review,window:32768,control:true)

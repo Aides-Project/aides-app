@@ -242,7 +242,7 @@ def main():
         sub.set_defaults(action=action)
         sub.add_argument("--cases", required=True, type=Path)
         sub.add_argument("--out", required=True, type=Path)
-        sub.add_argument("--window", type=int, default=32768, choices=(32768, 65536, 131072))
+        sub.add_argument("--window", type=int, default=32768, choices=(16384, 32768, 65536, 131072))
     sub.add_argument("--reviews", required=True, type=Path)
     sub.add_argument("--bundle", required=True, type=Path)
     sub.add_argument("--sha256", required=True)
