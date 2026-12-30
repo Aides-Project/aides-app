@@ -107,7 +107,49 @@ struct ComponentRetirementTests {
         await #expect(throws: (any Error).self) {
             try await f.perform("policy", ["installation": .string(record.storageKey), "updatePolicy": .string("manual")])
         }
+        // An old host committed this receipt before losing its response.
+        // Seed only a completed activation, not a new operation or authority.
+        let installation = try #require(record.installation)
+        let generation = try #require(record.generation)
+        let workspace = try #require(before.workspaceID)
+        let requestID = UUID()
+        let request: [String: CJ] = [
+            "action": .string("activate"), "activationVersion": .int(1),
+            "revision": .int(before.contextRevision ?? 0), "workspaceID": .id(workspace),
+            "area": .id(area), "installation": .id(installation), "generation": .id(generation),
+            "version": .string(version), "requestID": .id(requestID), "digest": .string("old-review"),
+            "hostCapabilities": HostCapability.advertisement, "intent": .object([:]),
+            "presentationVersions": .array(NativePresentation.supported.map(CJ.int))
+        ]
+        let result: CJ = .object(["requestID": .id(requestID), "installation": .id(installation),
+            "area": .id(area), "generation": .id(generation), "revision": .int(before.contextRevision ?? 0),
+            "bindings": .array([.object(["id": .id(grant.id), "version": .int(grant.version)])])])
+        let accepted = try ActivationTransaction(.object(request), device: f.device.id, in: before)
+        try await f.service.store.update { state in accepted.persist(result, in: &state) }
         let reopened = try await AidesService(host: f.service.host)
+        func manage(_ payload: [String: CJ]) async throws -> CJ {
+            try await f.gateway.manage(.object(payload), device: f.device.id, service: reopened,
+                                       distribution: f.distribution)
+        }
+        var receipt = request
+        receipt["action"] = .string("activationReceipt")
+        receipt["intent"] = nil
+        #expect(try await manage(receipt) == result)
+        #expect(try await manage(request) == result)
+        var pending = request
+        pending["requestID"] = .id(UUID())
+        // Simulate an earlier confirmation which never committed. It must
+        // pass the live review before any new binding or proof acquisition.
+        do {
+            _ = try await manage(pending)
+            Issue.record("A pending activation acquired a new grant")
+        } catch let error as Abort {
+            #expect(error.status == .forbidden || error.status == .conflict)
+        }
+        let recovered = await reopened.store.snapshot()
+        #expect(recovered.components.activationReceipts?.count == 1)
+        #expect(recovered.contextRevision == before.contextRevision)
+        #expect(recovered.bindings?.count == 1)
         for mode in [ComponentUpdateCoordinator.Trigger.cached, .explicit, .periodic, .online] {
             let updates = try await reopened.componentUpdates.scan(mode, service: reopened,
                 gateway: f.gateway, distribution: f.distribution)
@@ -121,6 +163,19 @@ struct ComponentRetirementTests {
         try registry.verifyContents(old)
         #expect(try current.activeBinding(grant.id).generation == grant.generation)
         #expect(current.components.settings[grant.id] == before.components.settings[grant.id])
+        try await reopened.store.update { state in
+            let close = CJ.object(["id": .id(grant.id), "version": .int(grant.version), "entry": .string("folder"),
+                "kind": .string("connector"), "installation": .id(installation), "area": .id(area),
+                "enabled": .bool(false), "operations": .array([.string("location")])])
+            try state.saveBinding(close, registry: registry, device: f.device.id)
+        }
+        for payload in [request, receipt, pending] {
+            await #expect(throws: (any Error).self) { try await manage(payload) }
+        }
+        let closed = await reopened.store.snapshot()
+        #expect(closed.bindings?.first?.enabled == false && closed.bindings?.count == 1)
+        #expect(closed.components.settings[grant.id] == before.components.settings[grant.id])
+        #expect(await f.remote.requests.isEmpty)
     }
 
     @Test func frozenInstallationKeepsExistingGrantsButCannotAddOrReactivateThem() throws {
