@@ -303,7 +303,8 @@ extension ContextRequest {
         basis?.scopedRecall = true
         if isolated { basis?.sourceLimits = RecallSources.none }
         if interval {
-            basis?.workspaceRead = try WorkspaceReadBasis(reviewedMessages: sources, revision: cutoff)
+            let reviewed = try WorkspaceReadBasis(reviewedMessages: sources, revision: cutoff)
+            basis?.workspaceRead = reviewed
         } else if comparison {
             let reviewed = try WorkspaceReadBasis(research: sources, revision: cutoff)
             basis?.workspaceRead = reviewed
@@ -313,10 +314,11 @@ extension ContextRequest {
                   projectWork == nil, editIntent == nil, selection?.analysisDocuments == nil,
                   selection?.canvasSummary == nil, selection?.canvasRevision == nil,
                   discover || !sources.isEmpty {
-            basis?.workspaceRead = try WorkspaceReadBasis(in: state, scope: scope, local: local,
+            let read = try WorkspaceReadBasis(in: state, scope: scope, local: local,
                 cloudLookup: work.approvedCloud && discover, recall: !recall.excludesHistory,
                 selectedKinds: discover ? nil : Set(sources.map(\.kind)),
-                selectedSources: sources, automaticDocuments: discover || sources.contains(where:{ $0.kind == .document }))
+                selectedSources: sources, automaticDocuments: discover || sources.contains(where: { $0.kind == .document }))
+            basis?.workspaceRead = read
         }
         for source in selection?.workspaceSources ?? [] {
             try state.validateWorkspaceSource(source, for: self)
