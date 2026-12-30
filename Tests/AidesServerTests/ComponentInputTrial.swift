@@ -16,6 +16,7 @@ struct ComponentInputTrial: Decodable, Sendable {
     struct Step: Decodable, Sendable {
         let table: Table
         let input: [String:CJ]
+        var column: String?
     }
     let id: String
     let question: String
@@ -24,14 +25,19 @@ struct ComponentInputTrial: Decodable, Sendable {
     let correction: String?
     let correctionAt: Timing?
     let proposals: [Step]?
+    var tables: [Table]?
 
     func check(cpu: Bool) throws {
         let properties = Set(["limit","offset","filter","where","sort","descending","revision","ids"])
-        guard id.wholeMatch(of:/[a-zA-Z0-9_-]{1,64}/) != nil,
+        guard tables.map({ Set($0).count == $0.count }) ?? true,
+              id.wholeMatch(of:/[a-zA-Z0-9_-]{1,64}/) != nil,
               (1...2048).contains(question.utf8.count), !question.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               correction.map({ (1...1024).contains($0.utf8.count) && !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }) ?? (correctionAt == nil),
               cpu == (proposals != nil), (proposals?.count ?? 0) <= 6,
-              (proposals ?? []).allSatisfy({ Set($0.input.keys).isSubset(of:properties) }) else {
+              (proposals ?? []).allSatisfy({ step in
+                  Set(step.input.keys).isSubset(of:properties) &&
+                      (step.column.map { (1...64).contains($0.utf8.count) } ?? true)
+              }) else {
             throw StorageError("Invalid component trial")
         }
     }
@@ -62,6 +68,7 @@ struct ComponentInputTrial: Decodable, Sendable {
         let skill: String?
         let missing: String?
         var measurements: ComponentCallMeter.Report?
+        var selectedTables = [String]()
         var admitted = false
         var status = "not-started"
         var requests = [Call]()
@@ -102,13 +109,16 @@ struct ComponentInputTrial: Decodable, Sendable {
                              skill:skill?.rawValue,missing:missing?.rawValue)
         initial.correction = correction == nil ? "none" : "not-reached"
         let state = await f.service.store.snapshot()
-        var selection: TurnSelection?
-        if let skill {
-            var choice = TurnSelection(revision:state.contextRevision ?? 0)
-            choice.modelID = model.id
-            choice.skill = skill == .tasks ? tasks.skill : notes.skill
-            selection = choice
-        }
+        // The historical trial fixture includes both installed synthetic
+        // tables. Operators can choose a subset, including no connector.
+        // Neither the question nor a scripted proposal determines a grant.
+        let selected = Set((tables ?? [.tasks,.notes]).map(\.rawValue))
+        let active = sources.filter { selected.contains($0.package.rawValue) && $0.package.rawValue != missing?.rawValue }
+        initial.selectedTables = active.map { $0.package.rawValue }.sorted()
+        var selection = TurnSelection(revision:state.contextRevision ?? 0)
+        selection.modelID = model.id
+        selection.approved = active.map(\.connector)
+        if let skill { selection.skill = skill == .tasks ? tasks.skill : notes.skill }
         let input = NewMessage(text:question,modelID:model.id,approveCloud:false,cloudPreferenceRevision:nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,selection:selection)
         do {
@@ -178,7 +188,11 @@ struct ComponentInputTrial: Decodable, Sendable {
                 guard let source = sources.first(where:{ $0.connector == row["binding"]?.uuid }),
                       row["status"] == .string("excerpt") else { throw StorageError("Unexpected component receipt") }
                 let page = try AppJSON.decoder().decode(Page.self,from:Data(row.field("preview").utf8))
-                guard page.items.count == page.ids.count, Set(page.ids).isSubset(of:source.package.ids) else {
+                guard report.selectedTables.contains(source.package.rawValue), page.ids.isEmpty,
+                      page.items.allSatisfy({ cell in
+                          guard cell.objectValue?.count == 1, let pair = cell.objectValue?.first else { return false }
+                          return source.package.records.contains { $0[pair.key] == pair.value }
+                      }) else {
                     throw StorageError("Unexpected row identity")
                 }
                 report.receipts.append(Read(table:source.package.rawValue,page:page))
@@ -251,7 +265,7 @@ struct ComponentInputTrial: Decodable, Sendable {
             var original = seed
             try await original.restore(evidence,latest:{ before })
             let fit = try original.plan(.reply,model:model)
-            report.checkpointBefore = Page.from(fit.input.blocks).flatMap(\.ids)
+            report.checkpointBefore = Page.from(fit.input.blocks).map { "rows:\($0.items.count)" }
             let updates = try original.syncSteering(in:after)
             if let scope = fit.fittedReads {
                 do { try scope.validate(updates); report.priorFit = "still-valid" }
@@ -259,7 +273,7 @@ struct ComponentInputTrial: Decodable, Sendable {
             } else { report.priorFit = "unfitted" }
             var recovered = seed
             try await recovered.restore(evidence,latest:{ after })
-            report.checkpointAfter = Page.from(try recovered.plan(.reply,model:model).input.blocks).flatMap(\.ids)
+            report.checkpointAfter = Page.from(try recovered.plan(.reply,model:model).input.blocks).map { "rows:\($0.items.count)" }
         }
 
         func generate(_ request: ModelRequest, location: MLXModelLocation,
@@ -344,7 +358,7 @@ struct ComponentInputTrial: Decodable, Sendable {
                 report.skippedProposals.append(next)
                 return stop
             }
-            let proposal = try Fixture.proposal(selected.handle,step.input)
+            let proposal = try Fixture.proposal(selected.handle,step.input,column:step.column)
             trace?.proposal(step,step:next,call:report.requests.count,trial:trial,matches:1)
             return ModelOutput(text:proposal,inputTokens:12,outputTokens:1)
         }
@@ -365,6 +379,7 @@ struct ComponentInputTrial: Decodable, Sendable {
                 for field in ["filter","ids","where","revision","sort","descending"] where command.input?[field] != nil {
                     description += " " + field
                 }
+                if command.column != nil { description += " column" }
                 let titles = Set(sources.flatMap { $0.package.titles })
                 if let title = command.input?["filter"]?["title"]?.text {
                     description += " title=" + (titles.contains(title) ? title : "other")

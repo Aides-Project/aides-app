@@ -25,9 +25,11 @@ struct ComponentInputTrialTests {
             }
             let step = Trial.Step(table:try #require(Trial.Table(rawValue:pkg.rawValue)),input:Fixture.Proposal.exact.input(pkg))
             let selected = try #require(Trial.Skill(rawValue:pkg.skill))
-            let trial = Trial(id:"external",question:prior.question,skill:selected,
+            var trial = Trial(id:"external",question:prior.question,skill:selected,
                               missing:nil,correction:nil,correctionAt:nil,proposals:[step])
+            trial.tables = [step.table]
             let report = try await trial.cpu(mirror:mirror)
+            #expect(report.selectedTables == [pkg.rawValue])
             #expect(report.admitted && report.sameAnswerOnBothDevices)
             #expect(report.requests.map(\.menu) == prior.requests.map(\.menu))
             #expect(report.requests.map(\.pages) == prior.requests.map(\.pages))
@@ -35,7 +37,7 @@ struct ComponentInputTrialTests {
             #expect(report.requests.map { $0.loadedSkills == [pkg.skill] } == prior.requests.map(\.skill))
             #expect(report.receipts.map(\.page) == prior.receipts)
             #expect(report.receipts.map(\.table) == [pkg.rawValue])
-            #expect(report.receipts.flatMap { $0.page.ids } == [pkg.ids[0]])
+            #expect(report.receipts.flatMap { $0.page.titles } == [pkg.titles[0]])
             #expect(report.events == prior.events && report.attempts == prior.attempts)
             #expect(pkg.titles.map { report.titleOccurrences[$0] ?? -1 } == prior.titleOccurrences)
             #expect(report.titleOccurrences["Kite"] == 1)
@@ -43,10 +45,32 @@ struct ComponentInputTrialTests {
         }
     }
 
+    @Test(arguments:[true,false])
+    func activeSubsetAndExplicitColumn(_ granted: Bool) async throws {
+        let request = Trial.Step(table:.tasks,input:["limit":.int(1),
+            "filter":.object(["title":.string("Kite")])],column:"priority")
+        let trial = Trial(id:"selected",question:"Check both tables.",skill:nil,missing:nil,
+                          correction:nil,correctionAt:nil,proposals:[request],tables:granted ? [.tasks] : [.notes])
+        let report = try await trial.cpu(mirror:mirror)
+        #expect(report.selectedTables == (granted ? ["tasks"] : ["notes"]))
+        #expect(report.skippedProposals == (granted ? [] : [1]))
+        if granted {
+            let receipt = try #require(report.receipts.first)
+            #expect(receipt.table == "tasks" && receipt.page.items == [.object(["priority":.string("high")])])
+            #expect(report.requests.last?.pages == [receipt.page])
+        } else {
+            #expect(report.receipts.isEmpty && report.requests.allSatisfy { $0.pages.isEmpty })
+        }
+        let encoded = String(decoding:try JSONEncoder().encode(report),as:UTF8.self)
+        #expect(!encoded.contains(#""priority":"high""#) && !encoded.contains(trial.question))
+    }
+
     @Test func ordinaryMessageAndUnavailableSource() async throws {
-        let greeting = Trial(id:"hello",question:"你好，可以聊一会儿吗？",skill:nil,missing:nil,
+        var greeting = Trial(id:"hello",question:"你好，可以聊一会儿吗？",skill:nil,missing:nil,
                              correction:nil,correctionAt:nil,proposals:[])
+        greeting.tables = []
         let chat = try await greeting.cpu(mirror:mirror)
+        #expect(chat.selectedTables.isEmpty && chat.requests.allSatisfy { $0.purpose == "reply" })
         #expect(chat.admitted && chat.sameAnswerOnBothDevices && chat.receipts.isEmpty)
         #expect(chat.requests.contains { $0.purpose == "reply" && $0.originalQuestion })
         #expect(chat.requests.allSatisfy { $0.loadedSkills.isEmpty && $0.pages.isEmpty })
@@ -55,13 +79,14 @@ struct ComponentInputTrialTests {
                            missing:nil,correction:nil,correctionAt:nil,proposals:[lookup])
         let target = try await direct.cpu(mirror:mirror)
         #expect(target.admitted && target.sameAnswerOnBothDevices)
-        #expect(target.receipts.flatMap { $0.page.ids } == ["T17"])
+        #expect(target.receipts.flatMap { $0.page.titles } == ["Kite"])
         #expect(target.requests.allSatisfy { $0.loadedSkills.isEmpty })
         for pkg in Fixture.Package.allCases {
             let table = try #require(Trial.Table(rawValue:pkg.rawValue))
-            let trial = Trial(id:"missing",question:Fixture.Goal.missingSource.text(pkg),skill:Trial.Skill(rawValue:pkg.skill),
+            var trial = Trial(id:"missing",question:Fixture.Goal.missingSource.text(pkg),skill:Trial.Skill(rawValue:pkg.skill),
                               missing:table,correction:nil,correctionAt:nil,
                               proposals:[.init(table:table,input:Fixture.Proposal.exact.input(pkg))])
+            trial.tables = [table]
             let denied = try await trial.cpu(mirror:mirror)
             #expect(denied.admitted && denied.receipts.isEmpty && denied.observedCardRows.isEmpty)
             #expect(denied.requests.allSatisfy { $0.pages.isEmpty && !$0.menu.contains { $0.hasPrefix("read_operation/") } })
@@ -99,18 +124,18 @@ struct ComponentInputTrialTests {
         let report = try await row.cpu(mirror:mirror)
         #expect(report.correction == "accepted" && report.correctionReplayedOnce == true)
         #expect(report.priorFit == "invalidated")
-        #expect(report.checkpointBefore == ["N17"] && report.checkpointAfter == [])
-        #expect(report.receipts.map { $0.page.ids } == [["N17"]])
+        #expect(report.checkpointBefore == ["rows:1"] && report.checkpointAfter == [])
+        #expect(report.receipts.map { $0.page.titles } == [["Kite"]])
         #expect(report.requests.contains { $0.correctionAcceptedDuringCall && !$0.containsCorrection })
         #expect(report.requests.contains { $0.containsCorrection && $0.purpose == "reply" && $0.pages.isEmpty })
-        #expect(report.unusedProposals == 1 && report.titleOccurrences["Kite"] == 0)
+        #expect(report.titleOccurrences["Kite"] == 0)
         #expect(report.sameAnswerOnBothDevices)
         let data = String(decoding:try JSONEncoder().encode(report),as:UTF8.self)
         let correction = try #require(row.correction)
         #expect(!data.contains(row.question) && !data.contains(correction))
     }
 
-    @Test func listGateTraceDistinguishesLiteralMismatchFromNoRecordPredicate() async throws {
+    @Test func listGateTraceRecordsTheProposedFilterNotTheQuestion() async throws {
         let titles = Fixture.Package.notes.titles
         for n in 0...2 {
             let question = n == 2 ? Fixture.Goal.capped.text(.notes) :
@@ -126,12 +151,13 @@ struct ComponentInputTrialTests {
             #expect(catalog.tables == ["notes","tasks"])
             let check = try #require(trial.events.first { $0.stage.hasPrefix("selector-") })
             #expect(check.source == "notes")
-            #expect(check.record == (n == 2 ? "nil" : "title"))
-            #expect(check.matchesPredicate == ["no","yes","unknown"][n])
-            #expect(check.stage == (n == 0 ? "selector-rejected" : "selector-passed"))
-            #expect(trial.events.contains { $0.stage == "gateway-returned" } == (n != 0))
+            #expect(check.record == (n == 2 ? "page" : "filter"))
+            #expect(check.matchesSource == "yes")
+            #expect(check.stage == "selector-passed")
+            #expect(trial.events.contains { $0.stage == "gateway-returned" })
             #expect(trial.receipts.map(\.rows) == full.receipts.map { $0.page.ids })
-            #expect(trial.receipts.isEmpty == (n == 0))
+            #expect(trial.receipts.count == 1 && trial.receipts.first?.count == (n == 2 ? 2 : 1))
+            #expect(full.receipts.flatMap { $0.page.titles } == (n == 2 ? Array(titles.prefix(2)) : [titles[n]]))
             #expect(ListReadProbe.observe == nil)
             let raw = String(decoding:try JSONEncoder().encode(trial),as:UTF8.self)
             #expect(!raw.contains(question) && !raw.contains("Workshop") && !raw.contains(" · "))

@@ -36,6 +36,18 @@ extension RealComponentFixture {
         var titles: [String] { items.compactMap { $0["title"]?.stringValue } }
         var ids: [String] { items.compactMap { $0["id"]?.text } }
 
+        // Keep page shape and counts in the CLI. Source cells are checked
+        // against the live projection in memory, never written to reports.
+        private enum ReportKey: CodingKey { case items, total, revision, partial }
+        func encode(to encoder: Encoder) throws {
+            var out = encoder.container(keyedBy:ReportKey.self)
+            let shapes: [CJ] = items.map { .object(($0.objectValue ?? [:]).mapValues { _ in .null }) }
+            try out.encode(shapes,forKey:.items)
+            try out.encode(total,forKey:.total)
+            try out.encode(revision,forKey:.revision)
+            try out.encode(partial,forKey:.partial)
+        }
+
         static func from(_ blocks: [ContextBlock]) -> [Page] {
             blocks.filter { $0.kind == .reference }.compactMap {
                 try? AppJSON.decoder().decode(Self.self,from:Data($0.text.utf8))
