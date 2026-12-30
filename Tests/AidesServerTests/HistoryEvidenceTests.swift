@@ -5,6 +5,28 @@ import Testing
 @testable import AidesServer
 
 struct HistoryEvidenceTests {
+    /// Only the structured lookup setting enables history search. All strings
+    /// below come from an explicit proposal, never from the current utterance.
+    private func search(_ chat: ContinuityConversation, _ question: String,
+                        queries: [String]) async throws -> (ClaimedReply, ContextPlan) {
+        let model = chat.fixture.model
+        var selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selection.modelID = model.id
+        selection.lookup = true
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        let state = await chat.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
+                                            registry: chat.registry, base: base)
+        let prompt = try session.plan(.lookup, model: model)
+        #expect(try prompt.input.reviewableText().contains("search_history"))
+        let requests = queries.map { ["op": "search_history", "query": $0] }
+        let data = try JSONEncoder().encode(["requests": requests])
+        _ = try await session.evaluate(String(decoding: data, as: UTF8.self), latest: fixedState(state))
+        return (claim, try session.plan(.reply, model: model))
+    }
+
     private func shift(_ chat: ContinuityConversation, _ offset: Int) async throws {
         for n in offset..<(offset + 5) {
             try await chat.reply("Progress \(n)", answer: String(repeating: "log ", count: 1300) + String(n))
@@ -21,10 +43,9 @@ struct HistoryEvidenceTests {
         var paragraphs = [distractor, distractor]
         paragraphs.insert(sentence, at: position)
         let source = paragraphs.joined(separator: "\n")
-        let seed = try await chat.reply(source, answer: source)
+        let seed = try await chat.reply(source, answer: "Seen.")
         try await shift(chat, 0)
-        let claim = try await chat.submit("LH-341 返程温度是多少？", peer: true)
-        let base = try await chat.plan(claim)
+        let (claim, base) = try await search(chat, "LH-341 返程温度是多少？", queries: ["LH-341"])
         var plan = base
         var small = f.model
         small.contextLength = 4096
@@ -38,7 +59,7 @@ struct HistoryEvidenceTests {
             #expect(cites.map(\.location.id) == [seed.claim.origin])
             #expect(cites.first?.location.position.isEmpty == false)
             #expect(cites.first?.location.position.contains("LH-341") == false)
-            #expect(candidate.trace.localHistory?[seed.claim.run.id] != nil)
+            #expect(candidate.trace.localHistory == nil && candidate.trace.restricted)
             #expect(candidate.trace.estimatedBytes == (try candidate.input.inputBytes()))
         }
         let state = await chat.service.store.snapshot()
@@ -54,7 +75,7 @@ struct HistoryEvidenceTests {
             #expect(value == state.app.chats[0].messages.first(where: { $0.id == seed.claim.origin })?.text)
         }
         let follow = try await chat.reply("继续")
-        #expect(follow.plan.input.history.last?.sourceMessageID == claim.run.id)
+        #expect(!follow.plan.input.history.contains { $0.sourceMessageID == claim.run.id })
     }
 
     @Test(arguments: [true, false])
@@ -68,14 +89,14 @@ struct HistoryEvidenceTests {
         try await shift(chat, 1)
         let edit = try await chat.reply(correction, answer: "OK")
         try await shift(chat, 10)
-        let sent = try await chat.reply(english ? "What is the current ink?" : "现在有效的油墨是哪种？", answer: "Check")
-        let text = try sent.plan.input.reviewableText()
-        #expect(text.contains(correction))
-        #expect(!text.contains("A67"))
-        #expect(sent.plan.trace.sources.contains { $0.location.id == edit.claim.origin })
-        let past = try await chat.reply(english ? "What was the original ink?" : "最初的油墨是什么？")
-        #expect(past.plan.trace.sources.contains { $0.location.id == initial.claim.origin })
-        #expect(try past.plan.input.reviewableText().contains("A67"))
+        for ask in [english ? "What is the current ink?" : "现在有效的油墨是哪种？",
+                    english ? "What was the original ink?" : "最初的油墨是什么？"] {
+            let claim = try await chat.submit(ask)
+            let view = try await chat.verifyOriginals(claim, ordered: [initial.claim.origin, edit.claim.origin])
+            #expect(view.search("H23").map(\.id) == [edit.claim.origin])
+            #expect(view.search("A67").map(\.id) == [initial.claim.origin])
+            try await chat.complete(claim, chat.plan(claim), answer: "Check")
+        }
     }
 
     @Test func actualLookupPreviewExpansionAndRetryUseTheSearchedText() async throws {
@@ -123,7 +144,7 @@ struct HistoryEvidenceTests {
 }
 
 extension HistoryEvidenceTests {
-    @Test func rankedQuotesKeepMessageOrderAndInterveningRevisions() async throws {
+    @Test func literalLookupReturnsAllMatchingRevisions() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -132,14 +153,14 @@ extension HistoryEvidenceTests {
         let b = try await chat.reply("刚接到电话，寄存处挪到北侧 B21。", answer: "了解")
         let c = try await chat.reply("最后通知，南门寄存处改用 C67。", answer: "收到")
         try await shift(chat, 10)
-        let claim = try await chat.submit("南门寄存处最终那次之前一版是哪区？")
-        var plan = try await chat.plan(claim)
+        let (claim, base) = try await search(chat, "南门寄存处最终那次之前一版是哪区？", queries: ["寄存处"])
+        var plan = base
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let ids = [a.claim.origin, b.claim.origin, c.claim.origin]
-        #expect(plan.trace.sources.map(\.location.id).filter { ids.contains($0) } == ids)
+        #expect(Set(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)) == Set(ids))
         let text = try plan.input.reviewableText()
         #expect(text.contains("挪到北侧 B21") && text.contains("改用 C67"))
         let current = await chat.service.store.snapshot()
@@ -159,14 +180,15 @@ extension HistoryEvidenceTests {
         for n in 0..<13 {
             try await chat.reply("中间记录 \(n)", answer: String(repeating: "sample ", count: 740) + String(n))
         }
-        let claim = try await chat.submit("展览最后定的哪一个？没有记录就说不知道。")
-        var plan = try await chat.plan(claim)
+        let (claim, base) = try await search(chat, "展览最后定的哪一个？没有记录就说不知道。",
+                                              queries: ["展览方案", "G22", "中间那版"])
+        var plan = base
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let ids = [menu.claim.origin, menu.claim.run.id, select.claim.origin]
-        #expect(plan.trace.sources.map(\.location.id).filter { ids.contains($0) } == ids)
+        #expect(Set(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)) == Set(ids))
         let text = try plan.input.reviewableText()
         #expect(text.contains("乙是桥梁 G22") && text.contains("就中间那版"))
         #expect(plan.trace.sources.contains { $0.location.id == menu.claim.run.id && $0.label.contains("assistant") })
@@ -251,12 +273,13 @@ extension HistoryEvidenceTests {
 }
 
 extension HistoryEvidenceTests {
-    /// A visibility probe, not a model selection score. The skill read
-    /// itself uses the normal advertised handle and operation gateway.
+    /// A selected method is available immediately. It is not authorized by
+    /// the user saying 'chosen' or by the imported conversation.
     @Test func planningVisibilityBaseline() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        var f = try LookupFixture(root, question: "Review the chosen option with the updated scope.", manual: false)
+        var f = try LookupFixture(root, question: "Review the chosen option with the updated scope.",
+                                  manual: false, lookup: true, selectSkill: true)
         let choice = "A. Canvas GF-15. B. Paper LD-26."
         let change = "Correction: check LD-26 on macOS only."
         let last = "Never report a check you did not perform."
@@ -267,11 +290,10 @@ extension HistoryEvidenceTests {
         ], at: 0)
         var turn = try await f.session()
         let before = try turn.plan(.lookup, model: f.model)
-        #expect(try before.input.reviewableText().contains("s1"))
-        _ = try await turn.consume(#"{"requests":[{"op":"load_skill","handle":"s1"}]}"#, latest: fixedState(f.state))
+        #expect(try before.input.reviewableText().contains(last))
         let next = try turn.plan(.lookup, model: f.model)
         let reply = try turn.plan(.reply, model: f.model)
-        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 1)
+        #expect(f.audit.recorded.filter { $0.action == "selected_skill" }.count == 1)
         let guide = try next.input.reviewableText()
         #expect(guide.contains(last) && guide.contains("Compare the supplied draft"))
         #expect(!guide.contains(choice) && !guide.contains(change)) // imported, not a committed pair
@@ -291,7 +313,7 @@ extension HistoryEvidenceTests {
         }
         let answer = try reply.input.reviewableText()
         #expect(answer.contains(choice) && answer.contains(change) && answer.contains(last))
-        #expect(f.audit.recorded.filter { $0.action == "load_skill" }.count == 2) // reopen on recovery
+        #expect(f.audit.recorded.filter { $0.action == "selected_skill" }.count == 2) // reopen on recovery
         #expect(reply.trace.restricted && reply.trace.localHistory == nil)
     }
 
@@ -317,16 +339,19 @@ extension HistoryEvidenceTests {
                                   now: Date(timeIntervalSince1970: 1704067200))
         f.state.app.chats[0].messages.insert(observation, at: 0)
         var turn = try await f.session()
+        let plain = try turn.plan(.reply, model: f.model)
+        #expect(!plain.input.blocks.contains { $0.text == observation.text })
+        _ = try turn.plan(.lookup, model: f.model)
+        _ = try await turn.consume(#"{"requests":[{"op":"search_history","query":"Zephyr"}]}"#, latest: fixedState(f.state))
         let plan = try turn.plan(.reply, model: f.model)
         #expect(plan.input.blocks.contains { $0.label.contains("2024-01-01 UTC") && $0.text == observation.text })
-        #expect(plan.input.applicationInstructions.contains("live status"))
         #expect(!plan.input.applicationInstructions.contains("Zephyr"))
     }
 }
 
 extension HistoryEvidenceTests {
     @Test(arguments: [4, 5])
-    func compactEvidenceBeatsBulkyIrrelevantTurns(_ count: Int) async throws {
+    func byteBoundaryDoesNotDependOnAQuotedIdentifier(_ count: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -338,18 +363,11 @@ extension HistoryEvidenceTests {
             try await chat.reply("Progress \(i)", answer: String(repeating: "log ", count: 1300) + String(i))
         }
         let claim = try await chat.submit("What was the original Riverside clearance and was it verified?")
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        var plan = try await chat.plan(claim)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        let text = try plan.input.reviewableText()
-        #expect(text.contains(observation) && text.contains(caveat))
-        let sent = Set(plan.input.history.compactMap(\.sourceMessageID) + plan.trace.sources.map(\.location.id))
-        #expect(sent.contains(original.claim.origin) && sent.contains(qualification.claim.origin))
-        #expect(plan.input.history.count.isMultiple(of: 2))
-        let state = await chat.service.store.snapshot()
-        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        let ids = [original.claim.origin, qualification.claim.origin]
+        let window = try await chat.verifyOriginals(claim, ordered: ids)
+        let recent = window.recent.map(\.id)
+        #expect(recent.filter(ids.contains) == (count == 4 ? ids : []))
+        #expect(window.search("Riverside clearances").map(\.id) == (count == 5 ? [original.claim.origin] : []))
     }
 
     @Test func organizationIsNotNecessarilyADeviceRequest() throws {
@@ -423,12 +441,12 @@ extension HistoryEvidenceTests {
             try await chat.reply("中间记录 \(i)", answer: String(repeating: "sample ", count: 740) + String(i))
         }
         let ask = "南岸航标应该用哪个？只给代号，没有充分依据就给 NONE。"
-        let claim = try await chat.submit(ask, peer: true)
+        let (claim, base) = try await search(chat, ask, queries: ["南岸航标"])
         let state = await chat.service.store.snapshot()
         let prior = try #require(state.context.requests[seed.claim.run.id])
         #expect(prior.deviceTurn?.action == nil)
         #expect(!seed.plan.trace.restricted)
-        let base = try await chat.plan(claim)
+
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
@@ -454,10 +472,10 @@ extension HistoryEvidenceTests {
         let exception = "航标通常用 SX-81，南岸露台是例外，禁止使用 SX-81，必须用 LK-27。"
         let body = String(repeating: "临时背景材料", count: 108) + "\n" + exception
         let seed = try await chat.reply(body, answer: "收到")
-        #expect((seed.plan.trace.localHistory != nil) == linked)
+        #expect(seed.plan.trace.localHistory == nil)
         try await shift(chat, 10)
-        let question = try await chat.submit("南岸露台应该用哪个？")
-        var plan = try await chat.plan(question)
+        let (question, base) = try await search(chat, "南岸露台应该用哪个？", queries: ["南岸露台"])
+        var plan = base
         let state = await chat.service.store.snapshot()
         #expect(try plan.input.reviewableText().contains(exception))
         var small = f.model
@@ -483,8 +501,9 @@ extension HistoryEvidenceTests {
         let one = try await chat.reply("Suggest a pair of codes for the north ferry?", answer: left)
         let two = try await chat.reply("Suggest a pair of codes for the south ferry?", answer: "F2G or J7W.")
         try await shift(chat, 0)
-        let claim = try await chat.submit("Of the codes suggested for the north and south ferry, which came last for the north ferry?", peer: true)
-        let base = try await chat.plan(claim)
+        let (claim, base) = try await search(chat,
+            "Of the codes suggested for the north and south ferry, which came last for the north ferry?",
+            queries: ["ferry", "K4A", "J7W"])
         var small = f.model
         small.contextLength = 4096
         var plan = base
@@ -492,11 +511,11 @@ extension HistoryEvidenceTests {
         let ids = [one.claim.origin, one.claim.run.id, two.claim.origin, two.claim.run.id]
         for projection in [base, plan] {
             let history = projection.trace.sources.filter { $0.kind == .history }
-            #expect(history.map(\.location.id) == ids)
-            #expect(history.filter { $0.label.contains("assistant") }.map(\.location.id) == [one.claim.run.id, two.claim.run.id])
+            #expect(Set(history.map(\.location.id)) == Set(ids))
+            #expect(Set(history.filter { $0.label.contains("assistant") }.map(\.location.id)) == Set([one.claim.run.id, two.claim.run.id]))
             let text = try projection.input.reviewableText()
             #expect(text.contains(left) && text.contains("F2G or J7W."))
-            #expect(projection.trace.calls == 1)
+            #expect(projection.trace.calls == 2 && projection.trace.restricted)
         }
         let state = await chat.service.store.snapshot()
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
@@ -514,7 +533,9 @@ extension HistoryEvidenceTests {
             #expect(body == state.app.chats[0].messages.first { $0.id == cite.location.id }?.text)
             var missing = saved
             missing.context.traces[one.claim.run.id] = nil
-            #expect(throws: (any Error).self) { try missing.citation(claim.run.id, key: cite.id) }
+            if [one.claim.origin, one.claim.run.id].contains(cite.location.id) {
+                #expect(throws: (any Error).self) { try missing.citation(claim.run.id, key: cite.id) }
+            }
         }
     }
 
@@ -527,21 +548,13 @@ extension HistoryEvidenceTests {
         try await shift(chat, 0)
         let correction = noChange ? "修理铺来电，焊接箱不要换成 G6L。" : "修理铺来电，焊接箱换成 G6L。"
         let edit = try await chat.reply(correction, answer: "不应召回这条回复 S84。")
-        #expect(edit.plan.trace.localHistory?[seed.claim.run.id] != nil)
+        #expect(edit.plan.trace.localHistory == nil)
         try await shift(chat, 10)
         let claim = try await chat.submit("焊接用的是哪只箱子？给我编号。", peer: true)
-        let base = try await chat.plan(claim)
-        var plan = base
-        var small = f.model
-        small.contextLength = 4096
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        for projection in [base, plan] {
-            let text = try projection.input.reviewableText()
-            #expect(text.contains(correction) && text.contains("B5M") && !text.contains("S84"))
-            #expect(projection.trace.sources.map(\.location.id).filter { [seed.claim.origin, edit.claim.origin].contains($0) } ==
-                    [seed.claim.origin, edit.claim.origin])
-            #expect(projection.trace.localHistory?[edit.claim.run.id] != nil)
-        }
+        let window = try await chat.verifyOriginals(claim, ordered: [seed.claim.origin, edit.claim.origin])
+        #expect(window.search("焊接箱").map(\.id) == [edit.claim.origin, seed.claim.origin])
+        #expect(window.search("焊接用").isEmpty)
+        #expect(window.search(correction).map(\.id) == [edit.claim.origin])
     }
 
     @Test(arguments: [false, true])
@@ -554,11 +567,9 @@ extension HistoryEvidenceTests {
         let reply = try await chat.reply("不采纳，等消息。", answer: "好。")
         try await shift(chat, 0)
         let claim = try await chat.submit("晚班做哪个雕刻样，确定了吗？")
-        let plan = try await chat.plan(claim)
-        let ids = plan.trace.sources.map(\.location.id)
-        #expect(ids.contains(seed.claim.run.id))
-        #expect(ids.contains(reply.claim.origin) == !broken)
-        let text = try plan.input.reviewableText()
+        let window = try await chat.verifyOriginals(claim, ordered: [seed.claim.run.id, reply.claim.origin])
+        #expect(window.search("Q9B").isEmpty && window.search("K6V").isEmpty)
+        let text = try await chat.plan(claim).input.reviewableText()
         #expect(!text.contains("Q9B") && !text.contains("K6V"))
     }
 }
@@ -566,7 +577,7 @@ extension HistoryEvidenceTests {
 
 extension HistoryEvidenceTests {
     @Test(arguments: [false, true])
-    func languageSwitchRequiresAClearLookBackAndSingleExchange(_ chinese: Bool) async throws {
+    func languageSwitchDoesNotTriggerAutomaticSearch(_ chinese: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -577,12 +588,9 @@ extension HistoryEvidenceTests {
         let independent = try await chat.reply(chinese ? "解释为什么会下雪。" : "Explain why it snows.", answer: String(repeating: "zz ", count: 1800))
         #expect(independent.plan.trace.sources.isEmpty)
         let claim = try await chat.submit(chinese ? "我们之前给门厅定的是哪一幅？" : "Which print did we pick earlier for the foyer?", peer: true)
-        var plan = try await chat.plan(claim)
-        var small = f.model
-        small.contextLength = 4096
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        #expect(plan.trace.sources.map(\.location.id).prefix(3) == [old.claim.origin, old.claim.run.id, choice.claim.origin])
-        #expect(plan.trace.calls == 1)
+        let window = try await chat.verifyOriginals(claim, ordered: [old.claim.origin, old.claim.run.id, choice.claim.origin])
+        #expect(window.search("U8V").map(\.id) == [old.claim.run.id])
+        #expect(window.search(chinese ? "门厅" : "foyer").isEmpty)
     }
 
     @Test func repeatedIdentifierDoesNotMergeDifferentResources() async throws {
@@ -593,13 +601,10 @@ extension HistoryEvidenceTests {
         let second = try await chat.reply("维修组的票 T-614 是谁的？", answer: "金组 D6V。")
         try await shift(chat, 0)
         let claim = try await chat.submit("Who had ticket T-614 from maintenance?", peer: true)
-        var plan = try await chat.plan(claim)
-        var small = f.model
-        small.contextLength = 4096
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let ids = [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id]
-        #expect(plan.trace.sources.map(\.location.id) == ids)
-        #expect(plan.trace.localHistory?.count == 2)
+        let window = try await chat.verifyOriginals(claim, ordered: ids)
+        #expect(window.search("T-614").map(\.id) == [second.claim.origin, first.claim.origin])
+        #expect(window.search("维修组").map(\.id) == [second.claim.origin])
     }
 }
 
@@ -619,16 +624,12 @@ extension HistoryEvidenceTests {
         let decision = try await chat.reply(instruction, answer: "OK.")
         for n in 6...11 { try await chat.reply("同步进度 \(n)", answer: String(repeating: "sync ", count: 1024)) }
         let claim = try await chat.submit(english ? "Which code does the quay exhibition use for cloth?" : "滨江小学上午是哪项？", peer: true)
-        var plan = try await chat.plan(claim)
-        var small = f.model
-        small.contextLength = 4096
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        #expect(plan.trace.sources.map(\.location.id) == [first.claim.origin, decision.claim.origin])
-        #expect(try plan.input.reviewableText().contains(instruction))
+        let window = try await chat.verifyOriginals(claim, ordered: [first.claim.origin, decision.claim.origin])
+        #expect(window.search(instruction).map(\.id) == [decision.claim.origin])
     }
 
     @Test(arguments: [true, false], [true, false])
-    func skipRepeatedProgressOnlyUntilTheNextSubject(_ relevant: Bool, _ positive: Bool) async throws {
+    func repeatedProgressDoesNotLinkTwoSeparateSubjects(_ relevant: Bool, _ positive: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -639,17 +640,9 @@ extension HistoryEvidenceTests {
         let revision = try await chat.reply(edit, answer: "好的。")
         for n in 6...11 { try await chat.reply("进展日志 \(n)", answer: String(repeating: "tick ", count: 1024)) }
         let claim = try await chat.submit("西山工坊周日要准备哪个主题？只答名称，不清楚就说没有记录。", peer: true)
-        var plan = try await chat.plan(claim)
-        for length in [65536,4096] {
-            var model = f.model
-            model.contextLength = length
-            while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
-            let ids = plan.trace.sources.map(\.location.id)
-            #expect(ids.contains(first.claim.origin))
-            #expect(ids.contains(revision.claim.origin) == relevant)
-            #expect(!plan.trace.sources.contains { $0.location.id == first.claim.run.id })
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(await f.service.store.snapshot())
-        }
+        let window = try await chat.verifyOriginals(claim, ordered: [first.claim.origin, revision.claim.origin])
+        #expect(window.search(edit).map(\.id) == [revision.claim.origin])
+        #expect(window.search("西山工坊").map(\.id) == [first.claim.origin])
     }
 }
 
@@ -671,10 +664,9 @@ extension HistoryEvidenceTests {
         let budget = ContextBudget(model: small, purpose: .reply)
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let text = try plan.input.reviewableText()
-        let proposal = try #require(text.range(of: "建议河畔小亭用 L25"))
-        let response = try #require(text.range(of: choice))
-        #expect(proposal.lowerBound < response.lowerBound)
-        #expect(plan.trace.sources.contains { $0.location.id == previous.claim.run.id && $0.label.contains("unverified") })
+        let window = try await chat.verifyOriginals(claim, ordered: [previous.claim.run.id, recent.claim.origin])
+        #expect(window.search("建议河畔小亭").map(\.id) == [previous.claim.run.id])
+        #expect(!text.contains("建议河畔小亭用 L25") && text.contains(choice))
         #expect(plan.input.history.contains { $0.role == .user && $0.sourceMessageID == recent.claim.origin && $0.text == choice })
         #expect(!plan.input.applicationInstructions.contains("[R1]"))
         #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))
