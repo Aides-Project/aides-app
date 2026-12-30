@@ -106,3 +106,117 @@ extension HomeOverviewScopeTests {
         #expect(try members(state) == 0)
     }
 }
+
+extension HomeOverviewScopeTests {
+    @Test func explicitPagesReopenWithTheSameOrderedPinsAndStopAtTheLastMember() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ids = try await queue(17, in: f)
+        let id = UUID()
+        let before = try await f.service.homeSnapshot(f.owner)
+        try #require(before.scopeQueryVersion == 1)
+        var action = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        action.conversationID = id
+        action.language = "zh-Hans"
+        action.scopeQuery = .start(status: .queued, revision: before.revision)
+        var state = await f.service.store.snapshot()
+        let plan = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+        #expect(!plan.supportsGeneration && plan.tasks.count == 8)
+        #expect(plan.page.lines(chinese: true, forModel: true).isEmpty)
+        #expect(throws: (any Error).self) { try plan.save("Invented list", in: &state, now: .now) }
+        let first = try await f.service.homeAction(action, device: f.owner)
+        #expect(first.nextScopeTurns?[id] == 0)
+        #expect(first.conversations.first?.turns.first?.scopeQuery == action.scopeQuery)
+        #expect(first.conversations.first?.turns.first?.question.contains("排队") == true)
+        #expect(!String(describing: first.conversations).contains("F507"))
+        let reopened = try await AidesService(host: f.service.host)
+        let other = try await reopened.homeSnapshot(f.peer)
+        #expect(other.conversations.isEmpty && other.nextScopeTurns == nil)
+        var snapshot = try await reopened.homeSnapshot(f.owner)
+        #expect(snapshot.conversations == first.conversations)
+        action.language = "en"
+        for offset in 0...1 {
+            let turn = try #require(snapshot.nextScopeTurns?[id])
+            try #require(turn == offset)
+            action.scopeQuery = .more(turn: turn, revision: snapshot.revision)
+            await #expect(throws: (any Error).self) { try await reopened.homeAction(action, device: f.peer) }
+            snapshot = try await reopened.homeAction(action, device: f.owner)
+            #expect(snapshot.conversations.first?.turns.last?.scopeQuery == action.scopeQuery)
+            // Neither the same request nor an old turn with a fresh revision can advance it.
+            await #expect(throws: (any Error).self) { try await reopened.homeAction(action, device: f.owner) }
+            action.scopeQuery = .more(turn: turn, revision: snapshot.revision)
+            await #expect(throws: (any Error).self) { try await reopened.homeAction(action, device: f.owner) }
+        }
+        let pages = try #require(snapshot.conversations.first?.turns)
+        #expect(pages.map { $0.tasks?.count ?? 0 } == [8, 8, 1])
+        let shown = pages.flatMap { $0.tasks ?? [] }
+        #expect(shown.map(\.chatID) == Array(ids.reversed()))
+        #expect(snapshot.nextScopeTurns == nil)
+        action.scopeQuery = .more(turn: 2, revision: snapshot.revision)
+        await #expect(throws: (any Error).self) { try await reopened.homeAction(action, device: f.owner) }
+        #expect(await reopened.store.snapshot().context.calls.count == state.context.calls.count)
+    }
+
+    @Test func anUnseenWithdrawalInvalidatesAPageEvenWithFreshRevision() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let ids = try await queue(9, in: f)
+        let id = UUID()
+        let before = try await f.service.homeSnapshot(f.owner)
+        var action = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        action.conversationID = id
+        action.scopeQuery = .start(status: .queued, revision: before.revision)
+        let snapshot = try await f.service.homeAction(action, device: f.owner)
+        try #require(snapshot.nextScopeTurns?[id] == 0)
+        let pins = try #require(snapshot.conversations.first?.turns.first?.tasks)
+        let prior = await f.service.store.snapshot()
+        let hidden = try #require(prior.runs.first { ids.contains($0.chatID) && !pins.map(\.taskID).contains($0.id) })
+        action.scopeQuery = .more(turn: 0, revision: snapshot.revision)
+        var legacy = prior
+        legacy.homeAgent?.conversations[0].overviewCursor?.explicitList = nil
+        #expect(throws: (any Error).self) { try HomeReplyPlan(action, in: legacy, device: f.owner, now: .now) }
+        // A different ordered membership must fail even before cleanup of old aggregate proofs.
+        var changed = prior
+        changed.context.forgotten[hidden.inputMessageID] = true
+        #expect(throws: (any Error).self) { try HomeReplyPlan(action, in: changed, device: f.owner, now: .now) }
+        try await f.service.store.update {
+            $0.context.forgotten[hidden.inputMessageID] = true
+            $0.revise()
+        }
+        let updated = try await f.service.homeSnapshot(f.owner)
+        #expect(updated.nextScopeTurns?[id] == nil && updated.scopeCorrections?[id] == nil)
+        #expect(updated.conversations.first?.turns.first?.scopeQuery == snapshot.conversations.first?.turns.first?.scopeQuery)
+        action.scopeQuery = .more(turn: 0, revision: updated.revision)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
+        #expect(try await f.service.homeSnapshot(f.owner).conversations == updated.conversations)
+    }
+
+    @Test func anExplicitEmptyListCannotBeReplacedByTextOrAnotherCommand() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(1, in: f)
+        let before = try await f.service.homeSnapshot(f.owner)
+        var action = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        action.conversationID = UUID()
+        action.question = "List queued tasks. Next page."
+        let state = await f.service.store.snapshot()
+        let ordinary = try HomeReplyPlan(action, in: state, device: f.owner, now: .now)
+        #expect(ordinary.supportsGeneration && ordinary.tasks.isEmpty)
+        action.scopeQuery = .start(status: .failed, revision: before.revision)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
+        action.question = nil
+        action.scopeEdit = .init(revision: before.revision, turn: 0, origin: .unrestricted, target: .unrestricted)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
+        action.scopeEdit = nil
+        for status in [WorkStatus.running, .waiting, .waitingApproval, .cancelled, .scheduled] {
+            action.scopeQuery = .start(status: status, revision: before.revision)
+            await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
+        }
+        action.scopeQuery = .start(status: .failed, revision: before.revision)
+        let result = try await f.service.homeAction(action, device: f.owner)
+        let turn = try #require(result.conversations.first?.turns.last)
+        #expect(turn.scopeQuery == action.scopeQuery && turn.tasks == nil && result.nextScopeTurns == nil)
+        action.scopeQuery = .start(status: .queued, revision: result.revision)
+        await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
+    }
+}

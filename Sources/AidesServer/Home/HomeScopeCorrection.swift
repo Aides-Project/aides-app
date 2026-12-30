@@ -25,8 +25,9 @@ struct HomeCorrectionDevices {
 }
 
 extension HomeAgentLedger.Conversation {
-    /// Only an existing, complete list has a membership proof to check.
     /// A legacy clarification without a verified list cannot start a search.
+    /// For a paged list, every displayed page must still belong to the same
+    /// complete host-side proof. A missing or withdrawn total ends paging.
     var editableList: HomeOverviewAnchor? {
         guard value.itemID == nil, value.itemVersion == nil, !value.archived,
               pendingLookup == nil, pendingSubset == nil, previousList == nil,
@@ -40,18 +41,38 @@ extension HomeAgentLedger.Conversation {
             list = HomeOverviewAnchor(scope: scope, cursor: cursor)
         }
         let cursor = list.cursor
-        guard !list.scope.partial, !cursor.exceptions, cursor.restrictions?.editable == true,
+        guard !cursor.exceptions, cursor.restrictions?.editable == true,
               value.turns.indices.contains(cursor.search), value.turns.indices.contains(cursor.page),
-              cursor.shown == (value.turns[cursor.page].tasks?.count ?? 0) else { return nil }
+              cursor.search <= cursor.page else { return nil }
+        if list.scope.partial {
+            guard cursor.explicitList == true, pendingOrigin == nil, pendingRestrictions == nil,
+                  cursor.targetFilter == nil, cursor.originFilter == nil, cursor.statusFilter == nil,
+                  let total = totals?[list.scope.digest], !total.paused,
+                  total.tasks.count > HomeOverviewPage.limit else { return nil }
+            var shown = 0
+            for i in cursor.search...cursor.page {
+                guard total.turns[i] != nil, let pins = value.turns[i].tasks,
+                      !pins.isEmpty, pins.count == min(HomeOverviewPage.limit, total.tasks.count - shown),
+                      pins.allSatisfy({ total.tasks.contains($0.taskID) }) else { return nil }
+                shown += pins.count
+            }
+            guard shown == cursor.shown else { return nil }
+        } else if cursor.shown != (value.turns[cursor.page].tasks?.count ?? 0) {
+            return nil
+        }
         return list
+    }
+
+    func hasMore(_ list: HomeOverviewAnchor) -> Bool {
+        list.scope.partial && list.cursor.shown < (totals?[list.scope.digest]?.tasks.count ?? 0)
     }
 }
 
 extension ServerState {
-    func homeScopeCorrection(_ record: HomeAgentLedger.Conversation, caller: UUID,
-                             choices: inout HomeCorrectionDevices?) -> HomeScopeCorrection? {
-        guard record.owner == caller, let list = record.editableList,
-              let filter = list.cursor.restrictions, let last = record.value.turns.indices.last else { return nil }
+    func homeScopeCorrection(_ record: HomeAgentLedger.Conversation, list: HomeOverviewAnchor,
+                             caller: UUID, choices: inout HomeCorrectionDevices?) -> HomeScopeCorrection? {
+        guard record.owner == caller, let filter = list.cursor.restrictions,
+              let last = record.value.turns.indices.last else { return nil }
         if choices == nil { choices = HomeCorrectionDevices(in: self) }
         guard let choices, let version = choices.version else { return nil }
         let selected = [filter.origin, filter.assignedTarget, list.awaitingRole?.id].compactMap { $0 }
@@ -65,7 +86,7 @@ extension ServerState {
 
     /// Rebuild the offer in this transaction. The formatted question is
     /// a display receipt only and is never parsed to decide what to read.
-    mutating func applyScopeCorrection(_ action: HomeAgentAction, device: UUID, now: Date) throws {
+    mutating func applyScopeRequest(_ action: HomeAgentAction, device: UUID, now: Date) throws {
         try Task.checkCancellation()
         let current = max(now, .now)
         let plan = try HomeReplyPlan(action, in: self, device: device, now: current)

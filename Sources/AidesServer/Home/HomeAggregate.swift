@@ -16,6 +16,7 @@ struct HomeAggregate: Codable, Equatable, Sendable {
                 "Some sources are no longer available. Repeat the search to check the current scope."
             var replacement = HomeAgentConversation.Turn(question: turn.question, answer: note)
             // Keep only independently authorized, previously displayed pins.
+            replacement.scopeQuery = turn.scopeQuery
             replacement.tasks = turn.tasks
             replacement.itemVersions = turn.itemVersions
             conversation.turns[index] = replacement

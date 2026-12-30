@@ -54,7 +54,31 @@ struct HomeReplyPlan: Sendable {
             conversation = draft
         }
         let source: HomeOverviewPage
-        if let edit = action.scopeEdit {
+        if let query = action.scopeQuery {
+            guard action.itemID == nil, action.question == nil, action.scopeEdit == nil else {
+                throw Abort(.badRequest)
+            }
+            switch query {
+            case .start(let status, let revision):
+                guard prior == nil, revision == snapshot.revision else { throw Abort(.conflict) }
+                let filter = HomeSearchRestrictions(states: [status], recent: false, role: nil,
+                                                    device: nil, assignedTarget: nil)
+                let initial = HomeScopeCorrection.Edit(revision: revision, turn: 0,
+                                                       origin: .unrestricted, target: .unrestricted)
+                let display = HomeScopeCorrection(title: nil, statuses: [status], devices: [], initial: initial)
+                guard filter.editable, let text = display.question(for: initial, chinese: chinese) else {
+                    throw Abort(.badRequest)
+                }
+                question = text
+                source = try state.homeReviewedPage(filter, device: device, now: now)
+            case .more(let turn, let revision):
+                guard let prior, revision == snapshot.revision, snapshot.nextScopeTurns?[id] == turn else {
+                    throw Abort(.conflict)
+                }
+                question = chinese ? "显示下一页。" : "Show the next page."
+                source = try state.homeNextPage(prior, device: device, now: now)
+            }
+        } else if let edit = action.scopeEdit {
             guard action.itemID == nil, action.question == nil, let list = prior?.editableList,
                   let old = list.cursor.restrictions, let offer = snapshot.scopeCorrections?[id],
                   let display = offer.question(for: edit, chinese: chinese) else { throw Abort(.conflict) }
@@ -108,6 +132,7 @@ struct HomeReplyPlan: Sendable {
               current.model?.id == model?.id, current.model?.model == model?.model,
               current.page.focus == page.focus, current.page.scope == page.scope,
               current.page.restrictions == page.restrictions, current.page.totalMatches == page.totalMatches,
+              current.page.preceding == page.preceding,
               current.page.rows.map(\.item) == page.rows.map(\.item),
               current.page.rows.map(\.eventZone) == page.rows.map(\.eventZone),
               current.page.rows.map({ $0.task?.authorization }) == page.rows.map({ $0.task?.authorization }),
@@ -148,7 +173,9 @@ struct HomeReplyPlan: Sendable {
 
     func save(_ answer: String, in state: inout ServerState, now: Date,
               generated: HomeInference.Answer? = nil) throws {
-        guard supportsGeneration || generated == nil else { throw Abort(.conflict) }
+        guard supportsGeneration || (generated == nil && answer == self.answer(interpretation: nil)) else {
+            throw Abort(.conflict)
+        }
         try check(state, now: now)
         var ledger = try state.homeLedger(action, device: device)
         var record = HomeAgentLedger.Conversation(owner: device, value: conversation)
@@ -156,6 +183,7 @@ struct HomeReplyPlan: Sendable {
             record = ledger.conversations.remove(at: index)
         }
         var turn = HomeAgentConversation.Turn(question: question, answer: answer)
+        turn.scopeQuery = action.scopeQuery
         if !tasks.isEmpty {
             turn.tasks = tasks
             var access = record.taskAccess ?? [:]
@@ -180,8 +208,9 @@ struct HomeReplyPlan: Sendable {
         record.overviewScope = page.scope
         record.overviewCursor = page.scope.map { _ in
             let index = record.value.turns.count
-            return .init(search: index, page: index, shown: page.rows.count, exceptions: false,
-                         restrictions: page.restrictions)
+            return .init(search: page.preceding?.search ?? index, page: index,
+                         shown: (page.preceding?.shown ?? 0) + page.rows.count, exceptions: false,
+                         restrictions: page.restrictions, explicitList: true)
         }
         record.lastWasDraft = nil
         record.generalTail = nil
