@@ -89,6 +89,15 @@ public struct ModelContext: Sendable {
         return copy
     }
 
+    /// A host-only edit of the instruction prefix. Preserve all fitted
+    /// messages, references, removal priorities and tool payloads verbatim.
+    package func replacingInstructionPrefix(_ prefix: String, with replacement: String) -> Self? {
+        guard !prefix.isEmpty, applicationInstructions.hasPrefix(prefix) else { return nil }
+        var copy = self
+        copy.applicationInstructions = replacement + applicationInstructions.dropFirst(prefix.count)
+        return copy
+    }
+
     public var images: [Data] { attachments.compactMap(\.image) }
 
     private struct AttachmentReference: Encodable {

@@ -236,7 +236,7 @@ extension TurnSession {
         }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.
-        if !lookup, !privateTurn, model.kind == .chatGPT, !allowsDelegation,
+        if !lookup, !privateTurn, !allowsDelegation,
            request.steering.sequence == 0, request.homeResearch == nil,
            request.queuedAfter == nil, request.projectWork == nil, interval == nil,
            !dependencies.deviceOperation, !usedWorkspace,
@@ -251,7 +251,8 @@ extension TurnSession {
                !request.permitsSubagents, missingCount == 0, consulted.isEmpty,
                request.lookupCount ?? 0 == 0,
                !selected.contains(where: { $0.label == "Lookup status" }) {
-                plan.noteDialogueScope(budget: budget)
+                if model.kind == .chatGPT { plan.noteDialogueScope(budget: budget) }
+                plan.focusOnRequestedDetails(budget: budget)
             }
         }
         return plan

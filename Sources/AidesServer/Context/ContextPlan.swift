@@ -184,6 +184,17 @@ struct ContextPlan: Sendable {
         try dependencies.fit(input, trace: &trace)
     }
 
+    /// Add a fixed reply hint only after evidence and coverage have fit.
+    /// Never pay for this hint by dropping a turn or changing its priority.
+    mutating func focusOnRequestedDetails(budget: ContextBudget) {
+        guard purpose == .reply, !input.history.isEmpty,
+              let revised = input.replacingInstructionPrefix(ChatContextPreparation.replyOpening,
+                                                             with: ChatContextPreparation.focusedOpening),
+              budget.accommodates(revised), let bytes = try? revised.inputBytes() else { return }
+        input = revised
+        trace.estimatedBytes = bytes
+    }
+
     private var dialogueScope: String {
         input.history.isEmpty
             ? "No earlier messages were supplied. This does not establish whether any exist."
