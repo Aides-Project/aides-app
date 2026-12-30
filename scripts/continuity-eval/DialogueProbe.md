@@ -120,3 +120,39 @@ Each search page is explicitly bounded by both maxHits and remaining space. Only
 For longer chats the initial prompt supplies only relative approved bounds, visible positions and estimated costs. No automatic snippets or directory of messages is sent. An optional future directory would be a separate model-selected, paged source of partial quotations, requiring explicit disclosure and accounting. A snippet would not establish a full message or rule out a late withdrawal. This trial has no such directory.
 
 When a previous V5 page leaves too little room for a no-data receipt, the receiver first tries a shorter static search example with the same controls and a fresh capacity estimate. It preserves the complete prior evidence, question, receipts, remaining calls and output budget. Failure to fit even the short form still stops the trial.
+
+## Comparing a proposed suffix with the existing signed selection
+
+Use only synthetic inputs. The DEBUG runner simulates a paired sender and a subscription host. It needs no account or service. All model outputs are injected and the test process has network access denied. Use a private test bundle from this revision and the executable digest from its build. Keep the files in a private directory. Run from the matching package or archived runner.
+
+```sh
+umask 077
+tool=scripts/continuity-eval/dialogue_probe.py
+python3 -B "$tool" range-index --cases "$D/cases.json" --window 32768 --out "$D/reviews.json"
+# Add the raw proposals and any independent human decisions to reviews.json.
+python3 -B "$tool" ranges --cases "$D/cases.json" --reviews "$D/reviews.json" --window 32768 \
+  --bundle "$B" --sha256 "$H" --control-v4 --ordinary --out "$D/results.jsonl"
+```
+
+The cases file is the same unscored array used in the subscription history replay. Each row contains a unique string or integer `id`, `ask`, and `turns` as complete pairs in user–assistant order. The optional `peer` must be true for this trial. Windows are 32768, 65536 and 131072. The index contains no decisions. It binds the question bytes for the simulated local sender and the ordered fixture and window for review. Keep the returned id and digests intact. For example, add these fields to one index row with seven original pairs.
+
+```json
+{
+  "proposal":"{\"scope\":\"last\",\"count\":2,\"excludeProjectMemory\":true}",
+  "confirm":[5,7],
+  "manual":[5,7],
+  "event":"normal"
+}
+```
+
+* `proposal` is the raw sender text, including mistakes. The optional `model` is a supported synthetic local profile, defaulting to `qwen3.5-4b-4bit`. This offline parser replay does not establish model accuracy.
+* `confirm` simulates the user's affirmative approval after reviewing the proposed full text. It must independently specify the same complete suffix. Withhold it to simulate an unanswered suggestion, or set `decline:true` instead. A stop, invalid proposal, stale snapshot, or different range never submits this arm. The comparison does not disclose a chat start.
+* `manual` is a separate explicit choice, even if the proposal is absent or wrong. Both ranges use zero-based, half-open **pair** offsets. To test a corrected choice, give the separate manual interval. The host still decides whether it satisfies the original restrictions. To test a refusal alone, omit `manual` and the optional controls.
+* `event` applies to signed arms only. Choose `normal`, `reopen` (new service from the persisted queue), `revokeAfterReview` (remove the paired sender before admission), or `revokeQueued` (reopen, revoke, check cancellation and claimability).
+* `--control-v4` explicitly opts into the old V4-local synthetic lookup experiment using the same injected sender output. `--ordinary` independently exercises a normal request with no manual selection or extra lookup. These use new stores and operate independently even on rows with a declined suggestion. No arm falls back to another.
+
+Every signed attempt uses the real range constructor, preview, source receipts, admission, queue, authorization rechecks, runtime and subscription body encoder. `signedPositions` is proof of preview only. `exact:true` requires the submitted question and the selected authors and text in order in the actual request, no ordinary history, no additional lookup, and one simulated reply frame. All reported positions use zero-based **message** offsets. A process exit of zero only confirms that the experiment ran.
+
+Read the JSONL records and the joint stage counts on stdout. Compare the same row across arms. An unsigned lookup stopped at `admission/boundedRange` can still be usable as a separately confirmed interval. A signed suffix stopped at that same stage with `directions.range=needsReview` indicates that the host could not resolve the whole restriction. `isolatedCounts` reuses the host parser on up to 32 separate read clauses, for diagnosis only. A count found in isolation cannot establish the user's intent. `cloudRangeReview`, `priorSourceConflict`, recipient restrictions, changed credentials and invalid previews remain distinct. A V4 `scope` failure occurs **after** admission and does not measure whether the signed path accepts the original.
+
+For single-story runs, add `--diagnose` to `run` to record frozen scope flags in `result.json`. This works with V5 as well. `fileIntent` is the lexical file action. `deviceAction`, `deviceTarget` and `deviceClarify` are facts on the admitted task. `memoryRequest` reports only the pre-existing memory suggestion predicate. None of these observations grant access or establish a write. The extra flags stay outside all model requests.

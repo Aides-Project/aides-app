@@ -47,6 +47,8 @@ def drive(args):
     env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME") if k in os.environ}
     env.update(AIDES_ENABLE_MLX="0", GIT_ALLOW_PROTOCOL="file",
                AIDES_DIALOGUE_PROBE="synthetic", AIDES_DIALOGUE_DIR=str(args.out.resolve(strict=True)))
+    if args.diagnose:
+        env["AIDES_DIALOGUE_DIAGNOSTICS"] = "1"
     # Same package lock, deny-network sandbox and Swift Testing runner as the Home receiver.
     subprocess.run(command, check=True, env=env, cwd=cpu.REPO)
     result = json.loads(read(args.out / "result.json", 256 * 1024))
@@ -129,7 +131,10 @@ def outcome(row, arm):
     if stage == "scope":
         flags = entry["diagnostics"]
         blocked = [key for key, value in (("blocksDiscovery", "yes"), ("chat", "no"),
-                   ("excludesHistory", "yes"), ("turnOmission", "yes")) if flags[key] == value]
+                   ("excludesHistory", "yes"), ("turnOmission", "yes"), ("deviceTarget", "yes"),
+                   ("deviceClarify", "yes")) if flags[key] == value]
+        if flags["deviceAction"] != "absent":
+            blocked.append("deviceAction=" + flags["deviceAction"])
         if blocked:
             return "scope/" + "+".join(blocked)
     if failure == "boundedRange":
@@ -196,6 +201,7 @@ def main():
     run.add_argument("--bundle", required=True, type=Path)
     run.add_argument("--sha256", required=True)
     run.add_argument("--case", required=True, type=Path)
+    run.add_argument("--diagnose", action="store_true", help="Include frozen scope flags in the local result only.")
     run.add_argument("--out", required=True, type=Path)
     for name, action in (("range-index", prepare_ranges), ("ranges", compare_ranges)):
         sub = modes.add_parser(name)

@@ -63,7 +63,15 @@ enum ScopeComparison {
     // anything or replace its checks. Missing fields stay distinct from false.
     static func scopeFacts(_ pin: ContextRequest, question: String) -> [String:String] {
         func flag(_ value: Bool?) -> String { value.map { $0 ? "yes" : "no" } ?? "absent" }
+        let device = pin.deviceTurn
         return ["lookup":flag(pin.selection?.lookup), "blocksDiscovery":flag(pin.basis?.blocksDiscovery),
+                "lookupScope":pin.basis?.lookupScope?.rawValue ?? "absent",
+                "recall":pin.basis?.recall?.rawValue ?? "absent",
+                "fileIntent":FileAction.intent(question)?.rawValue ?? "absent",
+                "deviceAction":device?.action?.rawValue ?? "absent",
+                "deviceTarget":flag(device.map { $0.target != nil }),
+                "deviceClarify":flag(device?.clarify),
+                "memoryRequest":flag(ServerState.requestsMemory(question)),
                 "scopedRecall":flag(pin.basis?.scopedRecall), "chat":flag(pin.basis?.sourceLimits?.chat),
                 "excludesHistory":flag(pin.basis?.recall?.excludesHistory),
                 "messageOnly":flag(pin.selection?.messageOnly), "turnOmission":flag(TurnOmission(question) != nil),
@@ -183,7 +191,10 @@ enum ScopeComparison {
             result["senderFailure"] = failure(error)
             return try stop("sender")
         }
-        result["proposal"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode(proposal))
+        var advice: [String:Any] = ["scope":proposal.scope.rawValue,
+                                   "excludeProjectMemory":proposal.excludeProjectMemory]
+        if let n = proposal.count { advice["count"] = n }
+        result["proposal"] = advice
         guard review.decline != true else { return try stop("declined") }
         guard proposal.scope == .last, let n = proposal.count else { return try stop("noRangeProposal") }
         guard n <= row.turns.count, ReviewedInterval.turns.contains(n) else { return try stop("unavailableRange") }

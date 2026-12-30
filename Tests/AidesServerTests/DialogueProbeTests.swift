@@ -434,13 +434,37 @@ struct DialogueProbeTests {
         let input = folder.appending(path:"story.json")
         let draft = try Data(contentsOf:input)
         let story = try JSONDecoder().decode(ProbeStory.self,from:draft)
-        var report = await Self.run(story,in:folder)
+        let diagnose = ProcessInfo.processInfo.environment["AIDES_DIALOGUE_DIAGNOSTICS"] == "1"
+        var report = await Self.run(story,in:folder,diagnose:diagnose)
         // For a stopped sender trial, prove the original offline draft has
         // not changed. No second model, release, or automatic resend.
         if story.grant.localFirst || story.senderReview != nil, report.stopped != nil, report.frames.isEmpty {
             report.draftRetained = try Data(contentsOf:input) == draft
         }
         try JSONEncoder().encode(report).write(to:folder.appending(path:"result.json"),options:.withoutOverwriting)
+    }
+
+    @Test func scopeTrialReportsDeviceIntentWithoutGrantingIt() async throws {
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v5",first:1,last:12,lastPairs:nil,fromDay:nil,throughDay:nil)
+        for (ask,blocked) in [("How much will I save each month?",true), ("How much would I save?",false),
+                              ("How much will I spend each month?",false), ("Save this as a project memory.",true)] {
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let story = ProbeStory(turns:(1...12).map { ["Sample \($0)", "Noted."] },ask:ask,grant:grant,
+                                   days:nil,window:32768,scripts:["Done."],revoke:nil,lookup:true)
+            let report = await Self.run(story,in:folder,diagnose:true)
+            let facts = try #require(report.diagnostics)
+            #expect(facts["lookup"] == "yes")
+            #expect(facts["deviceAction"] == (blocked ? "save" : "absent"))
+            #expect(facts["deviceTarget"] == "no")
+            #expect(facts["deviceClarify"] == (blocked ? "yes" : "no"))
+            #expect(report.frames.count == (blocked ? 0 : 1))
+            #expect(report.stage == (blocked ? "scope" : "complete"))
+            if blocked {
+                #expect(!FileManager.default.fileExists(atPath:folder.appending(path:"00.request.json").path))
+            }
+        }
     }
 
     @Test func firstTurnAndBoundedSuccessor() async throws {
