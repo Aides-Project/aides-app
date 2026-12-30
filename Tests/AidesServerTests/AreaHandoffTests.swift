@@ -93,13 +93,16 @@ struct AreaHandoffTests {
         var selection = TurnSelection(revision: before.contextRevision ?? 0)
         selection.modelID = w.f.model.id
         selection.workspaceSources = [chosen]
-        selection.handoffChatID = target.id
+        selection.handoffChatID = specified ? target.id : nil
+        selection.lookup = true
+        selection.areaChange = .shiftEvent(minutes: 30)
+        let route = try #require(ChatModelRoute(w.f.model, in: before.app))
         let input = NewMessage(text: specified ? "把这场会议推迟半小时" : "把Coding日历里的项目例会推迟半小时",
                                modelID: w.f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-                               toolkitMailAccountID: nil, selection: specified ? selection : .legacyLookup(w.f.model, in: before),
-                               componentLocale: "zh-Hans", requestID: UUID())
-        _ = try await service.message(in: chat.id, input: input, deviceID: sender)
+                               toolkitMailAccountID: nil, selection: selection,
+                               componentLocale: "zh-Hans", expectedRoute: route, requestID: UUID())
+        _ = try await service.message(in: chat.id, input: input, deviceID: sender, areaChangeRoute: true)
         let origin = try #require(try await store.claimQueuedReply())
         let pending = await store.snapshot()
         let pin = try #require(pending.context.requests[origin.run.id])
@@ -115,9 +118,7 @@ struct AreaHandoffTests {
         }
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
-        let proposal = try operations.legacyProposal(claim: origin, in: pending, source: chosen,
-                                                     action: .shiftEvent(minutes: 30))
-        _ = try await operations.deliverHandoff(proposal, claim: origin, store: store)
+        try await operations.deliverAreaChange(origin, model: w.f.model, store: store)
         let delivered = await store.snapshot()
         let record = try #require(delivered.handoffs?.records.values.first)
         let task = record.targetTaskID

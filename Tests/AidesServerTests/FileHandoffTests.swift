@@ -100,13 +100,31 @@ struct FileHandoffTests {
                                                           in: state, host: service.host, store: store)
         let signed = try #require(matches.hits.first?.source)
         var selection = TurnSelection.legacyLookup(f.model, in: state)
-        if mode == "selected" { selection.workspaceSources = [signed] }
+        // Keep the prior stored-record defenses for grants that cannot
+        // even enter the new form. Also test their refusal at admission.
+        let supported = !["wrongDevice", "readOnly", "differentRoot"].contains(mode)
+        if supported {
+            selection.workspaceSources = [signed]
+            selection.areaChange = .rename(name: "Filed.txt")
+        }
+        let route = try #require(ChatModelRoute(f.model, in: state.app))
         let text = mode == "approve" ? "把Receipts领域的文件Voucher.txt重命名为Filed.txt" :
             "Rename Receipts file Voucher.txt to Filed.txt"
         let message = NewMessage(text: text, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-            selection: selection, targetDevice: mode == "wrongDevice" ? f.peer : nil)
-        _ = try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
+            selection: selection, targetDevice: mode == "wrongDevice" ? f.peer : nil,
+            expectedRoute: route, requestID: UUID())
+        if !supported {
+            var denied = message
+            denied.selection?.workspaceSources = [signed]
+            denied.selection?.areaChange = .rename(name: "Filed.txt")
+            let invalid = denied
+            await #expect(throws: (any Error).self) {
+                _ = try await service.message(in: f.chat.id, input: invalid, deviceID: f.peer, areaChangeRoute: true)
+            }
+            #expect(await store.snapshot().handoffs == nil)
+        }
+        _ = try await service.message(in: f.chat.id, input: message, deviceID: f.peer, areaChangeRoute: supported)
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
         let origin = try #require(try await store.claimQueuedReply())
@@ -121,10 +139,14 @@ struct FileHandoffTests {
             return
         }
         let proposal = try operations.legacyProposal(claim: origin, in: pendingSource, source: signed, action: action)
-        // Even a literal name in the accepted prompt cannot stand in for
-        // the original private argument that was never written to disk.
+        // Neither a literal name nor a form on the source task can stand
+        // in for the destination's private per-session argument.
         #expect(throws: (any Error).self) { try proposal.renameDestination(in: pendingSource) }
-        _ = try await operations.deliverHandoff(proposal, claim: origin, store: store, renameTo: "Filed.txt")
+        if supported {
+            try await operations.deliverAreaChange(origin, model: f.model, store: store)
+        } else {
+            _ = try await operations.deliverHandoff(proposal, claim: origin, store: store, renameTo: "Filed.txt")
+        }
         let delivered = await store.snapshot()
         #expect(delivered.agentReceipts(origin.run.id).isEmpty)
         #expect(try Data(contentsOf: before) == bytes)
