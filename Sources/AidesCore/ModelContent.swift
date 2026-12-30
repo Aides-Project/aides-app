@@ -42,10 +42,19 @@ public enum ModelContent {
     // Check the required separator first. The full expression uses the
     // exact same rule on the same normalized string, including word boundaries.
     private static let separator = #"(?:[:=]|\bis\b|是|为)"#
+    // Keep the token field distinct from a longer Latin identifier.
+    // A preceding Han character or a separator is still a valid boundary.
+    private static let tokenField = #"(?<![a-z0-9])(?:(?:access|refresh|id)[_ -]?)?token"#
+
+    // A string may end at the label. In serialized text the next character
+    // can be a JSON delimiter, not a value. A quoted delimiter on its own
+    // is still a real value when it has a closing quote.
+    private static let value = #"(?:[^\s"'“”‘’]|["'“‘](?:[^\s"'“”‘’,}\]]|[,}\]][^"'”’\r\n]*["'”’](?![\p{L}\p{N}_])))"#
     private static let assignment = expressions([
         separator,
-        #"(?:password|passwd|passcode|(?:access|refresh|id)?[_ -]?token|api[_ -]?key|(?:client[_ -]?)?secret|code[_ -]?verifier|(?:user|device)[_ -]?code|private[_ -]?key|otp|verification code|one[- ]time code|密码|口令|私钥|密钥|令牌|验证码|动态码)["']?\s*"#
-            + separator + #"\s*["']?[^\s"']+"#
+        #"(?:password|passwd|passcode|"# + tokenField +
+        #"|api[_ -]?key|(?:client[_ -]?)?secret|code[_ -]?verifier|(?:user|device)[_ -]?code|private[_ -]?key|otp|verification code|one[- ]time code|密码|口令|私钥|密钥|令牌|验证码|动态码)["'”’]?\s*"#
+            + separator + #"\s*"# + value
     ])
 
     // Each of these rules requires at least three adjacent decimal digits.
@@ -61,10 +70,11 @@ public enum ModelContent {
         #"(?:passport|national[ _-]?id|identity[ _-]?card|ssn|social security|credit card|card number)(?:[ _-]?(?:number|no\.?))?[\s:="']+(?:is\s+)?[a-z0-9-]*\d{3,}"#
     ])
 
-    // A sensitive field is supplied by a structured source. Free text does not
-    // acquire a field classification from its topic or punctuation.
+    // A number marker or assignment admits an all-letter identifier.
+    // Without either, require a digit or hyphen in the same identifier.
     private static let identities = expressions([
-        #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?(?:号(?:码)?|号码)?[\s:="']*(?:是|为)?\s*[a-z0-9-]{4,}"#
+        #"(?:身份证|证件|护照|社保|银行卡|信用卡)(?:件)?"#
+            + #"(?:号(?:码)?[\s:="']*(?:是|为)?\s*|[\s"']*[:=是为][\s"']*|[\s"']*(?=[a-z]*[\d-]))[a-z\d-]{4,}"#
     ])
 
     // Only existence matters. Keeping alternatives separate lets ICU use
