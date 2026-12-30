@@ -101,6 +101,7 @@ private struct ProbeReport: Codable {
     var draftRetained: Bool?
     var stage = "input"
     var stopped: String?
+    var diagnostics: [String:String]?
 }
 
 struct DialogueProbeTests {
@@ -199,7 +200,7 @@ struct DialogueProbeTests {
         return ContextPlan(purpose:.reply,input:input,trace:trace,dependencies:deps)
     }
 
-    private static func run(_ fixture: ProbeStory, in folder: URL) async -> ProbeReport {
+    private static func run(_ fixture: ProbeStory, in folder: URL, diagnose: Bool = false) async -> ProbeReport {
         var report = ProbeReport()
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
@@ -259,6 +260,7 @@ struct DialogueProbeTests {
             let state = await service.store.snapshot()
             guard let pin = state.context.requests[claim.run.id] else { throw ProbeFailure.approval }
             report.stage = "scope"
+            if diagnose { report.diagnostics = ScopeComparison.scopeFacts(pin, question:story.ask) }
             let dialogue = try ProbeDialogue(story:story,pin:pin,state:state)
             let registry = ComponentRegistry(workspace:host.directory)
             var results = [ProbeAction.Result]()
@@ -386,12 +388,40 @@ struct DialogueProbeTests {
             }
             throw ProbeFailure.limit
         } catch {
+            if diagnose {
+                var details = report.diagnostics ?? [:]
+                details["failure"] = ScopeComparison.failure(error)
+                report.diagnostics = details
+            }
             report.stopped = (error as? ProbeFailure)?.rawValue ?? String(describing:type(of:error))
             if fixture.scripts != nil, ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == nil {
                 print("Offline probe stopped",report.stage,report.stopped ?? "unknown")
             }
             return report
         }
+    }
+
+    // Independent V4 control only. A successful sender proposal here still
+    // has to enter the original lookup gate. It never creates an interval.
+    static func scopeControl(_ story: ProbeStory, folder: URL) async throws -> Data {
+        let report = await run(story,in:folder,diagnose:true)
+        var result: [String:Any] = ["stage":report.stage, "calls":report.frames.count]
+        if let details = report.diagnostics { result["diagnostics"] = details }
+        if let stopped = report.stopped { result["stopped"] = stopped }
+        if let decision = report.local {
+            result["mode"] = decision.scope.rawValue
+            if let n = decision.count { result["proposedPairs"] = n }
+        }
+        if let frame = report.frames.first, let decision = report.local {
+            var checked = story
+            checked.checkedScope = decision
+            let lower = try checked.range().lowerBound
+            result["positions"] = frame.positions.flatMap { i in
+                let j = 2 * (lower + i - 1)
+                return [j,j+1]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject:result)
     }
 
     @Test(.enabled(if:ProcessInfo.processInfo.environment["AIDES_DIALOGUE_PROBE"] == "synthetic"))

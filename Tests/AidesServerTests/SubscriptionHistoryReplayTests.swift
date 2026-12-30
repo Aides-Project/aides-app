@@ -55,7 +55,7 @@ struct SubscriptionHistoryReplayTests {
     }
 
     private enum Invalid: Error { case input, window, seed, route, payload }
-    private struct Story: Decodable, Sendable {
+    struct Story: Decodable, Sendable {
         enum ID: Decodable, Hashable, Sendable {
             case number(Int), label(String)
             init(from decoder: Decoder) throws {
@@ -131,7 +131,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private struct Reviewed: Decodable {
+    struct Reviewed: Decodable {
         let position: Int
         let query: String
     }
@@ -221,9 +221,9 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    private func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
+    func replay(_ row: Story, window: Int, text: Bool, lookup: Bool = false, interval: Range<Int>? = nil, testSkippedPreview: Bool = false, messageOnly: Bool = false, picks: [Reviewed]? = nil,
                         refusedDraft: String? = nil, auditEdits: Bool = false, referenceTurns: Range<Int>? = nil,
-                        confirmStart: Bool = false) async throws -> Data {
+                        confirmStart: Bool = false, rangeTrial: String? = nil) async throws -> Data {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let start = ContinuousClock.now
@@ -233,7 +233,7 @@ struct SubscriptionHistoryReplayTests {
             let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
                                               "AIDES_MODEL_CACHE_DIR": root.appending(path: "cache").path],
                                 deviceDescription: .init(family: .mini))
-            let service = try await SubscriptionBudgetTests.subscriptionHost(host) {
+            var service = try await SubscriptionBudgetTests.subscriptionHost(host) {
                 #","context_window":\#(window)"#
             }
             let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
@@ -275,6 +275,7 @@ struct SubscriptionHistoryReplayTests {
             var reviewed = try await reviewedSelection(in: await service.store.snapshot(), chatID: id,
                                                        device: device, model: model, registry: registry, picks: picks, referenceTurns: referenceTurns)
             if let interval {
+                if rangeTrial != nil { stage = "constructInterval" }
                 let snapshot = await service.store.snapshot()
                 guard reviewed == nil, let chat = snapshot.app.chats.first(where: { $0.id == id }),
                       interval.lowerBound >= 0, interval.upperBound <= row.turns.count,
@@ -289,6 +290,7 @@ struct SubscriptionHistoryReplayTests {
                 var draft = OptionsRequest(chat)
                 draft.reviewInterval = range
                 let checked = try AppJSON.decoder().decode(OptionsRequest.self, from: AppJSON.encoder().encode(draft))
+                if rangeTrial != nil { stage = "signInterval" }
                 do {
                     selection.workspaceSources = try snapshot.reviewInterval(checked, device: device)
                 } catch let error as Abort where error.status == .payloadTooLarge {
@@ -319,6 +321,20 @@ struct SubscriptionHistoryReplayTests {
                     result["ordinaryDowngradeRefused"] = true
                 }
                 reviewed = selection
+                #if DEBUG
+                if let rangeTrial {
+                    guard !lookup, device == peer, selection.validIntervalPicks,
+                          checked.reviewInterval == range else { throw Invalid.route }
+                    result["signedPositions"] = (selection.workspaceSources ?? []).compactMap { address in
+                        chat.messages.firstIndex { $0.id == address.id }
+                    }
+                    if rangeTrial == "revokeAfterReview" {
+                        stage = "revokeAfterReview"
+                        _ = try await service.revoke(peer,deviceID:owner)
+                        result["peerRevoked"] = true
+                    }
+                }
+                #endif
             }
             if lookup {
                 guard reviewed == nil else { throw Invalid.input }
@@ -345,19 +361,58 @@ struct SubscriptionHistoryReplayTests {
             do {
                 _ = try await service.message(in: id, input: Self.message(row.ask, route: route, selection: reviewed),
                                               deviceID: device)
-            } catch let error as Abort where error.status.code == 400 &&
-                [TurnOmission.cloudRangeNotice, TurnOmission.boundedRangeNotice,
-                 TurnOmission.localProcessingNotice, TurnOmission.audienceNotice].contains(error.reason) {
+            } catch let error as Abort {
                 let denied = await service.store.snapshot()
-                result["requiresRangeReview"] = true
-                if error.reason == TurnOmission.boundedRangeNotice { result["limitedHistoryUnverified"] = true }
-                result["reviewReason"] = error.reason == TurnOmission.audienceNotice ? "recipient" :
-                    error.reason == TurnOmission.localProcessingNotice ? "device" : "history"
-                if error.reason == TurnOmission.localProcessingNotice { result["requiresLocalModel"] = true }
+                let review = error.status.code == 400 &&
+                    [TurnOmission.cloudRangeNotice, TurnOmission.boundedRangeNotice,
+                     TurnOmission.localProcessingNotice, TurnOmission.audienceNotice].contains(error.reason)
+                guard review || rangeTrial != nil else { throw error }
+                if review {
+                    result["requiresRangeReview"] = true
+                    if error.reason == TurnOmission.boundedRangeNotice { result["limitedHistoryUnverified"] = true }
+                    result["reviewReason"] = error.reason == TurnOmission.audienceNotice ? "recipient" :
+                        error.reason == TurnOmission.localProcessingNotice ? "device" : "history"
+                    if error.reason == TurnOmission.localProcessingNotice { result["requiresLocalModel"] = true }
+                }
                 result["historyUnchanged"] = denied.app.chats.first(where: { $0.id == id })?.messages.count == row.turns.count * 2
                 result["noPendingTask"] = !denied.runs.contains { $0.status == .queued || $0.status == .running }
                 throw error
             }
+            #if DEBUG
+            if let rangeTrial {
+                result["admitted"] = true
+                if rangeTrial == "reopen" || rangeTrial == "revokeQueued" {
+                    stage = "reopen"
+                    let queued = await service.store.snapshot()
+                    guard let task = queued.runs.last(where: { $0.status == .queued }),
+                          let frozen = queued.context.requests[task.id],
+                          let interval = reviewed?.reviewedInterval, frozen.selection?.reviewedInterval == interval
+                    else { throw Invalid.route }
+                    // Re-open the persisted queue. Never mint new picks on restart.
+                    service = try await SubscriptionBudgetTests.subscriptionHost(host) {
+                        #","context_window":\#(window)"#
+                    }
+                    let restored = await service.store.snapshot()
+                    guard let saved = restored.context.requests[task.id],
+                          saved.selection?.reviewedInterval == interval,
+                          saved.selection?.workspaceSources == frozen.selection?.workspaceSources,
+                          saved.deviceID == peer else { throw Invalid.route }
+                    result["reopened"] = true
+                    if rangeTrial == "revokeQueued" {
+                        stage = "revokeQueued"
+                        _ = try await service.revoke(peer,deviceID:owner)
+                        let cancelled = await service.store.snapshot()
+                        result["peerRevoked"] = true
+                        result["noPendingTask"] = !cancelled.runs.contains { $0.status == .queued || $0.status == .running }
+                        result["cancelled"] = cancelled.runs.contains { $0.id == task.id && $0.status == .cancelled }
+                        guard try await service.store.claimQueuedReply() == nil else { throw Invalid.route }
+                        result["unclaimable"] = true
+                        throw Invalid.route
+                    }
+                }
+                stage = "claim"
+            }
+            #endif
             guard let claim = try await service.store.claimQueuedReply(), claim.run.approvedCloud else { throw Invalid.route }
             let state = await service.store.snapshot()
             guard let pin = state.context.requests[claim.run.id], let chat = state.app.chats.first(where: { $0.id == id }),
@@ -739,7 +794,12 @@ struct SubscriptionHistoryReplayTests {
         catch ModelExecutionError.inputLimit { result["errorStage"] = stage
             result["inputLimit"] = true
         }
-        catch { result["errorStage"] = stage }
+        catch {
+            result["errorStage"] = stage
+            #if DEBUG
+            if rangeTrial != nil { result["failure"] = ScopeComparison.failure(error) }
+            #endif
+        }
         result["elapsedMS"] = Self.ms(start)
         return try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
     }
