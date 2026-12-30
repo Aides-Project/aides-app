@@ -1122,6 +1122,19 @@ struct FollowUpInteractionTests {
     }
 }
 
+/// The route decides the wire format. Downstream assertions inspect the
+/// submitted fields only after the peer has checked the outer packet.
+func desktopMessagePayload(_ packet: Data, action: String) throws -> Data {
+    let fields = try #require(JSONSerialization.jsonObject(with: packet) as? [String: Any])
+    if action == "message-only" || action == "withdraw-follow-up" {
+        try #require(fields["explicitInput"] == nil)
+        return packet
+    }
+    try #require(Set(fields.keys) == ["explicitInput"])
+    let payload = try #require(fields["explicitInput"] as? [String: Any])
+    return try JSONSerialization.data(withJSONObject: payload)
+}
+
 private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
     @MainActor static weak var peer: FollowWindowPeer?
     override class func canInit(with request:URLRequest) -> Bool { true }
@@ -1176,7 +1189,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name", "agent-tools-v1", "agent-terminal-v2", "browse-reply"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
-            let data = try body()
+            let data = try desktopMessagePayload(body(), action: action)
             let input = try decoder.decode(Submission.self, from:data)
             peer.initialSubmissions.append(input.requestID)
             peer.initialBodies.append(data)
@@ -1200,9 +1213,11 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
                 throw URLError(.notConnectedToInternet)
             }
         case ("POST","follow-ups") where url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
-            status = try peer.receive(decoder.decode(ChatFollowUpRequest.self,from:body()))
+            let data = try desktopMessagePayload(body(), action: url.lastPathComponent)
+            status = try peer.receive(decoder.decode(ChatFollowUpRequest.self,from:data))
         case ("POST","withdraw-follow-up"):
-            status = try peer.withdraw(decoder.decode(ChatFollowUpWithdrawal.self,from:body()))
+            let data = try desktopMessagePayload(body(), action: url.lastPathComponent)
+            status = try peer.withdraw(decoder.decode(ChatFollowUpWithdrawal.self,from:data))
         case ("POST","cancel") where url.deletingLastPathComponent().lastPathComponent == peer.task.id.uuidString:
             peer.cancellations.append(peer.task.id)
             peer.state.tasks[0].status = .cancelled

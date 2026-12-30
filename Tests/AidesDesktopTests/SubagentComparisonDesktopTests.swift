@@ -526,8 +526,10 @@ struct SubagentComparisonDesktopTests {
         } else {
             messagePaths.append(path)
             if let localSoloPath {
-                guard path == "/api/v1/chats/\(chat.id.uuidString)/\(localSoloPath)", outcome != .unsupported else { return 404 }
-                let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                guard path == "/api/v1/chats/\(chat.id.uuidString)/\(localSoloPath)" else { return 404 }
+                let payload = try desktopMessagePayload(body, action: localSoloPath)
+                guard outcome != .unsupported else { return 404 }
+                let fields = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
                 #expect(fields["selection"] == nil && fields["approveCloud"] as? Bool == false)
                 let text = try #require(fields["text"] as? String)
                 let request = try #require((fields["requestID"] as? String).flatMap(UUID.init(uuidString:)))
@@ -539,7 +541,8 @@ struct SubagentComparisonDesktopTests {
             }
             let action = acceptWhole ? "message-only" : acceptShared ? "shared-checks" : acceptPlain ? "messages" : "comparison-v2"
             guard path == "/api/v1/chats/\(chat.id.uuidString)/\(action)" else { return 404 }
-            let input = try AppJSON.decoder().decode(Submission.self, from: body)
+            let payload = try desktopMessagePayload(body, action: action)
+            let input = try AppJSON.decoder().decode(Submission.self, from: payload)
             submissions.append(input)
             if outcome == .unsupported { return 404 }
             if outcome == .timeout { return 408 }
