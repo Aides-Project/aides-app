@@ -137,6 +137,14 @@ struct ChatBrowseReplayTests {
         }
         let service = scenario == .reopen ? try await open(host, client: client) : original
         let queued = try await service.store.claimQueuedReply()
+        if scenario == .reopen {
+            let restored = await service.store.snapshot()
+            let run = try #require(restored.runs.first { $0.chatID == target })
+            #expect(queued == nil && run.status == .failed && run.error == RunSummary.reselectForNewMessage)
+            #expect(!restored.context.calls.values.contains { $0.taskID == run.id })
+            #expect(restored.app.chats.first { $0.id == target }?.messages.count == 1)
+            return Replay(frames: await receiver.frames, status: run.status, error: run.error)
+        }
         let claim = try #require(queued)
         try #require(claim.chatID == target && claim.run.approvedCloud)
         let task = claim.run.id
@@ -224,9 +232,14 @@ struct ChatBrowseReplayTests {
         #expect(body.contains("CoralMark") && !body.contains("StartMark") && !body.contains("AmberMark"))
     }
 
-    @Test(arguments: [Scenario.browse, .reopen])
-    func grantedIntervalIsReadOnlyAfterListing(_ scenario: Scenario) async throws {
-        let result = try await Self.run(scenario)
+    @Test func restartingEndsTheSingleUseGrant() async throws {
+        let result = try await Self.run(.reopen)
+        #expect(!result.rejected && result.status == .failed && result.frames.isEmpty)
+        #expect(result.error == RunSummary.reselectForNewMessage && result.answer == nil)
+    }
+
+    @Test func grantedIntervalIsReadOnlyAfterListing() async throws {
+        let result = try await Self.run(.browse)
         try #require(result.status == .completed && result.frames.count == 3, "\(result.error ?? "No completion")")
         let wire = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "browse") }
         let tools = try #require(wire[0]["tools"]?.arrayValue)

@@ -19,7 +19,7 @@ cat > "$D/case.json" <<'JSON'
   "grant":{"version":"synthetic-reviewed-browse-v1",
            "reviewedQuestion":"Which shade did I choose for the mural?",
            "chats":["studio"],"ranges":{"studio":[2,2]}},
-  "lookup":true,"window":32768,"reopen":true,
+  "lookup":true,"window":32768,"reopen":false,
   "scripts":[
     "[{\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_a\",\"name\":\"catalog\",\"arguments\":\"{\\\"limit\\\":10}\"}]",
     "[{\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_b\",\"name\":\"read\",\"arguments\":\"{\\\"chat\\\":\\\"C1\\\",\\\"at\\\":\\\"C1.1\\\",\\\"bytes\\\":4096,\\\"limit\\\":2}\"}]",
@@ -32,7 +32,7 @@ python3 -B "$T" drive --case "$D/case.json" --bundle "$B" --sha256 "$H" --out "$
 
 The grant must match the question byte for byte. List 1–32 distinct reviewed chat keys. Each optional `ranges` entry gives inclusive, **one-based pair numbers**. Omitting a key in `ranges` selects that entire listed chat. Omitted chats stay outside the grant. Handles and message positions count within the approved slices. Here `C1.1` is the second user turn in the source. The question starts a new empty chat. Try `lookup:false` or add `"restriction":"disabled"` to a selected chat for denial controls. A rejected grant cannot silently become a smaller selection.
 
-Use up to 100 synthetic chats, 1024 pairs total, 20,000 UTF-8 bytes per message. `reopen:true` reopens the queued workspace before claiming the reply. `window` sets the synthetic profile to 8192, 16384, 32768 (default), 65536 or 131072. The production API budget still applies its cap. Check the actual `inputLimit` in `result.json`.
+Use up to 100 synthetic chats, 1024 pairs total, 20,000 UTF-8 bytes per message. `reopen:true` reopens the queued workspace before claiming the reply. The single-use grant expires on restart. Expect stage `reselect` and zero model calls. `window` sets the synthetic profile to 8192, 16384, 32768 (default), 65536 or 131072. The production API budget still applies its cap. Check the actual `inputLimit` in `result.json`.
 
 ## Manual steps
 

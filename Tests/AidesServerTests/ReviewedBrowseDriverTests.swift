@@ -276,6 +276,14 @@ struct ReviewedBrowseDriverTests {
         if story.reopen == true {
             service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { "" }
             report.reopened = true
+            let restored = await service.store.snapshot()
+            guard let task = restored.runs.first(where: { $0.chatID == target }),
+                  task.status == .failed, task.error == RunSummary.reselectForNewMessage,
+                  !restored.context.calls.values.contains(where: { $0.taskID == task.id })
+            else { throw Stop.ledger }
+            report.stage = "reselect"
+            report.stopped = "expired"
+            return
         } else { service = original }
         guard let claim = try await service.store.claimQueuedReply(), claim.chatID == target, claim.run.approvedCloud
         else { throw Stop.queue }
