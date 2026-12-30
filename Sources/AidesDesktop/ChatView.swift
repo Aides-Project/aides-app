@@ -752,6 +752,14 @@ struct ChatView: View {
                     if homeEdit == nil { thisMacToggle }
                 }
             }
+            if !locationBlocked && !workspace.runsOnThisMac(model.kind) {
+                Text(verbatim: ccText(
+                    "Your selections control where this goes. Wording in the message won’t change them.",
+                    "处理位置和接收范围以这里的选择为准。正文里的限制不会更改这些设置。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-model-destination-scope")
+            }
             if locationBlocked {
                 Text(verbatim: workspace.locationConflict)
                     .desktopUIFont(.callout)
@@ -1109,7 +1117,7 @@ struct ChatView: View {
         do {
             if var selected = try await ChatFilePicker.select(
                 keeping: draftAttachments, supportsImages: model.acceptsLocalImages,
-                contentSize: typography.contentSize, query: draft, contextLength: model.contextLength,
+                contentSize: typography.contentSize, draftCost: ContextPurpose.estimatedCost(draft), contextLength: model.contextLength,
                 in: attachmentOwner.window,
                 current: { captured == turnTarget && canPickFiles }
             ), captured == turnTarget, canPickFiles {
@@ -1143,7 +1151,7 @@ struct ChatView: View {
               canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
-        if let issue = workspace.processingIssue(draft, provider: target.route.kind, thisMacOnly: deviceOnly.wrappedValue) {
+        if let issue = workspace.processingIssue(provider: target.route.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
             return
         }
@@ -1222,7 +1230,8 @@ struct ChatView: View {
 
     private func canSendWhole(_ review: ChatWholeReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.guardID == protection.wrappedValue.id &&
-            review.target == turnTarget && review.approval == workspace.submissionApproval(for: chat) &&
+            review.localHost == workspace.isLocalMode && review.target == turnTarget &&
+            review.approval == workspace.submissionApproval(for: chat) &&
             review.original.utf8.elementsEqual(draft.utf8) && review.baseline.matches(workspace.turnSelections[chat.id]) &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)
     }
@@ -1260,7 +1269,7 @@ struct ChatView: View {
               let selectedModel else { return }
         var choice = inlineChoice
         inlineChoice.clear()
-        if let issue = workspace.processingIssue(draft, provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
+        if let issue = workspace.processingIssue(provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
             return
         }
@@ -1280,7 +1289,6 @@ struct ChatView: View {
         if case let .pair(pair)? = checks, let selection = workspace.turnSelections[chat.id] {
             guard editor.field?.hasMarkedText() != true else { return }
             protection.wrappedValue.protect()
-            // The original draft passed processingIssue before partitioning.
             // An earlier client cannot attest to the review of duplicate text.
             guard ChatComparisonReview.supported(by: sources.options) else {
                 workspace.error = ChatComparisonReview.unsupported
@@ -1303,14 +1311,11 @@ struct ChatView: View {
                 localHost: workspace.isLocalMode)
             return
         }
-        if case .direct? = checks, let selection = workspace.turnSelections[chat.id] {
-            guard selection.isolatedComparison else {
-                workspace.error = ccText(
-                    "Your message asks for no subtasks. Turn off subtasks to keep using your selected sources.",
-                    "本条要求不分工。请关闭子任务，即可保留已选来源继续发送。")
-                return
-            }
-            protection.wrappedValue.protect()
+        if case .invalidPair? = checks {
+            workspace.error = ccText(
+                "Draft kept. Start the originals on separate lines with I1: and I2: and include text after each label.",
+                "草稿已保留。请让两份原文各起一行，分别以 I1: 和 I2: 开头。两个标记后都要有正文。")
+            return
         }
         if protection.wrappedValue.active {
             guard let target = turnTarget, editor.field?.hasMarkedText() != true,
@@ -1320,8 +1325,8 @@ struct ChatView: View {
                       recipient: recipient(selectedModel), localHost: workspace.isLocalMode,
                       previouslyWithheld: protection.wrappedValue.copy(draft).withheld) else {
                 workspace.error = ccText(
-                    "Draft kept. To send it whole, clear other sources and subtasks and check whether it requires a local model.",
-                    "草稿已保留。若要发送整稿，请取消其他来源和子任务，并检查是否要求在本机处理。")
+                    "Draft kept. To send it whole, clear other sources and turn off subtasks.",
+                    "草稿已保留。若要发送整稿，请取消其他来源并关闭子任务。")
                 return
             }
             editor.save()

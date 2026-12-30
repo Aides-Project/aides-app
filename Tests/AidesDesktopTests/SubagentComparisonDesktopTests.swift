@@ -23,8 +23,8 @@ struct SubagentComparisonDesktopTests {
     Compare both offers.
     Keep the cap at 520.
     Memo Cedar719.
-    Quote A: 32 seats, total 448.
-    Quote B: 30 seats, total 510.
+    I1: 32 seats, total 448.
+    I2: 30 seats, total 510.
     """
 
     private func isolated(newChat: Bool = false, local: Bool = false, hostLocal: Bool? = nil,
@@ -256,7 +256,8 @@ struct SubagentComparisonDesktopTests {
                 #expect(!marker.accepts(seen, original: edited))
                 let fresh = try #require(whole(edited))
                 var confirmed = review.approval
-                confirmed.whole = try #require(ChatWholeGrant(fresh, options: host))
+                let freshGrant = try #require(ChatWholeGrant(fresh, options: host))
+                confirmed.whole = freshGrant
                 #expect(marker.accepts(confirmed, original: edited))
                 #expect(!marker.accepts(confirmed, original: original))
             }
@@ -287,7 +288,8 @@ struct SubagentComparisonDesktopTests {
                 approval: review.approval, selection: workspace.turnSelections[chat], recipient: review.recipient,
                 localHost: true))
             var oldLocation = review.approval
-            oldLocation.whole = try #require(ChatWholeGrant(otherHost, options: host))
+            let otherHostGrant = try #require(ChatWholeGrant(otherHost, options: host))
+            oldLocation.whole = otherHostGrant
             #expect(await !send(original, oldLocation))
             let other = try #require(peer.state.chatModels.first { $0.connectionID == peer.model.connectionID && $0.id != peer.model.id })
             workspace.chatRoutesSeen[chat] = ChatModelRoute(other, in: peer.state)
@@ -314,7 +316,7 @@ struct SubagentComparisonDesktopTests {
     func duplicateCopyRequiresFreshConsentBeforeAnyProbe(_ prefix: String) async throws {
         try await isolated { peer in
             peer.outcome = .unsupported
-            let text = prefix + "\nP721.\nQuote A: cost 448, code P721\nQuote B: total 510."
+            let text = prefix + "\nP721.\nI1: cost 448, code P721\nI2: total 510."
             let review = try peer.review(text)
             var edited = review.draft
             edited.withholdAll()
@@ -698,8 +700,48 @@ extension SubagentComparisonDesktopTests {
         }
     }
 
+    @Test(arguments: ["1. Pine\n2. Cedar", "甲：蓝\n乙：绿", "报价甲：一百\n报价乙：二百",
+                      "Quote A: first\nQuote B: second", "Rev 2: first\nRev 3: second",
+                      "Use I1: first and I2: second as examples."])
+    func ordinaryLabelsNeedIndependentWholeMessageApproval(_ text: String) async throws {
+        try await isolated { peer in
+            guard case .shared = ChatCheckReview(text) else {
+                Issue.record("Ordinary text should allow a whole-message review.")
+                return
+            }
+            #expect(ComparisonDraft.inline(text) == nil)
+            let review = try #require(try peer.prepareShared(text))
+            #expect(review.approval.shared == nil)
+            #expect(peer.workspace.turnSelections[peer.chat.id]?.sharedSubagentInput == nil)
+            #expect(await !peer.workspace.send(text, in: peer.chat.id, modelID: peer.model.id, approveCloud: true,
+                                              approval: review.approval))
+            #expect(peer.probes.isEmpty && peer.bodies.isEmpty)
+            try #require(await peer.sendShared(review))
+            let sent = try #require(peer.submissions.first)
+            #expect(peer.submissions.count == 1 && sent.text.utf8.elementsEqual(text.utf8))
+            #expect(sent.selection.sharedSubagentInput?.matches(text) == true && sent.selection.delivery == nil)
+        }
+    }
+
+    @Test func unmarkedRestoredDraftKeepsItsPreviousProtection() async throws {
+        try await isolated { peer in
+            let text = "Keep the cap at 520.\nMemo Cedar719.\nQuote A: first\nQuote B: second"
+            let oldReview = try #require(try peer.prepareShared(text))
+            var approvedEarlier = oldReview.approval
+            approvedEarlier.shared = ChatSharedSubagentGrant(oldReview)
+            var guardState = ComparisonDraftGuard()
+            guardState.restore(.init(text: text, withheld: [1]))
+            #expect(!guardState.accepts(approvedEarlier, original: text))
+            let shared = try peer.prepareShared(text, guardState: guardState)
+            #expect(shared == nil && guardState.copy(text).withheld == [1])
+            #expect(!guardState.accepts(peer.workspace.submissionApproval(for: peer.chat), original: text))
+            #expect(peer.probes.isEmpty && peer.bodies.isEmpty)
+        }
+    }
+
     @Test(arguments: ["I1: first only", "I2: second\nI1: first", "I1: first\nI1: again",
-                      "I1: first\nI2: second\nI3: third", "I1: first\nQuote B: second"])
+                      "I1: first\nI2: second\nI3: third", "I1: first\nQuote B: second",
+                      "I1：\nI2：第二份", "I1：第一份\nI2：", "I1: first\nI3: third"])
     func malformedHeadingsCannotFallBackToWholeMessageSharing(_ headings: String) async throws {
         try await isolated { peer in
             let text = "Please share everything.\n" + headings
@@ -761,7 +803,7 @@ extension SubagentComparisonDesktopTests {
     @Test(arguments: ["Do not delegate.", "Ask two assistants.", "不要分工。", "请分别核对。"], [false, true])
     func wordingCannotSelectOrAuthorizeAReview(_ instruction: String, _ pair: Bool) async throws {
         try await isolated { peer in
-            let text = pair ? instruction + "\nQuote A: first item\nQuote B: second item" : instruction
+            let text = pair ? instruction + "\nI1：first item\nI2：second item" : instruction
             let shared = try peer.prepareShared(text)
             switch ChatCheckReview(text) {
             case .pair(let draft) where pair:
@@ -792,7 +834,8 @@ extension SubagentComparisonDesktopTests {
             #expect(afterClosing.withheldRanges.count == (pair ? 1 : 0))
             #expect(peer.bodies.isEmpty)
             let options = ContextOptions(revision: 7, items: [], supportsMessageOnly: true)
-            seen.whole = try #require(ChatWholeGrant(afterClosing, options: options))
+            let afterClosingGrant = try #require(ChatWholeGrant(afterClosing, options: options))
+            seen.whole = afterClosingGrant
             #expect(protected.accepts(seen, original: text))
             peer.acceptWhole = true
             try #require(await peer.workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: seen))
@@ -956,11 +999,11 @@ extension SubagentComparisonDesktopTests {
                     let prefix = (zh ? "zh-light" : "en-dark") + (separate ? "-separate" : "")
                     try await isolated { peer in
                         let copies = ProcessInfo.processInfo.environment["AIDES_COMPARISON_COPIES"] == "1"
-                        var text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\n报价甲：32 席合计 448 元。\n报价乙：30 席合计 510 元。" : original
+                        var text = zh ? "比较两份报价。\n上限为 520 元。\n备注 Cedar719。\nI1：32 席合计 448 元。\nI2：30 席合计 510 元。" : original
                         if copies {
                             text = zh
-                                ? "核对席位。\n上限为 520 元。\n含税价。\n报价甲：含税价。32 席合计 448 元。\n报价乙：30 席合计 510 元。"
-                                : "Check capacity.\nKeep the cap at 520.\nTax included.\nQuote A: Tax included. 32 seats total 448.\nQuote B: 30 seats, total 510."
+                                ? "核对席位。\n上限为 520 元。\n含税价。\nI1：含税价。32 席合计 448 元。\nI2：30 席合计 510 元。"
+                                : "Check capacity.\nKeep the cap at 520.\nTax included.\nI1: Tax included. 32 seats total 448.\nI2: 30 seats, total 510."
                         }
                         let review = try peer.review(text, supported: true, separate: separate)
                         var accepted: ChatComparisonGrant?
@@ -1228,8 +1271,8 @@ extension SubagentComparisonDesktopTests {
             Compare arrival dates.
             Do not show the following supplement to either reviewer.
             OrchardData731.
-            Quote A: 32 seats, total 448.
-            Quote B: 30 seats, total 510.
+            I1: 32 seats, total 448.
+            I2: 30 seats, total 510.
             """
             let review = try peer.review(contents, supported: true, separate: !first)
             var draft = review.draft

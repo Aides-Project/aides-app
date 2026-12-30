@@ -27,7 +27,8 @@ struct ComparisonScopeScreensTests {
                 draft.choices = [.withheld, .main]
                 summaries.append(DesktopLocalization.$shared.withValue(localization) { draft.reviewedSummary })
                 let delivery = try #require(draft.delivery)
-                #expect(delivery.conditions == [.init(text: "OakMemo733.", audience: .main)])
+                #expect(delivery.conditions.map(\.text) == ["OakMemo733."])
+                #expect(delivery.conditions.map(\.audience) == [.main])
                 for role in [ComparisonDelivery.Role.planning, .first, .second] {
                     #expect(!delivery.question(for: role).contains("OakMemo733"))
                 }
@@ -164,7 +165,8 @@ struct ComparisonScopeScreensTests {
         try #require(reassigned.requiresCopyReview && reassigned.delivery == nil)
         reassigned.setCopiesApproved(true)
         let approved = try #require(reassigned.delivery)
-        #expect(approved.conditions == [.init(text: note, audience: .firstAndMain)])
+        #expect(approved.conditions.map(\.text) == [note])
+        #expect(approved.conditions.map(\.audience) == [.firstAndMain])
         reassigned.choices[2] = .secondAndMain
         try #require(reassigned.changedCopyReview && reassigned.delivery == nil)
         try await editor("copy-reassigned", reassigned)

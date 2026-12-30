@@ -6,7 +6,7 @@ import Vision
 
 @MainActor
 enum ChatFilePicker {
-    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat, query: String = "",
+    static func select(keeping existing: [ChatFileAttachment], supportsImages: Bool, contentSize: CGFloat, draftCost: Int,
                        contextLength: Int? = nil, in parent: NSWindow?,
                        current: @MainActor () -> Bool = { true }) async throws -> [ChatFileAttachment]? {
         guard existing.count < ChatFileAttachment.maximumCount else { throw ChatAttachmentError.count }
@@ -16,7 +16,7 @@ enum ChatFilePicker {
         panel.canCreateDirectories = false
         panel.title = L10n.text("Attach images or files")
         panel.prompt = L10n.text("Attach")
-        panel.message = L10n.text("Review selected pages, lines, image regions or media times. Folders share immediate names only.")
+        panel.message = L10n.text("Text files up to 32 KiB are added to your draft in full. For larger text files up to 4 MiB, preview by line number or search. Choose PDF pages, image regions or media times. Folders share immediate names only.")
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -41,15 +41,14 @@ enum ChatFilePicker {
         for url in urls {
             guard current(), parent.isVisible, !Task.isCancelled else { return nil }
             if try await Task.detached(priority: .userInitiated, operation: { try SelectedMaterial.needsReview(url) }).value {
-                guard let selection = try await chooseRange(url, query: query, supportsImages: supportsImages,
-                                                      contextLength:contextLength, existing:result, parent:parent),
+                guard let selection = try await chooseRange(url, draftCost:draftCost, supportsImages:supportsImages,
+                                                      contextLength:contextLength, existing:result, parent:parent, current:current),
                       current(), parent.isVisible, !Task.isCancelled else { return nil }
                 switch selection {
                 case .photo:
                     photosOnly.insert(result.count)
                     result.append(try await Task.detached(priority:.userInitiated) { try ChatFileSnapshot.read(url) }.value)
-                case .review(let options):
-                    guard let review = try await prepare(url, options: options, parent: parent) else { return nil }
+                case .review(let review):
                     excerpts.formUnion(review.files.map(\.id))
                     for file in review.files { warnings[file.id] = review.notice }
                     if let text = review.files.first, !review.locations.isEmpty { positions[text.id] = review.locations }
@@ -145,7 +144,7 @@ enum ChatFilePicker {
                                    locations: [String] = [], photos: [ChatFileAttachment] = [],
                                    files: [ChatFileAttachment] = []) async -> Bool {
         let alert = NSAlert()
-        alert.messageText = excerpt ? L10n.text("Review selected excerpts") : L10n.text("Review recognized text")
+        alert.messageText = excerpt ? L10n.text("Review what the model will receive") : L10n.text("Review recognized text")
         switch notice {
         case .shortened:
             alert.messageText = L10n.text("Review the shortened selection. Some lines are omitted.")
@@ -247,34 +246,38 @@ enum ChatFilePicker {
         return Set(choices.compactMap { $0.1.state == .on ? $0.0 : nil })
     }
 
-    private enum Selection { case photo, review(MaterialOptions) }
+    private enum Selection { case photo, review(MaterialReview) }
 
-    private static func chooseRange(_ url: URL, query: String, supportsImages: Bool,
+    private static func chooseRange(_ url: URL, draftCost: Int, supportsImages: Bool,
                                     contextLength: Int?, existing: [ChatFileAttachment],
-                                    parent: NSWindow) async throws -> Selection? {
+                                    parent: NSWindow, current: @MainActor () -> Bool) async throws -> Selection? {
         let kind = SelectedMaterial.kind(url)
-        let alert = NSAlert()
-        alert.messageText = url.lastPathComponent
-        let range = NSTextField()
+        let range = NSTextField(), terms = NSTextField()
+        let instructions: String
         switch kind {
         case .pdf:
-            alert.informativeText = L10n.text("Choose up to 12 pages, for example 3,5-7. For a search preview, leave this blank and use your draft question.")
+            instructions = L10n.text("Choose a range or search terms. Enter up to 12 pages, e.g. 3,5-7. Search runs on this Mac.")
             range.placeholderString = L10n.text("PDF pages")
         case .text:
-            alert.informativeText = L10n.text("Choose up to 200 lines, for example 3,5-7. Leave blank to search using your draft question.")
+            instructions = L10n.text("Choose a range or search terms. Enter up to 200 lines, e.g. 3,5-7. Search runs on this Mac and includes nearby lines.")
             range.placeholderString = L10n.text("Line numbers")
         case .image:
-            alert.informativeText = L10n.text("Read the upright image or enter a region in pixels from the top left. Only the first frame is read.")
+            instructions = L10n.text("Choose the whole image, a region in pixels from the top left, or up to three table IDs for matching text and nearby labels. Only the first frame is read.")
             range.placeholderString = L10n.text("Left, top, width, height")
         case .subtitles:
-            alert.informativeText = L10n.text("Choose a time or range for the selected transcript. Leave blank to use your draft.")
+            instructions = L10n.text("Enter a time or range, or search the subtitles on this Mac.")
             range.placeholderString = L10n.text("Time, e.g. 01:05 or 00:42-01:18")
         case .audio,.video:
-            alert.informativeText = L10n.text("Choose up to two minutes. A single time includes nearby speech and subtitles within six seconds. Leave blank to sample or use a time in your draft. Transcription uses installed languages only.")
+            instructions = L10n.text("Enter a time or up to two minutes, or choose a sample. A point includes speech and subtitles within six seconds. Sampling can include the entire recording if it lasts two minutes or less. Transcription uses installed languages only.")
             range.placeholderString = L10n.text("Time, e.g. 01:05 or 00:42-01:18")
         }
-        range.setAccessibilityLabel(range.placeholderString)
-        range.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        terms.placeholderString = kind == .image
+            ? L10n.text("Table IDs (optional, text only), e.g. AB3,TB2")
+            : L10n.text("Search terms")
+        for field in [range, terms] {
+            field.setAccessibilityLabel(field.placeholderString)
+            field.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        }
         let title = kind == .video ? L10n.text("Include up to three sampled frames") :
             L10n.text("Also include images of these pages (up to three)")
         let photos = NSButton(checkboxWithTitle:title, target:nil, action:nil)
@@ -283,11 +286,14 @@ enum ChatFilePicker {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.addArrangedSubview(range)
+        let sample = NSButton(checkboxWithTitle:L10n.text("Preview a sample"), target:nil, action:nil)
+        let whole = NSButton(checkboxWithTitle:L10n.text("Review the entire image"), target:nil, action:nil)
+        sample.state = .off
+        whole.state = .off
+        if kind == .audio || kind == .video { stack.addArrangedSubview(sample) }
+        else { stack.addArrangedSubview(terms) }
+        if kind == .image { stack.addArrangedSubview(whole) }
         if supportsImages && (kind == .pdf || kind == .video) { stack.addArrangedSubview(photos) }
-        let focus = NSButton(checkboxWithTitle:L10n.text("Focus on matching IDs in dense tables (text only)"),
-                             target:nil, action:nil)
-        focus.state = .on
-        if kind == .image && !query.isEmpty { stack.addArrangedSubview(focus) }
         let image = NSPopUpButton()
         if supportsImages && kind == .image {
             image.addItems(withTitles:[L10n.text("Recognized text only"),L10n.text("Image and recognized text"),
@@ -303,21 +309,47 @@ enum ChatFilePicker {
             if Locale.current.language.languageCode?.identifier == "zh" { language.selectItem(at:1) }
             stack.addArrangedSubview(language)
         }
-        stack.setFrameSize(stack.fittingSize)
-        alert.accessoryView = stack
-        alert.window.initialFirstResponder = range
-        guard await confirm(alert, in: parent, action: L10n.text("Review excerpts")) else { return nil }
-        if supportsImages && kind == .image && image.indexOfSelectedItem == 2 {
-            // Never turn an explicit crop into consent for the whole photo.
-            guard range.stringValue.isEmpty else {
-                throw StorageError("Clear the region for a whole image, or choose to include recognized text.")
+        // Let the user correct an empty search or conflicting fields in place.
+        // Only a fresh preview action retries a read, with the same recipient.
+        var problem: String?
+        while current(), parent.isVisible, !Task.isCancelled {
+            let alert = NSAlert()
+            alert.messageText = url.lastPathComponent
+            alert.informativeText = (problem.map { $0 + "\n" } ?? "") + instructions
+            stack.setFrameSize(stack.fittingSize)
+            alert.accessoryView = stack
+            alert.window.initialFirstResponder = terms.stringValue.isEmpty ? range : terms
+            guard await confirm(alert, in: parent, action: L10n.text("Review excerpts")),
+                  current(), parent.isVisible, !Task.isCancelled else { return nil }
+            alert.accessoryView = nil
+            do {
+                if supportsImages && kind == .image && image.indexOfSelectedItem == 2 {
+                    try validatePhoto(region:range.stringValue, ids:terms.stringValue)
+                    return .photo
+                }
+                let pixels = supportsImages && (photos.state == .on || image.indexOfSelectedItem == 1)
+                let locale = language.indexOfSelectedItem == 1 ? "zh-CN" : language.indexOfSelectedItem == 0 ? "en-US" : ""
+                let options = MaterialOptions(query:kind == .image ? "" : terms.stringValue,
+                                              range:range.stringValue, pixels:pixels, language:locale,
+                                              contextLength:contextLength, existing:existing, draftCost:draftCost,
+                                              tableIDs:kind == .image ? terms.stringValue : "",
+                                              wholeImage:whole.state == .on, sampleRecording:sample.state == .on)
+                try options.validate(for:kind)
+                guard let review = try await prepare(url, options:options, parent:parent) else { return nil }
+                return .review(review)
+            } catch let error as MaterialSelectionError {
+                problem = L10n.lookup(error.localizedDescription)
             }
-            return .photo
         }
-        let pixels = supportsImages && (photos.state == .on || image.indexOfSelectedItem == 1)
-        let locale = language.indexOfSelectedItem == 1 ? "zh-CN" : language.indexOfSelectedItem == 0 ? "en-US" : ""
-        return .review(MaterialOptions(query:query, range:range.stringValue, pixels:pixels, language:locale,
-                                      contextLength:contextLength, existing:existing, focusRows:focus.state == .on))
+        return nil
+    }
+
+    static func validatePhoto(region: String, ids: String) throws {
+        // The image-only menu explicitly selects all pixels. Never let that
+        // choice silently replace a crop or a text-only table selection.
+        guard region.isEmpty && ids.isEmpty else {
+            throw MaterialSelectionError("Clear the region and table IDs for a whole image, or choose recognized text.")
+        }
     }
 
     private static func prepare(_ url: URL, options: MaterialOptions, parent: NSWindow) async throws -> MaterialReview? {
