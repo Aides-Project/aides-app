@@ -16,6 +16,9 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 
 
+INPUT_POLICY_VERSION = 3
+
+
 class SmokeFailure(Exception):
     pass
 
@@ -67,6 +70,13 @@ class Client:
 
     def post(self, route, payload, status=200):
         return self.request("POST", route, payload, status=status)
+
+    def submit(self, route, payload, status=200):
+        # The dedicated envelope also prevents an old server from accepting
+        # new input while ignoring the client's policy version.
+        message = dict(payload, inputPolicyVersion=INPUT_POLICY_VERSION)
+        message.setdefault("requestID", str(uuid.uuid4()).upper())
+        return self.post(route, {"explicitInput": message}, status)
 
 
 class IsolatedServer:
@@ -240,11 +250,23 @@ def exercise(server):
         "endpoint": "https://api.openai.com/v1",
     }, status=400)
     require(client.state()["settings"]["defaultModelID"] == mock, "First local model was not selected as default")
-    client.post(f"/threads/{conversation}/messages", {"text": "Start an isolated smoke test.", "modelID": mock})
+    path = f"/threads/{conversation}/messages"
+    first = {"text": "Start an isolated smoke test.", "modelID": mock}
+    before = client.state()
+    require(before.get("inputPolicyVersion") == INPUT_POLICY_VERSION, "Unexpected host input policy")
+    client.post(path, first, status=409)
+    client.post(path, {"explicitInput": dict(first, inputPolicyVersion=2)}, status=409)
+    rejected = client.state()
+    require(rejected["tasks"] == before["tasks"] and
+            find(rejected["threads"], id=conversation)["messages"] == find(before["threads"], id=conversation)["messages"],
+            "A rejected policy version created work or stored a message")
+    # The first eligible turn has no prior material to discover.
+    restricted = exercise_titles(client, mock)
+    client.submit(path, first)
     wait_for_reply(client, conversation, "Test model received: Start an isolated smoke test.")
-    print("PASS pairing, removed routes, revision sync, and offline mock reply")
-
-    exercise_titles(client, mock)
+    require(find(client.state()["threads"], title="Fixture chat") is not None,
+            "The server renamed an explicitly titled chat")
+    print("PASS pairing, removed routes, revision sync, input policy and offline mock reply")
 
     other = add_model(client, "Mock B", "mock", "mock-b")
     route = f'/threads/{follow_up["id"]}'
@@ -253,15 +275,17 @@ def exercise(server):
     client.post(route + "/model", {"modelID": str(uuid.uuid4())}, status=400)
     state = client.post(route + "/model", {"modelID": other})
     require(find(state["threads"], id=follow_up["id"])["modelID"] == other, "The selection was not saved")
-    state = client.post(route + "/messages", {"text": "Keep my chosen model."})
+    state = client.submit(route + "/messages", {"text": "Keep my chosen model."})
     reply = state["tasks"][-1]
     require(reply["modelID"] == other, "A reply did not use the chosen conversation model")
     wait_for_task(client, reply["id"], "completed")
-    client.post(route + "/messages", {"text": "Old tool request", "toolkitResourceID": str(uuid.uuid4())}, status=400)
+    client.submit(route + "/messages", {"text": "Old tool request", "toolkitResourceID": str(uuid.uuid4())}, status=400)
     client.post("/settings", {"defaultModelID": other, "preference": "Use short replies."})
     server.stop()
     server.start()
     state = client.state()
+    require(find(state["threads"], id=restricted)["title"] == "New Chat",
+            "The restricted chat acquired an automatic title after restart")
     require(find(state["threads"], id=follow_up["id"])["modelID"] == other, "Restart lost the conversation model")
     require(state["settings"]["preference"] == "Use short replies.", "Restart lost the preference")
     print("PASS chats, selected models and preferences survive a restart")
@@ -276,24 +300,37 @@ def exercise_titles(client, model_id):
     require(find(state["threads"], id=chat_id)["title"] == fallback,
             "An older client's provisional first line was published before admission")
     path = f"/chats/{chat_id}/messages"
-    submitted = client.post(path, {"text": opening, "modelID": model_id})
+    submitted = client.submit(path, {"text": opening, "modelID": model_id})
     require(find(submitted["threads"], id=chat_id)["title"] == fallback,
             "Submitting the first message waited for the model-generated title")
 
     generated = "Test model received: " + opening
     wait_for_reply(client, chat_id, generated)
+    trace = client.request("GET", "/context/trace/" + submitted["tasks"][-1]["id"])
+    require(trace["calls"] == 1 and not trace["restricted"] and not trace["sources"],
+            "The first automatic title did not start from a clean turn")
     wait_for(lambda: find(client.state()["threads"], id=chat_id)["title"] == generated,
              "The isolated server did not publish the generated title")
-    client.post(path, {"text": "A later message", "modelID": model_id})
+    client.submit(path, {"text": "A later message", "modelID": model_id})
     wait_for_reply(client, chat_id, "Test model received: A later message")
     state = client.state()
     require(find(state["threads"], id=chat_id)["title"] == generated,
             "A later message changed the generated title")
-    require(find(state["threads"], title="Fixture chat") is not None,
-            "The server renamed an explicitly titled chat")
     require(sum(task.get("threadID") == chat_id for task in state["tasks"]) == 2,
             "Generating a title created another visible reply task")
-    print("PASS first message generates a separate asynchronous title while preserving explicit titles")
+    # Now there is another chat to discover. The plain echo mock cannot
+    # answer a planning request, so this turn has a restricted fallback.
+    other = str(uuid.uuid4()).upper()
+    client.post("/chats", {"id": other, "title": opening, "role": "task", "automaticallyTitle": True})
+    submitted = client.submit(f"/chats/{other}/messages", {"text": opening, "modelID": model_id})
+    wait_for_reply(client, other, generated)
+    trace = client.request("GET", "/context/trace/" + submitted["tasks"][-1]["id"])
+    require(trace["calls"] == 2 and trace["restricted"] and trace["omissions"] and not trace["sources"],
+            "The failed plan did not produce a restricted, source-free answer")
+    require(find(client.state()["threads"], id=other)["title"] == fallback,
+            "A restricted reply was reused for automatic titling")
+    print("PASS asynchronous first title, unchanged later title and restricted fallback")
+    return other
 
 
 def exercise_areas(server, client, anonymous, standalone_chat):
@@ -395,7 +432,7 @@ def exercise_areas(server, client, anonymous, standalone_chat):
             archived["messages"][0]["id"] == message_id, "Archiving lost the chat's history or origin")
     repeated = find(second.post(f"/chats/{chat_id}/archive", {})["threads"], id=chat_id)
     require(repeated["archivedAt"] == archived["archivedAt"], "Rearchiving changed its original date")
-    second.post(f"/chats/{chat_id}/messages", {"text": "Archived chats are read-only."}, status=404)
+    second.submit(f"/chats/{chat_id}/messages", {"text": "Archived chats are read-only."}, status=404)
     print("PASS one-click archive preserves project history and rejects new messages")
 
 
