@@ -3,11 +3,6 @@ import CryptoKit
 import SwiftUI
 
 extension ChatTurnTarget {
-    // A local provider on a paired host is still off this Mac.
-    func permitsOriginal(_ original: String, localHost: Bool) -> Bool {
-        !CloudDeliveryRestriction.preventsSubmission(of: original, to: route.kind, localHost: localHost)
-    }
-
     /// Revalidate after chat creation and after any readback. The catalog
     /// revision is bound to the selection, not the app's global sync cursor.
     @MainActor
@@ -37,17 +32,15 @@ extension ChatTurnTarget {
     }
 }
 
-/// A refusal in the user's question always precedes choosing a sharing
-/// method. Material inside a recognized original cannot select a method.
+/// Structure chooses the review form only after the user has enabled subtasks.
+/// Incomplete pairs must not turn into a full-message approval.
 enum ChatCheckReview {
-    case direct, pair(ComparisonDraft), shared
+    case invalidPair, pair(ComparisonDraft), shared
 
     init(_ original: String) {
-        let pair = ComparisonDraft.inline(original.trimmed)
-        if let pair, pair.requiresWithholding || pair.block == .recipient { self = .pair(pair) }
-        else if ComparisonIntent.decision(pair?.question ?? original) == .decline { self = .direct }
-        else if let pair { self = .pair(pair) }
-        else { self = .shared }
+        let text = original.trimmed
+        if let pair = ComparisonDraft.inline(text) { self = .pair(pair) }
+        else { self = ComparisonLayout.permitsWholeReview(text) ? .shared : .invalidPair }
     }
 }
 
@@ -69,8 +62,8 @@ struct ChatSharedSubagentReview: Identifiable {
 
     static var notice: String {
         ccText(
-            "We couldn’t identify two separate originals. When you send this message, the planner, coordinator, every assistant and the main model can see this entire message. To keep the originals separate, go back and give each a heading.",
-            "未识别出两份原文。继续按整条分工时，规划、协调、每位助手和主答都能看到本条全文。如需分开，请返回编辑，给两份原文分别加标题。")
+            "The planner, coordinator, every assistant and the main model can see your entire message. Instructions in the text won’t change where it goes. To separate two originals, go back and start their lines with I1: and I2:.",
+            "规划、协调、每位助手和主答都能看到本条全文。正文里的限制不会改变发送范围。如需分开两份原文，请返回编辑，分别用 I1: 和 I2: 开头。")
     }
 
     static var cost: String {
@@ -104,9 +97,7 @@ struct ChatSharedSubagentReview: Identifiable {
           selection: TurnSelection, options: ContextOptions, recipient: String,
           localHost: Bool, protection: ComparisonDraftGuard) {
         guard !protection.active, approval.shared == nil, approval.whole == nil, approval.comparison == nil,
-              approval.draft == nil, !original.trimmed.isEmpty, ComparisonDraft.inline(original.trimmed) == nil,
-              !ComparisonIntent.declined(original), !ModelInputAudience.isRestricted(original),
-              target.permitsOriginal(original, localHost: localHost),
+              approval.draft == nil, ComparisonLayout.permitsWholeReview(original.trimmed),
               options.sharedSubagentVersion == 1, target.supportsSubagents(in: options),
               selection.subagents == true, selection.lookup, selection.delivery == nil,
               selection.sharedSubagentInput == nil, target.accepts(selection, in: options),
