@@ -48,9 +48,12 @@ extension TodoistAPI {
                   Self.validDay(String(due.prefix(10))), let date = Self.instant(due) else { throw invalid }
             body["due_datetime"] = .string(date.ISO8601Format())
         case "repeat":
-            guard !due.isEmpty, due.count <= 150, !due.contains(where:\.isNewline),
-                  (text("language") == "en" && due.lowercased().hasPrefix("every")) ||
-                    (text("language") == "zh" && due.hasPrefix("每")) else { throw invalid }
+            // The selected mode sets the contract. Todoist interprets the
+            // expression. Verify recurrence, language and text on readback.
+            guard ["en", "zh"].contains(text("language")), due.count <= 150,
+                  !due.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !due.contains(where: \.isNewline),
+                  due.rangeOfCharacter(from: .controlCharacters) == nil else { throw invalid }
             body["due_string"] = .string(due)
             body["due_lang"] = input["language"]
         default: throw invalid

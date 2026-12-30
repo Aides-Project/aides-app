@@ -75,6 +75,57 @@ struct EcoN06WriteTests {
         #expect(await noop.posts.isEmpty)
     }
 
+    private func scheduled(_ expression: String, language: String, recurring: Bool = true) throws -> CJ {
+        var task = try #require(F.task().objectValue)
+        task["due"] = .object(["date": .string("2025-01-07"), "is_recurring": .bool(recurring),
+                               "string": .string(expression), "lang": .string(language)])
+        return .object(task)
+    }
+
+    @Test func repeatModeUsesExplicitLanguageAndVerifiesTheSavedSchedule() async throws {
+        for (language, expression) in [("en", "on Tuesdays"), ("zh", "周二重复"), ("en", "every day")] {
+            let fields = ["schedule": "repeat", "due": expression, "language": language]
+            let expected = try scheduled(expression, language: language)
+            let (api, sim) = try prepare("edit", saved: expected, fields: fields)
+            #expect(try await api.write()["status"] == .string("verified"))
+            #expect(await sim.posts == [["tasks", "t"]])
+            #expect(await sim.bodies == [.object(["due_string": .string(expression), "due_lang": .string(language)])])
+            let failures = try [
+                scheduled(expression, language: language, recurring: false),
+                scheduled(expression, language: language == "en" ? "zh" : "en"),
+                scheduled(expression + "!", language: language), F.task(recurring: true)
+            ]
+            for unexpected in failures {
+                let (change, attempt) = try prepare("edit", saved: unexpected, fields: fields)
+                await #expect(throws: ComponentAdapterError.unknown) { try await change.write() }
+                #expect(await attempt.posts == [["tasks", "t"]])
+            }
+        }
+    }
+
+    @Test func repeatTextCannotSelectTheModeOrBypassFieldValidation() async throws {
+        for title in ["every day", "每天"] {
+            var saved = try #require(F.task(due: "2025-01-07").objectValue)
+            saved["content"] = .string(title)
+            let (api, sim) = try prepare("edit", saved: .object(saved),
+                                         fields: ["title": title, "schedule": "day", "due": "2025-01-07"])
+            #expect(try await api.write()["status"] == .string("verified"))
+            #expect(await sim.bodies == [.object(["content": .string(title), "due_date": .string("2025-01-07")])])
+        }
+        for (mode, language, due) in [
+            ("keep", "en", "every day"), ("day", "zh", "每天"), ("time", "zh", "每天"),
+            ("repeat", "xx", "every day"), ("repeat", "", "每天"), ("repeat", "en", ""),
+            ("repeat", "zh", "　 "), ("repeat", "zh", "每\n天"), ("repeat", "en", "every\0day"),
+            ("repeat", "en", String(repeating: "x", count: 151))
+        ] {
+            var fields = ["schedule": mode, "due": due]
+            if !language.isEmpty { fields["language"] = language }
+            let (api, sim) = try prepare("edit", fields: fields)
+            await #expect(throws: ComponentAdapterError.invalid) { try await api.write() }
+            #expect(await sim.posts.isEmpty)
+        }
+    }
+
     @Test func projectRoleGenerationAndLostAcknowledgement() async throws {
         let fields = ["destination":"b"]
         let (api,sim) = try prepare("move",saved:F.task(project:"b"),fields:fields)
