@@ -29,6 +29,20 @@ class TestSyntheticCases(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read(cpu)
 
+    def test_connector_selection_and_one_column(self):
+        for tables in ([], ["notes"], ["tasks", "notes"]):
+            row = dict(self.row, tables=tables)
+            self.assertEqual(self.read(row), [row])
+            trial = dict(row, proposals=[dict(self.step, column="priority")])
+            self.assertEqual(self.read(trial, True), [trial])
+        for tables in ("tasks", None, [None], ["tasks", "tasks"], ["calendar"], [[]]):
+            with self.assertRaises(ValueError):
+                self.read(dict(self.row, tables=tables))
+        for column in (None, "", "*", "id", "source", "version", ["title", "body"], {"name": "body"}):
+            trial = dict(self.row, proposals=[dict(self.step, column=column)])
+            with self.assertRaises(ValueError):
+                self.read(trial, True)
+
     def test_data_only(self):
         for args in ({"code": "return"}, {"skill": ["tasks", "noteguide"]}, {"missing": "files"},
                      {"id": "../file"}, {"question": " "}, {"correctionAt": "receipt"},

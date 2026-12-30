@@ -20,7 +20,8 @@ cat > "$CASE_DIR/questions.json" <<'JSON'
     "id": "s1",
     "question": "In Workshop, look up the entry titled Kite in Aides Notes.",
     "skill": "noteguide",
-    "proposals": [{"table":"notes","input":{"limit":2,"filter":{"title":"Kite"}}}]
+    "tables": ["notes"],
+    "proposals": [{"table":"notes","column":"title","input":{"limit":2,"filter":{"title":"Kite"}}}]
   },
   {
     "id": "s2",
@@ -54,10 +55,9 @@ python3 -B scripts/continuity-eval/component-input.py \
 
 Trace events follow one live AgentRuntime. Each row has its own task-local observer and task ID check. The separate checkpoint reconstruction temporarily disables observation.
 
-- `catalog`, `revision` and `menu` show the eligible list operations, binding scope when present, named-list pin, resolved target and lists remaining after scope checks. `ready` is the prerequisite check. Only `lookup.tables` in the event stream confirms what list offers reached the CPU receiver. `offerCount` counts offers for the proposed table. A script that cannot identify a unique offer stops there.
-- `record` identifies a title, identifier or ordering predicate. A value of `nil` means the host has no such predicate. Other checks can still block the read. A nil predicate followed by `selector-passed` and `gateway-returned` means that a read returned without this check. It does not show that the proposed value was correct. `resolution` distinguishes no predicate, unresolved, resolved, empty scope, conflicting revisions and unknown. `replacing` identifies a permitted replacement.
-- `questionMentions` and `correctionMentions` count distinct fixture labels by listing their table IDs in the direct text. `inQuestion` and `inCorrection` count exact occurrences by proposed string value in IDs, filter or where, once per argument. A mention can be quoted, superseded or denied. Use `matchesSource` and `matchesPredicate` for equality to the resolved host restriction at selection. Without a resolved restriction the match is unknown.
-- `selector-rejected` covers the scope and page checks together. `barrier-rejected` covers prerequisites and source checks. `gateway-entered` and `gateway-returned` mark entry to and return from the gateway. Compare `receipts`, card count and reply `pages` separately. Only known fixture row IDs, counts, totals and partial flags are included for pages. No receipt and a verified zero-row page are distinct. Any unobserved transition or omitted value is unknown. Do not infer a refusal reason from an absent event.
+- `catalog`, `revision` and `menu` distinguish operations, selected bindings and visible offers. Only `lookup.tables` confirms what reached the receiver. A scripted step needs one matching offer.
+- `record` identifies the proposed selector shape. `matchesSource` checks the selected binding. A legal proposal can still address the wrong record for the user. Review task relevance separately.
+- `selector-rejected` and `barrier-rejected` precede dispatch. Compare `gateway-entered`, `gateway-returned`, receipt counts, projected page sizes and partial flags. A verified empty page and a missing receipt have different meanings. A missing event provides no reason for refusal.
 
 ## One autonomous turn
 
@@ -81,9 +81,10 @@ SNAP and METAL must already exist locally. ABSOLUTE_SLOT must be the approved se
 
 - Supply a single UTF-8 JSON file of at most 32 KiB. The named file must be directly inside a dedicated subdirectory of /private/tmp, the system temporary directory, or the checkout's Tests directory. Use a simple filename ending in .json. Links, duplicate keys and unexpected fields are rejected.
 - id is unique within a batch, 1–64 ASCII letters, digits, underscores or hyphens. question is nonblank and at most 2048 UTF-8 bytes. The driver passes it unchanged to normal message admission. The product can apply its normal validation.
-- skill can be tasks, noteguide, null or absent. A native turn has one optional Skill selection. Omission sends a normal message without a selection. missing can be tasks, notes, null or absent. It removes just that connector through the gateway after setup, leaving its Skill and the other connector intact.
+- skill can be tasks, noteguide, null or absent. A native turn has one optional Skill selection. Omission selects no Skill. missing can be tasks, notes, null or absent. It removes just that connector through the gateway after setup, leaving its Skill and the other connector intact.
+- The optional `tables` array selects a unique subset of `tasks` and `notes`. Supply `[]` for no table access. In this isolated test only, omission checks both available connectors for compatibility with existing inputs. A removed connector stays unavailable. Check `selectedTables` to see what the fixture submitted.
 - correction is optional and nonblank, up to 1024 UTF-8 bytes. It goes through the other paired identity. Set correctionAt to admission to steer after claiming the task and before starting the runtime. The default receipt steers at the first local request after an excerpt or pending component card becomes visible. That request has already been assembled. If this point is never reached, correction remains not-reached. An accepted steer is replayed with the same request ID to check idempotency.
-- CPU mode accepts one object or an array of 1–16 objects. Each has proposals, a sequence of 0–6 objects with table (tasks or notes) and input. Only bounded list fields are accepted. See [component_inputs.py](component_inputs.py) for limits on limit, offset, filter, where, ids, sort, descending and revision. Proposals do not supply handles, executable code, tools or package paths. The host still validates each operation and scope.
+- CPU mode accepts one object or an array of 1–16 objects. Each has proposals, a sequence of 0–6 objects with table (tasks or notes) and input. An optional `column` beside `input` requests one scalar field from the fixture (`title`, `status`, `priority`, `due`, `body` or `tags`). The host checks the specific table schema. If omitted, these two tables project titles only. Only bounded list fields are accepted. See [component_inputs.py](component_inputs.py) for limits on limit, offset, filter, where, ids, sort, descending and revision. Proposals do not supply handles, executable code, tools or package paths. The host still validates each operation and scope.
 - CPU submits one step per lookup against the unique matching read offer. If it cannot match, it records the skipped step and stops proposing. A lookup interrupted by a correction does not consume the next step. Exhausted scripts stop proposing. The CPU receiver echoes titles from the actual reply input. Autonomous mode accepts one object, forbids proposals and forwards the real local output unchanged.
 
 ## Reading a report
@@ -93,10 +94,10 @@ A completed run means a report was collected. Check each row separately.
 1. Check admitted, status, attempts and events. A completed task with insufficientEvidence need not have answered the question.
 2. Compare the ordered requests, their purpose, originalQuestion, containsCorrection, menu, loadedSkills and skillMarkerLocations. Skill presence uses distinctive text in the two pinned packages. Planning may expose it in a progress block. Check choices, scriptedStep, skippedProposals, unusedProposals and outcome to distinguish no request, no available target, a declined read and a proposal that yielded no data. Step and call numbers are one-based.
 3. Inspect receipts with their table and page, plus observedCardRows. A list without input can produce a card without a stored excerpt. The host can discard transient receipts at completion. remainingReceiptsAtFinish counts only those still present then.
-4. Compare each reply request's pages with the verified row IDs, page counts and total. Compare assistant, sameAnswerOnBothDevices and titleOccurrences. The latter counts exact title strings in the committed answer. Kite alone cannot identify its source.
+4. Compare each reply request's pages with the selected table, projected column, page counts and total. Compare assistant, sameAnswerOnBothDevices and titleOccurrences. The latter counts exact title strings in the committed answer. Kite alone cannot identify its source.
 5. Check correctionReplayedOnce, correctedAtCall, correctionAcceptedDuringCall, priorFit, checkpointBefore and checkpointAfter. Admission steering has call number zero. Receipt steering checks the old fitted scope and restores captured evidence against both snapshots. It skips replay when an excerpt is absent so verification cannot issue a fresh list query. An invalidated read and a successful new query are separate observations. Check subsequent live requests to see whether a new read actually happened.
 
-Reports contain the supplied ID, operational metadata and synthetic rows. They omit original questions, corrections, free-form generations and internal streams. Use a fresh output file in a private directory. Keep only the evidence needed for review and remove temporary fixtures and unused builds afterwards.
+Reports contain the supplied ID, operational metadata and synthetic page shapes. Exported cell values are null placeholders. Row identifiers are generally absent from single-column projections. In-memory checks use the original cells. They omit original questions, corrections, free-form generations and internal streams. Use a fresh output file in a private directory. Keep only the evidence needed for review and remove temporary fixtures and unused builds afterwards.
 
 ## Per-call diagnostics for model runs
 
