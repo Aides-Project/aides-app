@@ -258,9 +258,23 @@ extension ContextRequest {
                 continue
             }
             if !discover && !report && !connectorIDs.contains(binding.id) {
-                guard binding.kind == .skill || (binding.kind == .connector &&
-                    state.documents?.contains(where: { $0.binding == binding.id && copies.contains($0.id) }) == true)
-                else { continue }
+                if binding.kind == .view {
+                    // Pin only navigation for the selected repository's own result card.
+                    guard let id = state.components.settings[binding.id]?["connector"]?.uuid, connectorIDs.contains(id),
+                          let source = try? state.pageConnector(binding), source.id == id,
+                          let settings = state.components.settings[id], settings["directoryID"] != nil,
+                          let package = state.installed?[binding.component], let page = package.definition(binding),
+                          let summaries = try? ChatSummaryDeclaration.parse(page),
+                          package.definition(source)?["operations"]?.list.contains(where: { op in
+                              guard let name = op["id"]?.stringValue, settings["operations"]?.strings.contains(name) == true,
+                                    GitChatPin.covers(op["execution"]) else { return false }
+                              return summaries.contains { $0.mode == "summary" && $0.connector == source.entry && $0.operation == name }
+                          }) == true else { continue }
+                } else {
+                    guard binding.kind == .skill || (binding.kind == .connector &&
+                        state.documents?.contains(where: { $0.binding == binding.id && copies.contains($0.id) }) == true)
+                    else { continue }
+                }
             }
             guard let package = state.installed?[binding.component] else { continue }
             if packages[binding.component] == nil {

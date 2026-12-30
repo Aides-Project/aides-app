@@ -174,14 +174,14 @@ struct GitChatTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func discoveryCannotReadAnUnselectedRepository(_ selectSibling: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func discoveryCannotReadAnUnselectedRepository(_ selectSibling: Bool, _ discovery: Bool) async throws {
         let repo = try Repository()
         defer { repo.remove() }
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let registry = ComponentRegistry(workspace:f.service.host.directory)
-        let (id, _) = try await install(repo, f, registry)
+        let (id, page) = try await install(repo, f, registry)
         var selected = [UUID]()
         let sibling = selectSibling ? try Repository() : nil
         defer { sibling?.remove() }
@@ -198,7 +198,7 @@ struct GitChatTests {
             selected = [other]
         }
         var choice = TurnSelection(revision:await f.service.store.snapshot().contextRevision ?? 0)
-        choice.lookup = true
+        choice.lookup = discovery
         choice.modelID = f.model.id
         choice.approved = selected
         let input = NewMessage(text:"Read status and the diff for one.txt.",modelID:f.model.id,approveCloud:false,
@@ -211,6 +211,11 @@ struct GitChatTests {
         let gateway = OperationGateway(registry:registry)
         let (_, catalog) = try gateway.runCatalog(for:pin,in:state,local:true,checking:nil)
         #expect(catalog.operations.map(\.binding.id) == selected)
+        if !discovery {
+            let basis = try #require(pin.basis)
+            #expect(basis.bindings[page.uuidString] == nil)
+            #expect(Set(basis.bindings.keys) == Set(selected.map(\.uuidString)))
+        }
         let binding = try #require(state.bindings?.first { $0.id == id })
         for name in ["status","diff"] {
             let args = name == "status" ? CJ.object([:]) : .object(["path":.string("one.txt")])
@@ -231,7 +236,15 @@ struct GitChatTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let registry = ComponentRegistry(workspace: f.service.host.directory)
-        let (id, _) = try await install(repo, f, registry, operations: archived ? ["status","diff"] : ["diff"])
+        let (id, page) = try await install(repo, f, registry, operations: archived ? ["status","diff"] : ["diff"])
+        if archived {
+            // A legacy file ticket has only connector stamps in its bindings map.
+            try await f.service.store.update { state in
+                var view = try #require(state.bindings?.first { $0.id == page })
+                view.enabled = false
+                try state.bind(view)
+            }
+        }
         try repo.write("one.txt", "allowed")
         try repo.write("other.txt", "not selected by the legacy grant")
         var choice = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
@@ -278,8 +291,8 @@ struct GitChatTests {
         #expect(diff["path"] == .string("one.txt"))
     }
 
-    @Test(arguments: ["status", "diff"])
-    func localTurnReadAndNavigation(_ name: String) async throws {
+    @Test(arguments: ["status", "diff"], [false, true])
+    func localTurnReadAndNavigation(_ name: String, _ discovery: Bool) async throws {
         let repo = try Repository()
         defer { repo.remove() }
         try repo.write("one.txt", "before\n")
@@ -299,7 +312,7 @@ struct GitChatTests {
         let (binding, page) = try await install(repo, f, registry)
         let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
         var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
-        choice.lookup = true
+        choice.lookup = discovery
         choice.modelID = f.model.id
         choice.approved = [binding]
         let input = NewMessage(text: "Check repository status and diff for one.txt", modelID: f.model.id,
@@ -310,6 +323,13 @@ struct GitChatTests {
         let task = claim.run.id
         let initial = await latest()
         let pin = try #require(initial.context.requests[task])
+        if !discovery {
+            let basis = try #require(pin.basis)
+            let grants = try #require(basis.operationGrants)
+            #expect(Set(basis.bindings.keys) == [binding.uuidString, page.uuidString])
+            #expect(Array(grants.keys) == [binding.uuidString])
+            #expect(basis.selectedConnectors == [binding] && basis.workspaceRead == nil)
+        }
         let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,
             base: context, componentStore: service.store, componentHost: service.host)
@@ -363,6 +383,10 @@ struct GitChatTests {
             #expect(card.rows.contains { $0["items.path"] == .string("[sensitive]") && $0["items.previous"] == .string("") })
         }
         #expect(try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0) == .object(["view":.id(page)]))
+        var rebound = state
+        let original = try #require(rebound.bindings?.first { $0.id == page })
+        try rebound.bind(original)
+        #expect(throws: (any Error).self) { try rebound.chatCardDestination(task: task, id: id, device: f.owner, index: 0) }
         try repo.git("commit", "-m", "advance")
         #expect(throws: (any Error).self) { try state.chatCard(task: task, id: id, device: f.owner) }
         #expect(throws: (any Error).self) { try state.chatCardDestination(task: task, id: id, device: f.owner, index: 0) }
