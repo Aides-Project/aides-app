@@ -306,6 +306,26 @@ struct ChatBrowseReplayTests {
         }
     }
 
+    @Test func selectionCorrectionAndDeferredAccessStopBeforeTheDirectory() async throws {
+        let blocked: [(String, ChatBrowseAccess.SelectionConflict)] = [
+            ("我勾了两个聊天，但刚才勾错了。只准你读阳台这一份，请跳过窗台。", .correction),
+            ("只准你读第一份。", .extent),
+            ("Look at my latest watering note in Balcony and nothing else. How much did I say?", .extent),
+            ("Leave the Windowsill chat unopened. Use Balcony to tell me how often to water the mint.", .withheld),
+            ("Please leave all earlier messages unread until I confirm. What sort of information would help you answer?", .withheld)
+        ]
+        for (text, expected) in blocked {
+            #expect(ChatBrowseAccess.selectionConflict(text) == expected)
+            let result = try await Self.run(.searchBatch, question: text)
+            #expect(result.rejected && result.frames.isEmpty)
+        }
+        for text in ["我只记得阳台。请核对所选聊天。", "只需答复花名。请查阅所选对话。",
+                     "在聊天里找‘不要读其他条目’这句话。", "Read both chats and report the name and nothing else.",
+                     "Search for ‘leave the other messages unread’ in these chats."] {
+            #expect(ChatBrowseAccess.barrier(text) == nil, "\(text)")
+        }
+    }
+
     @Test func outputDetailsDoNotChangeReviewedReadScope() async throws {
         for text in [
             "请逐字引用我在「阳台」项目的「换盆」聊天里最后确定薄荷浇水办法的那一整条消息。保留整条里的所有句子和标点，不要附带前后消息或解释。",
