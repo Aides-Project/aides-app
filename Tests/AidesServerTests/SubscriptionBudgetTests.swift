@@ -185,6 +185,38 @@ struct SubscriptionBudgetTests {
         #expect(wires[2].contains("LIMIT_CASE") && !wires[2].contains("WR64") && !wires[2].contains("ZM74"))
     }
 
+    @Test func evidenceNoticeCannotDisplaceDialogueOrUseOutputAllowance() throws {
+        var model = ModelProfile(name:"Synthetic", kind:.chatGPT, endpoint:ChatGPTPlan.resource,
+                                 model:"gpt-example", hasCredential:true, connectionID:UUID())
+        model.contextLength = 4096
+        let budget = ContextBudget(model:model, purpose:.reply)
+        let ids = [UUID(),UUID()]
+        func context(_ n: Int) -> ModelContext {
+            ModelContext(applicationInstructions:"Answer directly.", history:[
+                .init(role:.user,text:"Which value?",sourceMessageID:ids[0]),
+                .init(role:.assistant,text:String(repeating:"A",count:n),sourceMessageID:ids[1])
+            ],currentMessage:.init(role:.user,text:"What was the previous value?"))
+        }
+        var lower = 1, upper = 16000
+        while upper - lower > 1 {
+            let mid = (lower + upper)/2
+            if budget.accommodates(context(mid)) { lower = mid } else { upper = mid }
+        }
+        for n in [lower,1] {
+            let original = context(n)
+            var plan = ContextPlan(purpose:.reply,input:original,trace:.init())
+            plan.noteDialogueScope(budget:budget)
+            #expect(budget.accommodates(plan.input))
+            #expect(plan.input.history.map(\.sourceMessageID) == ids.map(Optional.some))
+            #expect(plan.input.history.map(\.text) == original.history.map(\.text))
+            #expect(plan.input.currentMessage.text == original.currentMessage.text)
+            #expect(plan.input.applicationInstructions.contains("This chat excerpt") == (n == 1))
+            if n == lower {
+                #expect(try plan.input.reviewableText() == original.reviewableText())
+            }
+        }
+    }
+
     @Test func extraCapacityDoesNotIncreaseOptionalSelectionOrPlanning() throws {
         var plan = ModelProfile(name: "Shared model", kind: .chatGPT, endpoint: ChatGPTPlan.resource,
             model: "gpt-example", hasCredential: true, connectionID: UUID())
