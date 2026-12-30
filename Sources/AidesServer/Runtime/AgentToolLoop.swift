@@ -167,7 +167,7 @@ extension AgentToolSession {
             instructions += "\nDistinguish snippets from page text. Mention incomplete or failed access. Use only returned source URLs. The host attaches source links."
         }
         if access.open && receipts.contains(where: { $0.endOfPage != nil }) {
-            instructions += "\nEach page result covers UTF-8 bytes [offset,endOffsetExclusive) except any omittedUTF8. Follow nextOffset, not offset. endOfPage=true ends the extracted text. Do not repeat pages."
+            instructions += "\nEach page result covers UTF-8 bytes [offset,endOffsetExclusive) except marked gaps. Follow nextOffset, not offset. endOfPage=true ends the extracted text. Do not repeat pages."
         }
         if access.terminal {
             if !live.isEmpty {
