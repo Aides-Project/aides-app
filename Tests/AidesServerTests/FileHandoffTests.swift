@@ -91,24 +91,18 @@ struct FileHandoffTests {
         }
         let approver = try await service.pair(code: service.host.createInvite(), name: "Reviewer").deviceID
         let approved = mode == "approve" || mode == "selected"
-        var selection: TurnSelection?
-        let text: String
-        if mode == "selected" {
-            let state = await store.snapshot()
-            let draft = OptionsRequest(f.chat)
-            let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
-                query: "Voucher.txt", area: owner.id, kind: .file)
-            let page = try await OperationGateway(registry: registry).searchWorkspace(query,
-                caller: .page(device: f.peer, draft: draft), in: state, host: service.host, store: store)
-            var choice = TurnSelection(revision: state.contextRevision ?? 0)
-            choice.modelID = f.model.id
-            choice.workspaceSources = [try #require(page.hits.first?.source)]
-            selection = choice
-            text = "Rename this file to Filed.txt"
-        } else {
-            text = mode == "approve" ? "把Receipts领域的文件Voucher.txt重命名为Filed.txt" :
-                "Rename Receipts file Voucher.txt to Filed.txt"
-        }
+        let state = await store.snapshot()
+        let draft = OptionsRequest(f.chat)
+        let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
+            query: "Voucher.txt", area: owner.id, kind: .file)
+        let operations = OperationGateway(registry: registry)
+        let matches = try await operations.searchWorkspace(query, caller: .page(device: f.peer, draft: draft),
+                                                          in: state, host: service.host, store: store)
+        let signed = try #require(matches.hits.first?.source)
+        var selection = TurnSelection.legacyLookup(f.model, in: state)
+        if mode == "selected" { selection.workspaceSources = [signed] }
+        let text = mode == "approve" ? "把Receipts领域的文件Voucher.txt重命名为Filed.txt" :
+            "Rename Receipts file Voucher.txt to Filed.txt"
         let message = NewMessage(text: text, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: selection, targetDevice: mode == "wrongDevice" ? f.peer : nil)
@@ -116,16 +110,24 @@ struct FileHandoffTests {
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
         let origin = try #require(try await store.claimQueuedReply())
-        let runtime = AgentRuntime(origin, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
-        try #require(await runtime.run() == .completed)
+        let pendingSource = await store.snapshot()
+        let action = AreaHandoffAction.rename(nameDigest: try TaskBasis.fingerprint("Filed.txt"))
+        if mode == "wrongDevice" {
+            #expect(throws: (any Error).self) {
+                try operations.legacyProposal(claim: origin, in: pendingSource, source: signed, action: action)
+            }
+            #expect(pendingSource.handoffs == nil && pendingSource.agentReceipts(origin.run.id).isEmpty)
+            #expect(try Data(contentsOf: before) == bytes)
+            return
+        }
+        let proposal = try operations.legacyProposal(claim: origin, in: pendingSource, source: signed, action: action)
+        // Even a literal name in the accepted prompt cannot stand in for
+        // the original private argument that was never written to disk.
+        #expect(throws: (any Error).self) { try proposal.renameDestination(in: pendingSource) }
+        _ = try await operations.deliverHandoff(proposal, claim: origin, store: store, renameTo: "Filed.txt")
         let delivered = await store.snapshot()
         #expect(delivered.agentReceipts(origin.run.id).isEmpty)
         #expect(try Data(contentsOf: before) == bytes)
-        if mode == "wrongDevice" {
-            #expect(delivered.handoffs?.records.isEmpty != false)
-            #expect(try await store.claimQueuedReply() == nil)
-            return
-        }
         let handoff = try #require(delivered.handoffs?.records.values.first)
         let task = handoff.targetTaskID
         #expect(handoff.sourceTaskID == origin.run.id && handoff.targetAreaID == owner.id)

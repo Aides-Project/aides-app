@@ -29,7 +29,7 @@ struct HandoffInterleavingTests {
         }
         let message = NewMessage(text: "Pause rule Test", modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil)
+            toolkitMailAccountID: nil, selection: .legacyLookup(model, in: await store.snapshot()))
         let sent = try await service.message(in: chat.id, input: message, deviceID: f.creator.id)
         let task = try #require(sent.tasks.first { $0.chatID == chat.id })
         let route = try #require(ChatModelRoute(model, in: sent))
@@ -55,8 +55,15 @@ struct HandoffInterleavingTests {
         let registry = ComponentRegistry(workspace: service.host.directory)
         let operations = OperationGateway(registry: registry)
         let held = await store.snapshot()
-        let candidate = try #require(try await operations.proposeHandoff(claim: claim, in: held))
-        if moment != .queuedQuestion {
+        if moment == .queuedQuestion {
+            await #expect(throws: (any Error).self) { try await operations.ruleHandoff(claim: claim, in: held) }
+            let update = try #require(held.context.requests[task.id]?.followUps?.first)
+            #expect(update.independentQuestion == nil && update.display.text == "插问：" + question)
+            #expect(held.handoffs == nil && held.context.calls.isEmpty && held.components.receipts.isEmpty)
+            return
+        }
+        let candidate = try await operations.ruleHandoff(claim: claim, in: held)
+        do {
             if moment == .withdraw {
                 let queued = try #require(held.chatState(for: f.manager.id).chatFollowUps.first)
                 let undo = ChatFollowUpWithdrawal(workspaceID: f.workspace, chatID: chat.id, taskID: task.id,
@@ -76,38 +83,28 @@ struct HandoffInterleavingTests {
                 try candidate.validate(claim: claim, in: current, gateway: operations)
             }
         }
-        let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
-            exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
-            localGenerate: { input, _, _ in
-                #expect(asks && input.context.currentMessage.text == question)
-                #expect(input.context.history.isEmpty && input.context.blocks.isEmpty)
-                #expect(!input.context.applicationInstructions.contains("Pause rule"))
-                return ModelOutput(text: "34", inputTokens: 12, outputTokens: 1)
-            })
-        let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
-                                   localModels: models.library, client: client)
-        if moment == .queuedQuestion {
-            let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                            registry: registry, useLoop: true).run()
-            try #require(status == .completed)
-        } else {
-            let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
-                                              clock: .init(), useLoop: true)
-            try #require(try await preparation.routeAreaHandoff(model, state: held))
-        }
-        let done = await store.snapshot()
-        let receipt = try #require(done.chatState(for: f.manager.id).chatFollowUps.first)
-        #expect(done.context.calls.count == (asks ? 1 : 0))
-        if asks {
-            #expect(receipt.status == .applied && receipt.answer == "34" && receipt.continued == true)
-            let entry = try #require(done.context.requests[task.id]?.followUps?.first)
-            let digest = try entry.verifiedSideDigest()
-            #expect(entry.sideReplyDigest == digest)
-        }
-        if moment == .expired || moment == .restricted {
-            #expect(done.handoffs == nil && done.runs.count == 1 && done.components.receipts.isEmpty)
+        let latest = await store.snapshot()
+        if moment != .queue && moment != .withdraw {
+            // None of these edits can be silently classified as a separate
+            // question or authorize an old transfer with a new revision.
+            let edit = try #require(latest.context.requests[task.id]?.followUps?.first)
+            #expect(edit.display.mode == .steer && edit.independentQuestion == nil && edit.sideDispatchID == nil)
+            #expect(edit.display.answer == nil && latest.context.calls.isEmpty)
+            var refreshed = candidate
+            refreshed.searchRevision = latest.app.revision
+            let attempt = refreshed
+            await #expect(throws: (any Error).self) {
+                try await operations.deliverHandoff(attempt, claim: claim, store: store)
+            }
+            let stopped = await store.snapshot()
+            #expect(stopped.handoffs == nil && stopped.runs.count == 1 && stopped.components.receipts.isEmpty)
             return
         }
+        let current = try await operations.ruleHandoff(claim: claim, in: latest)
+        _ = try await operations.deliverHandoff(current, claim: claim, store: store)
+        let done = await store.snapshot()
+        let receipt = try #require(done.chatState(for: f.manager.id).chatFollowUps.first)
+        #expect(done.context.calls.isEmpty)
         let record = try #require(done.handoffs?.records.values.first)
         #expect(done.handoffs?.records.count == 1 && record.status == .delivered)
         #expect(record.proposal.source == candidate.source && record.proposal.action == .pauseRule)
@@ -119,10 +116,11 @@ struct HandoffInterleavingTests {
             #expect(receipt.status == .queued && receipt.queuedTaskID != nil)
             #expect(try await store.claimQueuedReply()?.run.id == receipt.queuedTaskID)
         } else {
-            if moment == .progress { #expect(receipt.answer != nil && receipt.status == .applied) }
             if moment == .withdraw { #expect(receipt.status == .withdrawn) }
             let target = try #require(try await store.claimQueuedReply())
             #expect(target.run.id == record.targetTaskID)
+            let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
+                                       localModels: models.library, client: .init())
             let result = try await AreaHandoffExecution.run(target, gateway: gateway, registry: registry)
             #expect(result == .waiting)
             let pending = await store.snapshot()

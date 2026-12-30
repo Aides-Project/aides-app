@@ -98,8 +98,9 @@ struct MailHandoffTests {
             let source = try #require(try await store.claimQueuedReply())
             let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: .init())
-            let runtime = AgentRuntime(source, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
-            try #require(await runtime.run() == .completed)
+            let proposal = try await operations.legacyProposal(claim: source, in: store.snapshot(),
+                                                                source: item, action: .markRead)
+            _ = try await operations.deliverHandoff(proposal, claim: source, store: store)
             let delivered = await store.snapshot()
             let record = try #require(delivered.handoffs?.records.values.first)
             let task = record.targetTaskID

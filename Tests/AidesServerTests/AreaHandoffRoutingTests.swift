@@ -45,12 +45,11 @@ struct AreaHandoffRoutingTests {
                 return set.id
             }
             let snapshot = await fixture.service.store.snapshot()
-            var choice = TurnSelection(revision: snapshot.contextRevision ?? 0)
-            choice.modelID = fixture.model.id
-            choice.handoffChatID = target.id
+            var choice = TurnSelection.legacyLookup(fixture.model, in: snapshot)
+            if explicit { choice.handoffChatID = target.id }
             let input = NewMessage(text: text, modelID: fixture.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: explicit ? choice : nil)
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
             _ = try await fixture.service.message(in: fixture.chat.id, input: input, deviceID: fixture.peer)
             self.fixture = fixture
             self.work = work
@@ -70,17 +69,18 @@ struct AreaHandoffRoutingTests {
     }
 
     @Test(arguments: [true, false])
-    func uniqueTimeDeliversToExplicitOrDedicatedChatWithoutSourceWrites(_ explicit: Bool) async throws {
+    func signedRowDeliversToExplicitOrDedicatedChatWithoutSourceWrites(_ explicit: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let scenario = try await Scenario(f, text: "把下午两点的项目例会推迟半小时", times: ["09:00","14:00"], explicit: explicit)
         let before = await f.service.store.snapshot()
-        let proposal = try #require(try await scenario.operations.proposeHandoff(claim: scenario.claim, in: before))
+        let proposal = try await scenario.operations.calendarHandoff(claim: scenario.claim, in: before,
+                                                                      dataset: scenario.dataset, position: "row:0:1")
         #expect(proposal.targetAreaID == scenario.work.id)
         #expect(proposal.source.position == "row:0:1")
         #expect(proposal.action == .shiftEvent(minutes: 30))
         #expect(proposal.device == f.peer)
-        try #require(await scenario.run() == .completed)
+        _ = try await scenario.operations.deliverHandoff(proposal, claim: scenario.claim, store: f.service.store)
         let state = await f.service.store.snapshot()
         let record = try #require(state.handoffs?.records.values.first)
         #expect(record.proposal == proposal)
@@ -97,16 +97,18 @@ struct AreaHandoffRoutingTests {
     }
 
     @Test(arguments: [true,false])
-    func ambiguousOrArchivedAsksLocallyWithoutDispatch(_ archived: Bool) async throws {
+    func noTransferForUnsourcedActionEvenWithDestinationHint(_ archived: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let scenario = try await Scenario(f, text: "把工作日历里的例会推迟半小时",
                                           times: ["09:00","14:00"], explicit: archived, archived: archived)
-        try #require(await scenario.run() == .completed)
+        let before = await f.service.store.snapshot()
+        let status = await scenario.run()
+        if !archived { #expect(status == .completed) }
         let state = await f.service.store.snapshot()
-        let message = try #require(state.app.chats.first(where: { $0.id == f.chat.id })?.messages.last)
-        #expect(message.text.contains(archived ? "目标对话" : "多个匹配项"))
-        #expect(state.handoffs == nil && state.context.calls.isEmpty && state.components.receipts.isEmpty)
+        #expect(state.handoffs == nil && state.components.receipts.isEmpty)
+        #expect(state.app.chats.first { $0.id == scenario.target.id }?.messages.isEmpty == true)
+        #expect(state.components.datasets[scenario.dataset]?.records == before.components.datasets[scenario.dataset]?.records)
     }
 
     @Test func replayCannotReplaceCurrentCommandOrCandidate() async throws {
@@ -116,9 +118,12 @@ struct AreaHandoffRoutingTests {
         let state = await f.service.store.snapshot()
         let gateway = scenario.operations
         let claim = scenario.claim
-        let proposal = try #require(try await gateway.proposeHandoff(claim: claim, in: state))
+        let proposal = try await gateway.calendarHandoff(claim: claim, in: state, dataset: scenario.dataset)
         let pin = try #require(state.context.requests[claim.run.id])
-        #expect(throws: (any Error).self) { try AreaHandoffIntent.checkLocalAction(pin, in: state) }
+        try AreaHandoffProposal.checkLocalAction(pin, in: state)
+        var foreign = pin
+        foreign.selection?.workspaceSources = [proposal.source]
+        #expect(throws: (any Error).self) { try AreaHandoffProposal.checkLocalAction(foreign, in: state) }
         var moved = state
         moved.components.datasets[scenario.dataset]?.revision += 1
         #expect(throws: (any Error).self) { try proposal.validate(claim: claim, in: moved, gateway: gateway) }
@@ -134,18 +139,21 @@ struct AreaHandoffRoutingTests {
         let modified = AreaHandoffProposal(source: proposal.source, targetAreaID: proposal.targetAreaID,
             projectID: nil, targetChatID: nil, ordinal: 0, action: .shiftEvent(minutes: 60), origin: claim.origin,
             device: f.peer, taskID: claim.run.id, attemptID: claim.owner.attemptID, searchRevision: state.app.revision)
+        _ = try await gateway.deliverHandoff(proposal, claim: claim, store: f.service.store)
         await #expect(throws: (any Error).self) {
             _ = try await gateway.deliverHandoff(modified, claim: claim, store: f.service.store)
         }
-        #expect(await f.service.store.snapshot().handoffs == nil)
+        let delivered = await f.service.store.snapshot()
+        #expect(delivered.handoffs?.records.count == 1)
+        #expect(delivered.handoffs?.records.values.first?.proposal == proposal)
     }
 
-    @Test func fridayIsRelativeToTheAcceptedMessageAndEventZone() throws {
-        let command = try #require(try AreaHandoffIntent.parse("把周五的例会推迟半小时", areas: []))
-        let row = CJ.object(["date":.string("2035-03-02"),"time":.string("14:00"),
-                             "timeZone":.string("America/Los_Angeles"),"title":.string("项目例会")])
-        let friday = try Date("2035-03-03T01:00:00Z", strategy: .iso8601)
-        #expect(command.matchesCalendarEvent(row, reference: friday))
-        #expect(!command.matchesCalendarEvent(row, reference: friday.addingTimeInterval(86400)))
+    @Test func signedDateIsNotInferredAgainFromAWeekday() throws {
+        let row = CalendarHandoffTests().event(day: "2035-03-02", time: "14:00", zone: "America/Los_Angeles")
+        let move = try CalendarHandoff(event: row, revision: 1, minutes: 30)
+        #expect(move.schedule["date"] == .string("2035-03-02"))
+        #expect(move.schedule["time"] == .string("14:30"))
+        let nextWeek = CalendarHandoffTests().event(day: "2035-03-09", time: "14:30", zone: "America/Los_Angeles")
+        #expect(throws: (any Error).self) { try move.check(operation: "schedule", input: nextWeek) }
     }
 }

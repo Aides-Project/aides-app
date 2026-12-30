@@ -29,13 +29,15 @@ struct RuleHandoffTests {
         }
         let input = NewMessage(text: "暂停Test领域的自动化规则每日提醒", modelID: model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                               toolkitResourceID: nil, toolkitMailAccountID: nil)
+                               toolkitResourceID: nil, toolkitMailAccountID: nil,
+                               selection: .legacyLookup(model, in: await store.snapshot()))
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
         _ = try await service.message(in: chat.id, input: input, deviceID: requester)
         let source = try #require(try await store.claimQueuedReply())
-        let origin = AgentRuntime(source, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
-        try #require(await origin.run() == .completed)
+        let operations = OperationGateway(registry: registry)
+        let proposal = try await operations.ruleHandoff(claim: source, in: store.snapshot(), rule: ruleID)
+        _ = try await operations.deliverHandoff(proposal, claim: source, store: store)
         let delivered = await store.snapshot()
         let record = try #require(delivered.handoffs?.records.values.first)
         let task = record.targetTaskID

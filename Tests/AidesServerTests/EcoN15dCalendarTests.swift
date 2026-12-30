@@ -5,7 +5,6 @@ import Testing
 
 struct EcoN15dCalendarTests {
     let binding = UUID()
-    let destination = Area(name: "Work", icon: .airplane, sortOrder: 1)
 
     func departure(_ start: String = "2027-02-11T13:30:00+09:00", zone: String = "Asia/Tokyo",
                    status: String = "confirmed", version: Int = 1) -> TravelEvent? {
@@ -30,17 +29,11 @@ struct EcoN15dCalendarTests {
         #expect(throws: (any Error).self) {
             try proposal.check(operation: "commit", input: CalendarHandoff(departure: event, revision: 3).commit)
         }
-        for chinese in [true, false] {
-            let command = event.command(area: destination.name, chinese: chinese)
-            #expect(!command.contains("Private"))
-            let intent = try #require(try AreaHandoffIntent.parse(command, areas: [destination]))
-            #expect(intent.area == destination.id)
-            #expect(intent.action == .addTravelEvent(reference: event.reference))
-            #expect(intent.query == event.description)
-            #expect(try AreaHandoffIntent.parse("Example " + command, areas: [destination]) == nil)
-            #expect(try AreaHandoffIntent.parse(command + "?", areas: [destination]) == nil)
-            #expect(throws: (any Error).self) { try AreaHandoffIntent.parse(command, areas: [destination, destination]) }
-        }
+        let action = AreaHandoffAction.addTravelEvent(reference: event.reference)
+        let data = try JSONEncoder().encode(action)
+        #expect(!String(decoding: data, as: UTF8.self).contains("Private"))
+        #expect(try JSONDecoder().decode(AreaHandoffAction.self, from: data) == action)
+        #expect(action != .addTravelEvent(reference: changed.reference))
     }
 
     @Test func refusesUnknownTimes() {

@@ -97,7 +97,7 @@ struct AreaHandoffTests {
         let input = NewMessage(text: specified ? "把这场会议推迟半小时" : "把Coding日历里的项目例会推迟半小时",
                                modelID: w.f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
                                computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-                               toolkitMailAccountID: nil, selection: specified ? selection : nil,
+                               toolkitMailAccountID: nil, selection: specified ? selection : .legacyLookup(w.f.model, in: before),
                                componentLocale: "zh-Hans", requestID: UUID())
         _ = try await service.message(in: chat.id, input: input, deviceID: sender)
         let origin = try #require(try await store.claimQueuedReply())
@@ -115,8 +115,9 @@ struct AreaHandoffTests {
         }
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: .init())
-        let runtime = AgentRuntime(origin, gateway: gateway, notifications: ReplyNotifications(), registry: w.registry)
-        try #require(await runtime.run() == .completed)
+        let proposal = try operations.legacyProposal(claim: origin, in: pending, source: chosen,
+                                                     action: .shiftEvent(minutes: 30))
+        _ = try await operations.deliverHandoff(proposal, claim: origin, store: store)
         let delivered = await store.snapshot()
         let record = try #require(delivered.handoffs?.records.values.first)
         let task = record.targetTaskID
@@ -141,7 +142,7 @@ struct AreaHandoffTests {
         try #require(claim.run.id == task && claim.run.handoffID == record.id)
         let current = await store.snapshot()
         await #expect(throws: (any Error).self) {
-            _ = try await operations.proposeHandoff(claim: claim, in: current)
+            _ = try await operations.calendarHandoff(claim: claim, in: current, dataset: work)
         }
         let runner = Bundle(for: HandoffRunnerBundle.self).bundleURL.deletingLastPathComponent()
             .appending(path: "AidesComponentRunner")

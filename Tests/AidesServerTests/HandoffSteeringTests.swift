@@ -59,7 +59,8 @@ struct HandoffSteeringTests {
             expectedRoute: try #require(ChatModelRoute(f.model, in: sent)), approveCloud: false)
         let accepted = try await f.service.followUp(in: f.chat.id, input: update, deviceID: f.peer)
         let receipt = try #require(accepted.chatFollowUps.first)
-        if scenario != "排队" { #expect(receipt.progress?.phase == .queued) }
+        #expect(receipt.mode == update.mode && receipt.answer == nil)
+        #expect(receipt.text == update.text)
         #expect(try await store.claimQueuedReply() == nil)
         _ = try await f.service.cancelTask(blocker.run.id, deviceID: f.owner)
         let source = try #require(try await store.claimQueuedReply())
@@ -67,18 +68,17 @@ struct HandoffSteeringTests {
         try #require(await run(source, on: f.service) == .completed)
         let result = await store.snapshot()
         #expect(result.components.datasets[calendar]?.records["events"] == [event])
-        #expect(result.components.receipts.isEmpty && result.context.calls.isEmpty)
-        if scenario == "排队" || scenario == "进度" {
-            let record = try #require(result.handoffs?.records.values.first)
-            #expect(record.proposal.action == .shiftEvent(minutes: 30) && record.targetAreaID == work.id)
-            #expect(receipt.status == (scenario == "排队" ? .queued : .applied))
+        #expect(result.components.receipts.isEmpty && result.handoffs == nil)
+        #expect(!result.app.chats.contains { $0.areaID == work.id })
+        let reply = try #require(result.app.chats.first { $0.id == f.chat.id }?.messages.last)
+        #expect(reply.id == source.run.id && reply.handoff == nil)
+        let entry = try #require(result.context.requests[task.id]?.followUps?.first)
+        #expect(entry.display.text == update.text && entry.independentQuestion == nil)
+        #expect(entry.display.answer == nil && entry.sideDispatchID == nil)
+        if scenario == "排队" {
+            #expect(entry.display.queuedTaskID != nil)
         } else {
-            #expect(result.handoffs == nil)
-            #expect(!result.app.chats.contains { $0.areaID == work.id })
-            let reply = try #require(result.app.chats.first { $0.id == f.chat.id }?.messages.last)
-            #expect(reply.id == source.run.id && reply.text.contains("未发送"))
-            let status = result.chatState(for: f.peer).chatFollowUps.first?.status
-            #expect(status == (scenario == "禁止修改" ? .applied : .unapplied))
+            #expect(result.context.requests[task.id]?.permitsOriginalHandoff == false)
         }
     }
 
@@ -95,11 +95,13 @@ struct HandoffSteeringTests {
             state.app.settings.defaultModelID = model.id
             state.revise()
         }
-        let sent = try await f.service.message(in: chat.id, input: message("Pause rule Test", model), deviceID: f.creator.id)
+        var input = message("Pause rule Test", model)
+        input.selection = .legacyLookup(model, in: await store.snapshot())
+        let sent = try await f.service.message(in: chat.id, input: input, deviceID: f.creator.id)
         let claim = try #require(try await store.claimQueuedReply())
         let operations = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
         let initial = await store.snapshot()
-        var proposal = try #require(try await operations.proposeHandoff(claim: claim, in: initial))
+        var proposal = try await operations.ruleHandoff(claim: claim, in: initial)
         let steer = ChatFollowUpRequest(workspaceID: f.workspace, chatID: chat.id, taskID: claim.run.id,
             originMessageID: claim.origin, attemptID: claim.owner.attemptID, requestID: UUID(),
             mode: .steer, text: "Do not make changes. Read only.",
@@ -108,12 +110,12 @@ struct HandoffSteeringTests {
         let narrowed = await store.snapshot()
         try #require(narrowed.context.requests[claim.run.id]?.steering.readOnly == true)
         let original = try #require(initial.context.requests[claim.run.id])
-        #expect(throws: (any Error).self) { try narrowed.workspaceHandoffIntent(original) }
+        #expect(throws: (any Error).self) { try narrowed.validateHandoffSource(proposal, for: original) }
         // A pre-upgrade handoff could have closed its source with the
         // update still unapplied. The owner cannot use that old grant.
         var legacy = narrowed
         legacy.context.requests[claim.run.id]?.followUps?[0].display.status = .unapplied
-        #expect(throws: (any Error).self) { try legacy.workspaceHandoffIntent(original) }
+        #expect(throws: (any Error).self) { try legacy.validateHandoffSource(proposal, for: original) }
         // Exercise the decision made by a worker starting from the *new*
         // revision. A stale search version alone would mask a missing check.
         proposal.searchRevision = narrowed.app.revision
