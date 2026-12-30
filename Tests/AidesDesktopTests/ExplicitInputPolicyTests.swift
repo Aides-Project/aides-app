@@ -165,6 +165,86 @@ extension MessageLocationTests {
         }
     }
 
+    enum DowngradeReceipt: CaseIterable { case missing, otherRequest, olderSnapshot, exact }
+
+    /// The approved snapshot is current, but the POST returns a v1 state with
+    /// HTTP 200. An unrelated device may have sent the very same text.
+    @Test(arguments: [false, true], DowngradeReceipt.allCases)
+    func explicitInputOldSuccessNeedsReceipt(_ cloud: Bool, receipt: DowngradeReceipt) async throws {
+        try await withInputPolicyPeer(cloud: cloud) { workspace, peer, target in
+            let id = peer.chat.id
+            let text = "Keep the current source selection."
+            let item = TurnOption(UUID(), .reference, "Synthetic", "Preview", eligible: true)
+            let options = ContextOptions(revision: 4, items: [item])
+            peer.contextOptions = options
+            var choice = target.initialSelection(options.revision)
+            choice.documents = [item.id]
+            choice.approved = [item.id]
+            try #require(target.accepts(choice, in: options))
+            workspace.turnSelections[id] = choice
+
+            peer.state.inputPolicyVersion = 1
+            if receipt != .exact {
+                // Respond with a snapshot without admitting this POST.
+                peer.initialRejection = 200
+                if receipt == .otherRequest {
+                    peer.state.chats[0].messages = [Message(text, role: .user)]
+                } else {
+                    peer.offlineReadback = true
+                }
+                if receipt == .olderSnapshot { workspace.state.revision = peer.state.revision + 1 }
+            }
+            let accepted = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: cloud)
+            try #require(peer.initialBodies.count == 1)
+            let body = try AppJSON.decoder().decode(PolicyBody.self, from: peer.initialBodies[0])
+            #expect(body.inputPolicyVersion == AppState.currentInputPolicy && body.expectedRoute == target.route)
+            #expect(body.text.utf8.elementsEqual(text.utf8) && body.approveCloud == cloud)
+            #expect(peer.initialSubmissions == [body.requestID] && peer.attempts.isEmpty)
+            let expected = ChatSubmission.messageID(device: peer.device, chat: id, request: body.requestID)
+            if receipt == .exact {
+                #expect(accepted && peer.chat.messages.last?.id == expected)
+                #expect(workspace.pendingSubmission(in: id) == nil && workspace.turnSelections[id] == nil)
+            } else {
+                #expect(!accepted && workspace.error != nil)
+                #expect(peer.chat.messages.allSatisfy { $0.id != expected })
+                #expect(ChatReviewBaseline(choice).matches(workspace.turnSelections[id]))
+                if peer.offlineReadback {
+                    #expect(peer.readFailures == 1 && workspace.pendingSubmission(in: id)?.request == body.requestID)
+                }
+                if receipt == .olderSnapshot { #expect(workspace.acceptsCurrentInput) }
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func explicitInputRetryStopsAfterOldReadback(_ delivered: Bool) async throws {
+        try await withInputPolicyPeer(cloud: true) { workspace, peer, _ in
+            let id = peer.chat.id
+            let text = "Preserve this draft after a lost acknowledgement."
+            peer.loseAcknowledgement = true
+            peer.offlineReadback = true
+            try #require(await !workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true))
+            let token = try #require(workspace.pendingSubmission(in: id)?.request)
+            try #require(peer.initialSubmissions == [token] && peer.readFailures > 0)
+            peer.offlineReadback = false
+            peer.state.inputPolicyVersion = 1
+            if !delivered {
+                peer.state.chats[0].messages = []
+                peer.state.tasks = []
+            }
+            try #require(workspace.acceptsCurrentInput)
+            let recovered = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true)
+            #expect(recovered == delivered && workspace.state.inputPolicyVersion == 1)
+            #expect(peer.initialSubmissions == [token] && peer.attempts.isEmpty)
+            if delivered {
+                #expect(workspace.pendingSubmission(in: id) == nil)
+            } else {
+                #expect(workspace.pendingSubmission(in: id)?.request == token)
+                #expect(workspace.error != nil)
+            }
+        }
+    }
+
     @Test func missingAuthorizationInvalidatesAlreadyRenderedRetryAndRebind() async throws {
         try await withInputPolicyPeer(cloud: false, active: true) { workspace, peer, _ in
             let id = peer.task.id

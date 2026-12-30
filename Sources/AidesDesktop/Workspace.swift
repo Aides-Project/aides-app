@@ -1527,16 +1527,21 @@ final class Workspace {
             else if input.selection?.selectedOnly == true { action = .selected }
             else { action = labels.isEmpty ? .messages : .attachments }
             let path = chatRoutes.path(action, in: id)
+            let verifyReceipt: Bool
             if action == .messageOnly {
                 // This endpoint already enforces the exclusive selection on
                 // older hosts. It must never fall back to a regular message.
                 try await update(path, body)
+                verifyReceipt = needsReceipt
             } else {
-                try await update(path, ExplicitInput(body))
+                let reply: AppState = try await session.post(path, body: ExplicitInput(body))
+                try requireCurrentSession(session)
+                // The same address may now serve a different host version.
+                // Check the reply itself: apply can ignore an older revision.
+                verifyReceipt = needsReceipt || reply.inputPolicyVersion != body.inputPolicyVersion
+                apply(reply)
             }
-            // A generic success response is insufficient for a versioned
-            // comparison. Read back the exact same-device receipt if absent.
-            if needsReceipt, pendingSubmission(in: id)?.receipt == nil {
+            if verifyReceipt, pendingSubmission(in: id)?.receipt == nil {
                 throw ServerError.invalidResponse
             }
             pendingSends[id] = nil
