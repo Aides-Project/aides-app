@@ -14,6 +14,8 @@ struct AgentHostAction: Sendable {
     let value: String
     let offset: Int?
     let session: String?
+    static let waitOptions = [1, 5, 15, 30]
+    private(set) var waitSeconds: Int?
 
     init(_ text: String, access: AgentToolAccess) throws {
         let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true)
@@ -22,7 +24,8 @@ struct AgentHostAction: Sendable {
 
     init(_ call: ResponseFunctionCall, access: AgentToolAccess) throws {
         var data = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
-        guard data["action"] == nil, call.name != Kind.open.rawValue || data["offset"] != nil else {
+        guard data["action"] == nil, call.name != Kind.open.rawValue || data["offset"] != nil,
+              call.name != Kind.read.rawValue || data["waitSeconds"] != nil else {
             throw SubagentProtocol.Invalid()
         }
         data["action"] = .string(call.name)
@@ -63,8 +66,16 @@ struct AgentHostAction: Sendable {
             value = try string("command")
             try CloudBoundary.validate(value, local: true)
         case .read, .write, .stop:
+            let wait = data["waitSeconds"]
+            if let wait {
+                guard kind == .read else { throw invalid }
+                if wait != .null {
+                    guard let seconds = wait.intValue, Self.waitOptions.contains(seconds) else { throw invalid }
+                    waitSeconds = seconds
+                }
+            }
             guard access.terminal, let session, session.wholeMatch(of: /T[1-9][0-9]?/) != nil,
-                  data.count == (kind == .write ? 3 : 2) else { throw invalid }
+                  data.count == (kind == .write || wait != nil ? 3 : 2) else { throw invalid }
             value = kind == .write ? try string("input") : ""
             try CloudBoundary.validate(value, local: true)
         }
@@ -103,6 +114,7 @@ struct AgentToolReceipt: Encodable, Sendable {
     var endOffsetExclusive: Int?
     var endOfPage: Bool?
     var session: String?
+    var waitSeconds: Int?
     var running: Bool?
     var exitCode: Int32?
     var truncated: Bool?
@@ -156,7 +168,8 @@ struct AgentToolSession: Sendable {
                                  offset: action.offset, session: action.session, offer: grant.offer, modelID: model.id)
     }
 
-    mutating func execute(_ action: AgentHostAction, local: Bool) async throws -> AgentToolReceipt {
+    mutating func execute(_ action: AgentHostAction, local: Bool,
+                          authorize: @escaping @Sendable () async throws -> Void) async throws -> AgentToolReceipt {
         var receipt = AgentToolReceipt(action: action.kind.rawValue)
         do {
             try Task.checkCancellation()
@@ -215,7 +228,13 @@ struct AgentToolSession: Sendable {
                     else { throw TerminalAccessError.missing }
                     name = handle
                     switch action.kind {
-                    case .read: frame = try await terminal.read(id: id)
+                    case .read:
+                        if let seconds = action.waitSeconds {
+                            receipt.waitSeconds = seconds
+                            frame = try await terminal.monitoredRead(id: id, seconds: seconds, authorize: authorize)
+                        } else {
+                            frame = try await terminal.read(id: id)
+                        }
                     case .write: frame = try await terminal.write(id: id, input: action.value)
                     case .stop: frame = try await terminal.stop(id: id)
                     default: throw TerminalAccessError.invalid
@@ -237,6 +256,8 @@ struct AgentToolSession: Sendable {
                 return .init(action: receipt.action, error: "result withheld by model delivery policy")
             }
         } catch is CancellationError { throw CancellationError() }
+        catch let lost as ApprovalExpired { throw lost }
+        catch let lost as ObsoleteAttempt { throw lost }
         catch let issue as WebAccessError {
             receipt.error = AgentToolReceipt.webError(issue)
         } catch let issue as TerminalAccessError {

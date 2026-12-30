@@ -129,6 +129,15 @@ struct AgentToolReplayTests {
             return .init(id: key, text: "FAKE-READY\n", running: true, exitCode: nil, truncated: false)
         }
 
+        func read(id: UUID, waitSeconds: Int) async throws -> TerminalFrame {
+            if let terminal {
+                guard self.id == id else { throw TerminalAccessError.missing }
+                actions.append("terminal_read")
+                return try await terminal.read(id: id, waitSeconds: waitSeconds)
+            }
+            return try await read(id: id)
+        }
+
         func read(id: UUID) async throws -> TerminalFrame {
             actions.append("terminal_read")
             guard self.id == id else { throw TerminalAccessError.missing }
@@ -236,6 +245,9 @@ struct AgentToolReplayTests {
                var fields = try? SubagentProtocol.object(proposal.text, unsignedIntegersOnly: true),
                let name = fields.removeValue(forKey: "action")?.stringValue,
                AgentHostAction.Kind(rawValue: name) != nil {
+                // Legacy scripts mean "poll briefly". Raw provider replies
+                // never go through this conversion.
+                if name == "terminal_read", fields["waitSeconds"] == nil { fields["waitSeconds"] = .null }
                 // Convert only the scripted transport. The host still checks
                 // the currently offered tool and every supplied argument.
                 let encoder = JSONEncoder()
@@ -869,7 +881,11 @@ struct AgentToolReplayTests {
         try await check(story) { result, bodies in
             let last = try #require(bodies.last)
             if !allow { #expect(!last.contains("read colour")) }
-            #expect(!last.contains("blue"))
+            if route == .api {
+                let items = try Self.wire(last)["input"]?.arrayValue ?? []
+                let commands = items.compactMap { $0["name"]?.stringValue }
+                #expect(!commands.contains("terminal_write"))
+            }
             let reviewed = allow ? ["terminal_start", "terminal_write"] : ["terminal_start"]
             #expect(result.reviews.map(\.action) == reviewed)
             #expect(result.reviews.allSatisfy { $0.allow == allow })

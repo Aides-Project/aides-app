@@ -98,7 +98,10 @@ struct AgentToolLoop: Sendable {
                 // Repeat live checks after any delay and before adopting results.
                 try policy.validate(await gateway.store.snapshot())
                 if permitted {
-                    receipt = try await turn.execute(action, local: model.kind.isLocal)
+                    receipt = try await turn.execute(action, local: model.kind.isLocal) {
+                        try policy.checkDeadline()
+                        try policy.validate(await gateway.store.snapshot(), verifyFiles: false)
+                    }
                     if let call, turn.mayReplay(action, call: call, receipt: receipt) {
                         turn.replay[step + 1] = call
                     }
@@ -167,6 +170,9 @@ extension AgentToolSession {
             instructions += "\nEach page result covers UTF-8 bytes [offset,endOffsetExclusive) except any omittedUTF8. Follow nextOffset, not offset. endOfPage=true ends the extracted text. Do not repeat pages."
         }
         if access.terminal {
+            if !live.isEmpty {
+                instructions += "\nFor a quiet running session, terminal_read can wait for output or exit. waitSeconds may be 1, 5, 15, 30 or null (short poll). Waiting does not extend the session. Never relaunch to check a result."
+            }
             instructions += "\nReport command status accurately. Active sessions close at the end of this answer. A stopped session does not undo changes."
         }
         let blocks = try receipts.enumerated().map { try $0.element.block($0.offset + 1) }

@@ -35,7 +35,10 @@ extension AgentToolSession {
                   ["command": string])
             let readers = Array(live.keys) + Array(buffered.keys)
             if !readers.isEmpty {
-                offer(.read, "Read the next output of a terminal session.", ["session": handles(readers)])
+                let choices = AgentHostAction.waitOptions.map { CJ.number(Double($0)) } + [.null]
+                let wait: CJ = .object(["type": .array([.string("integer"), .string("null")]), "enum": .array(choices)])
+                offer(.read, "Read output. Wait up to waitSeconds for output or exit. Null polls briefly.",
+                      ["session": handles(readers), "waitSeconds": wait])
             }
             if !live.isEmpty {
                 let selector = handles(Array(live.keys))
