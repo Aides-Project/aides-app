@@ -35,13 +35,6 @@ struct QueueEvidenceTests {
             case .creativeEN: "Write a fictional account of verifying the previous task’s findings against its measurements."
             }
         }
-
-        var needsMaterial: Bool {
-            switch self {
-            case .dependent, .dependentEN, .restart, .revoked: true
-            default: false
-            }
-        }
     }
 
     @Test(arguments: Scenario.allCases)
@@ -50,12 +43,12 @@ struct QueueEvidenceTests {
         defer { f.cleanup() }
         let store = f.service.store
         let readable = scenario == .readableParent
-        if scenario == .search || scenario == .searchable {
-            // Use the same comparison as the empty-authority case, changing
-            // only the independently saved evidence available at enqueue.
-            let note = ContextNote(scope: .chat(f.chat.id), type: .fact,
-                topic: scenario == .search ? "Packing" : "Measurements",
-                value: scenario == .search ? "Wrap individually." : "Calibrated measurements for XR19 were 17 and 18.")
+        let note: ContextNote? = scenario == .search || scenario == .searchable
+            ? ContextNote(scope: .chat(f.chat.id), type: .fact,
+                          topic: scenario == .search ? "Packing" : "Measurements",
+                          value: scenario == .search ? "Wrap individually." : "Calibrated measurements for XR19 were 17 and 18.")
+            : nil
+        if let note {
             try await store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
             }
@@ -115,16 +108,27 @@ struct QueueEvidenceTests {
         let history = ChatHistory(before, chat: chat, before: index, work: child.run, local: true)
         let eligible = (history.earlier + history.recent).contains { $0.id == parent.run.id }
         #expect(eligible == readable)
-        if scenario == .search || scenario == .searchable {
+        #expect(history.previousUnavailable == (!readable && sibling == nil))
+        #expect(!pin.explicitLookup(local: true))
+        if let note {
             let base = try ChatContextPreparation.prepare(work: child.run, model: f.model, snapshot: before)
             var probe = try await TurnSession(pin, latest: fixedState(before), work: child.run, model: f.model,
                 registry: registry, base: base, componentStore: store, componentHost: f.service.host)
-            let menu = try probe.plan(.lookup, model: f.model).input.reviewableText()
-            #expect(menu.contains("search_memory(query)"))
+            #expect(!probe.needsLookup)
+            #expect(throws: StorageError.self) { try probe.plan(.lookup, model: f.model) }
+            let read = #"{"requests":[{"op":"search_memory","query":"\#(note.topic)"}]}"#
+            await #expect(throws: (any Error).self) {
+                try await probe.evaluate(read, latest: fixedState(before))
+            }
         }
         let messages = try await run(child, answer: "A synthetic reply.", on: service)
         if scenario == .amended { #expect(messages.last?.userUpdates.contains(update) == true) }
-        if scenario == .inline { #expect(messages.last?.currentMessage.text == scenario.request) }
+        #expect(messages.last?.currentMessage.text == scenario.request)
+        if !readable {
+            #expect(try !messages.contains { try $0.reviewableText().contains(input.text) })
+            #expect(!messages.contains { $0.history.contains { $0.sourceMessageID == parent.run.id } })
+        }
+        if let note { #expect(try !messages.contains { try $0.reviewableText().contains(note.value) }) }
         let delivered = try messages.contains { try $0.reviewableText().contains(marker) }
         #expect(delivered == readable)
         if let sibling {
@@ -149,20 +153,40 @@ struct QueueEvidenceTests {
         let progress = try await service.taskProgress(child.run.id, after: 0, deviceID: f.peer)
         let asked = progress.summary?.reason == .insufficientEvidence && progress.summary?.missing == 1
         print("queueEvidence \(scenario.rawValue) eligible=\(eligible) delivered=\(delivered) gap=\(history.previousUnavailable) calls=\(calls.count) sources=\(trace.sources.count) missing=\(asked)")
-        if scenario.needsMaterial {
-            #expect(history.previousUnavailable)
-            #expect(calls.isEmpty)
-            #expect(trace.restricted && trace.sources.isEmpty)
-            #expect(asked && progress.summary?.verified == 0)
-            let chinese = scenario == .dependent || scenario == .revoked
-            #expect(reply.text.contains(chinese ? "操作详情" : "operation details"))
-            #expect(!reply.text.contains("37") && !reply.text.contains("QA73"))
-            #expect(state.chatState(for: f.peer).chatFollowUps.contains {
-                $0.queuedTaskID == child.run.id && $0.taskID == parent.run.id && $0.originMessageID == parent.origin
-            })
-        } else {
-            #expect(calls.contains { $0.purpose == .reply && $0.receivedAt != nil })
-        }
+        // A missing predecessor is a scope fact. The question cannot
+        // authorize another lookup or dictate a host-generated reply.
+        #expect(trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") } == history.previousUnavailable)
+        #expect(trace.sources.isEmpty && !asked && progress.summary?.verified == 0)
+        #expect(calls.count == 1 && calls.first?.purpose == .reply && calls.first?.receivedAt != nil)
+        #expect(reply.text == "A synthetic reply.")
+        #expect(!reply.text.contains("37") && !reply.text.contains("QA73"))
+        #expect(state.chatState(for: f.peer).chatFollowUps.contains {
+            $0.queuedTaskID == child.run.id && $0.taskID == parent.run.id && $0.originMessageID == parent.origin
+        })
+
+        // The same words with an independent, explicit selection let the
+        // model search the saved fact, never the withheld operation.
+        guard let note else { return }
+        var selection = TurnSelection(revision: try #require(state.contextRevision))
+        selection.modelID = f.model.id
+        selection.lookup = true
+        let conversation = ContinuityConversation(fixture: f)
+        let fresh = try await conversation.submit(scenario.request, peer: true, selection: selection)
+        let live = await store.snapshot()
+        let selected = try #require(live.context.requests[fresh.run.id])
+        let base = try ChatContextPreparation.prepare(work: fresh.run, model: f.model, snapshot: live)
+        var session = try await TurnSession(selected, latest: fixedState(live), work: fresh.run, model: f.model,
+                                            registry: registry, base: base)
+        let menu = try session.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(menu.contains("search_memory(query)") && !menu.contains(note.value) && !menu.contains(marker))
+        let read = #"{"requests":[{"op":"search_memory","query":"\#(note.topic)"}]}"#
+        let result = try await session.evaluate(read, latest: fixedState(live))
+        try #require(result.gained && result.verified == 1)
+        let plan = try session.plan(.reply, model: f.model)
+        let text = try plan.input.reviewableText()
+        #expect(text.contains(note.value) && !text.contains(marker) && !text.contains(input.text))
+        #expect(plan.verifiedIDs == [note.id])
+        try plan.dependencies.validate(selected, state: live, registry: registry)
     }
 }
 #endif

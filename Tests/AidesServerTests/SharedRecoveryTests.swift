@@ -78,11 +78,13 @@ struct SharedRecoveryTests {
             selection.credentialRevision = route.credentialRevision
             selection.preferenceRevision = state.app.settings.preferenceRevision
             selection.lookup = true
-            selection.subagents = true
+            // The v1 fixture has a real local lookup grant but no team
+            // selection. Only the old writer could infer a team from it.
+            selection.subagents = grant == .oldLocal ? nil : true
             if !grant.legacy { selection.sharedSubagentInput = SharedSubagentInput(text) }
             input = NewMessage(text: text, modelID: profile.id, approveCloud: grant.remote,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: grant == .oldLocal ? nil : selection,
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection,
                 expectedRoute: route, requestID: UUID())
         }
 
@@ -156,6 +158,24 @@ struct SharedRecoveryTests {
             }
             return id
         }
+    }
+
+    @Test(arguments: [false, true])
+    func neitherWordingNorLocalLookupGrantsATeam(_ lookup: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await Fixture(root, grant: .oldLocal)
+        var input = fixture.input
+        if !lookup { input.selection = nil }
+        try #require(!SharedSubagentGrant.allowReplay)
+        _ = try await fixture.service.message(in: fixture.chat, input: input, deviceID: fixture.sender)
+        let snapshot = await fixture.service.store.snapshot()
+        let id = try #require(snapshot.runs.first?.id)
+        let pin = try #require(snapshot.context.requests[id])
+        #expect(pin.basisVersion == 1 && pin.selection?.subagents == nil)
+        #expect(pin.explicitLookup(local: true) == lookup)
+        #expect(pin.basis?.subagentVersion == nil && !pin.permitsSubagents)
+        #expect(snapshot.context.calls.isEmpty)
     }
 
     @Test(arguments: Grant.allCases, Stage.allCases)
