@@ -61,8 +61,17 @@ struct FollowUpAdmissionTests {
         ask.question = "Which tasks are running?"
         ask.language = "en"
         ask.conversationID = UUID()
-        let snapshot = try await f.service.homeAction(ask, device: f.owner)
+        let ordinary = try await f.service.homeAction(ask, device: f.owner)
+        #expect(ordinary.continuations == nil)
+        #expect(ordinary.conversations.first?.turns.last?.tasks == nil)
+        // Running tasks are not a new scope query. A retained citation must
+        // still bind the exact visible task, viewer and live attempt.
+        ask.question = "Archived running task"
+        ask.conversationID = UUID()
+        let snapshot = try await f.service.fixtureHomeHistory(ask, device: f.owner, tasks: [active.run.id])
         let home = try #require(snapshot.continuations?.first)
+        let turn = try #require(snapshot.conversations.first { $0.id == home.conversationID }?.turns.last)
+        #expect(home.conversationID == ask.conversationID && turn.tasks == [home.task])
         #expect(home.task.taskID == active.run.id && home.attemptID == active.owner.attemptID)
         #expect(home.viewer == f.owner && home.origin == f.peer)
         #expect(try await f.service.homeSnapshot(f.peer).continuations == nil)
@@ -76,7 +85,8 @@ struct FollowUpAdmissionTests {
         var request = try await chat.addition(active, mode, "Only use the outline.")
         request.homeTask = home
         let wire = try JSONEncoder().encode(request)
-        #expect(!String(decoding: wire, as: UTF8.self).contains("Which tasks are running?"))
+        let payload = String(decoding: wire, as: UTF8.self)
+        #expect(!payload.contains("Which tasks are running?") && !payload.contains(turn.question))
         let ready = try JSONDecoder().decode(ChatFollowUpRequest.self, from: wire)
         await #expect(throws: (any Error).self) { try await chat.submit(ready, peer: true) }
         if change == "deleted" {

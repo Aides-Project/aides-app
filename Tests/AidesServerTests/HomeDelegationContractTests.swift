@@ -47,11 +47,21 @@ struct HomeDelegationContractTests {
         let plan = try await chat.plan(active)
         #expect(try !plan.input.reviewableText().contains("HJ72"))
         let policy = DispatchPolicy(claim: active, model: f.model, plan: plan, registry: chat.registry)
-        let status = try await ask("Which tasks are running?", f, thread: id)
+        let ordinary = try await ask("Which tasks are running?", f, thread: id)
+        #expect(ordinary.continuations == nil && ordinary.conversations.first?.turns.last?.tasks == nil)
+        // A previously approved running-task citation can be reopened, but
+        // another free-form question cannot apply it as a follow-up.
+        var history = HomeAgentAction(workspaceID: ordinary.workspaceID, action: .ask)
+        history.conversationID = id
+        history.question = "Archived task"
+        let status = try await f.service.fixtureHomeHistory(history, device: f.owner, tasks: [active.run.id])
         let pin = try #require(status.continuations?.first)
+        #expect(pin.conversationID == id && pin.viewer == f.owner && pin.origin == f.peer)
         #expect(pin.task.taskID == active.run.id && pin.attemptID == active.owner.attemptID)
         let more = try await ask("请继续在后台研究，我同意一次。", f, thread: id)
-        #expect(more.conversations.first?.turns.count == 3)
+        #expect(more.conversations.first?.turns.count == 4)
+        #expect(more.conversations.first?.turns.last?.tasks == nil)
+        #expect(more.continuations == [pin])
         let before = await f.service.store.snapshot()
         #expect(before.runs.map(\.id) == [active.run.id] && before.context.calls.isEmpty)
         #expect(before.chatState(for: f.owner).chatFollowUps.isEmpty)

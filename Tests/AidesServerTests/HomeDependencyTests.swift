@@ -206,7 +206,18 @@ struct HomeDependencyTests {
 
         // Continuing the source conversation on another device withdraws the
         // suggestion for everyone without executing anything on their behalf.
-        _ = try await service.message(in: chat.id, input: input, deviceID: f.manager.id)
+        // Pausing the rule advanced the component revision. A stale selection
+        // must neither enqueue a turn nor dismiss the verified dependency.
+        try #require(input.selection?.revision != completed.contextRevision)
+        await #expect(throws: (any Error).self) {
+            try await service.message(in: chat.id, input: input, deviceID: f.manager.id)
+        }
+        let unchanged = await store.snapshot()
+        #expect(unchanged.runs.count == completed.runs.count)
+        #expect(unchanged.homeDependencyFacts(for: f.creator.id, now: now) == candidates)
+        var followUp = input
+        followUp.selection = .legacyLookup(model, in: unchanged)
+        _ = try await service.message(in: chat.id, input: followUp, deviceID: f.manager.id)
         let continued = await store.snapshot()
         #expect(continued.homeDependencyFacts(for: f.creator.id, now: now).isEmpty)
         #expect(continued.components.rules[rule] == completed.components.rules[rule])
