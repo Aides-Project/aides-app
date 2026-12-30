@@ -265,6 +265,9 @@ struct ChatBrowseReplayTests {
         let tools = try #require(wire[0]["tools"]?.arrayValue)
         #expect(Set(tools.compactMap { $0["name"]?.stringValue }) == ["catalog", "areas", "filter_catalog"])
         #expect(wire[0]["parallel_tool_calls"]?.boolValue == false)
+        let guidance = "filter_catalog matches chat labels, never message content."
+        #expect(wire[0]["instructions"]?.stringValue?.contains(guidance) == true)
+        #expect(!result.frames.dropFirst().contains { $0.contains(guidance) })
         #expect(tools.allSatisfy { $0["strict"]?.boolValue == true })
         #expect(!result.frames[0].contains("MuralDiary"))
         #expect(!result.frames.prefix(2).contains { $0.contains("AmberMark") || $0.contains("MuralReply") })

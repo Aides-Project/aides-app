@@ -367,6 +367,10 @@ struct WorkspaceNavigator: Sendable {
 }
 
 extension WorkspaceNavigator {
+    func offersCatalog(remaining: Int) -> Bool {
+        remaining > 0 && results.count < LookupLimits.readsPerAttempt && LookupLimits.permitsCall(after: groups.count)
+    }
+
     /// This menu is a projection of the previous validated receipts. No
     /// undisclosed handle, database identifier, count or label is inspected.
     func functions(remaining: Int) -> ResponseFunctions {
@@ -393,7 +397,7 @@ extension WorkspaceNavigator {
                                        "minItems": .number(2), "maxItems": .number(Double(n))])
             add(name + "_pages", "In one call select 2–\(n) distinct pages in order. \(description)", ["pages": pages])
         }
-        if remaining > 0, available > 0, LookupLimits.permitsCall(after: groups.count) {
+        if offersCatalog(remaining: remaining) {
             add("catalog", "List approved chats across areas. Limit 1-40.", ["limit": count])
             add("areas", "List approved areas. A missing name means unassigned. Limit 1-40.", ["limit": count])
             add("filter_catalog", "Find approved chats by literal substring, ignoring case. Choose area, project or title. Text 1-256 UTF-8 bytes, limit 1-40. Filtered results never establish full catalog coverage.",

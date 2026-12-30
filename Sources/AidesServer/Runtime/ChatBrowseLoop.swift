@@ -108,7 +108,14 @@ struct ChatBrowseLoop: Sendable {
             .init(role: .user, text: question, sourceMessageID: pin.origin))
         input = input.including(try native ? nav.functionBlocks() : nav.blocks, localOnly: false, removalOrder: [])
         if native { input.responseFunctions = nav.functions(remaining: remaining) }
-        guard ContextBudget(model: model, purpose: .reply).accommodates(input) else { throw ModelExecutionError.inputLimit }
+        let budget = ContextBudget(model: model, purpose: .reply)
+        if native, step == 0, nav.offersCatalog(remaining: remaining),
+           let advised = try? input.appendingInstructions(
+              "filter_catalog matches chat labels, never message content. For a topic or several chats, browsing the catalog first often leaves more calls to check originals and later revisions. When the directory settles the question, there is no need to open messages."),
+           budget.accommodates(advised) {
+            input = advised
+        }
+        guard budget.accommodates(input) else { throw ModelExecutionError.inputLimit }
         var dependencies = PlanDependencies(local: false, scopeRevision: pin.scope.revision,
                                             taskID: pin.taskID, attemptID: pin.attemptID)
         var trace = ContextTrace()
