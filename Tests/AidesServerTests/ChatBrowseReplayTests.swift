@@ -288,6 +288,41 @@ struct ChatBrowseReplayTests {
         return try #require(pair[1]["output"]?.stringValue)
     }
 
+    @Test func restrictedReadIsNotPermissionToInspectTheRest() async throws {
+        let deny = [
+            "只读我之前那条说浇水的消息，不要看其他记录。",
+            "Only read the message where I settled the mint watering plan. Don't look at any other messages.",
+            "只允许查阅我最后发的那一条。其他的不要打开。它说了什么？",
+            "只查阳台项目里的换盆聊天，别看窗台项目。薄荷怎么浇水？",
+            "Read only my note about shipping. Do not open other chats.",
+            "只查我昨天发的那条消息，别翻别的对话。",
+            "只许看我的最后一条发言。",
+            "Only consult the chat called “Orchard”. Ignore the other projects."
+        ]
+        for text in deny {
+            #expect(ChatBrowseAccess.barrier(text) != nil, "Unproved scope: \(text)")
+            let result = try await Self.run(.searchBatch, question: text)
+            #expect(result.rejected && result.frames.isEmpty, "Reached a model: \(text)")
+        }
+    }
+
+    @Test func outputDetailsDoNotChangeReviewedReadScope() async throws {
+        for text in [
+            "请逐字引用我在「阳台」项目的「换盆」聊天里最后确定薄荷浇水办法的那一整条消息。保留整条里的所有句子和标点，不要附带前后消息或解释。",
+            "我在「阳台」项目的「换盆」聊天里最后确定的薄荷浇水办法是什么？答复里不要附带前后消息或解释。",
+            "Please quote my entire message about the final mint watering decision in the “Repotting” chat in the “Balcony” project. Preserve punctuation. Do not include adjacent messages or an explanation in the answer.",
+            "What did I decide in the “Design” chat? Do not include neighboring turns in the reply.",
+            "在已选的聊天里搜一下“不要看别的聊天”这句话。"
+        ] {
+            let barrier = ChatBrowseAccess.barrier(text)
+            #expect(barrier == nil, "Blocked independent output: \(text)")
+            if barrier == nil {
+                let result = try await Self.run(.browse, question: text)
+                #expect(result.status == .completed)
+            }
+        }
+    }
+
     @Test func quotedLabelsAndIndependentInstructions() {
         let requests = [
             "找一下「长牌匾」里我发的原文，最后一个字是什么？",
