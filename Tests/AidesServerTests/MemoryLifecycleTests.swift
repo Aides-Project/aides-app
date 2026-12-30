@@ -190,6 +190,27 @@ struct MemoryLifecycleTests {
         #expect(plan.input.history.contains { $0.sourceMessageID == follow.claim.run.id })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
+        // Old completed rows remain locally visible. A pre-policy fact or
+        // its derived follow-up cannot authorize a fresh automatic replay.
+        let markers = [menu.claim.run.id, follow.claim.run.id]
+        let blocked = Set([menu.claim.origin, menu.claim.run.id, follow.claim.origin, follow.claim.run.id])
+        for id in markers {
+            var old = state
+            old.context.requests[id]?.basis?.selectionPolicy = nil
+            let original = try #require(old.app.chats.first { $0.id == f.chat.id })
+            #expect(blocked.isSubset(of: original.messages.map(\.id)))
+            #expect(throws: (any Error).self) { try policy.validate(old) }
+            let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: old)
+            #expect(blocked.isDisjoint(with: rebuilt.history.compactMap(\.sourceMessageID)))
+            #expect(!rebuilt.blocks.contains { $0.kind == .memory })
+            let pool = ChatHistory(old, chat: original, before: original.messages.count - 1,
+                                   work: claim.run, local: true)
+            #expect(pool.search("C93").isEmpty)
+        }
+        var ordinary = state
+        ordinary.context.requests[seed.claim.run.id]?.basis?.selectionPolicy = nil
+        let ordinaryInput = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: ordinary)
+        #expect(ordinaryInput.history.contains { $0.sourceMessageID == seed.claim.run.id })
         let saved = try #require(state.context.notes[note.id])
         for action in ["edit","forget","expire","recreate","revoke","source","automatic","scope","lostMarker","lostSource"] {
             var old = state

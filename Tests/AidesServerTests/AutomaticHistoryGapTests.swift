@@ -74,12 +74,13 @@ struct AutomaticHistoryGapTests {
         }
     }
 
-    @Test func onlyTheExplicitLiteralSearchCanReachTheEarlierHit() async throws {
+    @Test(arguments: [false, true])
+    func onlyTheExplicitLiteralSearchCanReachTheEarlierHit(_ padded: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let earlier = try await chat.reply("Panel HT52.", answer: "Sketch RW15.")
-        for n in 1...6 {
+        for n in 0..<(padded ? 6 : 0) {
             try await chat.reply("Draft \(n)", answer: String(repeating: "Ink ", count: 1300))
         }
         try await chat.reply("Translate.", file: .init(name: "once.txt", text: "Private DA27"), answer: "Hidden BE63.")
@@ -94,7 +95,9 @@ struct AutomaticHistoryGapTests {
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: chat.registry, base: base)
         #expect(base.history.compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
-        _ = try turn.plan(.lookup, model: f.model)
+        let lookup = try turn.plan(.lookup, model: f.model)
+        let first = try lookup.input.reviewableText()
+        #expect(first.contains("search_history") && !first.contains("HT52"))
         _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"HT52"}]}"#, latest: fixedState(state))
         let plan = try turn.plan(.reply, model: f.model)
         #expect(plan.input.history.compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
@@ -106,6 +109,11 @@ struct AutomaticHistoryGapTests {
         var changed = state
         try changed.editMemory(.init(changed.memorySettings.revision, .exclude(earlier.claim.origin, true)), device: f.owner)
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+        let updated = try #require(changed.app.chats.first { $0.id == f.chat.id })
+        let pool = ChatHistory(changed, chat: updated, before: updated.messages.count - 1,
+                               work: claim.run, local: true)
+        #expect(pool.search("HT52").isEmpty && pool.search("RW15").isEmpty)
+        #expect(pool.search("BE63").isEmpty)
     }
 }
 
