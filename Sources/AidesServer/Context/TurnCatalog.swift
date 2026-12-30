@@ -39,11 +39,19 @@ struct TurnCatalog: Sendable {
     let resources: [Resource]
     let notes: [ContextNote]
     let excludedRequirements: Bool
+    let hints: Set<UUID>
+    private let areaSkills: Set<UUID>
+
+    func canLoad(_ method: Skill) -> Bool {
+        !method.binding.manual || areaSkills.contains(method.binding.id)
+    }
 
     fileprivate init(state: ServerState, scope: ResolvedScope,
          selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
          basis: TaskBasis? = nil, requireSelections: Bool = true, checking: Filter? = nil) throws {
         self.scope = scope
+        let preferred = basis?.defaultTools == true ? Set(selection?.toolHints ?? []) : []
+        hints = preferred
         let allowed = Set(selection?.approved ?? [])
         var filter = checking
         if requireSelections { filter?.include(selection) }
@@ -87,7 +95,11 @@ struct TurnCatalog: Sendable {
         var available = [ComponentContextRead]()
         var methods = [Skill]()
         var documents = [Resource]()
-        for binding in bindings.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+        var ordinarySkills = Set<UUID>()
+        for binding in bindings.sorted(by: {
+            let first = preferred.contains($0.id), second = preferred.contains($1.id)
+            return first != second ? first : $0.id.uuidString < $1.id.uuidString
+        }) {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {
@@ -109,12 +121,14 @@ struct TurnCatalog: Sendable {
                     documents.append(Resource(binding: binding, document: doc, handle: "r\(documents.count + 1)"))
                 }
             } else if binding.kind == .skill {
-                guard browsing || !binding.manual || selection?.skill == binding.id,
-                      local || (binding.eligible && allowed.contains(binding.id)) else { continue }
+                let ordinary = basis?.permitsAreaSkill(binding.id) == true
+                guard browsing || ordinary || !binding.manual || selection?.skill == binding.id,
+                      local || (binding.eligible && (ordinary || allowed.contains(binding.id))) else { continue }
                 let deps = (entry.requires ?? []).allSatisfy { dep in
                     bindings.contains { $0.component == binding.component && $0.kind == .connector && "connector:" + $0.entry == dep }
                 }
                 if !deps { continue }
+                if ordinary { ordinarySkills.insert(binding.id) }
                 methods.append(Skill(binding: binding, package: package, entry: entry, handle: "s\(methods.count + 1)"))
             }
         }
@@ -129,6 +143,7 @@ struct TurnCatalog: Sendable {
             throw StorageError("Selected component is unavailable. Check its permissions and select it again.")
         }
         operations = available
+        areaSkills = ordinarySkills
         skills = methods
         resources = documents
         let candidates = filter?.notes?.compactMap { state.context.notes[$0] } ?? Array(state.context.notes.values)

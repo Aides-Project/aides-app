@@ -1,6 +1,23 @@
 import AidesCore
 import Foundation
 
+extension TaskBasis {
+    // The v3 catalog can use only bindings frozen at admission. Hints have
+    // no role in authorization, and do not change selectedConnectors.
+    func permitsAreaTool(_ id: UUID) -> Bool {
+        defaultTools && agentVersion == 1 && bindings[id.uuidString] != nil &&
+            operationGrants?[id.uuidString] != nil
+    }
+
+    func permitsAreaSkill(_ id: UUID) -> Bool {
+        defaultTools && agentVersion == 1 && bindings[id.uuidString] != nil
+    }
+
+    func permitsTool(_ id: UUID) -> Bool {
+        selectedConnectors?.contains(id) == true || permitsAreaTool(id)
+    }
+}
+
 extension ServerState {
     /// Account and folder state are outside the binding row. A same-ID replacement
     /// must invalidate the ceiling even if the connector did not change.
@@ -57,13 +74,14 @@ struct ComponentContextRead: Sendable {
               let definition = package.definition(binding) else { return [] }
         let local = basis?.target.provider.isLocal != false
         let explicit = basis == nil || basis?.selectedConnectors?.contains(binding.id) == true
-        guard !binding.manual || explicit, local || (binding.eligible && explicit) else { return [] }
+        let permittedBinding = explicit || basis?.permitsAreaTool(binding.id) == true
+        guard !binding.manual || permittedBinding, local || (binding.eligible && permittedBinding) else { return [] }
         if let basis {
             let stamp = try basis.agentVersion == 1 ? state.agentGrant(binding, settings) : TaskBasis.fingerprint(settings)
             guard basis.operationGrants?[binding.id.uuidString] == stamp else { return [] }
         }
         let privateDataset = LocalDatasetUse.applies(binding, in: state)
-        guard !privateDataset || (explicit && local) else { return [] }
+        guard !privateDataset || (permittedBinding && local) else { return [] }
         let current = basis == nil || basis?.agentVersion == 1
         let account = settings["connection"]?.uuid.flatMap { state.components.connections[$0] }
         if settings["connection"] != nil {
@@ -119,14 +137,14 @@ struct ComponentContextRead: Sendable {
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
             case "host":
-                if GitChatPin.matches(exec) && (!local || !explicit) { return false }
+                if GitChatPin.matches(exec) && (!local || !permittedBinding) { return false }
                 if AppleHost.matches(exec),
                    (try? AppleHost.selection(op,caller:"agent",binding:binding,settings:settings,
                                              state:state,cloud:!local)) == nil { return false }
                 if SystemSamplingHost.matches(exec),
                    (try? SystemSamplingHost.selection(settings, state:state, cloud:!local)) == nil { return false }
-                guard current, !child, local || (explicit && binding.eligible && !FilePlanning.supports(exec)),
-                      !effects.contains("outbound") || explicit, !effects.contains("delete") || explicit,
+                guard current, !child, local || (permittedBinding && binding.eligible && !FilePlanning.supports(exec)),
+                      !effects.contains("outbound") || permittedBinding, !effects.contains("delete") || permittedBinding,
                       op["resources"]?.list.isEmpty != false || settings["resources"]?.strings.isEmpty == false else { return false }
                 return true
             case "storage":
@@ -135,18 +153,18 @@ struct ComponentContextRead: Sendable {
                 switch exec["action"]?.text {
                 case "documents":
                     guard current, effects == ["read"],
-                          explicit || basis?.suppressAutomaticDocuments != true else { return false }
+                          permittedBinding || basis?.suppressAutomaticDocuments != true else { return false }
                     let permissions = local ? ["search","reference"] : ["search","reference","outbound"]
                     return permissions.allSatisfy { permission in
                         (try? state.grantedDocuments(binding, slot: exec["slot"]?.stringValue, permission: permission)) != nil
                     }
-                case "list","get","summary": return explicit && effects == ["read"]
+                case "list","get","summary": return permittedBinding && effects == ["read"]
                 case "commit": return !child && current && !Set(effects).isDisjoint(with: ["create", "update"])
-                case "delete": return !child && current && explicit && effects.contains("delete")
+                case "delete": return !child && current && permittedBinding && effects.contains("delete")
                 default: return false
                 }
             case "javascript":
-                guard !child, effects == ["read"] || (explicit && current && Set(effects) == ["read","outbound"]) else { return false }
+                guard !child, effects == ["read"] || (permittedBinding && current && Set(effects) == ["read","outbound"]) else { return false }
                 if let proposal = exec["proposes"] {
                     guard current, allowed.contains(where: {
                         $0["id"] == proposal && $0["execution"]?["adapter"] != .string("javascript") && eligible($0, child: false)
@@ -159,7 +177,7 @@ struct ComponentContextRead: Sendable {
                     }
                 }
             case "http":
-                guard current, explicit, effects.contains("outbound") else { return false }
+                guard current, permittedBinding, effects.contains("outbound") else { return false }
                 if exec["method"] == .string("GET") { return Set(effects) == ["read","outbound"] }
                 return !child && (op["verification"]?["id"] != nil || op["verification"]?["equals"] != nil)
             case "cli":
@@ -273,6 +291,8 @@ extension TurnCatalog {
             return all || score > 0 ? (score, item) : nil
         }.sorted { a, b in
             if a.0 != b.0 { return a.0 > b.0 }
+            let first = hints.contains(a.1.binding.id), second = hints.contains(b.1.binding.id)
+            if first != second { return first }
             if a.1.title != b.1.title { return a.1.title < b.1.title }
             if a.1.id != b.1.id { return a.1.id < b.1.id }
             return a.1.binding.id.uuidString < b.1.binding.id.uuidString

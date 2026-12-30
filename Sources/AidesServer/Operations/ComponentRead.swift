@@ -33,7 +33,7 @@ private extension Policy {
         case .load_skill:
             guard let target = read.target else { throw invalid }
             let method = try catalog.skill(target.id, version: target.version)
-            guard !method.binding.manual else { throw invalid }
+            guard catalog.canLoad(method) else { throw invalid }
             return .method(method, supplement: nil)
         case .read_resource, .search_resources, .query_records:
             guard let target = read.target else { throw invalid }

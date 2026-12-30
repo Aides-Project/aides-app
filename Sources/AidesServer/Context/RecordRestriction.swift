@@ -1,15 +1,17 @@
 import AidesCore
 import Foundation
 
-/// The table boundary is the frozen chooser grant. A Skill, a model
+/// The table boundary is the frozen operation grant. A Skill, a model
 /// proposal and a message can never add a binding to this set.
 struct ReadConditions: Sendable {
     let selected: Set<UUID>
     let readOnly: Bool
+    private let basis: TaskBasis?
 
     init(_ request: ContextRequest) {
         selected = Set(request.selection?.approved ?? []).intersection(request.basis?.selectedConnectors ?? [])
         readOnly = request.steering.readOnly
+        basis = request.basis
     }
 
     static func list(_ action: ComponentContextRead) -> Bool {
@@ -26,7 +28,8 @@ struct ReadConditions: Sendable {
         guard action.descriptor["execution"]?["adapter"] == .string("storage"),
               ["list", "get", "summary"].contains(action.descriptor["execution"]?["action"]?.text ?? "")
         else { return true }
-        return selected.contains(action.binding.id) && action.explicit && action.revision != nil
+        return action.revision != nil && ((selected.contains(action.binding.id) && action.explicit) ||
+            basis?.permitsAreaTool(action.binding.id) == true)
     }
 }
 
