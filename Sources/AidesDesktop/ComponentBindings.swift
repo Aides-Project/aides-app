@@ -215,6 +215,21 @@ struct ComponentEntrySettings: View {
                     if !item.isRetiredInstallation {
                         Button(L10n.text("Edit…")) { edit(binding) }
                             .accessibilityIdentifier("edit-binding-" + binding.fieldID)
+                    } else if let shutdown = RetiredBindingShutdown(client: client, item: item, binding: binding, revision: revision) {
+                        Button(ccText("Turn off…", "关闭…"), role: .destructive) {
+                            let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
+                            let warning = ComponentActivationReceiptImpact.notice(binding: binding, item: item, client: client, pending: pending)
+                            let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
+                                           binding.fieldID, warning ?? "", L10n.text("Your data stays in the workspace."),
+                                           ccText("If you turn off this configuration, you can’t turn it back on.",
+                                                  "关闭后，无法重新启用此配置。")]
+                            confirmation = ComponentConfirmation(title: ccText("Turn off this configuration?", "关闭此配置？"),
+                                summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
+                                button: ccText("Turn off", "关闭"), destructive: true) {
+                                try await shutdown.perform()
+                            }
+                        }
+                        .accessibilityIdentifier("turn-off-binding-" + binding.fieldID)
                     }
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
@@ -340,6 +355,52 @@ struct ComponentEntrySettings: View {
         workspace.chooseDocumentCopies(client: client, target: binding, library: true, revision: revision,
             existing: client.documents.filter { $0.text("binding") == binding.fieldID },
             confirmation: $confirmation, error: $error)
+    }
+}
+
+/// Closing a retired grant does not go through a writable editor. Pin the
+/// exact projection shown in the confirmation, including a configured grant
+/// which is temporarily unavailable (its effective enabled flag can be false).
+@MainActor
+struct RetiredBindingShutdown {
+    private let client: ComponentClient
+    private let item: ComponentJSON
+    private let binding: ComponentJSON
+    private let revision: Int
+    private let epoch: UUID
+
+    init?(client: ComponentClient, item: ComponentJSON, binding: ComponentJSON, revision: Int) {
+        self.client = client
+        self.item = item
+        self.binding = binding
+        self.revision = revision
+        self.epoch = client.epoch
+        guard current else { return nil }
+    }
+
+    private var current: Bool {
+        guard client.epoch == epoch, client.revision == revision, client.project == nil,
+              item.isRetiredInstallation, item.canJoinArea, UUID(uuidString: item.text("generation")) != nil,
+              let package = CenterAreaStatus.current(item, in: client),
+              package.canJoinArea, client.isMember(package), client.canUseComponents(for: package),
+              binding["installation"] == item["id"], UUID(uuidString: binding.fieldID) != nil,
+              binding["version"]?.intValue != nil, (binding["configuredEnabled"] ?? binding["enabled"]) == .bool(true),
+              let kind = EntryKind(rawValue: binding.text("kind")),
+              package["manifest"]?.items(kind.rawValue + "s").contains(where: { $0["id"] == binding["entry"] }) == true
+        else { return false }
+        return client.bindings.filter { $0.fieldID == binding.fieldID } == [binding]
+    }
+
+    func perform() async throws {
+        guard current else { throw ServerError.response(status: 409, message: "Reload before saving.") }
+        // A pre-retirement host treats bind as replacement. Carry over the
+        // existing settings, never a resource ticket or an editor's changes.
+        let keys: Set<String> = ["id", "version", "area", "installation", "kind", "entry", "manual", "eligible",
+                                 "projects", "name", "operations", "connection", "resources", "dataset",
+                                 "configuration", "connector", "size", "order", "expires", "timeZone", "slots"]
+        var fields = (binding.objectValue ?? [:]).filter { keys.contains($0.key) }
+        fields["enabled"] = .bool(false)
+        try await client.change("bind", ["binding": .object(fields)], at: revision)
     }
 }
 

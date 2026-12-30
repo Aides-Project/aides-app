@@ -133,6 +133,53 @@ struct OfficialInstallTests {
         #expect(!fork.isRetiredInstallation && fork.acceptsNewBindings)
     }
 
+    @MainActor @Test func retiredSetupCanOnlyTurnOffTheReviewedBinding() async throws {
+        let area = UUID()
+        let connector = JSON.object(["id": .string("folder")])
+        let retired = item.updating("repositoryID", .number(1499018457))
+            .updating("manifest", .object(["id": .string("terminal"), "version": .string("1.3.0"),
+                                           "connectors": .array([connector])]))
+            .updating("memberAreas", .array([.string(area.uuidString)]))
+        let original = JSON.object([
+            "area": .string(area.uuidString), "installation": .string(retired.fieldID), "id": .string(UUID().uuidString),
+            "version": .number(8), "kind": .string("connector"), "entry": .string("folder"), "enabled": .bool(true),
+            "manual": .bool(true), "eligible": .bool(false), "projects": .array([.string(UUID().uuidString)]),
+            "operations": .array([.string("location")]), "configuration": .object(["label": .string("Original")])
+        ])
+        let row = original.updating("configuredEnabled", .bool(true)).updating("enabled", .bool(false))
+            .updating("directoryToken", .string(UUID().uuidString))
+        var catalog = JSON.object([
+            "workspaceID": .string(workspace.uuidString), "revision": .number(4), "memberships": .bool(true),
+            "areaEnabled": .bool(true), "installations": .array([retired]), "bindings": .array([row])
+        ])
+        var writes = [JSON]()
+        let client = ComponentClient(area: area) { fields in
+            if fields["action"] == .string("catalog") { return catalog }
+            #expect(fields["action"] == .string("bind") && fields["revision"] == .number(4))
+            writes.append(try #require(fields["binding"]))
+            let closed = row.updating("version", .number(9)).updating("configuredEnabled", .bool(false))
+            catalog = catalog.updating("bindings", .array([closed])).updating("revision", .number(5))
+            return .object([:])
+        }
+        await client.refresh()
+        #expect(ComponentBindingSession(client: client, revision: 4, item: retired, entry: connector,
+                                        kind: "connector", existing: row) == nil)
+        let stale = try #require(RetiredBindingShutdown(client: client, item: retired, binding: row, revision: 4))
+        client.invalidate()
+        await client.refresh()
+        do { try await stale.perform(); Issue.record("An old confirmation survived reconnection") }
+        catch ServerError.response(409, _) {}
+        #expect(writes.isEmpty)
+        let fresh = try #require(RetiredBindingShutdown(client: client, item: retired, binding: row, revision: 4))
+        try await fresh.perform()
+        #expect(writes == [original.updating("enabled", .bool(false))])
+        let stopped = try #require(client.bindings.first)
+        #expect(RetiredBindingShutdown(client: client, item: retired, binding: stopped, revision: 5) == nil)
+        do { try await fresh.perform(); Issue.record("Repeated a completed turn-off") }
+        catch ServerError.response(409, _) {}
+        #expect(writes.count == 1)
+    }
+
     @MainActor @Test func oldHostGetsNoNewGrantsFromStaleEditors() async throws {
         let retired = item.updating("repositoryID", .number(1499018457))
         let catalog = JSON.object(["revision": .number(9), "installations": .array([retired]),
