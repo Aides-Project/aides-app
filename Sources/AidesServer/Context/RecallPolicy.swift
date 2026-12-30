@@ -917,7 +917,7 @@ enum LookupScope: String, Codable, Sendable {
             // Describing where quoted material occurs does not ask for a
             // transformation. Require an independent, unquoted instruction
             // pointing to the already selected records.
-            let selected = #"(?:根据|参考|核对|查阅|使用|依据)[^，。！？；\n]{0,12}(?:确认|选中|选择|所选|勾选)[^，。！？；\n]{0,24}(?:聊天|记录|对话|问答)"#
+            let selected = #"(?:根据|参考|核对|查阅|使用|依据)[^，。！？；\n]{0,12}(?:确认|选中|选择|[所已]选|勾选)[^，。！？；\n]{0,24}(?:聊天|记录|对话|问答)"#
             if has(marked, selected) {
                 actions = actions.replacingOccurrences(of: #"在引文(?=中|里|内)"#, with: "在", options: .regularExpression)
             }

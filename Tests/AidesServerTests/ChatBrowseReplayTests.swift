@@ -261,6 +261,7 @@ struct ChatBrowseReplayTests {
     @Test func chatNounsRequireTheSameSignedRoute() async throws {
         for question in ["找一下「MuralDiary」里我发的原文，最后一个字是什么？只答一个字。",
                          "仅在引文中提到“不要查看过去记录”。根据已选的聊天记录，最后定了哪种颜色？"] {
+            try #require(ChatBrowseAccess.barrier(question) == nil)
             let result = try await Self.run(.browse, question: question)
             #expect(result.frames.count == 3 && result.status == .completed)
             #expect(result.frames.last?.contains("AmberMark") == true)
