@@ -93,10 +93,18 @@ extension HistoryRepetitionCycleTests {
                                    localModels: service.localModels, client: ModelClient())
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+        // This fixture has no other search targets. An older eligible pair
+        // can offer a search, which the model declines without reading it.
+        let before = await service.store.snapshot()
+        let thread = try #require(before.app.chats.first { $0.id == f.chat.id })
+        let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
+        let history = ChatHistory(before, chat: thread, before: index, work: claim.run, local: true)
+        let expected: [ContextPurpose] = history.earlier.isEmpty ? [.reply] : [.lookup, .reply]
         let sent = Mutex<[ModelContext]>([])
         let status = await ModelClient.$stubReceiver.withValue({ request in
             sent.withLock { $0.append(request.context) }
-            return ModelOutput(text: answer, inputTokens: nil, outputTokens: nil)
+            let planning = request.maxOutputTokens == ContextPurpose.lookup.outputLimit
+            return ModelOutput(text: planning ? #"{"action":"answer"}"# : answer, inputTokens: nil, outputTokens: nil)
         }) { await runtime.run() }
         try #require(status == .completed)
         let inputs = sent.withLock { $0 }
@@ -128,8 +136,23 @@ extension HistoryRepetitionCycleTests {
             #expect(!compact.blocks.contains { $0.kind == .history })
         }
         let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
-        #expect(inputs.count == 1 && trace.calls == 1 && calls.count == 1)
-        #expect(calls.allSatisfy { $0.purpose == .reply && $0.receivedAt != nil })
+        try #require(inputs.count == expected.count)
+        #expect(trace.calls == expected.count)
+        #expect(calls.sorted { $0.reservedAt < $1.reservedAt }.map(\.purpose) == expected)
+        #expect(calls.allSatisfy { $0.receivedAt != nil && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id })
+        for (frame, purpose) in zip(inputs, expected) {
+            #expect(frame.currentMessage.role == .user && frame.currentMessage.text == question)
+            #expect(Flagship.Frame.isLookup(frame.applicationInstructions) == (purpose == .lookup))
+            #expect(!frame.blocks.contains { $0.kind == .history })
+            for message in frame.history {
+                let original = try #require(history.recent.first { $0.id == message.sourceMessageID })
+                #expect(message.text == original.text)
+                #expect(message.role == (original.role == .user ? .user : .assistant))
+            }
+        }
+        if !history.earlier.isEmpty {
+            #expect(inputs[0].blocks.contains { $0.text.contains("search_history(query)") })
+        }
         let other = state.chatState(for: peer ? f.owner : f.peer)
         let chat = try #require(other.chats.first { $0.id == f.chat.id })
         #expect(chat.messages.suffix(2).map(\.id) == [claim.origin, claim.run.id])
