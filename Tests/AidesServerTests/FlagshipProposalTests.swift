@@ -15,6 +15,7 @@ struct FlagshipProposalTests {
         var limit: Int?
         var offset: Int?
         var title: String?
+        var column: String?
     }
     struct Trial: Decodable {
         let id: String
@@ -24,7 +25,7 @@ struct FlagshipProposalTests {
         let steps: [Proposal]
     }
     // Compare only single-column frames against the immutable signed fixture
-    // and the IDs actually returned. Never log column values or text.
+    // and the projected cells actually returned. Never log column values or text.
     private struct StatusFrames: Sendable {
         var values = [[String]]()
         var planning = 0
@@ -37,7 +38,7 @@ struct FlagshipProposalTests {
                       rows.contains(where: { $0["status"] != nil }) else { continue }
                 guard reply else { planning += rows.count; continue }
                 let series = rows.compactMap { $0["status"] as? String }
-                guard data.count == 1, series.count == rows.count, rows.allSatisfy({ $0.count == 1 }),
+                guard Set(data.keys) == ["items","total","revision","partial"], series.count == rows.count, rows.allSatisfy({ $0.count == 1 }),
                       ref.label.lowercased().components(separatedBy:" · ").first == "tasks" else {
                     extra = true
                     continue
@@ -48,12 +49,9 @@ struct FlagshipProposalTests {
 
         func matches(_ receipts: [Flagship.Rows]) -> Bool {
             guard values.count == 1, receipts.count == 1, let rows = receipts.first, rows.table == "tasks",
-                  rows.total == rows.ids.count, !rows.ids.isEmpty else { return false }
-            let table = RealComponentFixture.Package.tasks
-            let expected = rows.ids.compactMap { key in
-                table.ids.firstIndex(of:key).flatMap { table.records[$0]["status"]?.text }
-            }
-            return expected.count == rows.ids.count && expected == values[0]
+                  rows.count > 0, rows.column == "status", rows.ids.isEmpty else { return false }
+            let expected = rows.items.compactMap { $0["status"]?.stringValue }
+            return expected.count == rows.count && expected == values[0]
         }
     }
 
@@ -83,17 +81,10 @@ struct FlagshipProposalTests {
                   let source = RealComponentFixture.Package(rawValue:receipt.table),
                   replies.count == 1, let (label, value) = replies.first,
                   label.components(separatedBy:" · ").first == source.label,
-                  receipt.total == receipt.ids.count else { return "unverified" }
-            let match = CJ.object(["matched":.bool(receipt.total > 0)])
-            guard progress.allSatisfy({ $0 == match }) else { return "unverified" }
-            if value == match { return "matched" }
-            guard receipt.ids.count == 1, let id = receipt.ids.first,
-                  let index = source.ids.firstIndex(of:id) else { return "unverified" }
-            for field in ["priority","status","body","title"] {
-                if let item = source.records[index][field],
-                   value == .object(["items":.array([.object([field:item])])]) { return field }
-            }
-            return "unverified"
+                  receipt.total == receipt.count, receipt.ids.isEmpty,
+                  value["items"] == .array(receipt.items), progress.allSatisfy({ $0 == value })
+            else { return "unverified" }
+            return receipt.column ?? "empty"
         }
     }
 
@@ -127,11 +118,11 @@ struct FlagshipProposalTests {
                 if let limit = step.limit { fields["limit"] = .int(limit) }
                 if let offset = step.offset { fields["offset"] = .int(offset) }
                 if let title = step.title { fields["filter"] = .object(["title":.string(title)]) }
-                return try RealComponentFixture.proposal(action.handle,fields)
+                return try RealComponentFixture.proposal(action.handle,fields,column:step.column)
             }
             let menu = result.steps.first?.readTables ?? []
-            let rows = result.receipts.map { $0.table + "=" + $0.ids.joined(separator:"+") }
-            let answer = result.steps.last?.wirePages.flatMap(\.ids) ?? []
+            let rows = result.receipts.map { $0.table + "=" + String($0.count) }
+            let answer = result.steps.last?.wirePages.map(\.count) ?? []
             let offered = result.steps.flatMap(\.proposal).filter { $0 == "read_operation" }.count
             let refused = result.steps.flatMap(\.host).filter { $0 == "selector-rejected" }.count
             let audit = columns.withLock { $0 }

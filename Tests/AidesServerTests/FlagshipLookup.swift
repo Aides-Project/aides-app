@@ -79,7 +79,12 @@ enum Flagship {
     struct Rows: Codable {
         let table: String
         let ids: [String]
-        let titles: [String]
+        let count: Int
+        let column: String?
+        private(set) var items = [CJ]()
+        var titles: [String] { items.compactMap { $0["title"]?.stringValue } }
+        // Projected cells stay local to the test, outside CLI report JSON.
+        enum CodingKeys: String, CodingKey { case table, ids, count, column, total, partial }
         let total: Int
         let partial: Bool
 
@@ -97,7 +102,10 @@ enum Flagship {
             }
             table = bound?.rawValue ?? (possible.count == 1 ? possible[0].rawValue : "unbound")
             ids = page.ids
-            titles = page.titles
+            items = page.items
+            count = page.items.count
+            column = page.items.first?.objectValue?.keys.first
+            guard Set(page.items.compactMap { $0.objectValue?.keys.first }).count <= 1 else { throw Failure.rows }
             total = page.total
             partial = page.partial
         }
