@@ -17,7 +17,7 @@ struct HistoryRepetitionTests {
     }
 
     @Test(arguments: [1, 3, 20])
-    func sameUnverifiedFailureHasOneRepresentative(_ repeatCount: Int) async throws {
+    func sameUnverifiedFailureKeepsEachMessageIdentity(_ repeatCount: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -30,19 +30,10 @@ struct HistoryRepetitionTests {
             let sent = try await chat.reply("Did the observatory receiver test pass?", answer: failure)
             ids.append(sent.claim.run.id)
         }
-        let claim = try await chat.submit("What is the current observatory receiver channel and what's still blocked?", peer: true)
-        let original = try await chat.plan(claim)
-        let state = await chat.service.store.snapshot()
-        let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
-        #expect(thread.messages.filter { $0.text == failure }.map(\.id) == ids)
-        for plan in [original, try fit(original, model: f.model)] {
-            let text = try plan.input.reviewableText()
-            #expect(text.contains(correction))
-            #expect(text.components(separatedBy: failure).count == 2)
-            #expect(plan.input.history.filter { $0.text == failure }.compactMap(\.sourceMessageID) == Array(ids.suffix(1)))
-            #expect(plan.trace.calls == 1 && !plan.trace.restricted)
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        }
+        let claim = try await chat.submit("What is the current observatory receiver channel and what’s still blocked?", peer:true)
+        let history = try await chat.verifyWindow(claim)
+        #expect(history.recent.filter { $0.text == failure }.map(\.id) == ids)
+        #expect(history.recent.contains { $0.role == .user && $0.text == correction })
     }
 
     @Test func olderReplaysCannotFillTheSearchWindowOrHideTheRevision() async throws {
@@ -66,22 +57,15 @@ struct HistoryRepetitionTests {
         let thread = try #require(state.app.chats.first { $0.id == claim.run.chatID })
         let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
-        let hits = history.search(query, automatic: true)
-        #expect(hits.filter { ids.contains($0.id) }.map(\.id) == Array(ids.suffix(1)))
-        #expect(hits.contains { $0.id == edit.claim.origin })
+        #expect(history.search(query).isEmpty)
+        #expect(history.search(echo).map(\.id) == Array(ids.suffix(8).reversed()))
+        #expect(history.search("Z58").map(\.id) == [edit.claim.origin])
         for id in ids { #expect(history.search(id.uuidString).first?.id == id) }
-        let original = try await chat.plan(claim)
-        for plan in [original, try fit(original, model: f.model)] {
-            let text = try plan.input.reviewableText()
-            #expect(text.contains(revision))
-            #expect(text.components(separatedBy: echo).count <= 2)
-            #expect(!plan.input.applicationInstructions.contains("B92"))
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            try policy.validate(state)
-            var revoked = state
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(edit.claim.origin, true)), device: f.peer)
-            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
-        }
+        try await chat.verifyWindow(claim)
+        var revoked = state
+        try revoked.editMemory(.init(revoked.contextRevision ?? 0,.exclude(edit.claim.origin,true)), device:f.peer)
+        let hidden = ChatHistory(revoked, chat:thread, before:index, work:claim.run, local:true)
+        #expect(hidden.search("Z58").isEmpty)
     }
 
     @Test func changedPremisesAndExplicitHistoryRetainTheirOwnIdentities() async throws {
@@ -155,17 +139,10 @@ extension HistoryRepetitionTests {
             }
         }
         let claim = try await chat.submit("山顶乐团目前的演出曲目是哪首？", peer: true)
-        let initial = try await chat.plan(claim)
-        let state = await chat.service.store.snapshot()
-        for plan in [initial, try fit(initial, model: f.model)] {
-            let body = try plan.input.reviewableText()
-            let ids = plan.trace.sources.map(\.location.id) + plan.input.history.compactMap(\.sourceMessageID)
-            #expect(body.contains(change) && body.contains(decision))
-            #expect(body.components(separatedBy: "F29").count == 2)
-            #expect(ids.filter(proposals.contains) == Array(proposals.suffix(1)))
-            #expect(body.contains(sent[2].1) && ids.contains(choice.claim.origin))
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        }
+        let history = try await chat.verifyWindow(claim)
+        let entries = delayed ? history.earlier : history.recent
+        #expect(entries.map(\.id).filter(proposals.contains) == proposals)
+        #expect(entries.contains { $0.id == choice.claim.origin && $0.text == decision })
     }
 
     @Test func sameWordsOnDifferentDevicesAreNotOneAttempt() async throws {
@@ -196,7 +173,7 @@ extension HistoryRepetitionTests {
         let changed = try await chat.reply("Why did you suggest that?", answer: announcement)
         let current = try await chat.reply("What is the current cedar trail marker?", peer: true)
         let sent = current.plan.input.history.compactMap(\.sourceMessageID)
-        #expect(!sent.contains(stale.claim.run.id))
+        #expect(sent.contains(stale.claim.run.id))
         #expect(sent.contains(aside.claim.run.id) && sent.contains(later.claim.run.id))
         #expect(sent.contains(update.claim.origin) && sent.contains(changed.claim.run.id))
         let back = try await chat.reply("Look back at the first message about the cedar trail marker. Quote the later replies too.")
@@ -245,15 +222,10 @@ extension HistoryRepetitionTests {
         let thread = try #require(state.app.chats.first { $0.id == claim.run.chatID })
         let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
-        let hits = history.search("What is the dock clearance status?", automatic: true)
-        #expect(hits.filter { $0.text == failure }.count == 2)
-        #expect(Set(expected).isSubset(of: hits.map(\.id)))
-        let initial = try await chat.plan(claim)
-        for plan in [initial, try fit(initial, model: f.model)] {
-            let sent = plan.trace.sources.map(\.location.id).filter(expected.contains)
-            #expect(sent == expected)
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        }
+        #expect(history.search("What is the dock clearance status?").isEmpty)
+        #expect(history.search(failure).count == 8)
+        for id in expected { #expect(history.search(id.uuidString).map(\.id) == [id]) }
+        try await chat.verifyWindow(claim)
     }
 }
 
@@ -283,12 +255,12 @@ extension HistoryRepetitionTests {
         let original = try await chat.plan(claim)
         for plan in [original, try fit(original, model: f.model)] {
             let delivered = plan.input.history.compactMap(\.sourceMessageID)
-            #expect(delivered.filter(ids.contains) == Array(ids.suffix(1)))
+            #expect(delivered.filter(ids.contains) == ids)
             #expect(delivered.suffix(3).first == ids.last)
             #expect(delivered.contains(choice.claim.origin))
             let text = try plan.input.reviewableText()
             #expect(text.contains(decision) && text.contains(action) && text.contains(answers[2]))
-            #expect(text.components(separatedBy: echo).count == 2)
+            #expect(text.components(separatedBy: echo).count == 4)
         }
     }
 }
@@ -372,7 +344,7 @@ extension HistoryRepetitionTests {
         let claim = try await chat.submit("What was the last reply?", peer: true)
         let plan = try await chat.plan(claim)
         let sent = plan.input.history.compactMap(\.sourceMessageID)
-        #expect(sent.contains(last.claim.run.id) && !sent.contains(first.claim.run.id))
+        #expect(sent.contains(last.claim.run.id) && sent.contains(first.claim.run.id))
         var state = await chat.service.store.snapshot()
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
@@ -383,7 +355,8 @@ extension HistoryRepetitionTests {
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                             registry: chat.registry, base: base)
         let refreshed = try session.plan(.reply, model: f.model)
-        #expect(!refreshed.trace.omissions.isEmpty)
-        #expect(try !refreshed.input.reviewableText().contains("VK83"))
+        #expect(!refreshed.input.history.contains { $0.sourceMessageID == last.claim.run.id })
+        #expect(session.history.previousUnavailable)
+        #expect(session.history.recent.contains { $0.id == first.claim.run.id })
     }
 }

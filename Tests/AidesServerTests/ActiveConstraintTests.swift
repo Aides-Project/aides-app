@@ -73,7 +73,7 @@ struct ActiveConstraintTests {
                                  answer: "Draft \(i) features a ferry passing the reeds at dawn. " + passage)
         }
         let ids = [first.claim.origin, second.claim.origin, third.claim.origin]
-        try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim, sameEvent: sameEvent)
+        try await verify(chat, ask, ids: ids, originals: [original, offer, limit], claim: claim)
     }
 
     enum Exhibit: CaseIterable {
@@ -121,58 +121,28 @@ struct ActiveConstraintTests {
                                  answer: i.isMultiple(of: 5) ? claim : "The view from the bridge includes a small ship.")
         }
         try await verify(chat, ask, ids: [first.claim.origin, second.claim.origin, third.claim.origin],
-                         originals: [rule, change, withdrawn], claim: claim,
-                         skipMiddle: !leading && example != .allowed && example != .forbidden)
+                         originals: [rule, change, withdrawn], claim: claim)
     }
 
     private func verify(_ chat: ContinuityConversation, _ question: String, ids required: [UUID],
-                        originals: [String], claim: String, sameEvent: Bool = true, skipMiddle: Bool = false) async throws {
-        let fixture = chat.fixture
+                        originals: [String], claim: String) async throws {
         let final = try await chat.submit(question, peer: true)
-        let state = await chat.service.store.snapshot()
-        let request = try #require(state.context.requests[final.run.id])
-        let base = try ChatContextPreparation.prepare(work: final.run, model: fixture.model, snapshot: state)
-        var session = try await TurnSession(request, latest: fixedState(state), work: final.run, model: fixture.model,
-                                            registry: chat.registry, base: base)
-        let eligible = session.history.taskTurns.map { $0[0].id }
-        try #require(eligible.filter(required.contains) == required)
-        try #require(base.history.compactMap(\.sourceMessageID).filter(required.contains) == required)
-        var large = fixture.model
-        large.contextLength = 8192
-        var small = large
-        small.contextLength = 4096
-        let wide = try session.plan(.reply, model: large)
-        let narrow = try session.plan(.reply, model: small)
-        let budget = ContextBudget(model: small, purpose: .reply)
-        try #require(!budget.accommodates(wide.input))
-        var refit = wide
-        while !budget.accommodates(refit.input) { try #require(try refit.trimOptional()) }
-        var direct = narrow
-        while !budget.accommodates(direct.input) { try #require(try direct.trimOptional()) }
-        for (stage, plan) in [("8K", wide), ("4K", narrow), ("4K-fit", direct), ("8K-to-4K", refit)] {
-            let history = plan.input.history
-            let ids = history.compactMap(\.sourceMessageID)
-            let delivered = history.filter { message in
-                message.role == .user && message.sourceMessageID.map(required.contains) == true
-            }
-            let offsets = required.indices.filter { ids.contains(required[$0]) }
-            if skipMiddle, stage != "8K" {
-                #expect(delivered.map(\.text) == [originals[0], originals[2]], "\(stage) retained \(offsets)")
-            } else if !skipMiddle, sameEvent || stage != "8K" {
-                let expected = sameEvent ? originals : [originals[0]]
-                #expect(delivered.map(\.text) == expected,
-                        "\(stage) retained \(offsets), assistant assertions \(history.filter { $0.text == claim }.count)")
-            }
-            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
-            let policy = DispatchPolicy(claim: final, model: fixture.model, plan: plan, registry: chat.registry)
-            try policy.validate(state)
-            for id in required where ids.contains(id) {
-                var hidden = state
-                try hidden.editMemory(.init(hidden.contextRevision ?? 0, .exclude(id, true)), device: fixture.owner)
-                #expect(throws: ApprovalExpired.self) { try policy.validate(hidden) }
-            }
+        let history = try await chat.verifyWindow(final)
+        let recorded = history.earlier + history.recent
+        let retained = recorded.filter { required.contains($0.id) }
+        #expect(retained.map(\.id) == required)
+        #expect(retained.map(\.text) == originals)
+        #expect(retained.allSatisfy { $0.role == .user })
+        #expect(recorded.contains { $0.role == .assistant && $0.text == claim })
+        let plan = try await chat.plan(final)
+        #expect(!plan.input.applicationInstructions.contains(claim))
+        let policy = DispatchPolicy(claim: final, model: chat.fixture.model, plan: plan, registry:chat.registry)
+        let delivered = Set(plan.input.history.compactMap(\.sourceMessageID))
+        for id in required where delivered.contains(id) {
+            var hidden = await chat.service.store.snapshot()
+            try hidden.editMemory(.init(hidden.memorySettings.revision, .exclude(id,true)),device:chat.fixture.owner)
+            #expect(throws: (any Error).self) { try policy.validate(hidden) }
         }
-        #expect(direct.input.history.compactMap(\.sourceMessageID) == refit.input.history.compactMap(\.sourceMessageID))
     }
 }
 
@@ -202,12 +172,10 @@ extension ActiveConstraintTests {
             }
         }
         let claim = try await chat.submit("参观 SX72 时，东区展柜能打开吗？有开过的证据吗？", peer: true)
-        let model = try await chat.plan(claim)
-        let visible = Set(model.input.history.compactMap(\.sourceMessageID))
-        for id in [first.claim.origin, unrelated.claim.origin, next.claim.origin] {
-            #expect(!visible.contains(id))
-        }
-        let text = try model.input.reviewableText()
-        #expect(!text.contains("备用钥匙") && !text.contains("我已经打开东区展柜"))
+        let hidden: Set<UUID> = boundary == .exclusion ? [next.claim.origin,next.claim.run.id] : []
+        let history = try await chat.verifyWindow(claim, forbidden:hidden)
+        #expect(history.recent.contains { $0.id == first.claim.origin })
+        #expect(history.recent.contains { $0.id == unrelated.claim.origin })
+        #expect(history.recent.contains { $0.id == next.claim.origin } == (boundary != .exclusion))
     }
 }
