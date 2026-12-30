@@ -98,7 +98,7 @@ enum OperationReviewRules {
     /// fingerprint. There is no chat, tool history, preference or attachment input.
     static func context(_ input: OperationReviewInput, original: String) -> ModelContext? {
         guard validDigest(input.fingerprint), input.environment != .insufficient, input.parameters.count <= 16,
-              original.utf8.count <= 16_384, !input.target.hasPrefix("/"), !input.target.hasPrefix("~"),
+              !original.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, !input.target.hasPrefix("/"), !input.target.hasPrefix("~"),
               !input.target.split(separator: "/").contains(".."),
               [input.target, input.impact, input.permissionGap].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { return nil }
@@ -111,7 +111,9 @@ enum OperationReviewRules {
             return nil
         case .createReport, .read: break
         }
-        guard let intent = relevantIntent(original, action: input.action) else { return nil }
+        // Review the complete approved instruction or fall back to
+        // manual review. Dropping a clause can change the operation.
+        let intent = [original]
         let strings = intent + [input.target, input.impact, input.permissionGap, input.evidence ?? ""] + input.parameters
         guard strings.allSatisfy({ $0.utf8.count <= 768 && safe($0) }) else { return nil }
         let facts = Facts(userIntent: intent, proposedBy: input.source, action: input.action, target: input.target,
@@ -133,27 +135,6 @@ enum OperationReviewRules {
         guard (try? CloudBoundary.validate(value)) != nil else { return false }
         let privateData = #"(?i)(?:\b(?:bearer|api[ _-]?key|authorization|token|password|secret|credential)\b|密码|密钥|令牌|(?:^|\s)[a-z_][a-z0-9_]*\s*=\s*\S|/Users/|/Volumes/|/private/|/home/|<\||\|>|[\x00-\x08\x0B-\x1F])"#
         return value.range(of: privateData, options: .regularExpression) == nil
-    }
-
-    private static func relevantIntent(_ original: String, action: OperationReviewInput.Action) -> [String]? {
-        let goal: String = switch action {
-        case .createReport: "create|write|report|save|新建|创建|生成|报告|写入|保存"
-        case .runProcess: "run|test|verify|check|execute|执行|运行|验证|检查|测试"
-        case .read: "read|inspect|open|check|review|查阅|读取|查看|检查|核对"
-        case .send: "send|发送"
-        }
-        let clauses = original.replacingOccurrences(of: #"\.\s+"#, with: "\n", options: .regularExpression)
-            .components(separatedBy: CharacterSet(charactersIn: "。！？!?；;\r\n"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let constraint = #"(?i)\b(?:no|not|never|without|avoid|unless|only|except|must|cannot|forbid|if|until|but)\b|n['’]t\b|不|未|勿|别|禁止|严禁|只|限|除非|必须|先|如果|避免|拒绝"#
-        var foundGoal = false
-        var result: [String] = []
-        for clause in clauses {
-            let relevant = clause.range(of: goal, options: [.regularExpression, .caseInsensitive]) != nil
-            if relevant { foundGoal = true }
-            if relevant || clause.range(of: constraint, options: .regularExpression) != nil { result.append(clause) }
-        }
-        return foundGoal && result.count <= 12 ? result : nil
     }
 
     static func parse(_ output: String, minimum: OperationReviewInput.Environment) -> Verdict? {

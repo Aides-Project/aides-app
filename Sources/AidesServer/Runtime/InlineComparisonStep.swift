@@ -344,7 +344,7 @@ enum InlineComparisonStep: Sendable {
         let deps = policy.plan.dependencies
         guard policy.plan.purpose == purpose, policy.comparison == nil, !policy.claim.isHomeResearch,
               policy.plan.sideQuestionID == nil, policy.plan.presentationOffer == nil,
-              policy.plan.canvasInput == nil,
+              policy.plan.canvasInput == nil, !policy.plan.projectDraftsAllowed,
               deps.local == policy.model.kind.isLocal,
               deps.scopeRevision == state.context.requests[policy.claim.run.id]?.scope.revision,
               deps.taskID == policy.claim.run.id, deps.attemptID == policy.claim.owner.attemptID,

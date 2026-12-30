@@ -227,7 +227,13 @@ extension TurnSession {
             plan.canvasInput = grant
             try plan.restrictToCanvasSchema()
         }
-        if !lookup && !privateTurn { plan.selectPresentation(for: model) }
+        if !lookup && !privateTurn {
+            plan.projectDraftsAllowed = !usedWorkspace && request.scope.projectID != nil &&
+                request.selection == nil && request.projectWork == nil && request.basis != nil &&
+                request.editIntent == nil && request.editBlock == nil && request.handoffDigest == nil &&
+                request.sensitiveReply == nil && !dependencies.deviceOperation
+            plan.selectPresentation(for: model)
+        }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.
         if !lookup, !privateTurn, model.kind == .chatGPT, !allowsDelegation,
