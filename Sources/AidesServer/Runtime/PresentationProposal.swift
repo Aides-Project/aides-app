@@ -34,7 +34,7 @@ struct PresentationOffer: Sendable {
         self.chinese = chinese
     }
 
-    // Only a code-only draft offer can label a block as a candidate.
+    // Only a validated all-code proposal can label a block as a candidate.
     // These presentation IDs never designate a destination or an operation.
     fileprivate func blockID(_ index: Int, draft: Bool) -> String {
         draft ? "draft.\(index)" : "b\(index)"
@@ -56,7 +56,7 @@ struct PresentationOffer: Sendable {
             Answer normally in plain text or Markdown. Only for requested interactive or rich display, use this exact first line then one JSON object:
             \(header)
             {"summary":"Short answer","blocks":[{"kind":"…","fallback":"Plain description","payload":{}}]}
-            No source, tools, IDs or action claims. Use text instead of payload for markdown, math, mermaid or code.\(drafts)
+            No source, tools, block IDs or action claims. Use text instead of payload for markdown, math, mermaid or code.\(drafts)
             For supplied numbers or examples only: table payload has columns and rows; chart has kind, title, sample:true and points [{label,y}]. Never invent measurements.
             For an example canvas: payload has version:1, title, purpose, summary, interaction, controls [{id,kind,label}], initialState, script. Initialize each control. JS body (input,state,event) returns {state}. No network, external resources or host APIs.
             """
@@ -136,11 +136,12 @@ struct PresentationStreamFilter: Sendable {
                 withheld = true
                 return ""
             }
-            if text.drop(while: { $0.isWhitespace }).first == "{", text.utf8.count < 32 {
+            let start = text.first { !$0.isWhitespace }
+            if start == "{", text.utf8.count < 32 {
                 pending = text
                 return ""
             }
-            started = true
+            started = start != nil
         }
         if let match = text.range(of: marker, options: [.literal, .caseInsensitive]) {
             withheld = true
@@ -223,7 +224,12 @@ struct PresentationProposal: Sendable {
             if offer.allowsTextPreview {
                 // Preserve arbitrary JSON and code in ordinary text. Never activate
                 // unframed proposals or publish a leaked canvas script as prose.
-                if Self.isBareDisplay(answer) { return invalid }
+                if Self.isBareDisplay(answer) {
+                    guard let object = try? ComponentJSONDocument.decode(
+                        Data(answer.utf8), path: "text", maxDepth: MessagePresentationLimits.maxDepth
+                    ).objectValue, Set(object.keys).isDisjoint(with: ["blocks", "script", "payload", "initialState", "fileDrafts"])
+                    else { return invalid }
+                }
             } else if resemblesUnframedProposal(answer) { return invalid }
             // Plain text cannot bind a source or create a block. A token
             // shaped like a citation may itself be a literal in the answer.

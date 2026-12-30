@@ -219,6 +219,21 @@ struct PresentationProposalTests {
         }
     }
 
+    @Test func optionalExamplesDoNotConsumeOrdinaryDataOrStreamAnUnframedProposal() {
+        let ordinary = PresentationOffer(kinds: ["markdown", "chart", "canvas"])
+        for text in [#"{"quantity":42}"#, #"{"summary":"short data","count":3}"#, "print(\"hello\")"] {
+            let parsed = PresentationProposal.parse(text, offer: ordinary)
+            #expect(parsed.isPlainAnswer && parsed.text == text && parsed.blocks.isEmpty)
+        }
+        let bare = #"{"summary":"not confirmed","blocks":[{"kind":"canvas","payload":{"script":"secret"}}]}"#
+        var filter = PresentationStreamFilter()
+        for character in "\n" + bare {
+            #expect(filter.append(String(character)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        let rejected = PresentationProposal.parse(bare, offer: ordinary)
+        #expect(!rejected.isPlainAnswer && rejected.blocks.isEmpty && !rejected.text.contains("secret"))
+    }
+
     @Test func filterHoldsEveryMarkerSplitWithoutHoldingTheBody() {
         let item = envelope(#"{"kind":"canvas","fallback":"Example","payload":{"script":"private"}}"#)
         for index in item.indices {

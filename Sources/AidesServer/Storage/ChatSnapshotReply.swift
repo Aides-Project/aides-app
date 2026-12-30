@@ -17,7 +17,7 @@ extension ServerState {
               let origin = chat.messages.first(where: claim.run.matches),
               origin.attachments == pending.files.map(\.label),
               let blocks = origin.presentation?.blocks else { return nil }
-        let chinese = origin.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let chinese = request.componentLocale?.lowercased().hasPrefix("zh") == true
         var photos = [(Int, MessageBlock)]()
         for (index, file) in pending.files.enumerated() {
             guard file.showImageInReply == true, file.keepSnapshot == true, let data = file.image,
