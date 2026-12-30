@@ -170,7 +170,10 @@ struct MixedChatDeliveryTests {
         try #require(status == .completed, "\(saved.runs.first?.error ?? "no reply")")
         #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
         #expect(calls.withLock { $0 } == 1)
-        let plans = route.usesMLX ? 1 : 0
+        // A picked document is already available. Neither provider should
+        // plan a discovery call without a separate lookup grant.
+        #expect(!selection.lookup)
+        let plans = 0
         #expect(saved.context.calls.values.filter { $0.purpose == .reply }.count == 1)
         #expect(saved.context.calls.values.filter { $0.purpose == .lookup }.count == plans)
         #expect(saved.context.traces[claim.run.id]?.calls == plans + 1)
