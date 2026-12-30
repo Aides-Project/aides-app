@@ -5,7 +5,7 @@ import Foundation
 /// an online catalog entry establishes access to an installation.
 @MainActor
 enum CenterAreaStatus: Equatable {
-    case unknown, notAdded, legacyRestriction, unconfigured, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
+    case unknown, notAdded, legacyRestriction, unconfigured, retired, account, resource, missingStorage, pending, review, available, partial, unavailable, disabled
 
     var label: String {
         switch self {
@@ -13,6 +13,7 @@ enum CenterAreaStatus: Equatable {
         case .notAdded: ccText("Not added", "未加入")
         case .legacyRestriction: ComponentClient.hostUpdateHint
         case .unconfigured: ccText("Added. Continue setup.", "已加入，请继续设置")
+        case .retired: ccText("New permissions unavailable", "无法新增授权")
         case .account: ccText("Check account access", "需检查账户授权")
         case .resource: ccText("Check resource access", "需检查资源授权")
         case .missingStorage: ccText("Workspace data not linked. Repair setup.", "工作区数据未绑定，请修复设置")
@@ -77,7 +78,7 @@ enum CenterAreaStatus: Equatable {
         guard package.canJoinArea, row.canJoinArea else { return .unavailable }
         guard client.catalog?["bindings"]?.arrayValue != nil else { return .unknown }
         let grants = client.bindings.filter { $0.text("installation") == row.fieldID }
-        guard !grants.isEmpty else { return .unconfigured }
+        guard !grants.isEmpty else { return row.isRetiredInstallation ? .retired : .unconfigured }
         let statuses = grants.map { bindingStatus($0, package: row, client: client, pending: pending) }
         // Keep approvals actionable. Report partial coverage only across
         // different service connectors, never from an unrelated ready page.

@@ -42,7 +42,7 @@ struct CenterItem: Identifiable {
     }
     @MainActor var symbol: String? { (installation ?? entry)?.componentSymbol }
     var needsUpdate: Bool {
-        guard installation != nil, entry != nil else { return false }
+        guard let installation, !installation.isRetiredInstallation, entry != nil else { return false }
         return status == "available"
     }
     var actionable: Bool { installation != nil || status == "installable" }
@@ -79,7 +79,7 @@ extension CenterModel {
         } else { status = "unavailable" }
         let record = entry.flatMap { row in media.index?.items("entries").first { $0.fieldID == row.fieldID } }
         let update = package.flatMap { instance in
-            notices.first { $0.text("installation") == instance.fieldID && instance.isOfficial }
+            notices.first { $0.text("installation") == instance.fieldID && instance.acceptsOfficialUpdates }
         }
         let members = Set(package?.strings("memberAreas") ?? [])
         let names = workspace.state.areas.filter { members.contains($0.id.uuidString) }.map(\.name)

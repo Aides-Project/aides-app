@@ -95,6 +95,12 @@ struct OfficialInstallRequest: Identifiable, Equatable {
 extension ComponentJSON {
     var isOfficial: Bool { text("source") == "github" && flag("official") }
     var isRetiredInstallation: Bool { isOfficial && isRetiredRepository }
+    var acceptsOfficialUpdates: Bool { isOfficial && !isRetiredRepository }
+
+    var retirementUninstallNotice: String {
+        ccText("You can’t reinstall this component after uninstalling it. The built-in terminal in chat requires separate permission.",
+               "卸载后，无法重新安装此组件。普通聊天中的内置终端需单独授权。")
+    }
 
     var retirementNotice: String {
         var text = ccText("This component is closed to new installations and new grants.",

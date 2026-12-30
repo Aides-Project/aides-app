@@ -53,7 +53,7 @@ struct CenterManagementScope: Equatable {
         var fields: ComponentClient.Payload = ["installation": .string(package.fieldID)]
         switch change {
         case .policy(let value):
-            guard package.isOfficial, !package.isRetiredInstallation,
+            guard package.acceptsOfficialUpdates,
                   ["manual", "notify", "auto"].contains(value), package.text("updatePolicy") != value
             else { throw ServerError.invalidResponse }
             fields["updatePolicy"] = .string(value)

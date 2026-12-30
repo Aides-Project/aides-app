@@ -95,8 +95,13 @@ struct CenterUninstallReview {
             lines.append(ccText("Any linked connections are removed. If you granted third-party access, revoke it separately with the provider.",
                                 "相关连接将一并移除。如需撤销第三方授权，请另行前往服务商处操作。"))
         }
-        lines.append(ccText("Datasets, imported copies and original files stay. Set up access again after reinstalling.",
-                            "保留数据集、导入副本和原始文件。重新安装后需重新配置访问权限。"))
+        if package.isRetiredInstallation {
+            lines.append(ccText("Datasets, imported copies and original files stay.", "保留数据集、导入副本和原始文件。"))
+            lines.append(package.retirementUninstallNotice)
+        } else {
+            lines.append(ccText("Datasets, imported copies and original files stay. Set up access again after reinstalling.",
+                                "保留数据集、导入副本和原始文件。重新安装后需重新配置访问权限。"))
+        }
         return lines.joined(separator: "\n")
     }
 

@@ -87,7 +87,7 @@ actor ComponentUpdateCoordinator {
               distribution: ComponentDistribution, now: ContinuousClock.Instant = .now) async throws -> [CJ] {
         let state = await service.store.snapshot()
         let scope = try gateway.policy.componentMaintenance(in: state)
-        let items = (state.installed ?? [:]).values.filter { $0.github?.official == true }
+        let items = (state.installed ?? [:]).values.filter { $0.github?.acceptsUpdates == true }
             .sorted { $0.storageKey < $1.storageKey }
         if trigger == .cached {
             // No network, replacement or waiting on an in-flight scan. Empty
@@ -169,7 +169,7 @@ actor ComponentUpdateCoordinator {
             lastManual = Batch(rows: batch.rows.filter { $0.key.mode == "manual" }, expires: batch.expires)
         }
         return requested.compactMap { item in
-            guard let current = snapshot.installed?[item.storageKey], current.github?.official == true else { return nil }
+            guard let current = snapshot.installed?[item.storageKey], current.github?.acceptsUpdates == true else { return nil }
             guard let row = batch.rows[Key(current)] else {
                 // A concurrent replacement or policy edit invalidates the answer.
                 // A manual check must not present a missing result as "up to date".

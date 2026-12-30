@@ -34,14 +34,14 @@ struct CenterCheckSummary {
 
     var title: String {
         if checking { return ccText("Checking for updates…", "正在检查更新…") }
-        if installations.isEmpty { return ccText("No official components installed", "尚未安装官方组件") }
+        if installations.isEmpty { return ccText("No official components eligible for updates", "没有支持更新的官方组件") }
         if pending > 0 {
             return ccText(pending == 1 ? "1 component update available" : "\(pending) component updates available",
                           "有 \(pending) 个组件可更新")
         }
         if !supported { return ccText("Update check unavailable", "无法检查更新") }
         if retry { return ccText("Could not check all components", "未能检查全部组件") }
-        if allCurrent { return ccText("All official components are up to date", "所有官方组件均为最新版本") }
+        if allCurrent { return ccText("All eligible official components are up to date", "所有支持更新的官方组件均为最新版本") }
         if rows.isEmpty { return ccText("No recent check", "暂无检查记录") }
         return ccText("Some results need attention", "部分组件需进一步确认")
     }

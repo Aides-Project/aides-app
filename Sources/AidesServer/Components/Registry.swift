@@ -43,6 +43,7 @@ struct ComponentOrigin: Codable, Sendable {
     let digest: String
     var official: Bool { ownerID == OfficialCatalog.ownerID }
     var retired: Bool { ComponentRetirement.applies(ownerID: ownerID, repositoryID: repositoryID) }
+    var acceptsUpdates: Bool { official && !retired }
 }
 
 struct ComponentRegistry: Sendable {

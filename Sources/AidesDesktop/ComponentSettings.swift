@@ -539,7 +539,7 @@ struct ComponentSources: View {
                     Text(item.isOfficial && !item.isRetiredInstallation ? L10n.text("Invalid package. Reinstall it.") :
                          L10n.text("This package is unavailable. Your data stays in the workspace.")).foregroundStyle(DesktopWarning())
                 }
-                if item.isOfficial && !item.isRetiredInstallation {
+                if item.acceptsOfficialUpdates {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         ComponentUpdateLabel(notice: notice)
                     }
@@ -563,7 +563,7 @@ struct ComponentSources: View {
                     }
                 }
                 SettingsActions {
-                    if item.isOfficial && !item.isRetiredInstallation {
+                    if item.acceptsOfficialUpdates {
                         Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
                             guard let target = OfficialInstallRequest.installed(item) else {
                                 error = L10n.text("Update the App Server before installing this version.")
@@ -580,10 +580,11 @@ struct ComponentSources: View {
                             let name = workspace.state.areas.first { $0.id.uuidString == id }?.name ?? id
                             return name
                         }.sorted()
-                        let summary = [item.trustedPackageLabel, workspace.componentHostName] + areas + [
+                        var summary = [item.trustedPackageLabel, workspace.componentHostName] + areas + [
                             ccText("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies remain in the workspace. Revoke third-party access separately with the provider.",
                                    "将从所有领域移除该组件、连接、绑定和自动化。数据集与导入的副本保留在工作区。如需撤销第三方授权，请前往服务商处操作。")
                         ]
+                        if item.isRetiredInstallation { summary.append(item.retirementUninstallNotice) }
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),
                             summary: summary.joined(separator: "\n"),
                             button: L10n.text("Uninstall"), destructive: true) {

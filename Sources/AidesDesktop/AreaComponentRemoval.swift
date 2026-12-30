@@ -137,6 +137,10 @@ struct AreaComponentRemoval {
         lines.append(ccText(
             "The workspace installation, accounts, saved datasets, original files and other Areas are kept.",
             "工作区安装、账户、已保存的数据集、原文件和其他领域均保留。"))
+        if item.isRetiredInstallation {
+            lines.append(ccText("Once removed, this component can’t be added back to this Area. It no longer accepts new permissions.",
+                                "移除后，无法将此组件重新加入本领域。此组件已不再接受新增授权。"))
+        }
         return lines.joined(separator: "\n")
     }
 

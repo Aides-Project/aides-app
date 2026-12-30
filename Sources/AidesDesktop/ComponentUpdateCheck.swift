@@ -58,7 +58,7 @@ enum ComponentUpdateResult: Equatable {
     @MainActor static func cached(_ client: ComponentClient, includeManual: Bool = false) async throws -> [ComponentJSON] {
         guard let catalog = client.catalog, catalog.flag("backgroundUpdates"),
               let workspace = catalog["workspaceID"]?.stringValue,
-              client.installations.contains(where: { $0.isOfficial && (includeManual || $0.componentUpdatePolicy != "manual") })
+              client.installations.contains(where: { $0.acceptsOfficialUpdates && (includeManual || $0.componentUpdatePolicy != "manual") })
         else { return [] }
         let reply = try await client.request("updates", ["workspaceID": .string(workspace), "cachedOnly": .bool(true)])
         guard reply.text("workspaceID") == workspace, reply["revision"]?.intValue == client.revision else {

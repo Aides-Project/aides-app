@@ -66,7 +66,7 @@ struct CenterWorkspacePages: View {
     }
 
     private var updates: some View {
-        let official = model.installed.filter { $0.installation?.isOfficial == true }
+        let official = model.installed.filter { $0.installation?.acceptsOfficialUpdates == true }
         let pending = model.updates
         let outcomes = official.filter { !$0.needsUpdate && resultText($0) != nil }
         return LazyVStack(alignment: .leading, spacing: 0) {
@@ -138,8 +138,8 @@ struct CenterWorkspacePages: View {
                 }
                 .buttonStyle(.desktopFlat).fixedSize()
                 .disabled(model.checking || model.loading || model.client.busy || !model.connected)
-                .help(ccText("Checks all official components, including manual updates.",
-                             "检查所有官方组件，包括手动更新的组件。"))
+                .help(ccText("Checks all eligible official components, including manual updates.",
+                             "检查所有支持更新的官方组件，包括手动更新的组件。"))
                 .accessibilityIdentifier("component-center-check-updates")
             }
         }

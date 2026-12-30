@@ -232,7 +232,7 @@ final class ComponentClient {
         }
         // Old paired hosts can still accept a stale setup or installation.
         // Do not fence page use, receipt recovery, removal, or uninstall.
-        if ["install", "join", "activationPreview", "activate", "bind"].contains(action) {
+        if ["install", "join", "activationPreview", "activate", "bind", "policy"].contains(action) {
             let target = action == "bind" ? fields["binding"]?["installation"] : fields["installation"]
             if action == "install", let entry = fields["catalogEntry"], entry.isRetiredRepository {
                 throw ServerError.response(status: 409, message: entry.retirementNotice)

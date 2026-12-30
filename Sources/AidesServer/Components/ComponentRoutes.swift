@@ -574,7 +574,8 @@ extension OperationGateway {
             case "policy":
                 let key = try p.identifier("installation").uuidString
                 let mode = try p.field("updatePolicy")
-                guard current.installed?[key]?.github?.official == true, ["auto","manual","notify"].contains(mode) else { throw Abort(.badRequest) }
+                guard current.installed?[key]?.github?.acceptsUpdates == true,
+                      ["auto","manual","notify"].contains(mode) else { throw Abort(.badRequest) }
                 current.installed?[key]?.updatePolicy = mode
             case "uninstall":
                 let key = try p.identifier("installation").uuidString
@@ -638,7 +639,7 @@ extension OperationGateway {
         guard try policy.componentMaintenance(in: before) == scope, let installation = item.installation,
               let generation = item.generation, let revision = before.contextRevision,
               let live = before.installed?[item.storageKey], live.generation == generation,
-              live.github?.official == true, live.effectiveUpdatePolicy == "auto",
+              live.github?.acceptsUpdates == true, live.effectiveUpdatePolicy == "auto",
               CatalogSelection(entry: entry, in: before).status == "available"
         else { throw OfficialCatalog.changed }
         let (package, origin) = try await distribution.download(entry, advertised: HostCapability.advertisement)
@@ -653,7 +654,7 @@ extension OperationGateway {
         }) { current in
             guard try policy.componentMaintenance(in: current) == scope, current.contextRevision == revision,
                   let target = current.installed?[item.storageKey], target.generation == generation,
-                  target.effectiveUpdatePolicy == "auto", target.github?.official == true
+                  target.effectiveUpdatePolicy == "auto", target.github?.acceptsUpdates == true
             else { throw OfficialCatalog.changed }
             return try observed("official_component_update", scope:scope, target:installation, key:origin.digest) {
                 let grant = ComponentAdministration(workspace:registry.workspace, identity:scope.workspace,

@@ -225,7 +225,9 @@ struct ComponentEntrySettings: View {
                             let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
                                            binding.fieldID, ccText("Only this setup will be removed. Features that depend on it may stop working.",
                                                                    "只移除此配置。依赖它的功能可能停止工作。"),
-                                           warning ?? "", L10n.text("Your data stays in the workspace.")]
+                                           warning ?? "", L10n.text("Your data stays in the workspace."),
+                                           item.isRetiredInstallation ? ccText("If you remove this configuration, you can’t link it again.",
+                                                                               "移除后，无法重新绑定此配置。") : ""]
                             confirmation = ComponentConfirmation(title: ccText("Remove this setup?", "移除此配置？"),
                                 summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {

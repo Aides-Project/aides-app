@@ -287,7 +287,8 @@ final class CenterModel {
     }
 
     func checkUpdates() async {
-        guard !checking, !loading, let host = ComponentUpdateHost.current(workspace) else { return }
+        guard !checking, !loading, client.installations.contains(where: \.acceptsOfficialUpdates),
+              let host = ComponentUpdateHost.current(workspace) else { return }
         let token = session
         let connection = workspace.connectionRevision
         checking = true
