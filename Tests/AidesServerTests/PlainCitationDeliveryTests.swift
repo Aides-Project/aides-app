@@ -20,24 +20,21 @@ struct PlainCitationDeliveryTests {
         let body = try SubagentAPI.body(request)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let rules = try #require(json["instructions"] as? String)
-        let input = try #require(json["input"] as? [[String: Any]])
-        let parts = try #require(input.first?["content"] as? [[String: String]])
-        let prefix = "Context data (use only for its stated purpose):\n"
-        let blocks = try parts.compactMap { part -> ContextBlock? in
-            guard let text = part["text"], text.hasPrefix(prefix) else { return nil }
-            return try JSONDecoder().decode(ContextBlock.self, from: Data(text.dropFirst(prefix.count).utf8))
-        }
+        let blocks = try Flagship.Frame(request, expectsStream: false).blocks
         let refs = blocks.filter { $0.kind == .reference }
         if Flagship.Frame.isLookup(rules) {
             if !refs.isEmpty { return try SubagentAPI.Reply.text(#"{"action":"answer"}"#).payload() }
             let reads = blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
             let op = try #require(reads.count == 1 ? reads.first : nil)
             #expect(op.name.contains("Tasks"))
-            return try SubagentAPI.Reply.text(#"{"requests":[{"op":"read_operation","handle":"\#(op.handle)","input":{"filter":{"title":"Kite"},"limit":1}}]}"#).payload()
+            let args: [String:CJ] = ["filter":.object(["title":.string("Kite")]), "limit":.int(1)]
+            return try SubagentAPI.Reply.text(RealComponentFixture.proposal(op.handle, args, column: "status")).payload()
         }
         let ref = try #require(refs.count == 1 ? refs.first : nil)
         #expect(ref.citation == "R1" && ref.label.hasPrefix("Tasks"))
-        #expect(ref.text == #"{"matched":true}"#)
+        let page = try AppJSON.decoder().decode(CJ.self, from: Data(ref.text.utf8))
+        #expect(page["applied"]?["titleEquals"] == .string("Kite"))
+        #expect(page["items"] == .array([.object(["status": .string("open")])]))
         #expect(rules.contains("Allowed source tokens: R1."))
         #expect(!rules.contains("Allowed source tokens: R2"))
         return try SubagentAPI.Reply.text(answer).payload()
@@ -62,7 +59,8 @@ struct PlainCitationDeliveryTests {
 
     private func verifyDelivery(_ rawText: String, searchText: String) async throws {
         try await RealComponentFixture.isolated(syntheticResponses: true) { f in
-            let (claim, sources, _) = try await SubagentFixture.submit(Self.question, fixture: f, grants: "tasks", billing: .openai)
+            let question = Self.question + " What is the status of Kite? Return the requested format."
+            let (claim, sources, _) = try await SubagentFixture.submit(question, fixture: f, grants: "tasks", solo: true, billing: .openai)
             let service = f.service
             let task = claim.run.id
             let cursor = try await service.bootstrap(deviceID: f.owner).cursor
