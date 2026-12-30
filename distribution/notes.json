@@ -872,7 +872,8 @@
         "Review the material included in a comparison and remove references from the draft before sending."
       ],
       "fixed": [
-        "Aides checks that a referenced source is still available and that the intended recipient still matches before sharing material."
+        "Aides checks that a referenced source is still available and that the intended recipient still matches before sharing material.",
+        "When a local model reaches its output limit mid-reply, Aides no longer saves the partial text as a completed answer."
       ],
       "upgrade": [
         "Tool discovery does not grant new permissions or activate every component. Review the exact action before approving it. Shell commands can read files, make changes and use the network.",
@@ -889,7 +890,8 @@
         "发送比较请求前，可以检查草稿中的材料并移除引用。"
       ],
       "fixed": [
-        "分享材料前，Aides 会再次检查引用来源是否仍然可用，以及接收方是否与预期一致。"
+        "分享材料前，Aides 会再次检查引用来源是否仍然可用，以及接收方是否与预期一致。",
+        "本地模型在回复途中达到输出上限时，Aides 不再把截断的文字保存为完整答复。"
       ],
       "upgrade": [
         "发现工具不会授予新权限，也不会自动启用全部组件。批准前请核对具体操作。终端命令可以读取文件、修改内容和访问网络。",
