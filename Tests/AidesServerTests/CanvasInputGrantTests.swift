@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct CanvasInputGrantTests {
-    private func session(_ f: LookupFixture, export: Bool, state: ServerState) async throws
+    func session(_ f: LookupFixture, export: Bool, state: ServerState) async throws
         -> (TurnSession, ServerState, ClaimedReply) {
         var current = state
         var pin = f.pin

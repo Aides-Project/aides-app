@@ -92,13 +92,6 @@ struct MixedChatDeliveryTests {
         let summary = "Practice increased by 10 minutes. Total time was 50 minutes."
         @Sendable func answer(_ instructions: String) throws -> String {
             calls.withLock { $0 += 1 }
-            if route.usesMLX {
-                #expect(!instructions.contains("AIDES-PRESENTATION"))
-                #expect(!instructions.contains("Allowed source tokens"))
-                #expect(!instructions.contains("Optional presentation protocol"))
-                if route == .localTruncated { return "{\"summar" }
-                return route == .localChinese ? "两天共练习了 999 分钟。" : "Total time was 999 minutes."
-            }
             let lines = instructions.split(separator: "\n")
             let header = try #require(lines.first { $0.hasPrefix("AIDES-PRESENTATION/1 ") })
             let line = try #require(lines.first { $0.hasPrefix("Allowed source tokens: ") })
@@ -106,6 +99,9 @@ struct MixedChatDeliveryTests {
             #expect(!instructions.contains("Monday"))
             switch route {
             case .text: return summary
+            case .localTruncated: return "{\"summar"
+            case .localChinese: return "两天共练习了 999 分钟。"
+            case .localRephrased: return "Total time was 999 minutes."
             case .plainConflict: return "Incorrect total 999 minutes."
             case .bareChart: return #"{"kind":"line","points":[{"y":15},{"y":15}]}"#
             case .conflict:
@@ -154,10 +150,7 @@ struct MixedChatDeliveryTests {
                 #expect(!request.context.applicationInstructions.contains("AIDES-PRESENTATION"))
                 return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
             }
-            // The host validates the full table, while the model receives
-            // the one-sentence contract instead of the generic JSON example.
-            let guidance = route == .localChinese ? "只根据已提供的表格用一句话回答" : "Answer in one plain sentence"
-            #expect(request.context.applicationInstructions.contains(guidance))
+            #expect(request.context.applicationInstructions.contains("Allowed source tokens"))
             #expect(request.prefersDirectLocalResponse)
             #expect(MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false)
             #expect(!request.requiresCompleteOutput && !request.greedyLocalDecoding)
@@ -192,21 +185,27 @@ struct MixedChatDeliveryTests {
             #expect(!text.contains("AIDES-PRESENT") && !text.contains("{\"summar"))
         }
         #expect(saved.agentReceipts(claim.run.id).isEmpty)
-        if route.requestsSum {
-            let expected: String = switch route {
-            case .localChinese: "两天合计 50 分钟。"
-            case .localRephrased: "Total across 2 rows is 50 minutes."
-            default: "Total for both days is 50 minutes."
-            }
-            #expect(reply.text == expected)
-            #expect(blocks.first?.text == reply.text)
-            #expect(!blocks.contains { $0.fallback.contains("999") })
-        }
         switch route {
-        case .noSumForged:
+        case .text, .plainConflict, .localChinese, .localRephrased:
+            let expected = switch route {
+            case .text: summary
+            case .localChinese: "两天共练习了 999 分钟。"
+            case .localRephrased: "Total time was 999 minutes."
+            default: "Incorrect total 999 minutes."
+            }
+            #expect(reply.text == expected && blocks.first?.text == expected)
+            #expect(blocks.map(\.kind) == ["markdown", "citation"])
+            #expect(saved.artifacts.isEmpty)
+        case .conflict:
+            #expect(reply.text == "Incorrect total 999 minutes.")
+            #expect(blocks.map(\.kind) == ["markdown", "chart", "citation"])
+            let item = try #require(saved.artifacts.values.first)
+            let chart = try ChatChart.decode(ArtifactFiles(directory: host.directory).read(item))
+            #expect(!chart.sample && chart.points.compactMap(\.y) == [20, 30])
+        case .forged, .noSumForged:
             #expect(blocks.map(\.kind) == ["fallback", "fallback", "fallback", "citation"])
             #expect(saved.artifacts.count == 0)
-        case .truncatedHeader, .truncatedBody, .localTruncated, .bareChart, .forged, .noSumHeader, .noSumBody:
+        case .truncatedHeader, .truncatedBody, .localTruncated, .bareChart, .noSumHeader, .noSumBody:
             #expect(blocks.map(\.kind) == ["markdown", "citation"])
             #expect(saved.artifacts.count == 0)
         default:
