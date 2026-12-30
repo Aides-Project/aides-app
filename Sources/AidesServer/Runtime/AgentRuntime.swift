@@ -173,6 +173,13 @@ actor AgentRuntime {
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
+        if useLoop, let pin = snapshot.context.requests[claim.run.id], pin.ordinaryHostOffer != nil {
+            let loop = AgentToolLoop(claim: claim, model: model, gateway: gateway, registry: registry)
+            if let (result, policy) = try await loop.ordinary(pin, base: initial, web: web, terminal: terminal ?? HostTerminal()) {
+                try await finish(result, policy: policy)
+                return
+            }
+        }
         // A preview is readable by paired devices without reopening its
         // sources. Hold revocable document replies for the final live check.
         let privateTurn = initial.inlineComparison != nil || initial.input.blocks.contains { $0.citation == "checks" } ||

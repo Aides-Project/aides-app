@@ -194,6 +194,7 @@ struct AgentToolSession: Sendable {
     let web: any WebAccess
     let terminal: any TerminalAccess
     var native = false
+    var original: ModelContext?
     // Once closed, no tool is offered or interpreted again on this attempt.
     var declined: AgentHostAction.Kind?
     var closedLiveSessions = false
@@ -218,8 +219,8 @@ struct AgentToolSession: Sendable {
 
     func review(_ action: AgentHostAction, claim: ClaimedReply, model: ModelProfile) -> AgentActionPrompt? {
         switch action.kind {
-        case .start, .startIn, .resize, .write: guard touchedWeb else { return nil }
-        case .search, .open: guard touchedTerminal else { return nil }
+        case .start, .startIn, .resize, .write: guard access.reviewEachAction || touchedWeb else { return nil }
+        case .search, .open: guard access.reviewEachAction || touchedTerminal else { return nil }
         case .read, .stop, .result, .scrollback: return nil
         }
         return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.reviewValue ?? action.value,

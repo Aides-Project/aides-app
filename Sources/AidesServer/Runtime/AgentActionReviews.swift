@@ -53,16 +53,16 @@ actor AgentActionReviews {
 extension AidesService {
     func reviewToolAction(task: UUID, device: UUID, decision: AgentActionReviews.Decision?) async throws -> AgentActionReviewState {
         let state = await store.snapshot()
-        guard let pin = state.context.requests[task], let grant = pin.selection?.agentTools,
-              grant.web, grant.terminal, let attempt = pin.attemptID, pin.deviceID == device,
-              grant.offer == state.agentToolOffer(for: device),
+        guard let pin = state.context.requests[task], let offer = pin.actionReviewOffer,
+              let attempt = pin.attemptID, pin.deviceID == device,
+              offer == state.agentToolOffer(for: device),
               let run = state.runs.first(where: { $0.id == task && $0.status == .running }),
               let model = state.replyProfile(for: run) else { throw Abort(.forbidden) }
         try state.validateRequest(run, model: model)
         if let decision {
-            guard host.consumeDesktopProof(decision.proof, workspace: grant.offer.workspace, device: device)
+            guard host.consumeDesktopProof(decision.proof, workspace: offer.workspace, device: device)
             else { throw Abort(.forbidden) }
         }
-        return try await AgentActionReviews.shared.respond(task: task, attempt: attempt, offer: grant.offer, decision: decision)
+        return try await AgentActionReviews.shared.respond(task: task, attempt: attempt, offer: offer, decision: decision)
     }
 }

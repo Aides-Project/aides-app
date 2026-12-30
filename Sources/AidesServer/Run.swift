@@ -184,6 +184,10 @@ extension ServerState {
 
     func runSummary(_ run: Run) -> RunSummary {
         var summary = run.summary()
+        if run.status == .running, let pin = context.requests[run.id],
+           let offer = pin.ordinaryHostOffer, offer == agentToolOffer(for: pin.deviceID) {
+            summary.agentActionReview = true
+        }
         if context.requests[run.id]?.selection?.chatBrowse != nil { summary.chatBrowse = true }
         if let tools = context.requests[run.id]?.selection?.agentTools {
             summary.agentWeb = tools.web

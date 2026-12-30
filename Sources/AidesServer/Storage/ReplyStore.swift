@@ -185,6 +185,13 @@ extension ServerState {
                     (purpose == .review ? LookupLimits.callsPerRun + 1 : maxCount)
             else { throw StorageError(ChatBrowseAccess.notice) }
         }
+        if let offer = context.requests[claim.run.id]?.ordinaryHostOffer,
+           (reviewing ?? purpose) == .reply, subagent == nil {
+            guard let access = AgentToolAccess(ordinary: offer), offer == agentToolOffer(for: offer.host),
+                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count <=
+                    access.stepLimit + (purpose == .review ? LookupLimits.callsPerRun : 0)
+            else { throw StorageError("This task’s tool approval or call limit has ended.") }
+        }
         if let tools = context.requests[claim.run.id]?.selection?.agentTools {
             let reviewingTool = purpose == .review && reviewing == .reply && modelID == claim.reviewModelID
             guard tools.validToolVersion, subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),

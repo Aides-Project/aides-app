@@ -81,8 +81,18 @@ struct DispatchPolicy: Sendable {
                       (plan.input.responseFunctions != nil) == (model.kind == .openAI),
                       plan.dependencies.uses.isEmpty, plan.sideQuestionID == nil, subagent == nil, comparison == nil
                 else { throw ObsoleteAttempt() }
+            } else if let step = agentToolStep {
+                guard plan.ordinaryToolStep == step, !claim.isHomeResearch,
+                      let pin = state.context.requests[claim.run.id], let offer = pin.ordinaryHostOffer,
+                      offer == state.agentToolOffer(for: pin.deviceID), let access = AgentToolAccess(ordinary: offer),
+                      (0...access.stepLimit).contains(step), plan.purpose == .reply,
+                      plan.sideQuestionID == nil, subagent == nil, comparison == nil,
+                      plan.steering.sequence == 0, plan.inlineComparison == nil,
+                      claim.run.operationSeal == nil, claim.run.editSeal == nil, claim.run.handoffID == nil,
+                      (plan.input.responseFunctions != nil) == (model.kind == .openAI)
+                else { throw ObsoleteAttempt() }
             } else {
-                guard agentToolStep == nil else { throw ObsoleteAttempt() }
+                guard plan.ordinaryToolStep == nil else { throw ObsoleteAttempt() }
                 if plan.input.responseFunctions != nil {
                     #if DEBUG
                     guard let checkSyntheticWalk, model.kind == .openAI, plan.purpose == .reply,

@@ -30,6 +30,9 @@ struct AgentToolAccess: Sendable {
     static let version = 2
     static let denied = "Check the host, model and one-message tool permissions. Full terminal access can also use the network."
 
+    // An ordinary offer permits proposals only. Never persist a synthesized
+    // whole-turn grant or pass it through the dedicated submission path.
+    let reviewEachAction: Bool
     let grant: AgentToolGrant
     var web: Bool { grant.web }
     var terminal: Bool { grant.terminal }
@@ -41,6 +44,13 @@ struct AgentToolAccess: Sendable {
     init?(grant: AgentToolGrant) {
         guard grant.offer.version == AgentToolOffer.currentVersion, grant.validToolVersion, grant.web || grant.terminal else { return nil }
         self.grant = grant
+        reviewEachAction = false
+    }
+
+    init?(ordinary offer: AgentToolOffer) {
+        guard offer.version == AgentToolOffer.currentVersion else { return nil }
+        grant = .init(offer: offer, web: true, terminal: true, terminalVersion: 2)
+        reviewEachAction = true
     }
 }
 
@@ -59,6 +69,19 @@ extension AidesService {
 }
 
 extension ContextRequest {
+    var ordinaryHostOffer: AgentToolOffer? {
+        guard permitsDefaultTools, basis?.defaultTools == true, steering.sequence == 0,
+              !hasQuestion, needsNewApproval != true, let offer = basis?.hostToolOffer,
+              offer.host == deviceID, offer.version == AgentToolOffer.currentVersion else { return nil }
+        return offer
+    }
+
+    var actionReviewOffer: AgentToolOffer? {
+        if let grant = selection?.agentTools, grant.web && grant.terminal { return grant.offer }
+        return ordinaryHostOffer
+    }
+
+
     /// Do not discover private workspace content for an external tool. Bind
     /// this attempt to the same immutable model, input and source restrictions
     /// as ordinary chat while leaving every workspace capability absent.

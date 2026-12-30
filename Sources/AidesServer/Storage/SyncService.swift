@@ -156,6 +156,10 @@ private extension ServerState {
                     metadata.agentWeb = tools.web
                     metadata.agentTerminal = tools.terminal
                 }
+                if metadata.status == .running, let pin = context.requests[task.id],
+                   pin.deviceID == deviceID, let offer = pin.ordinaryHostOffer, offer == agentToolOffer(for: deviceID) {
+                    metadata.agentActionReview = true
+                }
                 if !metadata.status.isTerminal {
                     metadata.followUpModes = context.requests[task.id]?.followUpModes(in: self)
                 }

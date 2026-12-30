@@ -110,6 +110,26 @@ struct ContextPlan: Sendable {
     private(set) var input: ModelContext
     var trace: ContextTrace
     private(set) var dependencies: PlanDependencies
+    private(set) var ordinaryToolStep: Int?
+
+    func withHostTools(_ context: ModelContext, step: Int, inputTokens: Int) throws -> Self {
+        guard purpose == .reply, ordinaryToolStep == nil, context.blocks.count == input.blocks.count + step,
+              input.responseFunctions == nil else { throw ObsoleteAttempt() }
+        var result = self
+        result.input = context
+        result.ordinaryToolStep = step
+        result.trace.calls += step
+        result.trace.inputTokens += inputTokens
+        result.trace.estimatedBytes = try context.reviewableText().utf8.count
+        if step > 0 {
+            result.trace.restricted = true
+            result.trace.localHistory = nil
+            result.trace.localMemory = nil
+            result.trace.localReplayRevision = nil
+        }
+        return result
+    }
+
     var verifiedIDs = Set<UUID>()
     var unresolved = 0
     private(set) var presentationOffer: PresentationOffer?

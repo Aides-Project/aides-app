@@ -11,13 +11,16 @@ package struct ResponseFunctionCall: Sendable {
 
 package struct ResponseFunctions: Sendable {
     private let extendedTerminal: Bool
+    private let originalBlockCount: Int?
     private let tools: [ComponentJSON]
     private let replay: [Int: ResponseFunctionCall]
     #if DEBUG
     package var syntheticDeviceCitation: String?
     #endif
 
-    package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall], extendedTerminal: Bool = false) {
+    package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall], extendedTerminal: Bool = false,
+                 originalBlockCount: Int? = nil) {
+        self.originalBlockCount = originalBlockCount
         self.extendedTerminal = extendedTerminal
         self.tools = tools
         self.replay = replay
@@ -26,11 +29,21 @@ package struct ResponseFunctions: Sendable {
     // Used for both local review/fit and the actual provider body. No remote
     // conversation ID, saved response, or opaque history is consulted.
     func payload(in context: ModelContext) throws -> [String: ComponentJSON] {
-        guard context.history.isEmpty, context.preference == nil, context.userUpdates.isEmpty,
-              context.attachments.isEmpty, context.excerpts.isEmpty, !context.localOnly,
-              context.currentMessage.role == .user else { throw ModelExecutionError.invalidConfiguration }
-        var items: [ComponentJSON] = [.object(["role": .string("user"), "content": .string(context.currentMessage.text)])]
+        guard !context.localOnly, context.currentMessage.role == .user else { throw ModelExecutionError.invalidConfiguration }
+        var items: [ComponentJSON]
         var blocks = context.blocks[...]
+        if let count = originalBlockCount {
+            guard (0...blocks.count).contains(count) else { throw ModelExecutionError.invalidConfiguration }
+            var base = context.including(Array(blocks.prefix(count)), localOnly: false, removalOrder: [])
+            base.responseFunctions = nil
+            let messages = try WireMessage.encodeConversation(base, textBlockType: .inputText)
+            items = try JSONDecoder().decode([ComponentJSON].self, from: JSONEncoder().encode(messages))
+            blocks = blocks.dropFirst(count)
+        } else {
+            guard context.history.isEmpty, context.preference == nil, context.userUpdates.isEmpty,
+                  context.attachments.isEmpty, context.excerpts.isEmpty else { throw ModelExecutionError.invalidConfiguration }
+            items = [.object(["role": .string("user"), "content": .string(context.currentMessage.text)])]
+        }
         #if DEBUG
         if let citation = syntheticDeviceCitation {
             guard let device = blocks.first, device.citation == citation, device.kind == .progress,
