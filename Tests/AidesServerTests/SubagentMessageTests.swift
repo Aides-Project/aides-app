@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 @testable import AidesServer
 import Foundation
 import Testing
@@ -65,6 +66,35 @@ struct SubagentMessageTests {
         }
         #expect(SubagentMessage.allows("Check Lake", given: "Lake", withholding: source))
         #expect(SubagentMessage(Array(repeating: "line", count: 13).joined(separator: "\n")).canProject)
+    }
+
+    @Test func ordinaryWordsCanBePrivateLabels() {
+        for goal in ["Check AND", "核对 ＴＨＥＩＲ", "Check t-h-e", "Check AND-47"] {
+            let privateRows = ["Label AND-47", "Label AND-47", "THE", "THEIR"]
+            #expect(!SubagentMessage.allows(goal, given: "Count 47", withholding: privateRows))
+            #expect(SubagentMessage.allows(goal, given: "Labels AND-47 THE THEIR", withholding: privateRows))
+        }
+        #expect(!SubagentMessage.allows("Check AND", given: "ANDOVER", withholding: ["AND"]))
+        #expect(!SubagentMessage.allows("Check 47", given: "147", withholding: ["47"]))
+        #expect(!SubagentMessage.allows("Verify ７４．９５", given: "74.90, quantity 95", withholding: ["74.95"]))
+        #expect(SubagentMessage.allows("Verify ７４．９５", given: "Price 74.95", withholding: ["74.95"]))
+    }
+
+    @Test func goalVisibilityComesFromTheAssignedInput() {
+        let context = ModelContext(applicationInstructions: "Review",
+                                   preference: .init(text: "Label FROM", revision: 1),
+                                   history: [.init(role: .assistant, text: "Label AND")],
+                                   currentMessage: .init(role: .user, text: "Review Cedar."))
+            .including([.init(.reference, citation: "R1", label: "Other", text: "Label THEIR")],
+                       localOnly: false, removalOrder: [])
+        let parent = ContextPlan(purpose: .reply, input: context, trace: .init())
+        let job = SubagentJob(progress: .init(id: UUID(), ordinal: 1, local: false, source: .message),
+                              material: .message, goal: "Review Cedar", messageSource: "message")
+        for goal in ["Check FROM", "Check AND", "核对 THEIR", "Check WITH"] {
+            #expect(!job.permitsGoal(goal, in: parent, otherReports: ["Label WITH"]))
+        }
+        #expect(job.permitsGoal("Review Cedar", in: parent, otherReports: ["Label WITH"]))
+        #expect(job.permitsGoal("核对 Cedar", in: parent, otherReports: ["Label WITH"]))
     }
 
     @Test func proseCannotSwitchTheTypeOfReview() throws {

@@ -32,12 +32,6 @@ struct SubagentMessage: Sendable {
         let proposed = Self.compact(goal)
         let known = Self.compact(visible)
         let digits = Set(Self.fold(visible).matches(of: /[0-9]+/).map { String($0.output) })
-        // A connective in the worker's instructions is not a reference
-        // to a sibling whose source happens to contain the same connective.
-        // Exempt only whole grammar words, never identifiers or amounts.
-        let grammar: Set<String> = ["and", "the", "for", "with", "from", "that", "this",
-                                    "each", "theirs", "their", "are", "has", "was", "its", "into"]
-        let words = Set(Self.fold(goal).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
         let codes = Set(Self.fold(goal).matches(of: /[a-z]+/).map { String($0.output) })
         let visibleWords = Set(Self.fold(visible).matches(of: /[\p{L}\p{N}_]+/).map { String($0.output) })
         // A shared count of 95 plus a visible price of 74.90 does not
@@ -49,7 +43,9 @@ struct SubagentMessage: Sendable {
         // Check independently of punctuation, case, width and invisible
         // separators. CJK words need windows instead of ASCII token boundaries.
         for row in withheld {
-            if visible.contains(row) { continue }
+            // Even an ordinary word can be a private code. A substring of
+            // another identifier does not establish that the code was shared.
+            if visible.utf8.elementsEqual(row.utf8) { continue }
             if !named.isEmpty {
                 let privateAmounts = Self.amounts(row).subtracting(protected)
                 if !privateAmounts.isDisjoint(with: named) { return false }
@@ -62,7 +58,6 @@ struct SubagentMessage: Sendable {
             for token in Self.fold(row).matches(of: /\p{N}+|\p{Han}+|\p{L}{3,}/) {
                 let word = String(token.output)
                 guard inspected.insert(word).inserted else { continue }
-                if grammar.contains(word) && words.contains(word) { continue }
                 if proposed.contains(word) {
                     let shared = word.first?.isNumber == true ? digits.contains(word) :
                         (word.contains(/\p{Han}/) ? known.contains(word) : visibleWords.contains(word))
