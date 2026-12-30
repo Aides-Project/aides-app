@@ -34,6 +34,10 @@ private final class RefreshHost {
                 fields["cached"] = .bool(false)
             case "revision": break
             case "updates":
+                if input["cachedOnly"] == .bool(true) {
+                    fields["updates"] = .array([])
+                    break
+                }
                 try #require(input["fresh"] == .bool(true))
                 await withCheckedContinuation { pending = $0 }
                 throw URLError(.timedOut)
@@ -177,6 +181,12 @@ struct ComponentRefreshTests {
     func openCenterReceivesPeerInstallDuringFailedCheckWithNoFurtherEdits() async throws {
         _ = NSApplication.shared
         let fixture = RefreshHost()
+        // A fresh scan needs at least one updatable installation. Start
+        // with a manual one so the initial load does not start a scan.
+        let prior = UUID().uuidString
+        fixture.rows = [.object(["id": .string(prior), "memberAreas": .array([]),
+                                 "official": .bool(true), "source": .string("github"), "updatePolicy": .string("manual"),
+                                 "manifest": .object(["id": .string("clock"), "name": .string("Clock")])])]
         let peer = fixture.client()
         await peer.refresh()
         let model = CenterModel(workspace: fixture.workspace, client: fixture.client())
@@ -201,7 +211,7 @@ struct ComponentRefreshTests {
             try #require(condition())
         }
         try await waitFor { model.catalog != nil && !model.loading }
-        #expect(model.installed.isEmpty)
+        #expect(model.installed.count == 1 && model.installed.first?.installation?.fieldID == prior)
         let scan = Task { await model.checkUpdates() }
         defer { fixture.pending?.resume() }
         try await waitFor { fixture.pending != nil }
@@ -209,12 +219,13 @@ struct ComponentRefreshTests {
         fixture.workspace.state.revision += 1 // The receiving window applies the new baseline.
         view.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(120))
-        #expect(model.checking && model.installed.isEmpty)
+        #expect(model.checking && model.installed.count == 1 && model.installed.first?.installation?.fieldID == prior)
         let catalogs = fixture.reads.filter { $0 == "catalog" }.count
         fixture.pending?.resume()
         fixture.pending = nil
         await scan.value
-        try await waitFor { !model.loading && model.installed.count == 1 }
+        try await waitFor { !model.loading && model.installed.count == 2 }
+        #expect(Set(model.installed.compactMap { $0.installation?.fieldID }) == Set(fixture.rows.map(\.fieldID)))
         #expect(model.page == .installed && model.checkFailure != nil && model.client.revision == 8)
         #expect(fixture.reads.filter { $0 == "catalog" }.count == catalogs + 1)
         #expect(fixture.reads.filter { $0 == "install" }.count == 1)
