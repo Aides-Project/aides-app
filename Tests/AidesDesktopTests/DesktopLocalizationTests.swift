@@ -37,6 +37,19 @@ struct DesktopLocalizationTests {
         #expect(L10n.interfaceFiles.map { $0 + ".json" } == ["zh-Hans.json"] + tables.sorted())
     }
 
+    @Test func olderHostErrorsPointToSourceChoicesWithoutMatchingPartialText() {
+        let range = "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message."
+        let source = "Remove the prior source or clarify which material to use."
+        #expect(L10n.error(range, language: .english).contains("This message only"))
+        #expect(L10n.error(range, language: .simplifiedChinese).contains("仅本条消息"))
+        #expect(L10n.error(source, language: .english).contains("select the material again"))
+        #expect(L10n.error(source, language: .simplifiedChinese).contains("重新选择"))
+        for raw in ["“" + source + "”", range + " (sample)"] {
+            #expect(L10n.error(raw, language: .english) == raw)
+            #expect(L10n.error(raw, language: .simplifiedChinese) == raw)
+        }
+    }
+
     @Test func richChatActionLabelsAndRecoveryMessagesUseTheInterfaceLanguage() {
         for (key, value) in [
             "Aides handoff from": "Aides 转交的请求来自",
@@ -51,7 +64,7 @@ struct DesktopLocalizationTests {
             "Copy full diff": "复制完整差异",
             "Export or import a canvas": "导出或导入画布",
             "Analyze with two agents": "使用两位助手分别分析",
-            "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表，并明确要求创建交互看板。"
+            "Review the selected CSV summary and canvas request.": "请核对所选 CSV 汇总表和画布设置。"
         ] {
             #expect(L10n.lookup(key, language: .english) == key)
             #expect(L10n.lookup(key, language: .simplifiedChinese) == value)

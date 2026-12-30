@@ -565,7 +565,7 @@ final class HomeResearchDraft {
     private func requireLocalProcessing() {
         localDeliveryConflict = true
         failure = comparing
-            ? L10n.text("Your question may require local processing. Even without subtasks, this model needs your question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.")
+            ? L10n.text("No request was sent to the model. The host requires local processing. The selected subscription model uses the cloud even with subtasks off. Return to Home and choose a local model.")
             : L10n.text("Remove sensitive details or ask locally in Home.")
     }
 
@@ -663,12 +663,12 @@ final class HomeResearchDraft {
                     // The pair is still selected. A changed question or an
                     // explicit uncheck starts a fresh preview at user request.
                     delegationConflict = true
-                    failure = L10n.text("You allowed subtasks, but your question may rule them out. Uncheck the box or go back and clarify which parts can be delegated. No request was sent to the model or counted toward your plan’s limit.")
+                    failure = L10n.text("No request was sent to the model. The host declined subtasks. A direct comparison sends your full question and both originals to the selected model. Go back to edit, or turn off subtasks and review again.")
                     return
                 }
                 if comparing, case ServerError.response(400,
                     "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.") = error {
-                    failure = L10n.text("The host couldn’t verify what may be sent to the model. Clarify the sharing limits in your question. No model request was sent.")
+                    failure = L10n.text("No request was sent to the model. The host couldn’t verify what would be shared. Go back and check your question and both originals. Remove anything you don’t want to share, then review again.")
                     return
                 }
                 if comparing { clearSources() }

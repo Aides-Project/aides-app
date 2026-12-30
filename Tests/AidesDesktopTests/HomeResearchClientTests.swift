@@ -656,6 +656,32 @@ struct HomeResearchClientTests {
         #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func legacySharingNoticeRequiresAnActualPreviewRefusal(_ checks: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison()
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
+        try await peer.start()
+        try await peer.choosePair()
+        if checks { try peer.allowChecks() }
+        let selected = draft.selection(in: workspace)
+        let question = draft.question
+        peer.previewIssue = .response(status: 400, message: "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.")
+        #expect(draft.failure == nil)
+        await draft.prepare(in: workspace)
+        #expect(draft.review == nil && draft.failure != nil)
+        #expect(draft.question == question && draft.selection(in: workspace) == selected)
+        #expect(!draft.localDeliveryConflict && !draft.delegationConflict)
+        #expect(peer.comparisonInputs.count + peer.subagentInputs.count == 1)
+        peer.previewIssue = nil
+        await draft.prepare(in: workspace)
+        #expect(draft.review?.proposal.subagents == (checks ? .v2 : nil))
+        #expect(draft.review?.materials == selected && draft.failure == nil)
+        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
     @Test func inlineSourcesRequireAnotherExplicitReview() async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
