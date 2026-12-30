@@ -162,6 +162,24 @@ struct RecallDirections {
             let exposure = direct.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
             let access = direct.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
             let refusal = boundary.objectsToAccess || direct.contains(/(?:不要|别|勿|不许|不能|不得|不用|不可)(?:再)?(?:拿来|拿去|拿)?(?:让|给|转|传|交|发|展|读|查|看|用)|\b(?:may not|should not|cannot|must not|neither|do not|never|don['’]t|leave out)\b/)
+            // A withdrawal may describe an earlier grant rather than
+            // repeat its original source name. This operand is negative
+            // evidence only. In particular a bare "chat" cannot grant
+            // recall or carry consent across a sentence.
+            let chatObject = direct.contains(/聊天(?!助手|软件|工具|功能|窗口)|对话(?!框)|\b(?:chats?|conversations?|transcript)\b/)
+            let revokesAccess = direct.contains(/(?:收回|撤销|撤回|取消)|\b(?:revoke|withdraw|rescind|cancel)(?:d|n|ing)?\b/) &&
+                direct.contains(/(?:授权|准许|许可|准看|允许|同意|权限)|\b(?:consent|permission|authori[sz]ation|access|approval)\b/) &&
+                !direct.contains(/(?:保存|写入|记录下来|存档|删除)|\b(?:save|write|store|record|delete|edit)\b/)
+            let refersBack = previous != nil && !clause.contains("\u{fffc}") &&
+                direct.contains(/(?:刚才|上面|原先|前面|之前|这|那)(?:的|给的)?(?:许可|允许|授权|同意|权限)|\b(?:that|this|previous|earlier|prior) (?:permission|consent|access|approval|authori[sz]ation)\b/)
+            if revokesAccess {
+                if namedChat || chatObject || (!namedFacts && refersBack && previous?.chat == true) {
+                    rejectsChat = true
+                }
+                if namedFacts || (!chatObject && !namedChat && refersBack && previous?.facts == true) {
+                    excludeSaved = true
+                }
+            }
             // A fronted source can be followed by a recipient-only clause
             // with an omitted direct object. Never carry a positive grant
             // across that boundary, or resolve through quoted content.
@@ -179,11 +197,12 @@ struct RecallDirections {
             }
             let anaphoric = !namedChat && !namedFacts &&
                 (deliveryVeto || (both && (refusal || deniedInput)) || (refusal && (exposure || access) &&
-                    direct.contains(/(?:它|这些|那些|上述|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)))
-            let chat = namedChat || transcript || (anaphoric && previous?.chat == true)
+                    direct.contains(/(?:它|这些|那些|上述|全都|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)))
+            let vetoOnlyChat = chatObject && (refusal || deniedInput || deliveryVeto || revokesAccess)
+            let chat = namedChat || vetoOnlyChat || transcript || (anaphoric && previous?.chat == true)
             let saved = namedFacts || (anaphoric && previous?.facts == true)
-            if !clause.contains("\u{fffc}"), namedChat || transcript || namedFacts || boundary.retainedChat {
-                antecedent = (namedChat || transcript || boundary.retainedChat, namedFacts)
+            if !clause.contains("\u{fffc}"), namedChat || chatObject || transcript || namedFacts || boundary.retainedChat {
+                antecedent = (namedChat || chatObject || transcript || boundary.retainedChat, namedFacts)
             }
             // A requested subrange is not a license for our usual six.
             // Until a reviewed selection can establish that interval, stop.
@@ -199,7 +218,7 @@ struct RecallDirections {
             // The operand of "only" must be the source itself. A
             // placement, format, or duration attached to the answer
             // doesn't authorize or exclude an independent input.
-            if chat && !saved && !refusal && !subset && Self.soleChatOperand(direct) {
+            if chat && !saved && !refusal && !subset && !vetoOnlyChat && Self.soleChatOperand(direct) {
                 chatOnly = true
                 consultHistory = true
                 excludeSaved = true
@@ -232,7 +251,7 @@ struct RecallDirections {
                 // Preserve a separately requested source only on a direct
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
-                if chat != saved && Self.consult(direct) {
+                if chat != saved && !revokesAccess && Self.consult(direct) {
                     if namedChat && !transcript { consultHistory = true }
                     if namedFacts { consultFacts = true }
                 }

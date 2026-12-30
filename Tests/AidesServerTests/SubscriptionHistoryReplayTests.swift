@@ -774,6 +774,42 @@ struct SubscriptionHistoryReplayTests {
         #expect(!header.contains("No earlier messages were supplied."))
     }
 
+    @Test func withdrawnChatPermissionCannotBeRevivedByEarlierApproval() async throws {
+        let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
+        let zh = "这轮不要查项目记忆，可以读我们之前的对话。"
+        let en = "Do not check project memory. You may read our previous conversation. "
+        for ask in [zh + "原来准看的聊天这回全都不要读。我选了哪种颜色？",
+                    zh + "我撤回刚才的许可。代号是什么？",
+                    en + "I withdraw that permission. What was the name?",
+                    en + "Do not consult the chat I originally approved. Which name was it?"] {
+            let row = Story(id:.label("withdrawn"), turns:pairs, ask:ask, peer:true)
+            let rules = RecallDirections(ask)
+            #expect(rules.excludeSaved && rules.excludeChat)
+            for mode in 0...5 {
+                let range = mode == 2 || mode == 4 ? 0..<2 : 5..<7
+                let raw = try await replay(row,window:32768,text:false,lookup:mode==1,
+                                           interval:mode==2 || mode==3 ? range : nil,
+                                           referenceTurns:mode>=4 ? range : nil)
+                let result = try #require(try JSONSerialization.jsonObject(with:raw) as? [String:Any])
+                if mode < 2 && result["ok"] as? Bool == true {
+                    #expect(result["executionWireMatches"] as? Bool == true)
+                    #expect(result["wireHistoryCount"] as? Int == 0 && result["lookups"] as? Int == 0)
+                } else {
+                    #expect(result["errorStage"] as? String == "admission")
+                    #expect(result["calls"] == nil)
+                }
+            }
+        }
+        for ask in [zh + "这次别保存聊天记录。代号是什么？",
+                    en + "Don't save the chat. What was the name?",
+                    en + "I withdraw my permission to store the chat. What was the name?",
+                    zh + "请翻译「原来准看的聊天这回全都不要读」。",
+                    en + "Do not mention the chat in the answer. What was the name?"] {
+            let rules = RecallDirections(ask)
+            #expect(!rules.excludeChat && rules.excludeSaved && rules.consultHistory)
+        }
+    }
+
     @Test func reviewedMessagesDoNotApproveProjectMemory() async throws {
         let pairs = (1...5).map { ["Sample " + String($0), "Reply " + String($0)] }
         for (index, ask) in ["Do not check project memory this time. You can read our previous conversation. Which name did we use?",
