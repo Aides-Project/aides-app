@@ -257,10 +257,12 @@ extension ContextNote {
 
 struct NoteSource: ContextSource {
     let notes: [ContextNote]
-    /// Only a structured search supplies a query. Other reads see standing instructions.
+    /// Only a structured search supplies a query.
     let query: String?
     let cutoff: Int
     let excluded: Set<UUID>
+    /// Exact approved note IDs frozen for this cloud reply, never search terms.
+    var selected: Set<UUID> = []
 
     func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
         guard purpose == .reply else { return [] }
@@ -274,14 +276,20 @@ struct NoteSource: ContextSource {
                     continue
                 }
                 if let source = note.source, excluded.contains(source) && note.automatic { continue }
-                guard let search, search.score(note.topic) > 0 || search.score(note.value) > 0 else { continue }
+                let required = selected.contains(note.id)
+                if !required {
+                    guard let search, search.score(note.topic) > 0 || search.score(note.value) > 0 else { continue }
+                }
                 result.append(.init(kind: .memory, source: .init(note.id, version: note.version), scope: level,
                     label: note.topic.isEmpty ? "Saved fact" : note.topic, text: note.value,
-                    score: 1, localOnly: !note.eligible, expires: note.expires))
+                    required: required, localOnly: !note.eligible, expires: note.expires))
             }
         }
-        let constraints = result.filter { $0.kind == .instruction }
-        let ranked = result.filter { $0.kind == .memory }.sorted {
+        let constraints = result.filter(\.required)
+        guard selected.isEmpty || selected.isSubset(of: Set(constraints.map { $0.source.id })) else {
+            throw StorageError("Selected material is unavailable or has not been approved.")
+        }
+        let ranked = result.filter { !$0.required }.sorted {
             if $0.scope != $1.scope {
                 return (scope.path.firstIndex(of: $0.scope) ?? 0) > (scope.path.firstIndex(of: $1.scope) ?? 0)
             }

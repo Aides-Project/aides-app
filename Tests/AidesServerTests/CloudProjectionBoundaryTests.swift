@@ -357,3 +357,33 @@ extension CloudProjectionBoundaryTests {
         #expect(throws: (any Error).self) { try after.citation(updated.key, key: key) }
     }
 }
+
+extension CloudProjectionBoundaryTests {
+    @Test func selectedMemoriesAreNotOptionalSearchHits() throws {
+        let scope = ResolvedScope(workspaceID: UUID(), areaID: nil, projectID: nil, chatID: UUID(), revision: 2)
+        let notes = (0..<17).map { index in
+            var note = ContextNote(scope: .chat(scope.chatID), topic: "Frame \(index)",
+                value: String(repeating: "paper ", count: 100) + "\(index)")
+            note.version = 1
+            note.eligible = true
+            return note
+        }
+        let ids = Set(notes.map(\.id))
+        let source = NoteSource(notes: notes, query: nil, cutoff: 2, excluded: [], selected: ids)
+        let items = try source.items(in: scope, purpose: .reply, budget: 0)
+        #expect(Set(items.map { $0.source.id }) == ids)
+        #expect(items.allSatisfy { $0.required && !$0.localOnly })
+        #expect(try source.items(in: scope, purpose: .lookup, budget: 4096).isEmpty)
+        let missing = NoteSource(notes: Array(notes.dropLast()), query: nil, cutoff: 2, excluded: [], selected: ids)
+        #expect(throws: StorageError.self) { try missing.items(in: scope, purpose: .reply, budget: 4096) }
+
+        let input = ModelContext(applicationInstructions: "Host", currentMessage: .init(role: .user, text: "Draft."))
+        let blocks = items.enumerated().map { index, item in
+            ContextBlock(item.kind, citation: "R\(index + 1)", label: item.label, text: item.text)
+        }
+        var model = ModelProfile(name: "Synthetic", kind: .openAI, endpoint: "", model: "fixture", hasCredential: true)
+        model.contextLength = 4096
+        let budget = ContextBudget(model: model, purpose: .reply)
+        #expect(throws: ModelExecutionError.inputLimit) { try budget.fit(input, blocks: blocks, scores: [:]) }
+    }
+}
