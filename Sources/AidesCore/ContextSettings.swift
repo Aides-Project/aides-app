@@ -125,7 +125,7 @@ public struct TurnSelection: Codable, Sendable {
 
 extension TurnSelection {
     package var permitsAgentTools: Bool {
-        messageOnly != true && preferredName == nil && noOtherSources
+        agentTools?.validToolVersion != false && messageOnly != true && preferredName == nil && noOtherSources
     }
 
     public var compatibleWithMessageOnly: Bool { preferredName == nil && agentTools == nil && noOtherSources }
@@ -295,6 +295,7 @@ public struct ContextOptions: Codable, Sendable {
     package var supportsSeparateChecks: Bool?
     package var chatBrowse: AgentToolOffer?
     package var agentTools: AgentToolOffer?
+    package var agentTerminalVersion: Int?
     public let supportsWorkspaceSearch: Bool?
     public let supportsSelectedOnly: Bool?
     public let supportsMessageOnly: Bool?

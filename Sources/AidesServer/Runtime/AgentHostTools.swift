@@ -18,12 +18,12 @@ struct AgentHostAction: Sendable {
     private(set) var waitSeconds: Int?
 
     init(_ text: String, access: AgentToolAccess) throws {
-        let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true)
+        let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true, byteLimit: access.argumentLimit)
         try self.init(data, access: access)
     }
 
     init(_ call: ResponseFunctionCall, access: AgentToolAccess) throws {
-        var data = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true)
+        var data = try SubagentProtocol.object(call.arguments, unsignedIntegersOnly: true, byteLimit: access.argumentLimit)
         guard data["action"] == nil, call.name != Kind.open.rawValue || data["offset"] != nil,
               call.name != Kind.read.rawValue || data["waitSeconds"] != nil else {
             throw SubagentProtocol.Invalid()
@@ -46,7 +46,7 @@ struct AgentHostAction: Sendable {
         switch kind {
         case .result:
             guard access.enabled, data.count == 2, let step = data["step"]?.intValue,
-                  (1...AgentToolLoop.maxSteps).contains(step) else { throw invalid }
+                  (1...access.stepLimit).contains(step) else { throw invalid }
             value = String(step)
         case .search:
             guard access.search, data.count == 2 else { throw invalid }
@@ -63,7 +63,7 @@ struct AgentHostAction: Sendable {
             value = url
         case .start:
             guard access.terminal, data.count == 2 else { throw invalid }
-            value = try string("command")
+            value = try string("command", limit: access.inputLimit)
             try CloudBoundary.validate(value, local: true)
         case .read, .write, .stop:
             let wait = data["waitSeconds"]
@@ -76,7 +76,7 @@ struct AgentHostAction: Sendable {
             }
             guard access.terminal, let session, session.wholeMatch(of: /T[1-9][0-9]?/) != nil,
                   data.count == (kind == .write || wait != nil ? 3 : 2) else { throw invalid }
-            value = kind == .write ? try string("input") : ""
+            value = kind == .write ? try string("input", limit: access.inputLimit) : ""
             try CloudBoundary.validate(value, local: true)
         }
     }

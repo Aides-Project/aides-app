@@ -22,7 +22,14 @@ package struct AgentToolGrant: Codable, Sendable, Equatable {
     package var web: Bool
     package var terminal: Bool
 
-    package init(offer: AgentToolOffer, web: Bool, terminal: Bool) {
+    /// A nil version is the original six-action contract, including on a
+    /// newer host. A separate route prevents older hosts from ignoring v2.
+    package let terminalVersion: Int?
+    package var validToolVersion: Bool { terminalVersion == nil || (terminal && terminalVersion == 2) }
+    package var maxSteps: Int { terminal && terminalVersion == 2 ? 24 : 6 }
+
+    package init(offer: AgentToolOffer, web: Bool, terminal: Bool, terminalVersion: Int? = nil) {
+        self.terminalVersion = terminalVersion
         self.offer = offer
         self.web = web
         self.terminal = terminal

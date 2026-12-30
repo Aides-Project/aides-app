@@ -16,6 +16,35 @@ struct AgentToolPolicyTests {
         #expect(denied == nil)
     }
 
+    @Test func onlyFreshTerminalApprovalCanRaiseTheBudget() throws {
+        let old = AgentToolGrant(offer: offer, web: true, terminal: true)
+        let current = AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 2)
+        let oldBytes = try JSONEncoder().encode(old)
+        #expect(!String(decoding: oldBytes, as: UTF8.self).contains("terminalVersion"))
+        let restored = try JSONDecoder().decode(AgentToolGrant.self, from: oldBytes)
+        #expect(restored.maxSteps == 6 && current.maxSteps == 24)
+        let first = AgentToolAccess("Build.", grant: restored, local: false)
+        let next = AgentToolAccess("Build.", grant: current, local: false)
+        let onlyWeb = AgentToolAccess("Do not use the terminal.", grant: current, local: false)
+        #expect(first.stepLimit == 6 && next.stepLimit == 24)
+        #expect(!onlyWeb.terminal && onlyWeb.stepLimit == 6)
+        for grant in [AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2),
+                      AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 3)] {
+            #expect(!AgentToolAccess("Build.", grant: grant, local: true).enabled)
+        }
+        // Parser-only. These strings are never passed to a child process.
+        let longText = String(repeating: "sample ", count: 800)
+        for raw in [#"{"action":"terminal_start","command":"\#(longText)"}"#,
+                    #"{"action":"terminal_write","session":"T1","input":"\#(longText)"}"#] {
+            let oldAction = try? AgentHostAction(raw, access: first)
+            let parsed = try AgentHostAction(raw, access: next)
+            #expect(oldAction == nil && parsed.value == longText)
+        }
+        let tooLong = String(repeating: "p", count: 16385)
+        let invalid = try? AgentHostAction(#"{"action":"terminal_start","command":"\#(tooLong)"}"#, access: next)
+        #expect(invalid == nil)
+    }
+
     @Test func boundedReadWaitIsNotAGeneralTimeout() throws {
         let access = AgentToolAccess("Inspect.", grant: .init(offer: offer, web: false, terminal: true), local: false)
         for seconds in ["1", "5", "15", "30", "null"] {

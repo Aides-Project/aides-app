@@ -12,7 +12,7 @@ extension ServerState {
     }
 
     func validateAgentTools(_ pin: ContextRequest, text: String) throws {
-        guard let grant = pin.selection?.agentTools, grant.offer == agentToolOffer(for: pin.deviceID),
+        guard let grant = pin.selection?.agentTools, grant.validToolVersion, grant.offer == agentToolOffer(for: pin.deviceID),
               pin.needsNewApproval != true, pin.followUps?.isEmpty != false,
               context.mail[pin.taskID] == nil, pin.basisVersion == 12,
               AgentToolAccess(text, grant: grant, local: pin.basis?.target.provider.isLocal == true).enabled
@@ -24,13 +24,17 @@ struct AgentToolAccess: Sendable {
     private(set) var search = false
     private(set) var open = false
     private(set) var terminal = false
+    private(set) var extended = false
+    private(set) var stepLimit = 6
+    var inputLimit: Int { extended ? 16 * 1024 : 3072 }
+    var argumentLimit: Int { extended ? 32 * 1024 : 4096 }
     var enabled: Bool { search || open || terminal }
     static let denied = "Check the host, model and one-message tool permissions. Full terminal access can also use the network."
 
     init(_ text: String, grant: AgentToolGrant, local: Bool) {
         // Strictly additive vetoes. A positive phrase cannot grant an action.
         let deviceBound = CloudDeliveryRestriction.applies(to: text)
-        guard local || !deviceBound else { return }
+        guard grant.validToolVersion, local || !deviceBound else { return }
         var value = text.precomposedStringWithCompatibilityMapping.lowercased()
         value.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
         value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -47,6 +51,8 @@ struct AgentToolAccess: Sendable {
         guard !value.contains(/\b(?:offline only|stay offline|work offline|without internet)\b|离线(?:处理|回答|完成|运行)/),
               !excludes(#"联网|网络|上网|互联网|外网|出网|\b(?:network|internet|online)\b"#) else { return }
         terminal = grant.terminal && !excludes(#"终端|运行命令|执行命令|\b(?:shell|terminal|run commands?)\b"#)
+        extended = terminal && grant.terminalVersion == 2
+        if extended { stepLimit = grant.maxSteps }
         guard grant.web, !deviceBound else { return }
         let noWeb = excludes(#"使用网页|访问网页|用网页|\b(?:use the web|web access|web tools)\b"#)
         search = !noWeb && !excludes(#"搜|检索|\b(?:search\w*|google|look up)\b"#)

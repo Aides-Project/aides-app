@@ -293,8 +293,10 @@ struct AidesService: Sendable {
     }
 
     func message(in id: UUID, input supplied: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false,
-                 agentToolRoute: Bool = false, browseRoute: Bool = false) async throws -> AppState {
-        guard agentToolRoute == (supplied.selection?.agentTools != nil),
+                 agentToolRoute: Bool = false, terminalVersion: Int? = nil, browseRoute: Bool = false) async throws -> AppState {
+        guard terminalVersion == supplied.selection?.agentTools?.terminalVersion,
+              supplied.selection?.agentTools?.validToolVersion != false,
+              agentToolRoute == (supplied.selection?.agentTools != nil),
               browseRoute == (supplied.selection?.chatBrowse != nil),
               !browseRoute || !agentToolRoute,
               (agentToolRoute || browseRoute) == (supplied.agentToolProof != nil) else { throw Abort(.forbidden) }
