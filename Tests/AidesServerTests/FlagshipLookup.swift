@@ -274,7 +274,7 @@ enum Flagship {
 
     static func run(_ target: Package, _ question: Question, withSkill: Bool = true,
                     otherConnector: Bool = false, single: Single? = nil, clock: LookupClock = .init(),
-                    provider: @escaping Respond) async throws -> Report {
+                    historyFixture: [[String]] = [], provider: @escaping Respond) async throws -> Report {
         guard !otherConnector || (withSkill && question != .withheld) else { throw Failure.invalidFiles }
         return try await Fixture.isolated(syntheticSubscription:true) { f in
             let other: Package = target == .tasks ? .notes : .tasks
@@ -285,6 +285,11 @@ enum Flagship {
             let id = try #require(profile.connectionID)
             let enabled = try await service.enableCloudConnection(id,deviceID:f.owner)
             let model = try #require(enabled.chatModels.first { $0.id == profile.id && $0.kind == .chatGPT })
+            if !historyFixture.isEmpty {
+                let route = try #require(ChatModelRoute(model, in:enabled))
+                try await SubscriptionHistoryReplayTests.seed(historyFixture, in:service, chat:f.chat.id,
+                                                               owner:f.owner, route:route, model:model)
+            }
             let before = await store.snapshot()
             var consent = TurnSelection(revision:before.contextRevision ?? 0)
             consent.modelID = model.id

@@ -1,0 +1,65 @@
+#if DEBUG
+import AidesCore
+@testable import AidesServer
+import Foundation
+import Synchronization
+import Testing
+
+/// Final-wire observation only. No prompt, grant, tool or provider changes.
+/// A past question and a failed attempt at a current read need different evidence.
+@Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
+struct HistoryQuestionFrameTests {
+    private enum Coverage: String { case unknown, absent, excerpt }
+
+    private static func coverage(_ question: String, roles: [String], frame: Flagship.Frame,
+                                 lookedUp: Bool) -> Coverage {
+        let text = RecallPolicy.direct(question).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !lookedUp, ReadOrder.asksAboutSpeech(text), text.last == "?" || text.last == "？",
+              !text.dropLast().contains(where:{ ".!?;。！？；，,".contains($0) }),
+              frame.blocks.allSatisfy({ $0.kind == .progress && $0.label == "Lookup status" }),
+              roles.last == "user" else { return .unknown }
+        if roles.count == 1 { return .absent }
+        guard roles.count % 2 == 1, roles.indices.allSatisfy({
+            roles[$0] == ($0.isMultiple(of:2) ? "user" : "assistant")
+        }) else { return .unknown }
+        return .excerpt
+    }
+
+    @Test func describeOnlyEvidenceInTheDeliveredFrame() async throws {
+        let past = ["任务「Pine」的状态我问过没有？", "笔记「Lake」的正文我之前问过吗？",
+                    "Did I ask about the priority of the task called Kite?"]
+        let controls = ["任务「Pine」的状态我问过没有？现在再查一次最新状态。",
+                        "What priority does the task named Kite have?",
+                        "What priority does the task named Kite have? Ask me first.",
+                        "任务「Pine」的状态我问过没有？等我确认再查。"]
+        let earlier = [["What is the short name of our project?", "The original name is Ember."]]
+        for (index,text) in (past + controls).enumerated() {
+            for seeded in index < past.count ? [false,true] : [false] {
+                let seen = Mutex(false)
+                let trial = Flagship.Single(id:"historyFrame",question:text,skill:"none",tables:["tasks","notes"])
+                let report = try await Flagship.run(.notes,.unrestricted,withSkill:false,single:trial,
+                                                     historyFixture:seeded ? earlier : []) { n,purpose,frame in
+                    guard purpose == .reply else { return #"{"action":"answer"}"# }
+                    let data = try #require(JSONSerialization.jsonObject(with:frame.roles) as? [String:Any])
+                    let instructions = try #require(data["instructions"] as? String)
+                    let wire = try #require(data["input"] as? [[String:Any]])
+                    let roles = wire.compactMap { $0["role"] as? String }
+                    try #require(roles.count == wire.count)
+                    let prior = wire.dropLast().compactMap { $0["content"] as? String }
+                    #expect(prior == (seeded ? earlier[0] : []))
+                    let scope = Self.coverage(text,roles:roles,frame:frame,lookedUp:n > 1)
+                    let lookup = frame.blocks.contains { $0.text.contains("Lookup incomplete.") }
+                    let guide = instructions.contains("At least one list was approved")
+                    let expected: Coverage = index >= past.count ? .unknown : (seeded ? .excerpt : .absent)
+                    print("evidence-frame sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
+                    #expect(scope == expected)
+                    seen.withLock { $0 = true }
+                    return "Synthetic reply."
+                }
+                #expect(seen.withLock { $0 })
+                #expect(report.receipts.isEmpty && report.completed && report.pairedAnswer)
+            }
+        }
+    }
+}
+#endif

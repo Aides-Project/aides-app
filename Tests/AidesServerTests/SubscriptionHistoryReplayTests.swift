@@ -188,7 +188,7 @@ struct SubscriptionHistoryReplayTests {
 
     // Fixed past answers, no historical provider traffic. Preserve paired-device admission,
     // frozen recipient, accepted message, owned attempt, call receipt and visibility revision.
-    private static func seed(_ turns: [[String]], in service: AidesService, chat: UUID, owner: UUID,
+    static func seed(_ turns: [[String]], in service: AidesService, chat: UUID, owner: UUID,
                              route: ChatModelRoute, model: ModelProfile) async throws {
         try await service.store.update { state in
             guard let index = state.app.chats.firstIndex(where: { $0.id == chat }),
