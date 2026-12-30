@@ -28,8 +28,9 @@ struct ReadConditions: Sendable {
         guard action.descriptor["execution"]?["adapter"] == .string("storage"),
               ["list", "get", "summary"].contains(action.descriptor["execution"]?["action"]?.text ?? "")
         else { return true }
-        return action.revision != nil && ((selected.contains(action.binding.id) && action.explicit) ||
-            basis?.permitsAreaTool(action.binding.id) == true)
+        guard action.revision != nil else { return false }
+        if action.explicit { return selected.contains(action.binding.id) }
+        return basis?.permitsAreaTool(action.binding.id) == true
     }
 }
 

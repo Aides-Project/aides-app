@@ -48,6 +48,7 @@ struct ComponentContextRead: Sendable {
     var connectorName: String?
     // Schema names only. Never infer a field or title from stored rows.
     var listFieldNames = Set<String>()
+    var localAreaList = false
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
     }
@@ -231,7 +232,9 @@ struct ComponentContextRead: Sendable {
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: connector?.name, listFieldNames: fieldNames))
+                connectorName: connector?.name, listFieldNames: fieldNames,
+                localAreaList: local && basis?.permitsAreaTool(binding.id) == true && account == nil &&
+                    !privateDataset && execution["adapter"] == .string("storage") && execution["action"] == .string("list")))
         }
         return result
     }
@@ -254,6 +257,28 @@ extension TurnCatalog {
         if Set((selected.isEmpty ? peers : selected).map(\.binding.id)) == [action.binding.id] {
             return true
         }
+        // The IDs are authoritative. Visible names may only veto
+        // ambiguous choices, including names clipped in the operation title.
+        func visible(_ item: ComponentContextRead) -> String? {
+            let label = item.component
+            guard item.title.hasPrefix(label + " · "), !label.unicodeScalars.contains(where: {
+                $0.properties.isDefaultIgnorableCodePoint ||
+                    [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+            }) else { return nil }
+            let folded = label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                                       locale: Locale(identifier: "en_US_POSIX"))
+            let text = folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return text.isEmpty ? nil : text
+        }
+        // Only an already authorized, local list can be distinguished by
+        // its displayed label. Hints and undisclosed dataset names are not IDs.
+        if action.localAreaList, let label = visible(action),
+           peers.contains(where: { $0.location == action.location }),
+           peers.allSatisfy({ other in
+               guard other.localAreaList, other.binding.component == action.binding.component,
+                     other.binding.entry == action.binding.entry, let title = visible(other) else { return false }
+               return other.binding.id == action.binding.id || title != label
+           }) { return true }
         // Comparing two explicitly chosen local reports uses separate operation
         // handles. FilePlanning and HostFiles still enforce each binding's grant.
         // Never extend this exception to writes, transfers or remote services.
@@ -267,19 +292,6 @@ extension TurnCatalog {
                   default: return false
                   }
               }) else { return false }
-        // The IDs above are authoritative. Visible names may only veto
-        // ambiguous choices, including names clipped in the operation title.
-        func visible(_ item: ComponentContextRead) -> String? {
-            let label = item.component
-            guard item.title.hasPrefix(label + " · "), !label.unicodeScalars.contains(where: {
-                $0.properties.isDefaultIgnorableCodePoint ||
-                    [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
-            }) else { return nil }
-            let folded = label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-                                       locale: Locale(identifier: "en_US_POSIX"))
-            let text = folded.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return text.isEmpty ? nil : text
-        }
         guard let first = visible(selected[0]), let second = visible(selected[1]) else { return false }
         return first != second
     }
