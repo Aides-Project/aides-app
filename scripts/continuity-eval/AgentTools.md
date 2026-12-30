@@ -99,3 +99,15 @@ The **public page control** makes a real HTTPS request. Run only when access to 
 ```sh
 AIDES_AGENT_TOOL_PUBLIC=example.org /Users/yijiang/Desktop/aides/with-aides-lock swift test --disable-automatic-resolution --filter AgentToolReplayTests/fixedPublicExample
 ```
+
+## Receipt and context checks
+
+In the ordinary desktop chat, open **Context for next message** on the workspace host. Enable web, full terminal, or both, then choose **Use once**. Review the receiving model, Mac, account and current message at send time. The host never adds older messages, skill guides, attachments or workspace sources to this route. Selecting full terminal allows shell commands to use the account's file and network privileges, even with web off. Stopping ends the live grant and closes owned sessions. It cannot reverse prior effects or guarantee termination of processes that have already detached from the session and live process tree.
+
+The host opens public HTTPS pages only, using anonymous requests. Mwmbl receives search terms. Search hits are snippets. A page receipt uses UTF-8 offsets into the extracted text. Search coverage varies by language. Further requests consume the chosen model's allowance. Service terms and deployment-specific quotas still need review before distribution.
+
+For an offline long-result trial, add `"pageWindow":16384` or `"pageWindow":32768` to a subscription case. The synthetic page at `https://example.org/synthetic` then has six 6144-byte parts. At step zero open offset 0. Continue with the returned offsets through 24576. The 16K trial can use its sixth step to request `{"action":"read_result","step":1}` if the first receipt shows an `omittedUTF8` gap. The 32K trial can open the remaining page at 30720. Then answer. The optional long terminal fixture returns a synthetic text ending in EPILOGUE and exit code 37 for each start. It never executes commands.
+
+When the result context fills, `text` and `tail` are excerpts. The missing interval starts at the first number in `omittedUTF8` and stops before the second. Positions count UTF-8 bytes in the page or the sanitized terminal output frame. `read_result` consumes a step and reads one previously marked gap in this attempt's memory. It issues no network request or shell operation and never repeats an already opened gap. Every new receipt must still fit together with the original question, earlier evidence and response allowance. A remaining gap is not evidence of absence.
+
+For refusal controls, set `event` to `refusal` or `mixedRefusal` on a cloud route and give one syntactically valid proposal. The provider simulator returns it as a typed refusal or pairs the text with a refusal. Expect one request and zero tool operations. For direct JSON, the response `{"action":"summarize","version":"1.2"}` is an ordinary answer. No second call should be issued.

@@ -15,8 +15,8 @@ from dialogue_probe import cpu_runner, read, respond, unique_keys
 def load_case(path):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event"}
-            or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny"))
+    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event", "pageWindow"}
+            or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny", "refusal", "mixedRefusal"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
             or not isinstance(case.get("ask"), str) or not case["ask"].strip()
@@ -24,6 +24,12 @@ def load_case(path):
         raise SystemExit("Expected a synthetic question, route, web and terminal flags.")
     if case.get("event") in ("approve", "deny") and not (case["web"] and case["terminal"]):
         raise SystemExit("A cross-tool review needs both synthetic grants.")
+    if "pageWindow" in case:
+        if (type(case["pageWindow"]) is not int or case["pageWindow"] not in (16384, 32768)
+                or case["route"] != "subscription"):
+            raise SystemExit("Long result fixtures need a 16384 or 32768 subscription window.")
+    if case.get("event") in ("refusal", "mixedRefusal") and case["route"] == "local":
+        raise SystemExit("Provider refusal controls require a simulated cloud route.")
     if "scripts" in case:
         scripts = case["scripts"]
         if (not isinstance(scripts, list) or not 1 <= len(scripts) <= 7
