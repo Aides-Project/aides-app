@@ -1,0 +1,179 @@
+import Darwin
+import Foundation
+
+/// Owned and serviced only by HostTerminal. The child is a new session leader.
+/// Its PID stays reserved until the last group signal has been sent.
+final class TerminalProcess {
+    private let pid: pid_t
+    private var master: Int32
+    private let slave: Int32
+    private(set) var exitCode: Int32?
+    private(set) var cleanup: Task<Void, Never>?
+
+    init(command: String, directory: URL, temporary: URL, executable: URL) throws {
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        var size = winsize(ws_row: 32, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0)
+        guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw TerminalAccessError.failed }
+        // Darwin flushes unread output on the last slave close, including short-lived commands.
+        self.slave = slave
+        do {
+            let current = fcntl(master, F_GETFL)
+            guard current >= 0, fcntl(master, F_SETFL, current | O_NONBLOCK) == 0,
+                  fcntl(master, F_SETFD, FD_CLOEXEC) == 0, fcntl(slave, F_SETFD, FD_CLOEXEC) == 0
+            else { throw TerminalAccessError.failed }
+            self.pid = try Self.spawn(command, slave, directory.path, temporary.path, executable.path)
+            self.master = master
+        } catch {
+            Darwin.close(master)
+            Darwin.close(slave)
+            throw error
+        }
+    }
+
+    private static func spawn(_ command: String, _ slave: Int32, _ cwd: String, _ tmp: String, _ executable: String) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw TerminalAccessError.failed }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw TerminalAccessError.failed }
+        defer { posix_spawnattr_destroy(&attributes) }
+        let changed: Int32
+        if #available(macOS 26, *) {
+            changed = posix_spawn_file_actions_addchdir(&actions, cwd)
+        } else {
+            changed = posix_spawn_file_actions_addchdir_np(&actions, cwd)
+        }
+        var empty = sigset_t()
+        var defaults = sigset_t()
+        sigemptyset(&empty)
+        sigfillset(&defaults)
+        let flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID
+            | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+        guard changed == 0, posix_spawnattr_setflags(&attributes, Int16(flags)) == 0,
+              posix_spawnattr_setsigmask(&attributes, &empty) == 0,
+              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+              posix_spawn_file_actions_adddup2(&actions, slave, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, slave, 1) == 0,
+              posix_spawn_file_actions_adddup2(&actions, slave, 2) == 0
+        else { throw TerminalAccessError.failed }
+
+        // No login profiles, host process environment, agent sockets or extra descriptors.
+        let arguments = [executable, "terminal-session", command]
+        let environment = [
+            "HOME=" + cwd, "PWD=" + cwd, "TMPDIR=" + tmp + "/", "TERM=dumb",
+            "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            "ZDOTDIR=/var/empty", "HISTFILE=/dev/null", "LC_ALL=en_US.UTF-8"
+        ]
+        var argv = arguments.map { strdup($0) }
+        var envp = environment.map { strdup($0) }
+        defer { (argv + envp).forEach { free($0) } }
+        guard !argv.contains(nil), !envp.contains(nil) else { throw TerminalAccessError.failed }
+        argv.append(nil)
+        envp.append(nil)
+        var child: pid_t = 0
+        guard posix_spawn(&child, arguments[0], &actions, &attributes, &argv, &envp) == 0
+        else { throw TerminalAccessError.failed }
+        return child
+    }
+
+    /// Early local child entry. Darwin needs TIOCSCTTY in the new session leader.
+    /// Use posix_spawn + exec instead of running Swift in a fork of the threaded server.
+    static func runShell() -> Never {
+        guard CommandLine.argc == 3, getsid(0) == getpid(), isatty(0) == 1,
+              ioctl(0, TIOCSCTTY, 0) == 0 else { _exit(EX_OSERR) }
+        let arguments = ["/bin/zsh", "-f", "+m", "-c"]
+        var argv = arguments.map { strdup($0) }
+        guard !argv.contains(nil) else { _exit(EX_OSERR) }
+        argv.append(CommandLine.unsafeArgv[2])
+        argv.append(nil)
+        execv("/bin/zsh", &argv)
+        _exit(EX_OSERR)
+    }
+
+    func read(_ buffer: inout [UInt8]) -> Int {
+        guard master >= 0 else { return 0 }
+        let count = Darwin.read(master, &buffer, buffer.count)
+        return count > 0 ? count : 0
+    }
+
+    func write(_ bytes: Data) throws -> Int {
+        guard exitCode == nil, master >= 0 else { throw TerminalAccessError.missing }
+        let sent = bytes.withUnsafeBytes { Darwin.write(master, $0.baseAddress, $0.count) }
+        if sent >= 0 { return sent }
+        if errno == EAGAIN || errno == EINTR { return 0 }
+        throw TerminalAccessError.failed
+    }
+
+    func poll() throws {
+        guard exitCode == nil else { return }
+        var info = siginfo_t()
+        let result = waitid(P_PID, id_t(pid), &info, WNOHANG | WNOWAIT | WEXITED)
+        if result != 0 {
+            if errno == EINTR { return }
+            if errno == ECHILD { exitCode = 1 }
+            throw TerminalAccessError.failed
+        }
+        guard info.si_pid == pid else { return }
+        signalJobs()
+        exitCode = Self.reap(pid)
+    }
+
+    private func signalJobs() {
+        // A foreground program or a job-control shell may have created additional
+        // process groups on this tty. Never signal a group in a different session.
+        var metadata = stat()
+        if fstat(slave, &metadata) == 0 {
+            let device = UInt32(bitPattern: metadata.st_rdev)
+            let length = proc_listpids(UInt32(PROC_TTY_ONLY), device, nil, 0)
+            if length > 0 {
+                var jobs = [pid_t](repeating: 0, count: Int(length) / MemoryLayout<pid_t>.stride + 16)
+                let count = jobs.withUnsafeMutableBytes {
+                    proc_listpids(UInt32(PROC_TTY_ONLY), device, $0.baseAddress, Int32($0.count))
+                }
+                for job in jobs.prefix(max(0, Int(count)) / MemoryLayout<pid_t>.stride)
+                where job > 1 && job != pid && getsid(job) == pid {
+                    kill(job, SIGKILL)
+                }
+            }
+        }
+        kill(-pid, SIGKILL)
+    }
+
+    private static func reap(_ child: pid_t) -> Int32 {
+        var status: Int32 = 0
+        var result: pid_t
+        repeat { result = waitpid(child, &status, 0) } while result == -1 && errno == EINTR
+        guard result == child else { return 1 }
+        let signal = status & 0x7f
+        return signal == 0 ? (status >> 8) & 0xff : 128 + signal
+    }
+
+    func terminate(timeout: Bool = false) {
+        guard exitCode == nil else { return }
+        signalJobs()
+        exitCode = timeout ? 124 : 128 + SIGKILL
+        closeDescriptors()
+        // Closing the pty unblocks output drain. Do not block the actor on waitpid.
+        cleanup = Task { [pid] in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    _ = TerminalProcess.reap(pid)
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    func closeDescriptors() {
+        guard master >= 0 else { return }
+        Darwin.close(master)
+        Darwin.close(slave)
+        master = -1
+    }
+
+    deinit {
+        terminate()
+        closeDescriptors()
+    }
+}
