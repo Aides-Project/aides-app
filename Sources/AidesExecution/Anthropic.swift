@@ -22,6 +22,10 @@ extension ModelClient {
             expecting: AnthropicOutput.self
         )
 
+        if request.rejectsProviderRefusal,
+           response.stopReason == "refusal" || response.content.contains(where: { $0.type == "refusal" }) {
+            throw ModelExecutionError.rejected
+        }
         switch response.stopReason {
         case "max_tokens":
             throw ModelExecutionError.outputLimit

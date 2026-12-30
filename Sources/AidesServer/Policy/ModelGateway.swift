@@ -107,7 +107,7 @@ struct ModelGateway: Sendable {
                 }
                 // Only an in-flight plain local reply may be replaced by
                 // a single combined reply. Never infer this on recovery.
-                if purpose == .reply, model.kind.isLocal, policy.plan.inlineComparison == nil, policy.plan.sideQuestionID == nil,
+                if purpose == .reply, policy.agentToolStep == nil, model.kind.isLocal, policy.plan.inlineComparison == nil, policy.plan.sideQuestionID == nil,
                    policy.plan.presentationOffer == nil, policy.plan.chartClarification == nil,
                    !policy.plan.checksPlainTotal, policy.plan.canvasInput == nil,
                    !policy.plan.dependencies.mail, !policy.plan.dependencies.deviceOperation {
@@ -126,7 +126,7 @@ struct ModelGateway: Sendable {
                 // A one-turn name draft is never a replaceable or partial reply.
                 // Use the validated trace, not a label or wording in user text.
                 let nameDraft = purpose == .reply && policy.plan.trace.preferredNameRevision != nil
-                let needsFinal = purpose != .reply || policy.plan.sideQuestionID != nil || nameDraft
+                let needsFinal = purpose != .reply || policy.plan.sideQuestionID != nil || nameDraft || policy.agentToolStep != nil
                 #if DEBUG
                 let requireComplete = needsFinal || completeBenchmarkReply
                 #else
@@ -159,7 +159,7 @@ struct ModelGateway: Sendable {
             }
         } else {
             let request = try await request(for: policy, input: input, purpose: purpose)
-            if purpose == .reply {
+            if purpose == .reply && policy.agentToolStep == nil {
                 output = try await guarded.generateStreaming(request, onText: onText)
             } else {
                 output = try await guarded.generate(request)
@@ -189,10 +189,11 @@ struct ModelGateway: Sendable {
         }
         try Task.checkCancellation()
         var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
-            context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method, requiresCompleteOutput: purpose != .reply)
+            context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method,
+            requiresCompleteOutput: purpose != .reply || policy.agentToolStep != nil)
         let teamLookup = purpose == .lookup && (policy.subagent != nil ||
             current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
-        request.rejectsProviderRefusal = (policy.claim.isHomeResearch && purpose == .reply) ||
+        request.rejectsProviderRefusal = ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
             (teamLookup && (model.kind == .chatGPT || model.kind == .openAI))
         return request
     }

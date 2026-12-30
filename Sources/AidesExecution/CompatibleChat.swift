@@ -27,13 +27,16 @@ extension ModelClient {
         if let onText {
             let http = try modelPOST(endpoint, payload: input, headers: headers, accept: "text/event-stream")
             let events = CompatibleChatStream(onText: onText)
-            let bytes = try await exchangeLines(http) { line in try await events.consume(line) }
+            let bytes = try await exchangeLines(http) { line in
+                try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+            }
             return try await events.result(networkBytes: bytes + (http.httpBody?.count ?? 0))
         }
         let (response, bytes) = try await post(
             endpoint, payload: input, headers: headers, expecting: CompatibleChatOutput.self
         )
         try response.checkError()
+        if request.rejectsProviderRefusal { try response.checkForRefusal() }
         guard let choice = response.choices?.first, let message = choice.message, message.role == "assistant" else {
             throw ModelExecutionError.unexpectedResponse
         }
@@ -106,6 +109,13 @@ private struct CompatibleChatOutput: Decodable {
         if error != nil { throw ModelExecutionError.rejected }
     }
 
+    func checkForRefusal() throws {
+        guard (choices?.count ?? 0) <= 1, choices?.contains(where: {
+            $0.message?.refusal != nil || $0.delta?.refusal != nil ||
+                $0.finishReason == "refusal" || $0.finishReason == "content_filter"
+        }) != true else { throw ModelExecutionError.rejected }
+    }
+
     func result(text: String, reason: String?, bytes: Int) throws -> ModelOutput {
         switch reason {
         case "length": throw ModelExecutionError.outputLimit
@@ -127,7 +137,7 @@ private actor CompatibleChatStream {
 
     init(onText: @escaping @Sendable (String) async -> Void) { self.onText = onText }
 
-    func consume(_ line: Data) async throws {
+    func consume(_ line: Data, rejectRefusal: Bool) async throws {
         let prefix = Data("data:".utf8)
         guard line.starts(with: prefix) else { return }
         let payload = Data(line.dropFirst(prefix.count))
@@ -136,6 +146,7 @@ private actor CompatibleChatStream {
             throw ModelExecutionError.unexpectedResponse
         }
         try event.checkError()
+        if rejectRefusal { try event.checkForRefusal() }
         if event.usage != nil { usageEvent = event }
         if let choice = event.choices?.first {
             if let chunk = choice.delta?.content ?? choice.delta?.refusal, !chunk.isEmpty {

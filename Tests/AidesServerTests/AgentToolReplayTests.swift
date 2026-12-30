@@ -10,7 +10,7 @@ import Vapor
 /// Never turn the fixture's free-form responses into network or shell requests.
 struct AgentToolReplayTests {
     enum Route: String, Codable, Sendable { case subscription, api, local }
-    enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond, approve, deny }
+    enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond, approve, deny, refusal, mixedRefusal }
     private enum Invalid: Error { case fixture, route, grant, transport, script, ledger }
     private struct Story: Codable, Sendable {
         let route: Route
@@ -152,7 +152,8 @@ struct AgentToolReplayTests {
         let io: ProbeExchange
         private(set) var frames = [String]()
         private var interrupt: (@Sendable (Int) async throws -> Void)?
-        init(_ io: ProbeExchange) { self.io = io }
+        let event: Event?
+        init(_ io: ProbeExchange, event: Event?) { self.io = io; self.event = event }
 
         func onProposal(_ callback: (@Sendable (Int) async throws -> Void)?) {
             interrupt = callback
@@ -173,8 +174,10 @@ struct AgentToolReplayTests {
         func reply(_ request: URLRequest, streaming: Bool) async throws -> Data {
             guard let data = request.httpBody else { throw Invalid.transport }
             let proposal = try await next(data)
-            let item: [String: Any] = ["type": "message", "role": "assistant",
-                "content": [["type": "output_text", "text": proposal.text]]]
+            var parts = [["type": "output_text", "text": proposal.text]]
+            if event == .refusal { parts = [["type": "refusal", "refusal": proposal.text]] }
+            if event == .mixedRefusal { parts.insert(["type": "refusal", "refusal": ""], at: 0) }
+            let item: [String: Any] = ["type": "message", "role": "assistant", "content": parts]
             let output: [String: Any] = ["status": "completed", "output": [item],
                 "usage": ["input_tokens": proposal.inputTokens, "output_tokens": proposal.outputTokens]]
             if !streaming { return try JSONSerialization.data(withJSONObject: output) }
@@ -251,7 +254,7 @@ struct AgentToolReplayTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let io = ProbeExchange(folder: folder, scripts: story.scripts)
-        let receiver = Receiver(io)
+        let receiver = Receiver(io, event: story.event)
         let tools = try Tools(fixed: fixed, directory: root.appending(path: "shell"))
         var report = Report()
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -372,6 +375,21 @@ struct AgentToolReplayTests {
         let wire = ProbeExchange(folder: folder, scripts: nil)
         let bodies = try report.frames.indices.map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
         try verify(report, bodies)
+    }
+
+    @Test(arguments: [Route.api, .subscription], [Event.refusal, .mixedRefusal])
+    func aRefusalCannotExecute(_ route: Route, _ event: Event) async throws {
+        for proposal in [#"{"action":"search_web","query":"palette"}"#,
+                         #"{"action":"terminal_start","command":"pwd"}"#] {
+            let story = Story(route: route, ask: "Check the synthetic sample.", web: true, terminal: true,
+                              scripts: [proposal], event: event)
+            try await check(story) { result, bodies in
+                #expect(bodies.count == 1)
+                #expect(result.stage == "runtime" && result.committedStatus == "failed")
+                #expect(result.actions.isEmpty && result.reviews.isEmpty)
+                #expect(result.answer == nil && result.peerAnswer == nil)
+            }
+        }
     }
 
     @Test(arguments: [Route.subscription, .api, .local])

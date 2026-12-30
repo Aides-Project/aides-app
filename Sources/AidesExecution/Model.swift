@@ -120,7 +120,7 @@ public struct ModelRequest: Sendable {
         if let cloudMethod, cloudMethod.executionProvider != provider {
             throw ModelExecutionError.invalidConfiguration
         }
-        if rejectsProviderRefusal && provider != .chatGPT && provider != .openAI { throw ModelExecutionError.invalidConfiguration }
+        if rejectsProviderRefusal && (provider == .stub || provider == .mlx) { throw ModelExecutionError.invalidConfiguration }
         guard provider == .mlx
             ? localModel?.modelID == model && localModel?.directory.isFileURL == true && endpoint.isFileURL && apiKey == nil
             : localModel == nil else {
