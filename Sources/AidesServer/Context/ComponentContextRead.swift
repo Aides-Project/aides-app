@@ -119,7 +119,7 @@ struct ComponentContextRead: Sendable {
                !url.hasPrefix(origin + "/") { return false }
             switch adapter {
             case "host":
-                if !local && GitChatPin.matches(exec) { return false }
+                if GitChatPin.matches(exec) && (!local || !explicit) { return false }
                 if AppleHost.matches(exec),
                    (try? AppleHost.selection(op,caller:"agent",binding:binding,settings:settings,
                                              state:state,cloud:!local)) == nil { return false }
