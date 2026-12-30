@@ -20,13 +20,6 @@ extension ContextRequest {
             }
             return
         }
-        // A local team has no cloud destination, but still shares the
-        // question with separate model calls. Standalone local replies
-        // never reach this point unless they are eligible for delegation.
-        if basis?.target.provider.isLocal == true,
-           ModelInputAudience.isRestricted(message.text, planning: selection?.delivery == nil) {
-            throw Abort(.badRequest, reason: TurnOmission.audienceNotice)
-        }
         if selection?.delivery == nil, !SharedSubagentGrant.allowReplay {
             guard let selection else { throw Abort(.conflict, reason: SharedSubagentGrant.notice) }
             try SharedSubagentGrant.validate(selection, message: message.text, local: basis?.target.provider.isLocal == true)

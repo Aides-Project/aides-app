@@ -248,66 +248,12 @@ extension SubagentSession {
 }
 
 extension HomeComparison {
-    static let additionalSources = "Separate the shared question from additional material before using comparison subtasks."
-
-    /// Every worker sees the entire question. A pasted original must not
-    /// become shared instructions. Plain limits and questions about the
-    /// two selected originals remain part of the shared question.
-    static func hasAdditionalSources(_ question: String, originals: [String], planning: Bool = true) -> Bool {
-        guard let labels = sourceHeadings, !HomeComparisonAudience.isRestricted(question, planning: planning) else { return true }
-        let full = NSRange(location: 0, length: question.utf16.count)
-        return labels.firstMatch(in: question, range: full) != nil
-            || containsOriginal(question, originals: originals)
-            || SubagentMessage(question).hasPairedDataRows
-    }
-
-    // Compare with the approved messages themselves. A complete copy can be
-    // wrapped in different lines or quoted without a heading. This test only
-    // vetoes delegation and never supplies model input.
-    private static func containsOriginal(_ question: String, originals: [String]) -> Bool {
-        func folded(_ input: String) -> String {
-            var text = input.precomposedStringWithCompatibilityMapping.lowercased()
-            text.unicodeScalars.removeAll { $0.properties.isWhitespace || $0.properties.isDefaultIgnorableCodePoint }
-            return text.trimmingCharacters(in: CharacterSet(charactersIn: ".。!?！？"))
-        }
-        let full = folded(question)
-        for text in originals {
-            let copy = folded(text)
-            guard !copy.isEmpty, full.contains(copy) else { continue }
-            // Short names and bare numbers can be ordinary constraints.
-            // In those cases require a whole line or a quoted literal.
-            if copy.count >= 4, copy.contains(where: \.isLetter) { return true }
-            if question.split(whereSeparator: \.isNewline).contains(where: { folded(String($0)) == copy }) {
-                return true
-            }
-            if ["「」", "“”", "\"\"", "''", "\u{60}\u{60}"].contains(where: {
-                full.contains(String($0.prefix(1)) + copy + String($0.suffix(1)))
-            }) { return true }
-        }
-        return false
-    }
-
-    private static let sourceHeadings: NSRegularExpression? = {
-        let source = #"(?i:(?:quote|estimate|proposal|offer|bid|material|document|source|supplier|vendor|revision|rev\.?)(?:[ \t]+[a-z0-9_-]{1,25}|[0-9]{1,4})|(?:first|second) (?:estimate|offer|quote))|(?:报价单?|供应商|方案|文档|资料|材料|修订版?|版本|原件|原文|来源)[ \t]*(?:[甲乙丙丁一二三四五六七八九十a-zA-Z]|[0-9]{1,4})|[甲乙丙丁](?:方|公司|厂|报价)"#
-        let start = #"(?:^|[\r\n。；;:：，,|]|[.][ \t]+)[ \t]*(?:[-*#>•][ \t]*)?[【\[“"「]?"#
-        let end = #"[】\]”"」]?[ \t]*"#
-        // S1 and S2 are also valid addressees. A heading followed by a
-        // check request is distinct from a replacement row of source data.
-        let action = #"(?:(?i:(?:please[ \t]+)?(?:check|verify|recompute|calculate|confirm|review|compare|identify|explain|summarize|list)\b)|(?:请)?(?:核对|核实|计算|检查|复核|确认|比较|说明|列出))"#
-        let addressed = #"[sS][12]\#(end)(?:[:：=]|[\r\n]+)(?![ \t]*\#(action))"#
-        let named = #"(?:\#(source))\#(end)(?:[:：=]|[,，][^\r\n:：]{1,56}[:：]|[\r\n]+)"#
-        let marker = #"\#(start)(?:\#(named)|\#(addressed))[ \t]*\S"#
-        return try? NSRegularExpression(pattern: marker)
-    }()
-
-    static let delegationConflict = "Check whether the question allows subtasks before comparing these messages."
-
     /// Fail at preview, before the planner learns the question, if a required
     /// original could not be sent whole. No independent clip or broad fallback.
     static func preflight(_ original: ModelContext, model: ModelProfile, delivery: ComparisonDelivery? = nil) throws {
         let question = original.currentMessage
-        guard original.blocks.count == 2, !SubagentMessage.declined(question.text),
-              !hasAdditionalSources(question.text, originals: original.blocks.map(\.text), planning: delivery == nil) else {
+        guard original.blocks.count == 2,
+              delivery?.isValid(question: question.text, originals: original.blocks.map(\.text), mode: .home) != false else {
             throw StorageError("Review the question and the read-only checks together.")
         }
         func message(_ role: ComparisonDelivery.Role) -> ModelMessage {

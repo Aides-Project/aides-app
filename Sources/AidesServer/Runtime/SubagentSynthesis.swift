@@ -9,8 +9,7 @@ extension TurnSession {
               root["spawn"] != nil else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
-            guard let jobs = try SubagentProtocol.spawn(text, local: local) else { return nil }
-            return try SubagentMessage(base.currentMessage.text).initialAssignments(jobs)
+            return try SubagentProtocol.spawn(text, local: local)
         } catch { throw SubagentProtocol.Invalid() }
     }
 

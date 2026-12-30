@@ -54,7 +54,7 @@ enum HomeComparisonStep: Sendable {
         guard claim.isHomeResearch, let pin = state.context.requests[claim.run.id], pin.permitsResearchSubagents,
               let grant = pin.homeResearch,
               let chat = state.app.chats.first(where: { $0.id == claim.chatID }),
-              let message = chat.messages.first(where: claim.run.matches), !SubagentMessage.declined(message.text),
+              let message = chat.messages.first(where: claim.run.matches),
               let materials = try state.reviewedResearchMaterials(pin), materials.count == 2 else {
             throw ObsoleteAttempt()
         }
@@ -69,8 +69,6 @@ enum HomeComparisonStep: Sendable {
                   delivery.question(for: .answer).utf8.elementsEqual(message.text.utf8) else {
                 throw ObsoleteAttempt()
             }
-        } else if HomeComparison.hasAdditionalSources(message.text, originals: materials.map(\.text)) {
-            throw ObsoleteAttempt()
         }
         guard let model = state.replyProfile(for: claim.run) else { throw ObsoleteAttempt() }
         let originals = ServerState.researchBlocks(materials)
