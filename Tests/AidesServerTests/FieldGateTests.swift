@@ -29,7 +29,7 @@ struct FieldGateTests {
         var ready: Bool?
     }
 
-    private static func inspect(_ sample: Sample) async throws -> Report {
+    private static func inspect(_ sample: Sample, messageOnly: Bool = false) async throws -> Report {
         let q = sample.question
         let grants = try #require(sample.grants)
         let api = sample.route == "api"
@@ -40,7 +40,7 @@ struct FieldGateTests {
             let sources: [RealComponentFixture.Enabled]
             do {
                 (claim,sources,_) = try await SubagentFixture.submit(q,fixture:f,grants:grants,solo:true,
-                    billing:api ? .openai : .subscription,noLookup:sample.noLookup == true)
+                    billing:api ? .openai : .subscription,noLookup:sample.noLookup == true, messageOnly:messageOnly)
             } catch let failure as SubagentFixture.AdmissionFailure {
                 let end = await store.snapshot()
                 try #require(end.context.calls.isEmpty && end.components.receipts.isEmpty)
@@ -56,8 +56,19 @@ struct FieldGateTests {
             let chosen = Set(pin.selection?.approved ?? [])
             var report = Report(stage:"scope",category:"noGrant",reason:"lookupOff",
                                 selected:chosen.count)
-            guard let basis = pin.basis, !basis.blocksDiscovery, pin.selection?.lookup == true else { return report }
-            try #require(Set(basis.selectedConnectors ?? []) == chosen)
+            let basis = try #require(pin.basis)
+            try #require(basis.approvedCloud && Set(basis.selectedConnectors ?? []) == chosen)
+            if messageOnly {
+                try #require(basis.blocksDiscovery && !basis.defaultTools && basis.operationGrants == nil)
+                let turn = try await TurnSession(pin,latest:{ await store.snapshot() },work:claim.run,model:model,
+                    registry:f.registry,base:base,componentStore:store,componentHost:f.service.host)
+                try #require(!turn.needsLookup && turn.catalog.operations.isEmpty && turn.catalog.skills.isEmpty)
+                let end = await store.snapshot()
+                try #require(end.context.calls.isEmpty && end.agentReceipts(id).isEmpty)
+                report.reason = "messageOnly"
+                return report
+            }
+            guard !basis.blocksDiscovery, pin.permitsWorkspaceDiscovery else { return report }
             let capture = Mutex(Capture())
             let watch: @Sendable (UUID,ListReadProbe.Event) -> Void = { task,event in
                 guard task == id else { return }
@@ -83,9 +94,14 @@ struct FieldGateTests {
                 }
             }
             let result = capture.withLock { $0 }
+            let eligible = Set(sources.map(\.connector))
+            let authorized = basis.defaultTools ? eligible : chosen
+            try #require(chosen.isSubset(of: eligible) && Set(result.ops.map(\.binding.id)) == authorized)
             try #require(result.ops.allSatisfy { op in
-                chosen.contains(op.binding.id) && sources.contains { $0.connector == op.binding.id } &&
-                    op.explicit && !op.privateTurn && !op.mutatingAction && op.id == "list" &&
+                op.explicit == chosen.contains(op.binding.id) &&
+                    (op.explicit || basis.permitsAreaTool(op.binding.id)) &&
+                    result.rule?.permits(op) == true && !op.privateTurn && !op.mutatingAction &&
+                    op.id == "list" && ReadConditions.pagedList(op) &&
                     op.effects == "read" && op.revision != nil && op.binding.eligible
             })
             (report.stage,report.category,report.reason,report.offered) = stage
@@ -112,14 +128,17 @@ struct FieldGateTests {
     @Test func structuredGrantDoesNotChangeWithTheQuestion() async throws {
         let initial = try await Self.inspect(.init(question:"Is there a task titled Kite in Tasks?",
                                                    proposal:nil, grants:"tasks"))
-        try #require(initial.offered == 1)
+        try #require(initial.selected == 1 && initial.offered == 2 && initial.available == 2)
         for wording in ["Do not open Tasks.", "翻译「查询笔记」。", "What is this?", "暂停，等待授权。"] {
             let other = try await Self.inspect(.init(question:wording,proposal:nil,grants:"tasks"))
             #expect(other.available == initial.available && other.offered == initial.offered)
             #expect(other.ready == initial.ready)
         }
-        let unselected = try await Self.inspect(.init(question:"Read all tasks.",proposal:nil,grants:"none",noLookup:true))
-        #expect((unselected.offered ?? 0) == 0)
+        let ordinary = Sample(question:"Read all tasks.",proposal:nil,grants:"none",noLookup:true)
+        let unselected = try await Self.inspect(ordinary)
+        #expect(unselected.selected == 0 && unselected.available == 2 && unselected.offered == 2)
+        let isolated = try await Self.inspect(ordinary, messageOnly: true)
+        #expect(isolated.reason == "messageOnly" && (isolated.offered ?? 0) == 0)
     }
 }
 #endif

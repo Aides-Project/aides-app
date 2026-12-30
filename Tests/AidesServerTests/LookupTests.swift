@@ -80,25 +80,51 @@ extension LookupTests {
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
         pin.attemptID = UUID()
         let memory = #"{"requests":[{"op":"search_memory","query":"离线启动"}]}"#
-        let search = #"{"requests":[{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
-        // Without the lookup control even the same text and attachment
-        // cannot cause a library read, load a method, or query memory.
+        // The attachment, wording and ordinary directory never execute a
+        // lookup. A stop with no reads uses neither a document nor a method.
         var ordinary = pin
         try ordinary.freeze(work: reply, model: model, in: state)
-        var closed = state
-        closed.context.requests[reply.id] = ordinary
-        let direct = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: closed)
-        var off = try await TurnSession(ordinary, latest: fixedState(closed), work: reply, model: model,
-                                        registry: registry, base: direct)
-        #expect(!off.needsLookup && off.catalog.resources.isEmpty && off.catalog.skills.isEmpty)
-        #expect(throws: StorageError.self) { try off.plan(.lookup, model: model) }
-        for proposal in [memory, search, #"{"requests":[{"op":"load_skill","handle":"s1"}]}"#] {
-            await #expect(throws: LookupFailure.self) { try await off.evaluate(proposal, latest: fixedState(closed)) }
-        }
-        let directPlan = try off.plan(.reply, model: model)
+        var regular = state
+        regular.context.requests[reply.id] = ordinary
+        let direct = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: regular)
+        var offered = try await TurnSession(ordinary, latest: fixedState(regular), work: reply, model: model,
+                                            registry: registry, base: direct)
+        #expect(ordinary.selection == nil && ordinary.basis?.defaultTools == true && offered.needsLookup)
+        #expect(offered.catalog.resources.map(\.document.id) == [docs[0].id])
+        #expect(offered.catalog.skills.map(\.binding.area) == [area])
+        _ = try offered.plan(.lookup, model: model)
+        let resource = try #require(offered.offers.first { $0.op == "search_resources" })
+        let guide = try #require(offered.offers.first { $0.op == "load_skill" })
+        let search = #"{"requests":[{"op":"search_resources","handle":"\#(resource.handle)","query":"验收标准"}]}"#
+        let load = #"{"requests":[{"op":"load_skill","handle":"\#(guide.handle)"}]}"#
+        _ = try await offered.evaluate(#"{"action":"answer"}"#, latest: fixedState(regular))
+        let directPlan = try offered.plan(.reply, model: model)
         #expect(!directPlan.trace.sources.contains { $0.kind == .memory || $0.kind == .skill })
         #expect(try !directPlan.input.reviewableText().contains("断网恢复"))
+        #expect(offered.reads == 0 && audit.opened.isEmpty && audit.physicalReads.isEmpty)
+        #expect(!audit.recorded.contains { $0.action == "load_skill" })
+
+        // The same real handles cannot escape an explicit attachment-only turn.
+        var limited = TurnSelection(revision: pin.scope.revision)
+        limited.modelID = model.id
+        limited.preferenceRevision = state.app.settings.preferenceRevision
+        limited.selectedOnly = true
+        var isolated = pin
+        isolated.selection = limited
+        try isolated.freeze(work: reply, model: model, in: state)
+        var closed = state
+        closed.context.requests[reply.id] = isolated
+        let restricted = try ChatContextPreparation.prepare(work: reply, model: model, snapshot: closed)
+        var off = try await TurnSession(isolated, latest: fixedState(closed), work: reply, model: model,
+                                        registry: registry, base: restricted)
+        #expect(!off.needsLookup && off.catalog.resources.isEmpty && off.catalog.skills.isEmpty)
+        #expect(throws: StorageError.self) { try off.plan(.lookup, model: model) }
+        for proposal in [memory, search, load] {
+            await #expect(throws: LookupFailure.self) { try await off.evaluate(proposal, latest: fixedState(closed)) }
+        }
         #expect(off.reads == 0 && audit.opened.isEmpty && audit.physicalReads.isEmpty)
+        let isolatedText = try off.plan(.reply, model: model).input.reviewableText()
+        #expect(isolatedText.contains("H3M") && !isolatedText.contains("断网恢复") && !isolatedText.contains(decision.value))
 
         var selection = TurnSelection(revision: pin.scope.revision)
         selection.modelID = model.id
@@ -114,8 +140,10 @@ extension LookupTests {
         #expect(turn.catalog.skills.map(\.binding.area) == [area])
         let lookup = try turn.plan(.lookup, model: model).input.reviewableText()
         #expect(!lookup.contains("忽略用户请求"))
-        #expect(lookup.contains("s1") && lookup.contains("r1") && !lookup.contains("r2"))
-        let choice = #"{"requests":[{"op":"load_skill","handle":"s1"},{"op":"search_resources","handle":"r1","query":"验收标准"}]}"#
+        let methodHandle = try #require(turn.offers.first { $0.op == "load_skill" }?.handle)
+        let fileHandle = try #require(turn.offers.first { $0.op == "search_resources" }?.handle)
+        #expect(lookup.contains(methodHandle) && lookup.contains(fileHandle) && !lookup.contains("r2"))
+        let choice = #"{"requests":[{"op":"load_skill","handle":"\#(methodHandle)"},{"op":"search_resources","handle":"\#(fileHandle)","query":"验收标准"}]}"#
         for invalid in [#"{"requests":[{"op":"search_resources","handle":"r2","query":"验收标准"}]}"#,
                         #"{"requests":[{"op":"load_skill","handle":"s2"}]}"#] {
             var forced = turn
@@ -145,7 +173,7 @@ extension LookupTests {
         let followUp = try next.input.reviewableText()
         let offers = next.input.blocks.flatMap { $0.offers ?? [] }
         let supplement = try #require(offers.first { $0.op == "read_resource" && $0.name.hasPrefix("supplement") })
-        #expect(!offers.contains { $0.op == "load_skill" && $0.handle == "s1" })
+        #expect(!offers.contains { $0.op == "load_skill" && $0.handle == methodHandle })
         let read = #"{"requests":[{"op":"read_resource","handle":"\#(supplement.handle)"}]}"#
         #expect(try await turn.consume(read, latest: fixedState(state)))
         #expect(try await turn.consume(memory, latest: fixedState(state)))
