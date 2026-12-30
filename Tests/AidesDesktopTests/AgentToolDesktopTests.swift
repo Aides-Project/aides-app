@@ -218,5 +218,169 @@ extension MessageLocationTests {
             }
         }
     }
+
+    private func browseFixture(_ workspace: Workspace, _ peer: FollowWindowPeer, _ target: ChatTurnTarget,
+                               _ initial: ContextOptions, _ offer: AgentToolOffer,
+                               single: Bool = false) throws -> (ContextOptions, TurnSelection) {
+        var options = initial
+        options.agentTools = nil
+        options.chatBrowse = offer
+        peer.contextOptions = options
+        peer.state.chats[0].messages = [
+            Message("Unselected first question", role: .user), Message("First answer", role: .assistant),
+            Message("What was the date?", role: .user), Message("Monday", role: .assistant),
+            Message("Move it to Tuesday", role: .user), Message("Understood", role: .assistant)
+        ]
+        let area = Area(name: "Design", icon: .folder, sortOrder: 0)
+        let project = Project(name: "Folding chairs", areaID: area.id)
+        var second = Chat(title: peer.chat.title, role: .task, projectID: project.id, areaID: area.id)
+        second.messages = [Message("Alternative", role: .user), Message("Wednesday", role: .assistant)]
+        peer.state.areas = [area]
+        peer.state.projects = [project]
+        peer.state.chats.append(second)
+        workspace.state = peer.state
+        let first = peer.chat
+        var chosen = [try #require(ChatBrowseSelection(chat: first, firstUser: first.messages[2].id,
+            lastReply: first.messages[5].id, in: peer.state))]
+        if !single {
+            chosen.append(try #require(ChatBrowseSelection(chat: second, firstUser: second.messages[0].id,
+                lastReply: second.messages[1].id, in: peer.state)))
+        }
+        let base = target.initialSelection(initial.revision)
+        let selection = try #require(base.selectingChats(chosen, offer: offer))
+        workspace.turnSelections[first.id] = selection
+        return (options, selection)
+    }
+
+    @Test(arguments: [ProviderKind.openAI, .chatGPT], [true, false])
+    func chatBrowseSingleApproval(_ kind: ProviderKind, single: Bool) async throws {
+        try await withToolHost(kind) { workspace, peer, target, initial, offer, proofs in
+            let (options, selection) = try browseFixture(workspace, peer, target, initial, offer, single: single)
+            let grant = try #require(selection.chatBrowse)
+            let ranges = try #require(target.reviewedChats(grant, in: peer.state))
+            #expect(ranges.count == (single ? 1 : 2))
+            #expect(ranges[0].messages.map(\.id) == Array(peer.chat.messages[2...]).map(\.id))
+            if !single {
+                #expect(ranges[0].id != ranges[1].id)
+                #expect(ranges[0].chat.title == ranges[1].chat.title)
+                #expect(ranges[1].location == "Design / Folding chairs")
+            }
+            #expect(!target.accepts(selection, in: initial))
+            #expect(target.accepts(selection, in: options))
+            #expect(selection.permitsChatBrowse && !selection.permitsAgentTools)
+            #expect(selection.lookup && selection.hasChoices)
+            let cleared = try #require(selection.selectingChats([], offer: offer))
+            #expect(!cleared.lookup && !cleared.hasChoices)
+            let id = peer.chat.id
+            let text = "Which date did I choose?"
+            let rejected = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true)
+            #expect(!rejected && proofs.calls.isEmpty && peer.initialPaths.isEmpty)
+            let approval = try reviewed(text, in: workspace, peer: peer, target: target, options: options)
+            let sent = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+            try #require(sent)
+            #expect(peer.initialPaths == ["/api/v1/chats/" + id.uuidString + "/browse-reply"])
+            #expect(proofs.calls == [[offer.workspace.uuidString, offer.host.uuidString]])
+            struct Wire: Decodable {
+                let selection: TurnSelection
+                let text: String
+                let expectedRoute: ChatModelRoute
+                let agentToolProof: String
+            }
+            let data = try #require(peer.initialBodies.first)
+            let body = try AppJSON.decoder().decode(Wire.self, from: data)
+            #expect(body.text == text && body.expectedRoute == target.route)
+            #expect(body.selection.chatBrowse == grant && body.selection.agentTools == nil)
+            #expect(body.selection.permitsChatBrowse && body.agentToolProof == proofs.value)
+            let encoded = String(decoding: data, as: UTF8.self)
+            #expect(!encoded.contains("Unselected first question") && !encoded.contains("Move it to Tuesday"))
+            #expect(workspace.turnSelections[id] == nil && workspace.pendingSubmission(in: id) == nil)
+            workspace.turnSelections[id] = selection
+            let repeatSend = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+            #expect(!repeatSend && proofs.calls.count == 1 && peer.initialBodies.count == 1)
+            var task = peer.task
+            task.chatBrowse = true
+            #expect(task.agentToolNotice == ChatBrowseReview.stop)
+            await workspace.cancel(task.id)
+            #expect(peer.cancellations == [task.id])
+        }
+    }
+
+    enum BrowseChange: CaseIterable {
+        case sourceEdited, labelChanged, archived, lookupMissing, newChoice, oldOptions, changedDuringProof, missingRoute
+    }
+
+    @Test(arguments: BrowseChange.allCases)
+    func chatBrowseNoPartialOrFallback(_ change: BrowseChange) async throws {
+        try await withToolHost { workspace, peer, target, initial, offer, proofs in
+            let (options, selection) = try browseFixture(workspace, peer, target, initial, offer)
+            let id = peer.chat.id
+            let text = "Which dates are in the selected chats?"
+            let approval = try reviewed(text, in: workspace, peer: peer, target: target, options: options)
+            switch change {
+            case .sourceEdited:
+                let sameID = peer.chat.messages[4].id
+                workspace.state.chats[0].messages[4] = Message("Another choice", role: .user, id: sameID)
+            case .labelChanged: workspace.state.areas[0].name = "Other area"
+            case .archived: workspace.state.chats[1].archivedAt = .now
+            case .lookupMissing: workspace.turnSelections[id]?.lookup = false
+            case .newChoice:
+                let old = try #require(selection.chatBrowse)
+                workspace.turnSelections[id] = selection.selectingChats(Array(old.chats.prefix(1)), offer: offer)
+            case .oldOptions: peer.contextOptions = initial
+            case .changedDuringProof: proofs.beforeReply = { workspace.state.chats[1].messages.removeAll() }
+            case .missingRoute: peer.missingBrowseRoute = true
+            }
+            let sent = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+            #expect(!sent && workspace.pendingSubmission(in: id) == nil)
+            #expect(workspace.turnSelections[id]?.chatBrowse != nil)
+            #expect(proofs.calls.count == (change == .missingRoute || change == .changedDuringProof ? 1 : 0))
+            let expected = change == .missingRoute ? ["/api/v1/chats/" + id.uuidString + "/browse-reply"] : []
+            #expect(peer.initialPaths == expected)
+        }
+    }
+
+    @Test func chatBrowseAuthorityIsIndependentOfToolOffer() async throws {
+        for (kind, local, loopback) in [(ProviderKind.mlx, true, true), (.chatGPT, false, true), (.openAI, true, false)] {
+            try await withToolHost(kind, local: local, loopback: loopback) { workspace, peer, target, initial, offer, proofs in
+                let (options, _) = try browseFixture(workspace, peer, target, initial, offer)
+                #expect(target.verifiedChatBrowse(in: workspace, options: options) == nil)
+                let attempt = ChatAgentToolReview(original: "Example", approval: workspace.submissionApproval(for: peer.chat),
+                    target: target, workspace: workspace, options: options, attached: false)
+                #expect(attempt == nil && proofs.calls.isEmpty && peer.initialBodies.isEmpty)
+            }
+        }
+    }
+
+    @Test(arguments: [ProviderKind.chatGPT, .openAI])
+    func chatBrowseLimitsAndExclusions(_ kind: ProviderKind) async throws {
+        try await withToolHost(kind) { workspace, peer, target, initial, offer, _ in
+            let (options, selection) = try browseFixture(workspace, peer, target, initial, offer)
+            let grant = try #require(selection.chatBrowse)
+            #expect(target.verifiedChatBrowse(in: workspace, options: initial) == nil)
+            #expect(selection.selectingChats(grant.chats + grant.chats, offer: offer) == nil)
+            let edits: [(inout TurnSelection) -> Void] = [
+                { $0.agentTools = .init(offer: offer, web: true, terminal: false) },
+                { $0.subagents = true }, { $0.approvePreference = true }, { $0.approved = [UUID()] },
+                { $0.documents = [UUID()] }, { $0.messageOnly = true }, { $0.selectedOnly = true },
+                { $0.skill = UUID() }, { $0.reference = UUID() }, { $0.lookup = false }
+            ]
+            for edit in edits {
+                var mixed = selection
+                edit(&mixed)
+                #expect(!target.accepts(mixed, in: options))
+            }
+            #expect(workspace.selectedMaterialIssue(selection, in: peer.chat.id, attached: true) != nil)
+            var current = peer.chat
+            current.messages[3] = Message(String(repeating: "文", count: 1_366), role: .assistant)
+            workspace.state.chats[0] = current
+            let long = try #require(ChatBrowseSelection(chat: current, firstUser: current.messages[2].id,
+                                                       lastReply: current.messages[5].id, in: workspace.state))
+            let only = ChatBrowseGrant(offer: offer, chats: [long])
+            let multi = ChatBrowseGrant(offer: offer, chats: [long, grant.chats[1]])
+            let valid = target.reviewedChats(only, in: workspace.state) != nil
+            #expect(valid == (kind == .openAI))
+            #expect(target.reviewedChats(multi, in: workspace.state) != nil)
+        }
+    }
 }
 #endif
