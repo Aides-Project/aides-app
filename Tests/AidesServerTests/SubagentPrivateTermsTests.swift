@@ -22,31 +22,36 @@ struct SubagentPrivateTermsTests {
     ]
 
     @Test func similarNamesAndPricesStillNeedTheirOwnEvidence() throws {
-        let input = SubagentMessage(Self.question)
-        #expect(try input.project(source: nil) == Self.request)
+        let pair = try ReviewedPair.make(Self.request, Self.sheets[0], Self.sheets[1])
+        #expect(!pair.question(for: .planning).contains(Self.request))
+        func allows(_ goal: String, _ index: Int) -> Bool {
+            SubagentMessage.allows(goal, given: pair.question(for: index == 0 ? .first : .second),
+                                   withholding: [pair.originals[1 - index]])
+        }
         for index in Self.sheets.indices {
             let id = "I\(index + 1)"
-            let evidence = try input.quoteSources(id)
+            let evidence = [(id, pair.originals[index])]
             let own = try SubagentProtocol.report(Self.reports[index], sources: evidence, local: false)
             #expect(own.quotes.map(\.citation) == [id, id, id])
             #expect(throws: SubagentProtocol.Invalid.self) {
                 _ = try SubagentProtocol.report(Self.reports[1 - index], sources: evidence, local: false)
             }
-            #expect(!input.allows(goal: "核对「\(Self.pairs[1 - index][2])」", source: id))
+            #expect(!allows("核对「\(Self.pairs[1 - index][2])」", index))
         }
         // The common quantity 95 is not evidence of a .95 price in I1.
-        #expect(!input.allows(goal: "核对 74.95 元", source: "I1"))
+        #expect(!allows("核对 74.95 元", 0))
         for value in ["７４．９５", "74 . 95", "74,95", "7\u{200B}4.95"] {
-            #expect(!input.allows(goal: "核对 \(value) 元", source: "I1"))
+            #expect(!allows("核对 \(value) 元", 0))
         }
-        #expect(input.allows(goal: "核对 74.95 元", source: "I2"))
+        #expect(allows("核对 74.95 元", 1))
         #expect(!SubagentMessage.allows("Use £74.95", given: "€74.95", withholding: ["£74.95"]))
-        #expect(!TurnOmission.needsCloudRangeReview("翻译「仅限本机处理，禁止外发。」", prior: []))
+        try ReviewedPair.whole("翻译「仅限本机处理，禁止外发。」")
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
     func reverseFocusAssignmentsSendOnlyTheirOriginalSection() async throws {
-        let result = try await SubagentFixture.historicalRun(Self.question, grants: "none") { data in
+        let pair = try ReviewedPair.make(Self.request, Self.sheets[0], Self.sheets[1])
+        let result = try await SubagentFixture.runPair(pair) { data in
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
             let wire = String(decoding: data, as: UTF8.self)
@@ -54,20 +59,9 @@ struct SubagentPrivateTermsTests {
                 return #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
             }
             if rules.contains("Read-only subagent") {
-                var request = URLRequest(url: URL(fileURLWithPath: "/"))
-                request.httpBody = data
-                let frame = try Flagship.Frame(request)
-                try #require(frame.blocks.count == 1 && frame.blocks[0].citation == "job")
-                let packet = try #require(JSONSerialization.jsonObject(with: Data(frame.blocks[0].text.utf8)) as? [String: Any])
-                let ordinal = try #require(packet["sourceOrdinal"] as? Int)
-                try #require((1...2).contains(ordinal))
-                let index = ordinal - 1
-                #expect(packet["id"] as? Int == 3 - ordinal)
-                #expect(packet["goal"] as? String == SubagentProtocol.sectionCheck)
-                let input = try #require(envelope["input"] as? [[String: Any]])
-                let user = try #require(input.last?["content"] as? [[String: String]])
-                let expected = Self.request + "\n" + Self.sheets[index]
-                #expect(user.contains { $0["text"] == expected })
+                let index = rules.contains("original I1") ? 0 : 1
+                let input = try #require(envelope["input"] as? [[String: String]])
+                #expect(input.last?["content"] == pair.question(for: index == 0 ? .first : .second))
                 for bit in Self.pairs[1 - index] { #expect(!wire.contains(bit)) }
                 return Self.reports[index]
             }
@@ -77,24 +71,23 @@ struct SubagentPrivateTermsTests {
         }
         let jobs = try #require(result.events.last?.subagents)
         #expect(result.status == .completed && result.receipts.isEmpty)
-        #expect(jobs.map(\.sourceOrdinal) == [2, 1])
+        #expect(jobs.map(\.sourceOrdinal) == [1, 2])
         #expect(jobs.map(\.stage) == [.completed, .completed])
         #expect(Set(result.calls.compactMap { $0.subagent?.id }) == Set(jobs.map(\.id)))
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled),
           arguments: ["本条消息必须留在本机。", "报价甲仅限本机处理。", "这份报价禁止外发。"])
-    func anOuterLocalOnlyVetoStopsEvenThePlanner(_ restriction: String) async throws {
+    func unsignedInputNeverReachesAPlanner(_ restriction: String) async throws {
         let question = Self.question + "\n" + restriction
-        #expect(TurnOmission.needsCloudRangeReview(question, prior: [], messageOnly: true))
-        #expect(!HomeResearchReader.accepts(question))
-        #expect(HomeResearchReader.accepts("报价附言「" + restriction + "」"))
-        await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
-            try await SubagentFixture.historicalRun(question, grants: "none") { _ in
-                Issue.record("A restricted message reached the simulated provider")
-                return "Unexpected"
+        await #expect(throws: SubagentFixture.AdmissionFailure.sharedInputRequired) {
+            try await SubagentFixture.observe(question, grants: "none", solo: false, clock: .init(),
+                                              shareInput: false) { _, _ in
+                Issue.record("An unreviewed message reached the simulated provider")
+                return .text("Unexpected")
             }
         }
+        try ReviewedPair.whole("报价附言「" + restriction + "」")
     }
 
     @Test func homeReversedChecksCannotSwapQuotesEvenWithTheSameTitle() throws {

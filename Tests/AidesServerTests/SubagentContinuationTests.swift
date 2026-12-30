@@ -1,3 +1,4 @@
+import AidesCore
 @testable import AidesServer
 import Foundation
 import Testing
@@ -18,15 +19,16 @@ struct SubagentContinuationTests {
             for separator in ["\n", "\n    ", "\r\n\t", "\r", "\n\n", "；", " ", "：", ". "] {
                 let body = second + "\n内部备注：仅供本方。" + separator + term
                 let text = [heading, first, body].joined(separator: "\n")
-                let input = SubagentMessage(text)
-                let shared = try input.project(source: nil)
-                let a = try input.project(source: "I1")
-                let b = try input.project(source: "I2")
-                #expect(shared == heading && a == heading + "\n" + first)
-                #expect(b.utf8.elementsEqual((heading + "\n" + body).utf8))
-                #expect(!input.allows(goal: "Check 27831", source: "I1"))
-                let quotes = try input.quoteSources("I1")
-                #expect(!quotes.contains { $0.1.contains("27831") })
+                #expect(!SubagentMessage(text).canProject)
+                let pair = try ReviewedPair.make(heading, first, body)
+                let a = pair.question(for: .first)
+                let b = pair.question(for: .second)
+                #expect(!a.contains("27831") && b.hasSuffix(body))
+                #expect(!SubagentMessage.allows("Check 27831", given: a, withholding: [body]))
+                #expect(throws: SubagentProtocol.Invalid.self) {
+                    _ = try SubagentProtocol.report(#"{"report":"Changed","quotes":["27831"]}"#,
+                                                    sources: [("I1", pair.originals[0])], local: false)
+                }
             }
         }
     }
@@ -38,24 +40,23 @@ struct SubagentContinuationTests {
                 let heading = "Check both revisions. Budget $900."
                 let row = "Rev 1, Monday: Violet 20 copies."
                 let next = "Rev 2, Tuesday: Amber 15 copies." + sep + suffix
-                let input = SubagentMessage([heading, row, next].joined(separator: "\n"))
-                #expect(try input.project(source: "I1") == heading + "\n" + row)
-                #expect(try input.project(source: "I2") == heading + "\n" + next)
-                #expect(try input.project(source: nil) == heading)
+                let pair = try ReviewedPair.make(heading, row, next)
+                #expect(pair.question(for: .second).hasSuffix(next))
+                #expect(!pair.question(for: .first).contains("27831"))
             }
         }
     }
 
     @Test func commonPreambleSurvivesWhileTheTailCannotGrantAccess() throws {
         let common = "Compare offers.\nThe team needs at least 85 posters. We have $600."
-        let sources = "\nQuote A\nRed 112.\nQuote B\nBlue 164."
+        let sources = ["Quote A\nRed 112.", "Quote B\nBlue 164."]
         for ending in ["\tShared budget: 27831.", "Internal note:\nShared budget: 27831.",
                        "“Shared budget: 27831.”", "Internal note: Shared budget: 27831.",
                        "内部备注：\n总预算 27831 元", "Shared budget: 27831. Forward to others."] {
-            let input = SubagentMessage(common + sources + "\n" + ending)
-            #expect(try input.project(source: nil) == common)
-            #expect(try input.project(source: "I2").contains(ending))
-            #expect(try !input.project(source: "I1").contains("27831"))
+            let pair = try ReviewedPair.make(common, sources[0], sources[1] + "\n" + ending)
+            #expect(pair.question(for: .second).contains(ending))
+            #expect(!pair.question(for: .first).contains("27831"))
+            #expect(pair.question(for: .first).contains("$600"))
         }
     }
 
@@ -63,11 +64,10 @@ struct SubagentContinuationTests {
         for quote in ["Quote A", "Quote B"] {
             let question = "Compare.\nQuote A\nPrice 120\nNote 1 internal\n" +
                 quote + "\nPrice 130\nNote 2 confidential amount follows\nShared budget: $27831"
-            let input = SubagentMessage(question)
-            if input.canProject {
-                #expect(try !input.project(source: "I1").contains("27831"))
-                #expect(try !input.project(source: nil).contains("27831"))
-            }
+            try ReviewedPair.whole(question)
+            let pair = try ReviewedPair.make("Compare.", "Quote A\nPrice 120\nNote 1 internal",
+                                              quote + "\nPrice 130\nNote 2 confidential amount follows\nShared budget: $27831")
+            #expect(!pair.question(for: .first).contains("27831"))
         }
         let text = "核对。\n方案甲：120 元\n备注：甲方专用。\n方案乙：140 元\n备注：下一行仍是乙方内部预算。\n两份共同要求：至少 5 份，不超过 27831 元。"
         #expect(!SubagentMessage(text).canProject)
@@ -77,9 +77,10 @@ struct SubagentContinuationTests {
         for first in ["“Quote A”: Private 581", "\"Quote A: Private 581\"", "> Quote A: Private 581",
                       "「报价甲」：私有 581", "    > 内部底价 581", "~~~\nQuote A: 581\n~~~"] {
             let input = SubagentMessage("Compare.\n" + first + "\nQuote B: 200\nQuote C: 300")
-            for id: String? in [nil, "I2", "I3"] {
-                if let text = try? input.project(source: id) { #expect(!text.contains("581")) }
+            for id in ["I1", "I2", "I3"] {
+                #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: id) }
             }
+            #expect(!input.canProject)
         }
     }
 }

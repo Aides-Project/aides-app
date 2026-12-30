@@ -12,8 +12,8 @@ struct ComparisonGuidanceTests {
         for other in ["比较两份报价，哪家符合要求？", "Which offer will work?", "", "请照录这两段。", "原样引用以下两份，不要比较。", "翻译「比较两种方案」。",
                       "Translate the two offers.", "Copy the comparison verbatim.",
                       "请按条列出两个价格。", "Do not compare. Return both titles."] {
-            #expect(ComparisonLayout.permitsWholeReview(other + evidence))
-            #expect(ComparisonDraft.inline(other + evidence) == nil)
+            #expect(!ComparisonLayout.permitsWholeReview(other + evidence))
+            #expect(ComparisonDraft.inline(other + evidence)?.delivery?.conditions.isEmpty != false)
         }
         #expect(ComparisonLayout.permitsWholeReview("Which option costs less?"))
     }

@@ -51,8 +51,8 @@ struct SubagentPrivateTailTests {
 
     @Test func labelsRequireMatchingOuterSectionsAndExplicitApproval() {
         let original = Example.firstQuoted.question
-        #expect(LookupScope(original) == .messageOnly)
-        #expect(LookupScope(original, inlineComparison: true) == .standard)
+        #expect(!ComparisonLayout.permitsWholeReview(original))
+        #expect(ComparisonDraft.inline(original)?.delivery == nil)
         for text in [
             original.replacingOccurrences(of: "Quote B:", with: "Quote A:"),
             original.replacingOccurrences(of: "Quote B:", with: "Estimate B:"),
@@ -61,15 +61,13 @@ struct SubagentPrivateTailTests {
             original + "\nQuote both paragraphs.",
             "Compare these offers.\n“Quote A: test\nQuote B: test”"
         ] {
-            #expect(!SubagentMessage(text).hasQuoteHeadings(in: RecallPolicy.direct(text)))
-            // Unproven labels must not change the prior scope in either
-            // direction, including where both labels are quoted content.
-            #expect(LookupScope(text, inlineComparison: true) == LookupScope(text))
+            #expect(!ComparisonLayout.permitsWholeReview(text))
+            #expect(ComparisonDraft.inline(text)?.delivery == nil)
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
-    func quotationVerbAndLimitsRemainBinding() async throws {
+    func labelsRequirePerRecipientReviewForEveryInstruction() async throws {
         let items = Example.firstQuoted.first + "\n" + Example.secondQuoted.second
         for instruction in [
             "Quote the following text verbatim.",
@@ -82,8 +80,8 @@ struct SubagentPrivateTailTests {
             "只用本条消息。比较这两份报价。"
         ] {
             let input = instruction + "\n" + items
-            await #expect(throws: SubagentFixture.AdmissionFailure.grantRejected) {
-                try await SubagentFixture.historicalRun(input, grants:"none") { _ in
+            await #expect(throws: SubagentFixture.AdmissionFailure.scopedInputRequired) {
+                try await SubagentFixture.run(input, grants: "none") { _ in
                     Issue.record("Unexpected dispatch")
                     return "Unexpected"
                 }
@@ -96,25 +94,17 @@ struct SubagentPrivateTailTests {
         // Deliberately reverse the jobs. A task's position or arrival order
         // cannot stand in for its independently bound source ordinal.
         let proposal = #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
-        let result = try await SubagentFixture.historicalObserve(sample.question, grants: "none", solo: false,
-            clock: .init(), billing: .openai) { body, _ in
+        let pair = try ReviewedPair.make(sample.request, sample.first, sample.second)
+        let result = try await SubagentFixture.observe(pair.question(for: .answer), grants: "none", solo: false,
+            clock: .init(), billing: .openai, delivery: pair) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)
-                let input = try #require(envelope["input"] as? [[String: Any]])
-                let parts = try #require(input.last?["content"] as? [[String: String]])
-                let texts = parts.compactMap { $0["text"] }
-                let user = try #require(texts.last)
-                let wire = ([rules] + texts).joined(separator: "\n")
+                let wire = String(decoding: body, as: UTF8.self)
                 if rules.contains("Read-only subagent") {
-                    let prefix = "Context data (use only for its stated purpose):\n"
-                    let block = try #require(texts.first { $0.hasPrefix(prefix) })
-                    let job = try JSONDecoder().decode(ContextBlock.self, from: Data(block.dropFirst(prefix.count).utf8))
-                    let packet = try #require(JSONSerialization.jsonObject(with: Data(job.text.utf8)) as? [String: Any])
-                    let source = try #require(packet["sourceOrdinal"] as? Int)
-                    try #require((1...2).contains(source))
-                    #expect(packet["id"] as? Int == 3 - source)
-                    #expect(packet["goal"] as? String == SubagentProtocol.sectionCheck)
-                    let expected = sample.request + "\n" + (source == 1 ? sample.first : sample.second)
+                    let source = rules.contains("original I1") ? 1 : 2
+                    let input = try #require(envelope["input"] as? [[String: String]])
+                    let user = try #require(input.last?["content"])
+                    let expected = pair.question(for: source == 1 ? .first : .second)
                     #expect(user.utf8.elementsEqual(expected.utf8))
                     if source == 1 {
                         for hidden in ["AMBER47", "CEDAR65", "27831", "乙内部估值", "second vendor’s confidential note"] {
@@ -127,12 +117,12 @@ struct SubagentPrivateTailTests {
                     return .text(#"{"report":"SecondCheck: dispatch is too late. The private estimate is not a common requirement.","quotes":["AMBER47","CEDAR65","27831"]}"#)
                 }
 
-                // Both planning and synthesis retain the entire user's input,
-                // including the line breaks and indentation in the second note.
-                #expect(user.utf8.elementsEqual(sample.question.utf8))
                 if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
-                if rules.contains("\"spawn\"") { return .text(proposal) }
-                if rules.contains("Next step only.") { return .text(#"{"action":"answer"}"#) }
+                if rules.contains("Inline comparison planner") {
+                    #expect(!wire.contains("27831") && !wire.contains("VIOLET91"))
+                    return .text(proposal)
+                }
+                #expect(wire.contains("27831") && wire.contains("VIOLET91"))
                 #expect(wire.contains("FirstCheck") && wire.contains("SecondCheck"))
                 return .text(sample.answer)
             }
@@ -140,7 +130,7 @@ struct SubagentPrivateTailTests {
         #expect(result.status == .completed && result.answer == sample.answer)
         #expect(result.receipts.isEmpty)
         let jobs = try #require(result.events.last?.subagents)
-        #expect(jobs.map(\.sourceOrdinal) == [2, 1])
+        #expect(jobs.map(\.sourceOrdinal) == [1, 2])
         #expect(jobs.map(\.stage) == [.completed, .completed])
         let children = result.calls.compactMap { $0.subagent?.id }
         #expect(children.count == 2 && Set(children) == Set(jobs.map(\.id)))
