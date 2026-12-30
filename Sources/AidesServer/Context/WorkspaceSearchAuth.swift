@@ -149,7 +149,7 @@ extension ServerState {
               !basis.blocksDiscovery || request.selection?.workspaceSources?.contains(source) == true,
               let frozen = basis.workspaceRead?.frozen(for: adapter),
               basis.target.provider.isLocal || (basis.approvedCloud && !source.localOnly &&
-                (request.selection?.lookup == true || request.selection?.workspaceSources?.contains(source) == true)),
+                (request.permitsWorkspaceDiscovery || request.selection?.workspaceSources?.contains(source) == true)),
               adapter.allows(source, frozen: frozen, in: self)
         else { throw StorageError("The source is outside the authorized turn.") }
     }
