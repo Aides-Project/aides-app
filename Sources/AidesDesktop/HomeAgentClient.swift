@@ -284,25 +284,51 @@ final class HomeAgentClient {
     @discardableResult
     func requery(_ edit: HomeScopeCorrection.Edit, conversationID: UUID, workspaceID: UUID,
                  language: String) async throws -> HomeAgentSnapshot {
-        guard let session, available(session), !Task.isCancelled, session.workspaceID == workspaceID,
-              language == "zh" || language == "en", !isRechecking, !requerying.contains(conversationID),
-              let offer = snapshot?.activeCorrection(conversationID),
+        guard let offer = snapshot?.activeCorrection(conversationID),
               let expected = offer.question(for: edit, chinese: language == "zh") else { throw CancellationError() }
-        requerying.insert(conversationID)
-        defer { if self.session === session { requerying.remove(conversationID) } }
-        let generation = session.generation
         var request = HomeAgentAction(workspaceID: workspaceID, action: .ask)
         request.scopeEdit = edit
         request.conversationID = conversationID
         request.language = language
+        return try await performScope(request, revision: edit.revision, index: edit.turn + 1,
+                                      offered: { $0.activeCorrection(conversationID) == offer },
+                                      matches: { $0.scopeQuery == nil && $0.question == expected })
+    }
+
+    /// The editor has no role in a list command. Its text stays on this Mac.
+    func listTasks(_ query: HomeScopeQuery, conversationID: UUID, workspaceID: UUID,
+                   language: String) async throws -> HomeAgentSnapshot {
+        guard let snapshot, let index = snapshot.taskListResultIndex(query, in: conversationID)
+        else { throw CancellationError() }
+        var request = HomeAgentAction(workspaceID: workspaceID, action: .ask)
+        request.scopeQuery = query
+        request.conversationID = conversationID
+        request.language = language
+        return try await performScope(request, revision: snapshot.revision, index: index,
+                                      offered: { $0.taskListResultIndex(query, in: conversationID) == index },
+                                      matches: { $0.scopeQuery == query })
+    }
+
+    private func performScope(_ request: HomeAgentAction, revision: Int, index: Int,
+                              offered: (HomeAgentSnapshot) -> Bool,
+                              matches: (HomeAgentConversation.Turn) -> Bool) async throws -> HomeAgentSnapshot {
+        guard let session, available(session), !Task.isCancelled, session.workspaceID == request.workspaceID,
+              request.language == "zh" || request.language == "en", !isRechecking,
+              let conversationID = request.conversationID, !requerying.contains(conversationID),
+              snapshot?.workspaceID == request.workspaceID, snapshot.map(offered) == true else {
+            throw CancellationError()
+        }
+        requerying.insert(conversationID)
+        defer { if self.session === session { requerying.remove(conversationID) } }
+        let generation = session.generation
 
         func receipt() -> HomeAgentSnapshot? {
             guard available(session), !Task.isCancelled, !isRechecking, let current = snapshot,
-                  current.revision > edit.revision, current.revision >= session.minimumRevision,
+                  current.revision > revision, current.revision >= session.minimumRevision,
+                  request.scopeQuery == nil || current.scopeQueryVersion == 1,
                   current.settings.enabled, let thread = current.conversations.first(where: { $0.id == conversationID }),
                   !thread.archived, thread.itemID == nil, thread.itemVersion == nil,
-                  thread.turns.indices.contains(edit.turn + 1),
-                  thread.turns[edit.turn + 1].question == expected else { return nil }
+                  thread.turns.indices.contains(index), matches(thread.turns[index]) else { return nil }
             return current
         }
 
@@ -311,11 +337,11 @@ final class HomeAgentClient {
             response = try await session.api.action(request)
         } catch {
             guard available(session), !Task.isCancelled else { throw CancellationError() }
-            // A lost reply can follow a committed edit. Join an active
+            // A lost reply can follow a committed request. Join an active
             // subscription read or recheck once, never submit a second POST.
             if isRechecking {
                 await session.reading?.value
-            } else if snapshot?.revision == edit.revision {
+            } else if snapshot?.revision == revision {
                 switch error {
                 case is URLError, ServerError.response(409, _), ServerError.response(504, _): await refresh()
                 default: break
@@ -323,11 +349,11 @@ final class HomeAgentClient {
             }
             if let current = receipt() { return current }
             guard available(session), generation == session.generation, !isRechecking,
-                  snapshot?.activeCorrection(conversationID) == offer else { throw CancellationError() }
+                  snapshot.map(offered) == true else { throw CancellationError() }
             throw error
         }
-        guard available(session), !Task.isCancelled, response.workspaceID == workspaceID,
-              response.revision > edit.revision else { throw CancellationError() }
+        guard available(session), !Task.isCancelled, response.workspaceID == request.workspaceID,
+              response.revision > revision else { throw CancellationError() }
         if generation == session.generation, response.revision >= session.minimumRevision,
            response.revision > (snapshot?.revision ?? -1) {
             _ = try accept(response, for: session)
@@ -342,7 +368,7 @@ final class HomeAgentClient {
     @discardableResult
     func perform(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
         guard let session, available(session), action.workspaceID == session.workspaceID, action.action != .claim,
-              action.scopeEdit == nil,
+              action.scopeEdit == nil, action.scopeQuery == nil,
               !isRechecking || action.action == .delivered || action.action == .failed else {
             throw CancellationError()
         }
@@ -397,7 +423,9 @@ final class HomeAgentClient {
               current.revision >= max(revision, session.minimumRevision), current.settings.enabled,
               let thread = current.conversations.first(where: { $0.id == id }),
               !thread.archived, thread.itemID == action.itemID, thread.itemVersion == action.version,
-              thread.turns.dropFirst(previousTurns).contains(where: { $0.question == question }) else {
+              thread.turns.dropFirst(previousTurns).contains(where: {
+                  $0.scopeQuery == nil && $0.question == question
+              }) else {
             throw CancellationError()
         }
         return current
@@ -440,6 +468,9 @@ final class HomeAgentClient {
         }
         if let offers = next.scopeCorrections {
             next.scopeCorrections = offers.filter { next.activeCorrection($0.key) != nil }
+        }
+        if let turns = next.nextScopeTurns {
+            next.nextScopeTurns = turns.filter { next.nextTaskPage($0.key) != nil }
         }
         let changed = isRechecking || next.items != snapshot?.items || next.snoozed != snapshot?.snoozed ||
             next.settings != snapshot?.settings

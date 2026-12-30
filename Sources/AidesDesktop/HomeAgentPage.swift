@@ -201,6 +201,17 @@ struct HomeAgentPage: View {
                     .padding(.horizontal, 28)
             }
             if !reading.history && !reading.managing && !shape.archived {
+                if !selected, !snapshot.taskListChoices.isEmpty {
+                    let lease = session
+                    let id = snapshot.workspaceID
+                    let revision = snapshot.revision
+                    HomeAgentTaskListMenu(choices: snapshot.taskListChoices) { status in
+                        listTasks(.start(status: status, revision: revision), in: nil, workspaceID: id, lease: lease)
+                    }
+                    .frame(maxWidth: 736)
+                    .padding(.horizontal, 28)
+                    .disabled(checking || covered || sending)
+                }
                 composer(snapshot).padding(.top, 6)
             }
             if shape.quiet { Spacer() }
@@ -496,6 +507,17 @@ struct HomeAgentPage: View {
             }
             citations(turn, index: index, in: conversation, snapshot: snapshot)
         }
+        if let query = snapshot.nextTaskPage(conversation.id) {
+            let lease = session
+            let id = snapshot.workspaceID
+            let thread = conversation.id
+            Button(L10n.text("View next page")) {
+                listTasks(query, in: thread, workspaceID: id, lease: lease)
+            }
+            .desktopLink()
+            .disabled(checking || covered || sending)
+            .accessibilityIdentifier("home-agent-tasks-more")
+        }
         if let scope = reading.scopeCorrection(in: snapshot) {
             HomeScopeAdjustment(workspace: workspace, reading: reading, workspaceID: snapshot.workspaceID,
                                 conversationID: conversation.id, scope: scope, toggleFocused: $scopeToggleFocused) { edit in
@@ -730,6 +752,36 @@ private extension HomeAgentPage {
                 accepted(fresh)
             } catch {
                 if session == lease { reading.failure = HomeAgentCopy.failure(error) }
+            }
+        }
+    }
+
+    /// Keep drafts on their original page. A late reply can update Home,
+    /// but must not reopen a list the reader has already left.
+    func listTasks(_ query: HomeScopeQuery, in conversation: UUID?, workspaceID: UUID, lease: WorkspaceRouteLease) {
+        let source = HomeAgentReading.Target(conversation: conversation)
+        @MainActor func current() -> Bool {
+            mounted && !covered && session == lease && !reading.history && !reading.managing &&
+                !reading.research.presented && reading.target == source &&
+                workspace.home.snapshot?.workspaceID == workspaceID
+        }
+        guard current(), !checking, !sending, focus.field?.hasMarkedText() != true else { return }
+        let id = conversation ?? UUID()
+        let language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        reading.sending = true
+        reading.failure = nil
+        Task {
+            defer { reading.sending = false }
+            guard current() else { return }
+            do {
+                let updated = try await workspace.home.listTasks(query, conversationID: id,
+                                                                 workspaceID: workspaceID, language: language)
+                guard current(), let thread = updated.conversations.first(where: { $0.id == id }) else { return }
+                if conversation == nil { reading.select(thread) }
+                reading.scroll.wrappedValue.scrollTo(edge: .bottom)
+            } catch {
+                guard current(), !Task.isCancelled else { return }
+                reading.failure = L10n.text("Couldn’t confirm this task list. Check Home conversations before trying again.")
             }
         }
     }

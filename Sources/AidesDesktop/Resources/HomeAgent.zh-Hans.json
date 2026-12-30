@@ -1,4 +1,11 @@
 {
+  "View tasks by status": "按状态查看任务",
+  "Opens a new conversation and keeps your draft.": "在新对话中查询，保留当前草稿。",
+  "View queued tasks": "查看排队中的任务",
+  "View completed tasks": "查看已完成的任务",
+  "View failed tasks": "查看失败的任务",
+  "View next page": "查看下一页",
+  "Couldn’t confirm this task list. Check Home conversations before trying again.": "未能确认这次任务查询。请先查看主页对话，再决定是否重试。",
   "Adjust scope": "调整范围",
   "Unchanged filters, [[1]]": "保留查询条件，[[1]]",
   "Origin device": "发起设备",
