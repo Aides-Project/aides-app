@@ -5,11 +5,12 @@ import Foundation
 /// the current, authenticated turn, independently of the ordinary lookup flag.
 /// Neither type is decoded from model output.
 enum ChatReadAccess {
-    enum Failure: Error { case unavailable, changed, exhausted, invalid, tooLarge }
+    enum Failure: String, Error { case unavailable, changed, exhausted, invalid, tooLarge }
 
     struct Offer: Equatable, Sendable {
         let workspace, chat, device, task, attempt, origin: UUID
         let firstUser, lastReply: UUID
+        let reviewModelID: UUID?
         let route: ChatModelRoute
         let questionDigest, historyDigest, basisDigest: String
     }
@@ -114,7 +115,8 @@ enum ChatReadAccess {
             }
             offer = Offer(workspace: pin.scope.workspaceID, chat: chat.id, device: pin.deviceID,
                           task: task, attempt: attempt, origin: pin.origin, firstUser: firstUser,
-                          lastReply: lastReply, route: route, questionDigest: LocalImport.digest(Data(original.text.utf8)),
+                          lastReply: lastReply, reviewModelID: pin.reviewModelID, route: route,
+                          questionDigest: LocalImport.digest(Data(original.text.utf8)),
                           historyDigest: try TaskBasis.fingerprint(ordered), basisDigest: try TaskBasis.fingerprint(basis))
             self.chat = chat
             self.model = model

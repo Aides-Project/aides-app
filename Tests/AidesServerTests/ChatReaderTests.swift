@@ -8,6 +8,13 @@ import Testing
 
 /// Only synthetic paired stores and local exchange closures. Exercising a
 /// separate grant here does not enable it on an existing host or client.
+private extension ChatReader {
+    func plan(_ purpose: ContextPurpose) async throws -> ContextPlan {
+        if purpose == .lookup { return try await menu().plan }
+        return try await handoff(purpose).plan
+    }
+}
+
 struct ChatReaderTests {
     final class Fixture: Sendable {
         let service: AidesService
@@ -243,6 +250,28 @@ struct ChatReaderTests {
             #expect(!reply.input.blocks.contains { $0.text.contains("amber") })
             #expect(reply.input.blocks.contains { $0.label.contains("after a gap") })
             #expect(reply.trace.sources.count == 8)
+        }
+    }
+
+    @Test func laterMenusRetainAllDisplayedNumbersWithoutPromotingPreviews() async throws {
+        try await fixture(short) { f in
+            try await f.approve(1...5)
+            let reader = try await f.bind()
+            let earlier = try await f.command(#"{"action":"browse","maxItems":2}"#,reader)
+            #expect(earlier.positions == [1,2])
+            let later = try await f.command(#"{"action":"browse","startAt":3,"maxItems":3}"#,reader)
+            #expect(later.positions == [3,4,5])
+            let directory = try await reader.menu()
+            #expect(directory.plan.trace.sources.isEmpty)
+            #expect(directory.plan.dependencies.lookup.count == 10)
+            #expect(!directory.plan.input.blocks.contains { $0.text.contains("amber") })
+            let opened = try await f.command(#"{"action":"open","positions":[4,2]}"#,reader)
+            #expect(opened.positions == [2,4])
+            let result = try await reader.handoff(.reply)
+            #expect(result.plan.trace.sources.map(\.id) == ["R3","R4","R7","R8"])
+            let texts = result.plan.input.blocks.filter { $0.kind == .reference }.map(\.text)
+            #expect(texts == short[1] + short[3])
+            #expect(result.plan.input.blocks.contains { $0.label.contains("after a gap") })
         }
     }
 

@@ -14,7 +14,7 @@ enum ChatReadCommand: Sendable, Equatable {
     static let instructions = """
     Choose one JSON object. {"action":"answer"} needs no further history. Numbers count eligible pairs from 1 in this scope, oldest first.
     {"action":"browse"} previews both roles for navigation only. Skips listed or opened pairs. Optional startAt, maxItems 1–64 (default 24).
-    {"action":"open","positions":[2,5]} reads listed pairs. {"action":"around","positions":[2],"precedingPairs":1,"followingPairs":1} expands listed or opened pairs. Use 1–8 distinct positions.
+    {"action":"open","positions":[2,5]} reads any previously listed or opened pairs together. {"action":"around","positions":[2],"precedingPairs":1,"followingPairs":1} expands listed or opened pairs. Use 1–8 distinct positions.
     {"action":"search","terms":["word","别名"]} finds any of 1–12 literal terms (up to 96 bytes each), ignoring case, in either role. Optional startAt, maxHits 1–64 (default 4), precedingPairs and followingPairs (default 0).
     For pages startAt is inclusive, default 1. Continue with nextStartAt. Neighbors stop at gaps, up to 3 each side.
     {"action":"range","start":1,"end":3} reads one continuous span inclusive. {"action":"all"} reads all eligible pairs if they fit. A later correction may use another name or language. Browse or read adjacent pairs to check.
@@ -150,7 +150,7 @@ enum ChatReadCommand: Sendable, Equatable {
         case let .browse(start, size):
             return try page(start: start, limit: size) { !listed.contains($0) && !opened.contains($0) }
         case let .open(positions):
-            guard positions.allSatisfy(listed.contains), let first = positions.min() else { throw Invalid() }
+            guard positions.allSatisfy({ listed.contains($0) || opened.contains($0) }), let first = positions.min() else { throw Invalid() }
             return Selection(groups: [positions.sorted()], starts: [first], nextStartAt: nil)
         case let .around(positions, before, after):
             guard positions.allSatisfy({ listed.contains($0) || opened.contains($0) }) else { throw Invalid() }

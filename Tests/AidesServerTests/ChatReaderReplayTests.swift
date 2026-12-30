@@ -46,7 +46,7 @@ extension ChatReaderTests {
             for step in 0...LookupLimits.callsPerRun {
                 stage = "plan"
                 let reply = finish || !LookupLimits.permitsCall(after:step)
-                let plan = try await reader.plan(reply ? .reply : .lookup)
+                let plan = try await reader.handoff(reply ? .reply : .lookup).plan
                 stage = "dispatch"
                 let call = try await f.send(plan,reader:reader,answer:"",exchange:exchange,step:step)
                 var fields: [String:Any] = ["purpose":plan.purpose.rawValue, "citations":plan.trace.sources.map(\.id),
@@ -81,6 +81,7 @@ extension ChatReaderTests {
                 if reply { break }
             }
         } catch is CancellationError { throw CancellationError() }
+        catch let reason as ChatReadAccess.Failure { result["stopped"] = reason.rawValue }
         catch { result["stopped"] = ScopeComparison.failure(error) }
         result["stage"] = stage
         result["frames"] = steps

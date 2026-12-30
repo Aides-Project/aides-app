@@ -56,7 +56,7 @@ struct ChatReadCommandTests {
         #expect(try choose(.answer).groups.isEmpty)
         #expect(try choose(.all).groups == [Array(1...7)])
         #expect(try choose(.range(start: 4, end: 7)).groups == [[4,5,6,7]])
-        #expect(try choose(.open(positions: [5,2])).groups == [[2,5]])
+        #expect(try choose(.open(positions: [5,2,1])).groups == [[1,2,5]])
         let page = try choose(.browse(startAt: 1, maxItems: 2))
         #expect(page.groups == [[3],[4]])
         #expect(page.starts == [3,4])
@@ -66,7 +66,7 @@ struct ChatReadCommandTests {
         #expect(next.nextStartAt == nil)
         for command: Command in [
             .range(start: 3, end: 4), .range(start: 1, end: .max),
-            .browse(startAt: 8, maxItems: 1), .open(positions: [2,3]), .open(positions: [1]),
+            .browse(startAt: 8, maxItems: 1), .open(positions: [2,3]), .open(positions: [7]),
             .around(positions: [6], precedingPairs: 1, followingPairs: 1),
             .search(terms: ["a"], startAt: 8, maxHits: 4, precedingPairs: 0, followingPairs: 1),
             .search(terms: ["a"], startAt: 1, maxHits: 4, precedingPairs: .max, followingPairs: 1)

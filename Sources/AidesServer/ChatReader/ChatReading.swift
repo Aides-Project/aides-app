@@ -65,7 +65,7 @@ struct ChatReading: Sendable {
         if planning {
             instructions += """
 
-            If visible evidence suffices, choose answer now. For missing decisions, amounts or revisions, consider browsing from 1 before searching. Open the relevant pairs together. Later changes can switch languages or omit the original terms. Read all when that is useful and fits. A directory is navigation, not evidence.
+            If visible evidence suffices, choose answer now. For missing decisions, amounts or revisions, consider surveying from position 1 before keyword search; request enough directory rows for the scope (up to 64). Open the relevant pairs together. Later changes can switch languages or omit the original terms. Read all when that is useful and fits. A directory is navigation, not evidence.
             """ + "\n"
             instructions += ChatReadCommand.instructions
             let remaining = LookupLimits.callsPerRun - receipts.count

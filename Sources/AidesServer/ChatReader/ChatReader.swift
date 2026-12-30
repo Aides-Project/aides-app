@@ -45,28 +45,28 @@ actor ChatReader {
             reading.receipts.last?.result != .answer && ContinuousClock.now < deadline
     }
 
-    /// A reply may be requested immediately. Only an explicit .lookup frame
-    /// carries the menu. Merely constructing a frame never makes a model call.
-    func plan(_ purpose: ContextPurpose) async throws -> ContextPlan {
+    /// An explicit lookup frame carries the menu. Merely constructing a
+    /// frame never makes a model call; a reply can be issued immediately.
+    func menu() async throws -> ChatReadFrame {
+        try await handoff(.lookup)
+    }
+
+    func handoff(_ purpose: ContextPurpose) async throws -> ChatReadFrame {
         guard !busy else { throw Failure.changed }
         busy = true
         defer { busy = false }
         let snapshot = try await current()
         try checked(snapshot)
         if purpose == .lookup && !available() { throw Failure.exhausted }
-        let plan = try reading.plan(purpose, window: window)
-        try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
-        return plan
-    }
-
-    func handoff(_ purpose: ContextPurpose) throws -> ChatReadFrame {
-        guard !busy else { throw Failure.changed }
-        if purpose == .lookup && !available() { throw Failure.exhausted }
-        return try ChatReadFrame(purpose, window: window, reading: reading, deadline: deadline)
+        let frame = try ChatReadFrame(purpose, window: window, reading: reading, deadline: deadline)
+        try frame.plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
+        return frame
     }
 
     func validate(_ plan: ContextPlan, in snapshot: Snapshot) throws {
-        try handoff(plan.purpose).validate(plan, in: snapshot)
+        guard !busy else { throw Failure.changed }
+        let frame = try ChatReadFrame(plan.purpose, window: window, reading: reading, deadline: deadline)
+        try frame.validate(plan, in: snapshot)
         try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
     }
 
