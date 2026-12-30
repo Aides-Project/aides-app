@@ -20,7 +20,7 @@ struct WorkspaceLookupTests {
         var pin: ContextRequest
 
         init(_ question: String = "财务里还有哪些报销没交？", cloud: Bool = false,
-             lookup: Bool = true, home: Bool = false, selected: Bool = false,
+             lookup: Bool = false, home: Bool = false, selected: Bool = false,
              count: Int = 1) async throws {
             let connection = CloudConnection(method: .openAIKey, isEnabled: true)
             model = cloud ? ModelProfile(name: "Fixture", kind: .openAI, endpoint: "", model: "fixture",
@@ -55,7 +55,7 @@ struct WorkspaceLookupTests {
             var selection = TurnSelection(revision: 0)
             selection.modelID = model.id
             selection.connectionID = cloud ? connection.id : nil
-            selection.lookup = cloud && lookup
+            selection.lookup = lookup
             if selected {
                 let request = WorkspaceSearchRequest(workspace: try state.resolve(chat).workspaceID,
                     draft: OptionsRequest(chat), query: "报销", kind: .memory)
@@ -65,7 +65,8 @@ struct WorkspaceLookupTests {
             }
             var request = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: run.id,
                 origin: message.id, modelID: model.id, connectionID: cloud ? connection.id : nil,
-                credentialRevision: nil, preferenceRevision: 0, cutoff: 0, selection: selected || cloud ? selection : nil)
+                credentialRevision: nil, preferenceRevision: 0, cutoff: 0,
+                selection: selected || cloud || lookup ? selection : nil)
             request.attemptID = UUID()
             try request.freeze(work: run, model: model, in: state)
             pin = request
@@ -81,16 +82,29 @@ struct WorkspaceLookupTests {
         }
     }
 
-    @Test func mentionsDoNotRequestWorkspaceReads() async throws {
-        for text in ["过程记录：完成接缝处理。", "计划分两步。", "按原安排继续。", "My plan is to test fabric.", "Our records are complete."] {
-            let f = try await Fixture(text)
-            let turn = try await f.turn()
-            #expect(!turn.needsLookup, "unexpected lookup for \(text)")
-        }
-        for text in ["查阅工作区里的资料", "我有哪些会议", "找一下上次资料", "财务报销", "What is my schedule?", "Find our invoices"] {
-            let f = try await Fixture(text)
-            let turn = try await f.turn()
-            #expect(turn.needsLookup, "missing lookup for \(text)")
+    @Test(arguments: [false, true], [false, true])
+    func onlyTurnSelectionOffersWorkspaceSearch(_ cloud: Bool, _ lookup: Bool) async throws {
+        for text in ["过程记录：完成接缝处理。", "计划分两步。", "按原安排继续。", "My plan is to test fabric.",
+                     "Our records are complete.", "查阅工作区里的资料", "我有哪些会议", "找一下上次资料",
+                     "财务报销", "What is my schedule?", "Find our invoices", "不要搜索。", "Don't look anything up."] {
+            let f = try await Fixture(text, cloud: cloud, lookup: lookup)
+            var turn = try await f.turn()
+            #expect(turn.needsLookup == lookup)
+            #expect(f.pin.basis?.lookupScope == (lookup ? .standard : .noDiscovery))
+            #expect((f.pin.basis?.workspaceRead != nil) == lookup)
+            if lookup {
+                let plan = try turn.plan(.lookup, model: f.model)
+                #expect(plan.input.currentMessage.text == text)
+                #expect(try plan.input.reviewableText().contains("search_workspace(query)"))
+                let decision = try await turn.evaluate(#"{"action":"answer"}"#, latest: f.latest)
+                #expect(decision.answer)
+            } else {
+                #expect(throws: StorageError.self) { try turn.plan(.lookup, model: f.model) }
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(self.query, latest: f.latest) }
+            }
+            let reply = try turn.plan(.reply, model: f.model)
+            #expect(reply.input.currentMessage.text == text && reply.trace.sources.isEmpty)
+            #expect(turn.reads == 0 && !f.audit.recorded.contains { $0.action.contains("workspace") })
         }
     }
 
@@ -120,7 +134,7 @@ struct WorkspaceLookupTests {
 
     @Test func scopedAndHomeModelReadOnlyOpenedHitsAndRespectCloudPermission() async throws {
         for cloud in [true, false] {
-            let f = try await Fixture(cloud: cloud, home: cloud)
+            let f = try await Fixture(cloud: cloud, lookup: true, home: cloud)
             var turn = try await f.turn()
             #expect(turn.needsLookup)
             let first = try turn.plan(.lookup, model: f.model).input.reviewableText()
@@ -179,7 +193,7 @@ struct WorkspaceLookupTests {
     }
 
     @Test func resumeReauthorizesExactLocatorsWithoutSavingQueryPreviewOrHandle() async throws {
-        var f = try await Fixture()
+        var f = try await Fixture(lookup: true)
         var turn = try await f.turn()
         _ = try turn.plan(.lookup, model: f.model)
         _ = try await turn.evaluate(query, latest: f.latest)
@@ -193,6 +207,13 @@ struct WorkspaceLookupTests {
         f.pin.attemptID = UUID()
         f.pin.lookupCount = 2
         f.state.context.requests[f.work.id] = f.pin
+        var legacy = f
+        legacy.pin.basis?.selectionPolicy = nil
+        legacy.state.context.requests[f.work.id] = legacy.pin
+        try legacy.pin.validateFormat()
+        let readsBefore = f.audit.recorded.count
+        await #expect(throws: StorageError.self) { try await legacy.turn(recovering: true) }
+        #expect(f.audit.recorded.count == readsBefore)
         var resumed = try await f.turn(recovering: true)
         try await resumed.restore(checkpoint, latest: f.latest)
         #expect(resumed.reads == 2)
@@ -207,7 +228,7 @@ struct WorkspaceLookupTests {
     }
 
     @Test func rankedPageIsBoundedAndRevocationInvalidatesTheWholeDirectory() async throws {
-        var f = try await Fixture(count: 12)
+        var f = try await Fixture(lookup: true, count: 12)
         var turn = try await f.turn()
         _ = try turn.plan(.lookup, model: f.model)
         _ = try await turn.evaluate(query, latest: f.latest)

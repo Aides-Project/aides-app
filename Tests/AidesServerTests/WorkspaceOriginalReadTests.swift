@@ -2,6 +2,7 @@
 import AidesCore
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct WorkspaceOriginalReadTests {
@@ -83,7 +84,10 @@ struct WorkspaceOriginalReadTests {
             "connector/source.json": Data(connector.utf8), "views/panel.json": Data(page.utf8)])
     }
 
-    @Test func authenticatedPeerCanPreviewButLocalAgentOnlyLists() async throws {
+    enum FileChoice: CaseIterable, Sendable { case noAccess, selectedOnly, lookup }
+
+    @Test(arguments: FileChoice.allCases)
+    func authenticatedPeerCanPreviewButLocalAgentOnlyLists(_ choice: FileChoice) async throws {
         let fixture = try await OperationFixture()
         defer { fixture.cleanup() }
         let service = fixture.service
@@ -118,47 +122,83 @@ struct WorkspaceOriginalReadTests {
                 "entry": .string("panel"), "connector": .id(source)]), registry: registry)
             return source
         }
-        let message = NewMessage(text: "Find Voucher.txt in Expenses", modelID: fixture.model.id,
-            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
-        _ = try await service.message(in: fixture.chat.id, input: message, deviceID: fixture.peer)
-        let claim = try #require(try await service.store.claimQueuedReply())
-        let state = await service.store.snapshot()
-        let request = try #require(state.context.requests[claim.run.id])
+        let initial = await service.store.snapshot()
         let draft = OptionsRequest(fixture.chat)
         let gateway = OperationGateway(registry: registry)
         let user = WorkspaceCaller.page(device: fixture.peer, draft: draft)
-        let workspace = try #require(state.workspaceID)
-        func search(_ text: String, _ caller: WorkspaceCaller) async throws -> WorkspaceSource {
+        let workspace = try #require(initial.workspaceID)
+        func search(_ text: String, _ caller: WorkspaceCaller, in state: ServerState) async throws -> WorkspaceSource {
             let query = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: text, kind: .file)
             let results = try await gateway.searchWorkspace(query, caller: caller, in: state,
                                                              host: service.host, store: service.store)
             return try #require(results.hits.first?.source)
         }
-        let source = try await search("Voucher", user)
-        let preview = try await gateway.readWorkspace(source, caller: user, in: state,
+        let source = try await search("Voucher", user, in: initial)
+        let preview = try await gateway.readWorkspace(source, caller: user, in: initial,
                                                        host: service.host, store: service.store)
         #expect(preview == "Synthetic private preview")
-        let blocked = try await search("Secret", user)
+        let blocked = try await search("Secret", user, in: initial)
         await #expect(throws: (any Error).self) {
-            try await gateway.readWorkspace(blocked, caller: user, in: state, host: service.host, store: service.store)
+            try await gateway.readWorkspace(blocked, caller: user, in: initial, host: service.host, store: service.store)
         }
-        let agentSource = try await search("Voucher", .run(request))
-        #expect(agentSource == source && agentSource.binding == binding)
-        // Even a valid signed page reference must stay outside the named
-        // original. Neither broadening the query nor reading an old hit works.
-        let all = WorkspaceSearchRequest(workspace:workspace,draft:draft,query:".txt")
-        let listing = try await gateway.searchWorkspace(all, caller:.run(request), in:state,
-                                                         host:service.host,store:service.store)
-        #expect(listing.hits.map(\.source) == [source])
-        await #expect(throws:(any Error).self) {
-            try await gateway.readWorkspace(blocked,caller:.run(request),in:state,
-                                            host:service.host,store:service.store)
+
+        // Use the same wording and page search in all three workspaces.
+        // Only a fresh choice grants a file or enables search.
+        let reviewed = await service.store.snapshot()
+        var selection = TurnSelection(revision: try #require(reviewed.contextRevision))
+        selection.modelID = fixture.model.id
+        if choice == .selectedOnly {
+            selection.workspaceSources = [source]
+            selection.selectedOnly = true
         }
+        selection.lookup = choice == .lookup
+        let message = NewMessage(text: "Find Voucher.txt in Expenses", modelID: fixture.model.id,
+            approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice == .noAccess ? nil : selection)
+        _ = try await service.message(in: fixture.chat.id, input: message, deviceID: fixture.peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let state = await service.store.snapshot()
+        let request = try #require(state.context.requests[claim.run.id])
+        try request.validateFormat()
         #expect(request.basis?.operationGrants == nil && request.basis?.documents.isEmpty == true)
+        let all = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: ".txt", kind: .file)
+        let agentSource: WorkspaceSource
+        switch choice {
+        case .noAccess:
+            #expect(request.basis?.workspaceRead == nil)
+            await #expect(throws: OperationGateway.Denied.self) {
+                try await gateway.searchWorkspace(all, caller: .run(request), in: state,
+                                                  host: service.host, store: service.store)
+            }
+            await #expect(throws: OperationGateway.Denied.self) {
+                try await gateway.readWorkspace(source, caller: .run(request), in: state,
+                                                host: service.host, store: service.store)
+            }
+            let denied = await service.store.snapshot()
+            #expect(denied.components.receipts.isEmpty && denied.context.fileLocationTickets.isEmpty)
+            return
+        case .selectedOnly:
+            #expect(request.basis?.recall == .selectedOnly && request.basis?.workspaceRead?.hasSearchTargets == false)
+            // Neither broadening the search nor replaying a signed but
+            // unselected hit can access another file, even its metadata.
+            await #expect(throws: Abort.self) {
+                try await gateway.searchWorkspace(all, caller: .run(request), in: state,
+                                                  host: service.host, store: service.store)
+            }
+            await #expect(throws: StorageError.self) {
+                try await gateway.readWorkspace(blocked, caller: .run(request), in: state,
+                                                host: service.host, store: service.store)
+            }
+            #expect(request.selection?.workspaceSources == [source])
+            agentSource = source
+        case .lookup:
+            #expect(request.selection?.lookup == true && request.basis?.workspaceRead?.hasSearchTargets == true)
+            agentSource = try await search("Voucher", .run(request), in: state)
+        }
+        #expect(agentSource == source && agentSource.binding == binding)
         let summary = try await gateway.readWorkspace(agentSource, caller: .run(request), in: state,
                                                        host: service.host, store: service.store)
-        #expect(summary.contains("Voucher.txt") && !summary.contains("private preview"))
+        #expect(summary.contains("Voucher.txt") && !summary.contains("private preview") && !summary.contains("blocked-fixture"))
         try await service.store.update { current in
             let index = try #require(current.bindings?.firstIndex { $0.id == binding })
             current.bindings?[index].generation = UUID()

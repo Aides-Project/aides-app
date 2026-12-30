@@ -1,13 +1,13 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
-import struct Vapor.Abort
 @testable import AidesServer
 
 struct WorkspaceDocumentReadTests {
     private func fixture(_ root: URL, text: String = "Synthetic airline invoice", outbound: Bool = false,
                          reference: Bool = true, question: String = "Review the fixture") throws -> (LookupFixture, ServerState, LibraryDocument) {
-        let fixture = try LookupFixture(root, question: question, contents: text)
+        let fixture = try LookupFixture(root, question: question, contents: text, lookup: false)
         var state = fixture.state
         let reader = fixture.first.binding
         let index = try #require(state.bindings?.firstIndex { $0.id == reader })
@@ -27,33 +27,63 @@ struct WorkspaceDocumentReadTests {
         return (fixture, state, document)
     }
 
-    @Test(arguments:[false,true],[false,true])
-    func selectedSearchResultHonorsTheSameVeto(_ only: Bool, _ matches: Bool) async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at:root) }
-        let question = matches ? "Do not use Standard.md." : "Do not use Index.md. Summarize the selected file."
-        let (f,state,doc) = try fixture(root,question:question)
-        let draft = OptionsRequest(state.app.chats[0])
-        let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),draft:draft,query:"invoice",kind:.document)
-        let hit = try await OperationGateway(registry:f.registry).searchWorkspace(search,
-            caller:.page(device:f.pin.deviceID,draft:draft),in:state)
+    @Test(arguments: [false, true], [
+        "Do not use Standard.md.", "Do not use Index.md. Summarize the selected file.", "Find and use Standard.md."
+    ])
+    func onlyTheSignedSelectionGrantsTheDocument(_ only: Bool, _ question: String) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (f, initial, doc) = try fixture(root, question: question)
+        let chat = initial.app.chats[0]
+        let draft = OptionsRequest(chat)
+        let search = WorkspaceSearchRequest(workspace: try #require(initial.workspaceID), draft: draft,
+                                            query: "invoice", kind: .document)
+        let gateway = OperationGateway(registry: f.registry)
+        let hit = try await gateway.searchWorkspace(search, caller: .page(device: f.pin.deviceID, draft: draft), in: initial)
         let source = try #require(hit.hits.first?.source)
         try #require(source.id == doc.id)
-        var pin = f.pin
-        pin.basis = nil
-        pin.basisVersion = nil
-        var choice = TurnSelection(revision:0)
+        // A signed hit on the paired device grants nothing to the unselected turn.
+        #expect(f.pin.selection == nil && f.pin.basis?.workspaceRead == nil)
+        await #expect(throws: OperationGateway.Denied.self) {
+            try await gateway.readWorkspace(source, caller: .run(f.pin), in: initial)
+        }
+
+        var choice = TurnSelection(revision: try #require(initial.contextRevision))
         choice.modelID = f.model.id
+        choice.preferenceRevision = initial.app.settings.preferenceRevision
         choice.workspaceSources = [source]
         if only { choice.selectedOnly = true }
-        pin.selection = choice
-        if matches {
-            #expect(throws:Abort.self) { try pin.freeze(work:f.work, model:f.model, in:state) }
-        } else {
-            try pin.freeze(work:f.work, model:f.model, in:state)
-            try pin.validateFormat()
-            try state.validateWorkspaceSource(source, for:pin)
+        try initial.validateSelection(choice, chat: chat, model: f.model)
+        var pin = ContextRequest(scope: try initial.resolve(chat), deviceID: f.pin.deviceID, taskID: f.work.id,
+            origin: f.work.inputMessageID, modelID: f.model.id, connectionID: nil, credentialRevision: nil,
+            preferenceRevision: initial.app.settings.preferenceRevision, cutoff: initial.app.revision,
+            selection: choice, contextLength: f.model.contextLength, attemptID: UUID())
+        try pin.freeze(work: f.work, model: f.model, in: initial)
+        try pin.validateFormat()
+        #expect(pin.basis?.recall == (only ? .selectedOnly : .standard))
+        #expect(pin.basis?.blocksDiscovery == true && pin.basis?.workspaceRead?.hasSearchTargets == false)
+        try initial.validateWorkspaceSource(source, for: pin)
+
+        var state = initial
+        state.context.requests[f.work.id] = pin
+        let base = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: state)
+        var session = try await TurnSession(pin, latest: fixedState(state), work: f.work, model: f.model,
+                                            registry: f.registry, base: base)
+        #expect(!session.needsLookup)
+        let plan = try session.plan(.reply, model: f.model)
+        #expect(plan.input.currentMessage.text == question)
+        #expect(plan.dependencies.mandatory.contains(.workspace(source)))
+        #expect(plan.trace.sources.compactMap(\.location.workspaceSource) == [source])
+        #expect(try plan.input.reviewableText().contains("Synthetic airline invoice"))
+        try plan.dependencies.validate(pin, state: state, registry: f.registry)
+
+        let reads = f.audit.physicalReads
+        state.components.datasets[doc.binding]?.revision += 1
+        #expect(throws: (any Error).self) { try plan.dependencies.validate(pin, state: state, registry: f.registry) }
+        await #expect(throws: (any Error).self) {
+            try await gateway.readWorkspace(source, caller: .run(pin), in: state)
         }
+        #expect(f.audit.physicalReads == reads)
     }
 
     @Test func homeAndOtherAreaUseTheImportedVersionOnly() async throws {

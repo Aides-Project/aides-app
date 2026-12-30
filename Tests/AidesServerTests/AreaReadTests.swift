@@ -45,7 +45,8 @@ struct AreaReadTests {
                                    area: area, kind: .memory, cursor: cursor, limit: 1)
         }
 
-        mutating func run(question: String = "查看例会", cloudLookup: Bool? = nil) throws -> ContextRequest {
+        mutating func run(question: String = "查看例会", cloudLookup: Bool? = nil,
+                          localLookup: Bool? = nil) throws -> ContextRequest {
             let connection = cloudLookup.map { _ in CloudConnection(method: .openAIKey, isEnabled: true) }
             let model = ModelProfile(name: "Synthetic", kind: connection == nil ? .mock : .openAI,
                 endpoint: "", model: "fixture", hasCredential: connection != nil, connectionID: connection?.id)
@@ -60,11 +61,11 @@ struct AreaReadTests {
             var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id,
                 origin: message.id, modelID: model.id, connectionID: connection?.id, credentialRevision: nil,
                 preferenceRevision: 0, cutoff: 0)
-            if let cloudLookup {
+            if let lookup = cloudLookup ?? localLookup {
                 var selection = TurnSelection(revision: 0)
                 selection.modelID = model.id
                 selection.connectionID = connection?.id
-                selection.lookup = cloudLookup
+                selection.lookup = lookup
                 request.selection = selection
             }
             request.attemptID = UUID()
@@ -187,7 +188,8 @@ struct AreaReadTests {
 
     @Test func runningAttemptCannotInheritLaterGrantsOrImpersonateAnOlderRun() async throws {
         var f = Fixture()
-        let pin = try f.run()
+        let pin = try f.run(localLookup: true)
+        try #require(pin.basis?.workspaceRead?.hasSearchTargets == true)
         let later = ContextNote(scope: .area(f.work.id), value: "例会 · 后来新增")
         f.state.context.notes[later.id] = later
         let page = try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
@@ -196,7 +198,7 @@ struct AreaReadTests {
         #expect(try await f.gateway.readWorkspace(hit.source, caller: .run(pin), in: f.state) == "例会 · 当前项目")
         var fake = ContextRequest(scope: pin.scope, deviceID: f.peer.id, taskID: pin.taskID, origin: pin.origin,
             modelID: pin.modelID, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: pin.cutoff,
-            attemptID: pin.attemptID, basisVersion: pin.basisVersion, basis: pin.basis)
+            selection: pin.selection, attemptID: pin.attemptID, basisVersion: pin.basisVersion, basis: pin.basis)
         await #expect(throws: (any Error).self) {
             try await f.gateway.searchWorkspace(f.input(), caller: .run(fake), in: f.state)
         }
@@ -206,16 +208,30 @@ struct AreaReadTests {
         await #expect(throws: (any Error).self) {
             try await f.gateway.searchWorkspace(f.input(), caller: .run(fake), in: f.state)
         }
-        var greeting = Fixture()
-        let hello = try greeting.run(question: "你好")
-        #expect(hello.basis?.workspaceRead == nil)
+    }
+
+    @Test(arguments: ["你好", "查看例会"])
+    func localWorkspaceAccessRequiresTheSameTurnSelection(_ question: String) async throws {
+        for lookup in [nil, false, true] as [Bool?] {
+            var f = Fixture()
+            let pin = try f.run(question: question, localLookup: lookup)
+            if lookup == true {
+                let page = try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+                #expect(page.total == 3)
+            } else {
+                #expect(pin.basis?.workspaceRead == nil)
+                await #expect(throws: (any Error).self) {
+                    try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+                }
+            }
+        }
     }
 }
 
 extension AreaReadTests {
     @Test func citationsUseTheFrozenSourceAndCannotSilentlyFollowAnEdit() async throws {
         var f = Fixture()
-        let pin = try f.run()
+        let pin = try f.run(localLookup: true)
         let page = try await f.gateway.searchWorkspace(f.input(area: f.work.id), caller: .run(pin), in: f.state)
         let source = try #require(page.hits.first?.source)
         var trace = ContextTrace()
