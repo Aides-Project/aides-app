@@ -1,4 +1,5 @@
 import AidesCore
+import Foundation
 import Testing
 
 struct HomeSubagentDeclineTests {
@@ -7,10 +8,13 @@ struct HomeSubagentDeclineTests {
         #expect(draft.delivery == nil)
         draft.choices = draft.slots.map { _ in .main }
         let review = try #require(draft.delivery)
-        for role in [ComparisonDelivery.Role.planning, .first, .second] {
-            #expect(!review.question(for: role).contains(text))
+        #expect(review.conditions.map(\.text) == draft.slots)
+        for part in draft.slots {
+            for role in [ComparisonDelivery.Role.planning, .first, .second] {
+                #expect(!review.question(for: role).contains(part))
+            }
+            #expect(review.question(for: .answer).contains(part))
         }
-        #expect(review.question(for: .answer).contains(text))
         #expect(!review.isValid(question: text + "!", originals: draft.originals, mode: .home))
     }
 

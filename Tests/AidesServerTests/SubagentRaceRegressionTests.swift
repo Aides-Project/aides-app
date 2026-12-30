@@ -88,16 +88,18 @@ struct SubagentRaceRegressionTests {
                 }
                 return String(decoding: try JSONSerialization.data(withJSONObject: ["spawn": jobs]), as: UTF8.self)
             }
+            let titles = frame.pages.map { page in page.items.compactMap { $0["title"]?.text } }
+            #expect(frame.pages.allSatisfy { $0.ids.isEmpty })
             if prompt.contains("Read-only subagent") {
-                if frame.titleReferences == [["Kite", "Cedar"]] {
+                if titles == [["Kite", "Cedar"]] {
                     try #require(prompt.contains(#"{"read":"next"}"#))
                     return #"{"read":"next"}"#
                 }
-                #expect(frame.titleReferences == [["Kite", "Cedar"], ["Pine"]])
+                #expect(titles == [["Kite", "Cedar"], ["Pine"]])
                 return #"{"report":"Last title verified","quotes":["Pine"]}"#
             }
             if prompt.contains("Subagent coordinator") { return #"{"action":"wait"}"# }
-            return frame.titleReferences.flatMap { $0 }.joined(separator: ", ")
+            return titles.flatMap { $0 }.joined(separator: ", ")
         }
         #expect(result.status == .completed)
         #expect(result.answer == "Kite, Cedar, Pine")
