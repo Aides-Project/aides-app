@@ -28,7 +28,8 @@ extension RecordBindingTests {
         #expect(!plan.input.blocks.contains { $0.text.contains("Harbor-old") })
         _ = try turn.prepareLookup(model:f.model)
         let menu = turn.offers.filter { $0.op == "read_operation" }
-        #expect(menu.count == 1 && menu.first?.name.contains("Harbor") == true)
+        #expect(menu.count == 2 && menu.first?.name.contains("Harbor") == true)
+        #expect(menu.last?.name.contains("Studio") == true)
         await #expect(throws:LookupFailure.self) {
             try await turn.evaluate(read(op.handle,#"{"limit":1}"#,column:"note"), latest:live)
         }

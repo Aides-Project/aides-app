@@ -6,7 +6,7 @@ import Testing
 extension RecordBindingTests {
     @Test(arguments: ["Harbor Index only.", "检查这两个来源。", "Translate “use Studio Index”.", "Hola"],
           ["Harbor", "Studio", "neither"])
-    func chooserRatherThanWordingControlsObject(_ question: String, _ selected: String) async throws {
+    func chooserRanksGrantedObjectsWithoutReadingThem(_ question: String, _ selected: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let (seed, claim) = try await prepare(f, question, only:selected)
@@ -18,8 +18,11 @@ extension RecordBindingTests {
         if turn.needsLookup {
             _ = try turn.prepareLookup(model:f.model)
             let allowed = turn.offers.filter { $0.op == "read_operation" }
-            #expect(allowed.count == expected.count)
-            #expect(allowed.allSatisfy { $0.name.contains(selected + " Index") })
+            #expect(allowed.count == 2)
+            #expect(allowed.contains { $0.name.contains("Harbor Index") })
+            #expect(allowed.contains { $0.name.contains("Studio Index") })
+            #expect(allowed.filter { $0.name.contains("(selected)") }.count == expected.count)
+            if selected != "neither" { #expect(allowed.first?.name.contains(selected + " Index") == true) }
             _ = try await turn.evaluate(#"{"action":"answer"}"#, latest:{ await store.snapshot() })
         }
         #expect(turn.reads == 0)
@@ -27,7 +30,7 @@ extension RecordBindingTests {
     }
 
     @Test(arguments: ["search_operations", "search_components"], ["*", "Harbor"])
-    func repeatedDirectoryCannotDiscoverAnotherBinding(_ op: String, _ query: String) async throws {
+    func repeatedDirectorySearchPreservesGrantedBindingsAndDoesNotRead(_ op: String, _ query: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let (seed,claim) = try await prepare(f, "Read Harbor Index.", only:"Studio", lookup:false)
@@ -38,8 +41,9 @@ extension RecordBindingTests {
         _ = try await turn.evaluate(search,latest:{ await store.snapshot() })
         _ = try turn.prepareLookup(model:f.model)
         let menu = turn.offers.filter { $0.op == "read_operation" }
-        #expect(menu.count == 1 && menu.first?.name.contains("Studio") == true)
-        #expect(!turn.offers.contains { $0.name.contains("Harbor") })
+        #expect(menu.count == 2 && menu.first?.name.contains("Studio") == true)
+        #expect(menu.last?.name.contains("Harbor") == true)
+        #expect(Set(menu.map(\.handle)).count == 2)
         #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
     }
 }

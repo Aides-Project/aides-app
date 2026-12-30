@@ -179,7 +179,9 @@ struct RecordBindingTests {
         #expect(turn.needsReplacementRead && turn.verifiedIDs.isEmpty)
         _ = try turn.prepareLookup(model:f.model)
         let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
-        #expect(turn.offers.filter { $0.op == "read_operation" }.count == 1)
+        let offers = turn.offers.filter { $0.op == "read_operation" }
+        #expect(offers.count == 2 && offers.first?.name.contains("Harbor") == true)
+        #expect(offers.last?.name.contains("Studio") == true)
         await #expect(throws:LookupFailure.self) {
             try await turn.evaluate(read(handle,#"{"limit":1,"ids":["Q17"]}"#,column:"note"),latest:live)
         }

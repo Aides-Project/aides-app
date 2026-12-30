@@ -51,13 +51,14 @@ struct DefaultAreaToolTests {
         let before = await live()
         var selection = TurnSelection(revision: try #require(before.contextRevision))
         selection.modelID = f.model.id
+        selection.preferenceRevision = before.app.settings.preferenceRevision
         selection.lookup = false
         if choice == .approveA { selection.approved = [a] }
         if choice == .messageOnly { selection.messageOnly = true }
         let input = NewMessage(inputPolicyVersion: 3, text: "Review these cards.", modelID: f.model.id,
             approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice == .none ? nil : selection,
-            expectedRoute: try #require(ChatModelRoute(f.model, in: before.app)), requestID: UUID())
+            expectedRoute: ChatModelRoute(f.model, in: before.app), requestID: UUID())
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         let claim = try #require(try await store.claimQueuedReply())
         let state = await live()
@@ -110,8 +111,9 @@ struct DefaultAreaToolTests {
         let receipts = checked.agentReceipts(claim.run.id)
         try #require(receipts.count == 1)
         let (receiptID, receipt) = receipts[0]
-        #expect(receipt["binding"]?.uuid == b && receipt["status"] == .string("ok"))
+        #expect(receipt["binding"]?.uuid == b && receipt["status"] == .string("excerpt"))
         let preview = try #require(receipt["preview"]?.stringValue)
+        #expect(receipt["resultDigest"]?.text == LocalImport.digest(Data(preview.utf8)))
         #expect(preview.contains("Studio-new"))
         #expect(!["North", "green", "Studio-old", "Harbor-new", "Other-area"].contains { preview.contains($0) })
         let proof = try turn.evidence()
