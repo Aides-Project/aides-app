@@ -268,12 +268,12 @@ struct ContextPlan: Sendable {
                                text:"Use supplied dialogue for past statements. A current list value cannot establish them.")
                 : block
         }
-        let revised = ModelContext(applicationInstructions:header + "\n" + note + suffix,
+        let base = ModelContext(applicationInstructions:header,
                                    preference:input.preference, history:input.history, currentMessage:input.currentMessage)
             .including(blocks,localOnly:input.localOnly,removalOrder:[])
             .prioritizing(citations:[],messages:messages,lowerPriority:lowerPriority)
-        guard budget.accommodates(revised), let size = try? revised.inputBytes(),
-              size <= ModelRequest.maximumInputBytes else { return }
+        guard let revised = try? base.appendingInstructions(note + suffix),
+              budget.accommodates(revised), let size = try? revised.inputBytes() else { return }
         input = revised
         trace.estimatedBytes = size
     }
