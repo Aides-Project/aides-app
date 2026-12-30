@@ -15,7 +15,9 @@ import zipfile
 smoke = runpy.run_path(str(Path(__file__).with_name("test-server.py")))
 Server, Client, require = (smoke[k] for k in ("IsolatedServer", "Client", "require"))
 route = "/components/manage"
-client_abi = {"hostCapabilities": {"command": 1}}
+# The two fixed commands are CLI operations. A page with a chat entry
+# additionally requires the chatSummary wire ABI, including at bind time.
+client_abi = {"hostCapabilities": {"chatSummary": 1}}
 
 
 def uid():
@@ -91,7 +93,10 @@ def exercise(server, root, package):
     fields = {"installation": identity, "area": area}
     grant = {**fields, "kind": "connector", "entry": "folder", "name": "Synthetic folder",
              "directoryToken": ticket, "operations": ["location", "entries"]}
-    peer.post(route, {"revision": catalog()["revision"], "action": "bind", "binding": grant, **client_abi}, status=403)
+    attempted = {"revision": catalog()["revision"], "action": "bind", "binding": grant}
+    if installation.get("hostRequirements", {}).get("chatSummary") == 1:
+        peer.post(route, attempted, status=400)
+    peer.post(route, {**attempted, **client_abi}, status=403)
     bindings = change("bind", binding=grant)["bindings"]
     first = bindings[0]
     require("directoryID" not in first and str(folder.resolve()) not in str(first), "Leaked filesystem details")
@@ -147,7 +152,10 @@ def exercise(server, root, package):
     for filename in ("A.txt", "Notes.md", ".hidden"):
         require((original / filename).read_text() == "private fixture", "Uninstall affected an external file")
     print("PASS Terminal ZIP", hashlib.sha256(package).hexdigest())
-    print("PASS paired approvals, restart, pwd and ls, folder replacement, upgrade, stale approval and independent reinstall")
+    if installation.get("hostRequirements", {}).get("chatSummary") == 1:
+        print("PASS missing chatSummary rejected with 400")
+    print("PASS remote folder binding rejected with 403, paired approvals, restart, pwd and ls, folder replacement, "
+          "upgrade, stale approval, unbinding and independent reinstall")
 
 
 if __name__ == "__main__":
