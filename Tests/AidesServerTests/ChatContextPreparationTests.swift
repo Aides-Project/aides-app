@@ -286,8 +286,8 @@ extension ChatContextPreparationTests {
     // Seed actual v5 rows, including the original authority. A damaged
     // present-day task is not a substitute for a pre-pin queued task.
     @Test func migratedQueuedInputChecksOriginalBeforePreparationAndDispatch() async throws {
-        for cloud in [false,true] {
-            for pinned in [false,true] {
+        for pinned in [false,true] {
+            for cloud in [false,true] {
                 for limited in [false,true] {
                     try await migratedQueue(cloud:cloud, pinned:pinned, limited:limited)
                 }
@@ -357,10 +357,21 @@ extension ChatContextPreparationTests {
             input = nil
         }
         // Revalidate even when asked to dispatch an already prepared frame.
-        let frame = input ?? ModelContext(applicationInstructions:ChatContextPreparation.applicationInstructions,
-            preference:nil,history:[],currentMessage:ModelMessage(role:.user,text:current.text,sourceMessageID:current.id))
-        let plan = ContextPlan(purpose:.reply,input:frame,trace:.init())
-        let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:ComponentRegistry(workspace:root))
+        let registry = ComponentRegistry(workspace:root)
+        let plan: ContextPlan
+        if let pin = snapshot.context.requests[claim.run.id], let input {
+            var session = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,model:model,
+                                                registry:registry,base:input)
+            plan = try session.plan(.reply,model:model)
+        } else {
+            let prior = chat.messages.dropLast().map {
+                ModelMessage(role:$0.role == .user ? .user : .assistant,text:$0.text,sourceMessageID:$0.id)
+            }
+            let frame = input ?? ModelContext(applicationInstructions:ChatContextPreparation.applicationInstructions,
+                preference:nil,history:prior,currentMessage:ModelMessage(role:.user,text:current.text,sourceMessageID:current.id))
+            plan = ContextPlan(purpose:.reply,input:frame,trace:.init())
+        }
+        let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry)
         var approved = false
         do {
             try policy.validate(snapshot)
