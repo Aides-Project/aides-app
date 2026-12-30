@@ -43,54 +43,73 @@ struct ComparisonGuidanceTests {
         }
     }
 
+    // Both packages have a current Area list grant. Solo permits discovery,
+    // never delegation. Stop at the menu before checking the final answer.
+    private static func ordinaryResponse(_ data: Data, question: String, stream: Bool,
+                                         messageOnly: Bool = false) throws -> SubagentAPI.Reply {
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rules = try #require(fields["instructions"] as? String)
+        #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
+        #expect(!rules.contains("Read-only subagent") && !rules.contains("\"spawn\""))
+        let lookup = Flagship.Frame.isLookup(rules)
+        if !stream {
+            let purpose: ContextPurpose = lookup ? .lookup : .reply
+            #expect(fields["max_output_tokens"] as? Int == purpose.outputLimit)
+        }
+        let input = try #require(fields["input"] as? [[String: Any]])
+        try #require(input.count == 1 && input[0]["role"] as? String == "user")
+        var wire = URLRequest(url: URL(fileURLWithPath: "/"))
+        wire.httpBody = data
+        let frame = try Flagship.Frame(wire, expectsStream: stream)
+        let visible = String(decoding: data, as: UTF8.self)
+        #expect(!visible.contains("Quartz") && !visible.contains("2027-04-01"))
+        if messageOnly {
+            #expect(!lookup && frame.blocks.isEmpty)
+            #expect(input[0]["content"] as? String == question)
+        } else {
+            let parts = try #require(input[0]["content"] as? [[String: String]])
+            #expect(parts.last == ["type": "input_text", "text": question])
+            if lookup {
+                #expect(frame.blocks.allSatisfy { $0.kind == .progress })
+                #expect(frame.blocks.filter { $0.citation == "device" }.count == 1)
+                let packages = RealComponentFixture.Package.allCases
+                #expect(frame.reads.count == packages.count)
+                for package in packages {
+                    #expect(frame.reads.contains { $0.name.contains(package.label) })
+                }
+                return .text(#"{"action":"answer"}"#)
+            }
+            #expect(frame.blocks.map(\.citation) == ["device"] && frame.offers.isEmpty)
+        }
+        return .text("Reviewed.")
+    }
+
     @Test(arguments: Request.allCases)
     func ordinaryDirectAnswer(_ request: Request) async throws {
         let question = request.question
         let result = try await SubagentFixture.observe(question, grants: "none", solo: true, clock: .init(),
             billing: .openai, noLookup: true) { data, _ in
-            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            let rules = try #require(fields["instructions"] as? String)
-            #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
-            #expect(!rules.contains("Read-only subagent"))
-            #expect(fields["max_output_tokens"] as? Int == ContextPurpose.reply.outputLimit)
-            let input = try #require(fields["input"] as? [[String: Any]])
-            let content = try #require(input.first?["content"])
-            let text = content as? String ?? (content as? [[String: String]])?.compactMap { $0["text"] }.joined()
-            #expect(text?.contains(question) == true)
-            return .text("Reviewed.")
+            try Self.ordinaryResponse(data, question: question, stream: false)
         }
-        #expect(result.status == .completed)
-        #expect(result.receipts.isEmpty)
-        #expect(result.calls.map(\.purpose) == [.reply])
+        #expect(result.status == .completed && result.answer == "Reviewed.")
+        #expect(result.receipts.isEmpty && result.calls.allSatisfy { $0.subagent == nil })
+        #expect(result.calls.map(\.purpose) == [.lookup, .reply])
     }
 
     @Test(arguments: [false, true], ["", "x"])
     func ordinaryReplyWindow(_ messageOnly: Bool, _ last: String) async throws {
-        // Ordinary chat also requires the authenticated device block. Only
-        // an explicit message-only turn omits that block and its instructions.
+        // Only an explicit message-only turn omits both discovery and device scope.
         let padding = messageOnly ? 333 : last.isEmpty ? 180 : 270
         let question = "Compare both totals.\nQuote A: 123 credits." +
             String(repeating: " abc", count: padding) + last + "\nQuote B: 127 credits."
         let result = try await SubagentFixture.observe(question, grants: "none", solo: true,
             clock: .init(), noLookup: true, subscriptionWindow: 4096, messageOnly: messageOnly) { data, _ in
-            let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            let rules = try #require(fields["instructions"] as? String)
-            #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
-            let input = try #require(fields["input"] as? [[String: Any]])
-            try #require(input.count == 1 && input[0]["role"] as? String == "user")
-            if messageOnly {
-                #expect(input[0]["content"] as? String == question)
-            } else {
-                let parts = try #require(input[0]["content"] as? [[String: String]])
-                #expect(parts.last == ["type": "input_text", "text": question])
-                var wire = URLRequest(url: URL(fileURLWithPath: "/"))
-                wire.httpBody = data
-                #expect(try Flagship.Frame(wire).blocks.map(\.citation) == ["device"])
-            }
-            return .text("Reviewed.")
+            try Self.ordinaryResponse(data, question: question, stream: true, messageOnly: messageOnly)
         }
-        #expect(result.status == .completed)
-        #expect(result.calls.map(\.purpose) == [.reply])
+        #expect(result.status == .completed && result.answer == "Reviewed.")
+        #expect(result.receipts.isEmpty && result.calls.allSatisfy { $0.subagent == nil })
+        let expected: [ContextPurpose] = messageOnly ? [.reply] : [.lookup, .reply]
+        #expect(result.calls.map(\.purpose) == expected)
     }
 
     @Test(arguments: [7705, 7706, 8200])

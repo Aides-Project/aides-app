@@ -22,8 +22,10 @@ struct SubagentAPITests {
         return instructions
     }
 
-    @Test(arguments: [true, false], [false, true])
-    func completedEnvelopeAndLengthStop(_ complete: Bool, noLookup: Bool) async throws {
+    enum Scope: CaseIterable, Sendable { case ordinary, lookup, messageOnly }
+
+    @Test(arguments: [true, false], Scope.allCases)
+    func completedEnvelopeAndLengthStop(_ complete: Bool, scope: Scope) async throws {
         let envelope = complete
             ? #"{"status":"completed","output":[{"type":"reasoning"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Good morning!"}]}],"usage":{"input_tokens":83,"output_tokens":11,"output_tokens_details":{"reasoning_tokens":7}}}"#
             : #"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Unfinished partial reply"}]}],"usage":{"input_tokens":83,"output_tokens":2048,"output_tokens_details":{"reasoning_tokens":2044}}}"#
@@ -33,19 +35,33 @@ struct SubagentAPITests {
         #expect(receipt.incompleteReason == (complete ? nil : "max_output_tokens"))
         #expect(receipt.usage?.output_tokens_details?.reasoning_tokens == (complete ? 7 : 2044))
         #expect(try SubagentAPI.Reply.json(data).payload().body == data)
+        // noLookup alone omits the selection. Only messageOnly excludes
+        // the two installed, eligible Area bindings from the frozen menu.
+        let isolated = scope == .messageOnly
         let report = try await SubagentFixture.observe("Hello", grants: "none", solo: true, clock: .init(),
-                                                       billing: .openai, noLookup: noLookup) { body, _ in
+            billing: .openai, noLookup: scope != .lookup, messageOnly: isolated, setup: { fixture, claim in
+                let state = await fixture.service.store.snapshot()
+                let pin = try #require(state.context.requests[claim.run.id])
+                let basis = try #require(pin.basis)
+                #expect((pin.selection == nil) == (scope == .ordinary))
+                #expect(!pin.permitsSubagents && basis.selectedConnectors == nil)
+                let connectors = (state.bindings ?? []).filter {
+                    $0.kind == .connector && $0.area == fixture.area.id && $0.enabled && $0.eligible
+                }
+                try #require(connectors.count == RealComponentFixture.Package.allCases.count)
+                for binding in connectors {
+                    #expect(basis.permitsAreaTool(binding.id) == !isolated)
+                }
+            }) { body, _ in
             let rules = try Self.instructions(body)
-            // Solo disallows delegation. A separately enabled lookup still has
-            // its own planning turn, which must not receive the answer envelope.
             #expect(!rules.contains("\"spawn\""))
             if Flagship.Frame.isLookup(rules) {
-                try #require(!noLookup)
+                try #require(!isolated)
                 return .text(#"{"action":"answer"}"#)
             }
             return .json(data)
         }
-        let expected: [ContextPurpose] = noLookup ? [.reply] : [.lookup, .reply]
+        let expected: [ContextPurpose] = isolated ? [.reply] : [.lookup, .reply]
         #expect(report.calls.map(\.purpose) == expected)
         #expect(report.calls.allSatisfy { $0.subagent == nil })
         #expect(report.events.allSatisfy { $0.subagents == nil })
