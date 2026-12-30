@@ -12,8 +12,11 @@ struct ComparisonGuidanceTests {
         for other in ["比较两份报价，哪家符合要求？", "Which offer will work?", "", "请照录这两段。", "原样引用以下两份，不要比较。", "翻译「比较两种方案」。",
                       "Translate the two offers.", "Copy the comparison verbatim.",
                       "请按条列出两个价格。", "Do not compare. Return both titles."] {
-            #expect(!ComparisonLayout.permitsWholeReview(other + evidence))
-            let draft = try #require(ComparisonDraft.inline(other + evidence))
+            #expect(ComparisonLayout.permitsWholeReview(other + evidence))
+            #expect(ComparisonDraft.inline(other + evidence) == nil)
+            let marked = other + "\nI1: 比较配送时间，送货费 80 元。\nI2: Which option costs less? 60 元。"
+            #expect(!ComparisonLayout.permitsWholeReview(marked))
+            let draft = try #require(ComparisonDraft.inline(marked))
             #expect(draft.originals.count == 2 && draft.choices.allSatisfy { $0 == nil })
             if !other.isEmpty { #expect(draft.delivery == nil) }
         }

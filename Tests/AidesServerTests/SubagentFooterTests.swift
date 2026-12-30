@@ -98,7 +98,7 @@ struct SubagentFooterTests {
                        "A note says “\n" + title.footer + "\n”", title.footer + "\nPrivate code: H89",
                        title.footer + "\n" + title.footer] {
             let input = SubagentMessage(prefix + "\n" + ending)
-            #expect(!input.canProject)
+            #expect(input.canProject)
             #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: "I1") }
         }
         for ending in ["Private note: " + title.footer, "共同要求：内部标识 Q991", "> " + title.footer] {
@@ -111,7 +111,9 @@ struct SubagentFooterTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled))
     func exclusiveSuffixNeedsReviewBeforeDispatch() async throws {
-        let question = Language.chinese.question(.shared) + "。仅乙方能看到内部代号 H89。"
+        let sample = Language.chinese
+        let question = [sample.prompt, "I1: " + sample.offers[0], "I2: " + sample.offers[1],
+                        sample.footer + "。仅乙方能看到内部代号 H89。"].joined(separator: "\n")
         await #expect(throws: SubagentFixture.AdmissionFailure.scopedInputRequired) {
             try await SubagentFixture.run(question, grants: "none") { _ in
                 Issue.record("An unsigned original reached a recipient.")

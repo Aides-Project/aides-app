@@ -51,9 +51,7 @@ struct SubagentAPITests {
     private static let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
 
     private static func approvedRevisionChecks() throws -> ComparisonDelivery {
-        var draft = try #require(ComparisonDraft.inline(SubagentRevisionTests.question))
-        draft.shareAll()
-        return try #require(draft.delivery)
+        try ReviewedPair.threeLines(SubagentRevisionTests.question)
     }
 
     @Test(arguments: [true, false])

@@ -19,7 +19,7 @@ struct SubagentContinuationTests {
             for separator in ["\n", "\n    ", "\r\n\t", "\r", "\n\n", "；", " ", "：", ". "] {
                 let body = second + "\n内部备注：仅供本方。" + separator + term
                 let text = [heading, first, body].joined(separator: "\n")
-                #expect(!SubagentMessage(text).canProject)
+                try ReviewedPair.whole(text)
                 let pair = try ReviewedPair.make(heading, first, body)
                 let a = pair.question(for: .first)
                 let b = pair.question(for: .second)
@@ -70,7 +70,7 @@ struct SubagentContinuationTests {
             #expect(!pair.question(for: .first).contains("27831"))
         }
         let text = "核对。\n方案甲：120 元\n备注：甲方专用。\n方案乙：140 元\n备注：下一行仍是乙方内部预算。\n两份共同要求：至少 5 份，不超过 27831 元。"
-        #expect(!SubagentMessage(text).canProject)
+        try ReviewedPair.whole(text)
     }
 
     @Test func cannotTurnAnUnrecognisedQuotedFirstOfferIntoACommonInstruction() {
@@ -80,7 +80,7 @@ struct SubagentContinuationTests {
             for id in ["I1", "I2", "I3"] {
                 #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: id) }
             }
-            #expect(!input.canProject)
+            #expect(input.canProject)
         }
     }
 }
