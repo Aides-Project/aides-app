@@ -34,6 +34,7 @@ struct ReadConditions: Sendable {
 /// schema and dataset access. Only a bounded scalar column leaves this step.
 struct RecordRestriction {
     static let maximumRows = 100
+    let target: SourceLocation
     let revision: Int
     let field: String?
     let offset: Int
@@ -48,6 +49,7 @@ struct RecordRestriction {
               params.keys.allSatisfy({ schema["properties"]?[$0] != nil }),
               input["revision"] == nil || input["revision"]?.intValue == stamp,
               (try? ComponentSchema.check(input, schema)) != nil else { throw invalid }
+        target = action.location
         revision = stamp
         if ReadConditions.pagedList(action) {
             guard let count = input["limit"]?.intValue, (1...Self.maximumRows).contains(count) else { throw invalid }
