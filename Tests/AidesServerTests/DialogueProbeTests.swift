@@ -935,5 +935,100 @@ struct DialogueProbeTests {
             #expect(!raw.contains("Private answer 3."))
         }
     }
+
+    @Test func directoryRejectsUnseenPositionsAndExpiredGrants() async throws {
+        let browse = #"{"action":"browse","startAt":2,"maxItems":2}"#
+        let open = #"{"action":"open","positions":[3,2]}"#
+        let scenarios: [(String,[String],String?,String,Int)] = [
+            ("v5",[browse],nil,"proposal",1),
+            ("v6",[open],nil,"proposal",1),
+            ("v6",[browse,#"{"action":"open","positions":[1,2]}"#],nil,"proposal",2),
+            ("v6",[browse,#"{"action":"open","positions":[2,2]}"#],nil,"proposal",2),
+            ("v6",[browse,#"{"action":"open","positions":[2,3],"chat":1}"#],nil,"proposal",2),
+            ("v6",[browse,#"{"action":"open","positions":[2],"positions":[3]}"#],nil,"proposal",2),
+            ("v6",[browse,#"{"action":"open","positions":[2,99]}"#],nil,"proposal",2),
+            ("v6",[browse,#"{"action":"open","positions":[2,7]}"#],nil,"proposal",2),
+            ("v6",[browse,open],"afterBrowse-forget","recheck",2),
+            ("v6",[browse,open],"afterBrowse-exclude","recheck",2),
+            ("v6",[browse,open],"afterBrowse-grant","recheck",2),
+            ("v6",["No lookups."],nil,"complete",1)
+        ]
+        for (index,scenario) in scenarios.enumerated() {
+            let (version,scripts,revoke,stage,frames) = scenario
+            let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let grant = ProbeStory.Grant(version:"synthetic-chat-"+version,first:1,last:10,
+                                         lastPairs:nil,fromDay:nil,throughDay:nil)
+            let turns = (1...10).map { ["Trial \($0)","Reply \($0)"] }
+            let story = ProbeStory(turns:turns,ask:"Is there a later one?",grant:grant,days:nil,
+                                   window:8192,scripts:scripts,revoke:revoke,lookup:true)
+            let result = await Self.run(story,in:folder)
+            #expect(result.stage == stage,"case \(index)")
+            #expect(result.frames.count == frames)
+            #expect(result.frames.allSatisfy { $0.positions == Array(5...10) })
+            let next = ProbeExchange(folder:folder,scripts:nil).file(frames,"request")
+            #expect(!FileManager.default.fileExists(atPath:next.path))
+        }
+    }
+
+    @Test func directoryPagesKeepRelativeNumbersAndBatchOpenAtomically() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v6-local",first:2,last:19,
+                                     lastPairs:18,fromDay:4,throughDay:18)
+        let turns = (1...20).map { ["Row \($0).","Response \($0)."] }
+        let browse = #"{"action":"browse","maxItems":3}"#
+        let question = "Has the number changed?"
+        var story = ProbeStory(turns:turns,ask:question,grant:grant,days:Array(1...20),
+            window:8192,scripts:[browse,browse,#"{"action":"open","positions":[6,1,3]}"#,"Done."],
+            revoke:nil,lookup:true)
+        story.senderReview = ProbeSenderGrant(version:"synthetic-sender-v1",device:"sender",
+            model:"qwen3.5-4b-4bit",questionSHA256:LocalImport.digest(Data(question.utf8)),
+            proposal:#"{"scope":"last","count":14,"excludeProjectMemory":true}"#)
+        let report = await Self.run(story,in:folder)
+        try #require(report.stage == "complete" && report.frames.count == 4)
+        let first = try #require(report.frames[0].localResult)
+        let second = try #require(report.frames[1].localResult)
+        #expect(first.directory?.positions == [1,2,3])
+        #expect(first.nextStartAt == 4)
+        #expect(second.directory?.positions == [4,5,6])
+        #expect(second.directory?.remaining == 0)
+        #expect(second.nextStartAt == nil)
+        #expect(report.frames[3].positions == [1,3,6] + Array(7...12))
+        for i in 0..<4 {
+            let bytes = try Data(contentsOf:ProbeExchange(folder:folder,scripts:nil).file(i,"request"))
+            let raw = String(decoding:bytes,as:UTF8.self)
+            #expect(!raw.contains("Row 6.") && !raw.contains("Row 19."))
+            #expect(raw.contains("1=Row 7.") == (i == 1))
+            #expect(raw.contains("4=Row 10.") == (i == 2))
+            #expect(raw.contains("Response 7.") == (i == 3))
+            #expect(!raw.contains("Response 8."))
+        }
+    }
+
+    @Test func oversizedDirectoryOpenPreservesEveryExistingPair() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v6",first:1,last:12,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        var turns = (1...12).map { ["Option \($0)","Answer \($0)."] }
+        turns[2][1] = String(repeating:"oversize ",count:1500)
+        let story = ProbeStory(turns:turns,ask:"What was the choice?",grant:grant,days:nil,
+            window:8192,scripts:[#"{"action":"browse"}"#,#"{"action":"open","positions":[3,1]}"#,
+                                  #"{"action":"open","positions":[1]}"#,"Done."],revoke:nil,lookup:true)
+        let report = await Self.run(story,in:folder)
+        try #require(report.stage == "complete" && report.frames.count == 4)
+        let stop = try #require(report.frames[1].localResult)
+        #expect(stop.positions.isEmpty && stop.requiredUnits != nil)
+        #expect(report.frames[2].positions == Array(7...12))
+        #expect(report.frames[3].positions == [1] + Array(7...12))
+        let bytes = try Data(contentsOf:folder.appending(path:"02.request.json"))
+        let text = String(decoding:bytes,as:UTF8.self)
+        #expect(text.contains("open needs"))
+        #expect(!text.contains("Answer 1.") && !text.contains("oversize "))
+    }
 }
 #endif
