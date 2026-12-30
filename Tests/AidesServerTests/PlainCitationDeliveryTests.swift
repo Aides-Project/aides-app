@@ -55,6 +55,11 @@ struct PlainCitationDeliveryTests {
         try await verifyDelivery(rawText, searchText: "open")
     }
 
+    @Test func ordinaryFieldNamesAfterTasksReadRemainPlain() async throws {
+        try await verifyDelivery(#"{"blocks":3,"seconds":60}"#, searchText: "seconds")
+        try await verifyDelivery(#"{"script":"Latin","country":"France"}"#, searchText: "Latin")
+    }
+
     private func verifyDelivery(_ rawText: String, searchText: String) async throws {
         try await RealComponentFixture.isolated(syntheticResponses: true) { f in
             let (claim, sources, _) = try await SubagentFixture.submit(Self.question, fixture: f, grants: "tasks", billing: .openai)

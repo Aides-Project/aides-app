@@ -198,11 +198,6 @@ struct PresentationProposal: Sendable {
         // Inspect complete objects, including fenced examples, only to
         // withhold protocol data. Never render the decoded value.
         if answer.contains("{") {
-            // Escaped scripts can also appear inside a quoted JSON string.
-            if answer.contains("\\\""), answer.range(
-                of: #"(?i)\\"(?:blocks|initialState|script|fileDrafts)\\"\s*:"#,
-                options: .regularExpression
-            ) != nil { return true }
             var candidate = answer.trimmingCharacters(in: .whitespacesAndNewlines)[...]
             let fence = String(candidate.prefix(3))
             if (fence == "```" || fence == "~~~"), candidate.hasSuffix(fence),
@@ -216,25 +211,51 @@ struct PresentationProposal: Sendable {
             if let data = try? ComponentJSONDocument.decode(
                 bytes, path: "text", maxDepth: MessagePresentationLimits.maxDepth + (array ? 1 : 0)
             ) {
-                return containsDisplayData(data)
+                return containsDisplayData(data, inspectStrings: true)
             }
         }
+        return containsDisplayFragment(answer)
+    }
+
+    private static func containsDisplayFragment(_ answer: String) -> Bool {
         // Outside complete JSON, protect incomplete keys and leaked display
         // fields, not every object literal in a code sample.
         return answer.range(
-            of: #"(?i)\{\s*(?:\\?"[^"\r\n]*(?:"\s*)?)?$|"(?:blocks|summary|payload|initialState|script|fileDrafts|points)"\s*:"#,
+            of: #"(?i)\{\s*(?:\\?"[^"\r\n]*(?:"\s*)?)?$|"(?:blocks|summary|payload|initialState|script|fileDrafts|points)\\?"\s*:"#,
             options: .regularExpression
         ) != nil
     }
 
-    private static func containsDisplayData(_ value: ComponentJSON) -> Bool {
+    private static func containsDisplayData(_ value: ComponentJSON, inspectStrings: Bool) -> Bool {
         switch value {
         case .object(let fields):
             let keys = Set(fields.keys.map { $0.lowercased() })
-            if !keys.isDisjoint(with: ["script", "initialstate", "filedrafts", "blocks"]) { return true }
-            if keys.contains("kind"), !keys.isDisjoint(with: ["payload", "source", "points"]) { return true }
-            return fields.values.contains(where: containsDisplayData)
-        case .array(let items): return items.contains(where: containsDisplayData)
+            if keys.contains("kind"), !keys.isDisjoint(with: ["source", "points", "fallback"]) { return true }
+            for (key, member) in fields {
+                switch key.lowercased() {
+                case "blocks" where member.arrayValue != nil,
+                     "initialstate" where member.objectValue != nil || member.arrayValue != nil,
+                     "filedrafts" where member.boolValue != nil,
+                     "payload" where keys.contains("kind") && member.objectValue != nil:
+                    return true
+                case "script":
+                    // A script-only fragment, canvas fields or executable
+                    // syntax. A label in an unrelated record is ordinary data.
+                    if let body = member.stringValue,
+                       keys.count == 1 || !keys.isDisjoint(with: ["initialstate", "controls", "interaction"]) ||
+                       body.contains(where: { "{}();=`".contains($0) }) { return true }
+                default: break
+                }
+                if containsDisplayData(member, inspectStrings: inspectStrings) { return true }
+            }
+            return false
+        case .array(let items): return items.contains { containsDisplayData($0, inspectStrings: inspectStrings) }
+        case .string(let text) where inspectStrings && text.contains("{"):
+            // Apply the same shape check to a quoted object, at most once.
+            guard let object = try? ComponentJSONDocument.decode(
+                Data(text.utf8), path: "text", maxDepth: MessagePresentationLimits.maxDepth
+            ) else { return containsDisplayFragment(text) }
+            return containsDisplayData(object, inspectStrings: false)
         default: return false
         }
     }
