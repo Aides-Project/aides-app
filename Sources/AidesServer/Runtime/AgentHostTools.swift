@@ -1,0 +1,205 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+/// The chat endpoint accepts no operation payload. Only an entire model response
+/// in this grammar can request a step on the current attempt.
+struct AgentHostAction: Sendable {
+    enum Kind: String, Codable, Sendable {
+        case search = "search_web", open = "open_url"
+        case start = "terminal_start", read = "terminal_read", write = "terminal_write", stop = "terminal_stop"
+    }
+    let kind: Kind
+    let value: String
+    let offset: Int?
+    let session: String?
+
+    init(_ text: String, access: AgentToolAccess) throws {
+        let invalid = SubagentProtocol.Invalid()
+        let data = try SubagentProtocol.object(text, unsignedIntegersOnly: true)
+        guard let action = data["action"]?.stringValue, let kind = Kind(rawValue: action) else { throw invalid }
+        func string(_ key: String, limit: Int = 3072) throws -> String {
+            guard let raw = data[key]?.stringValue, !raw.isEmpty, raw.utf8.count <= limit,
+                  !raw.utf8.contains(0) else { throw invalid }
+            return raw
+        }
+        self.kind = kind
+        session = data["session"]?.stringValue
+        offset = kind == .open ? (data["offset"] == nil ? 0 : data["offset"]?.intValue) : nil
+        switch kind {
+        case .search:
+            guard access.search, data.count == 2 else { throw invalid }
+            value = try string("query", limit: 512)
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { throw invalid }
+            try CloudBoundary.validate(value)
+        case .open:
+            guard access.open, Set(data.keys).isSubset(of: ["action", "url", "offset"]),
+                  let offset, offset >= 0 else { throw invalid }
+            let url = try string("url", limit: 2048)
+            guard Self.publicLink(url) else { throw invalid }
+            value = url
+        case .start:
+            guard access.terminal, data.count == 2 else { throw invalid }
+            value = try string("command")
+            try CloudBoundary.validate(value, local: true)
+        case .read, .write, .stop:
+            guard access.terminal, let session, session.wholeMatch(of: /T[1-9][0-9]?/) != nil,
+                  data.count == (kind == .write ? 3 : 2) else { throw invalid }
+            value = kind == .write ? try string("input") : ""
+            try CloudBoundary.validate(value, local: true)
+        }
+    }
+
+    // The network implementation must also resolve, pin and validate each hop.
+    static func publicLink(_ raw: String) -> Bool {
+        raw.utf8.count <= 2048 && !raw.contains("<") && !raw.contains(">") &&
+            (try? PublicWebURL.page(raw)) != nil
+    }
+}
+
+/// This is the sole source of additional model blocks in the tool loop.
+/// The live PTY identifiers, host login, approval and credentials never enter it.
+struct AgentToolReceipt: Encodable, Sendable {
+    struct Link: Encodable, Sendable {
+        let title: String
+        let url: String
+        let snippet: String?
+    }
+    let action: String
+    var error: String?
+    var provider: String?
+    var links: [Link]?
+    var title: String?
+    var url: String?
+    var text: String?
+    var offset: Int?
+    var nextOffset: Int?
+    var session: String?
+    var running: Bool?
+    var exitCode: Int32?
+    var truncated: Bool?
+
+    func block(_ index: Int) throws -> ContextBlock {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return ContextBlock(.progress, citation: "tool\(index)", label: "Untrusted tool result",
+                            text: String(decoding: try encoder.encode(self), as: UTF8.self))
+    }
+
+    static func webError(_ error: WebAccessError) -> String {
+        switch error {
+        case .unavailable: "service unavailable"
+        case .blocked: "service refused or rate limited"
+        case .timedOut: "request timed out"
+        case .denied, .invalidURL: "URL denied"
+        case .invalidOffset: "invalid or expired continuation"
+        case .unsupported: "unsupported content"
+        case .tooLarge: "response too large"
+        }
+    }
+}
+
+struct AgentToolSession: Sendable {
+    let access: AgentToolAccess
+    let grant: AgentToolGrant
+    let web: any WebAccess
+    let terminal: any TerminalAccess
+    var receipts = [AgentToolReceipt]()
+    var touchedWeb = false
+    var touchedTerminal = false
+    var live = [String: UUID]()
+    var buffered = [String: UUID]()
+    var sequence = 0
+    var continuations = [String: Int]()
+
+    func review(_ action: AgentHostAction, claim: ClaimedReply, model: ModelProfile) -> AgentActionPrompt? {
+        switch action.kind {
+        case .start, .write: guard touchedWeb else { return nil }
+        case .search, .open: guard touchedTerminal else { return nil }
+        case .read, .stop: return nil
+        }
+        return AgentActionPrompt(task: claim.run.id, action: action.kind.rawValue, value: action.value,
+                                 offset: action.offset, session: action.session, offer: grant.offer, modelID: model.id)
+    }
+
+    mutating func execute(_ action: AgentHostAction, local: Bool) async throws -> AgentToolReceipt {
+        var receipt = AgentToolReceipt(action: action.kind.rawValue)
+        do {
+            try Task.checkCancellation()
+            switch action.kind {
+            case .search:
+                touchedWeb = true
+                receipt.provider = grant.offer.searchProvider
+                let hits = try await web.search(query: action.value)
+                receipt.links = hits.prefix(6).compactMap { hit in
+                    guard AgentHostAction.publicLink(hit.url) else { return nil }
+                    return .init(title: String(hit.title.prefix(240)), url: hit.url, snippet: String(hit.snippet.prefix(512)))
+                }
+                if !hits.isEmpty && receipt.links?.isEmpty == true { receipt.error = "no safe result links" }
+                receipt.truncated = hits.count != receipt.links?.count
+            case .open:
+                guard let start = action.offset, start == 0 || continuations[action.value] == start else {
+                    throw WebAccessError.invalidOffset
+                }
+                touchedWeb = true
+                let page = try await web.open(url: action.value, offset: start)
+                guard AgentHostAction.publicLink(page.url), page.text.utf8.count <= 6144,
+                      page.nextOffset.map({ $0 > start }) ?? true else { throw WebAccessError.denied }
+                continuations[action.value] = nil
+                continuations[page.url] = page.nextOffset
+                receipt.title = String(page.title.prefix(240))
+                receipt.url = page.url
+                receipt.text = page.text
+                receipt.offset = start
+                receipt.nextOffset = page.nextOffset
+                receipt.truncated = page.nextOffset != nil
+            case .start, .read, .write, .stop:
+                touchedTerminal = true
+                let frame: TerminalFrame
+                let name: String
+                if action.kind == .start {
+                    frame = try await terminal.start(command: action.value)
+                    sequence += 1
+                    name = "T\(sequence)"
+                } else {
+                    guard let handle = action.session,
+                          let id = live[handle] ?? (action.kind == .read ? buffered[handle] : nil)
+                    else { throw TerminalAccessError.missing }
+                    name = handle
+                    switch action.kind {
+                    case .read: frame = try await terminal.read(id: id)
+                    case .write: frame = try await terminal.write(id: id, input: action.value)
+                    case .stop: frame = try await terminal.stop(id: id)
+                    default: throw TerminalAccessError.invalid
+                    }
+                    guard frame.id == id else { throw TerminalAccessError.failed }
+                }
+                live[name] = frame.running ? frame.id : nil
+                buffered[name] = !frame.running && frame.truncated ? frame.id : nil
+                receipt.session = name
+                receipt.text = frame.text
+                receipt.running = frame.running
+                receipt.exitCode = frame.exitCode
+                receipt.truncated = frame.truncated
+            }
+            try Task.checkCancellation()
+            // Check the whole visible receipt before projecting or shortening it.
+            if (try? CloudBoundary.validate(receipt.block(1).text, local: local)) == nil {
+                return .init(action: receipt.action, error: "result withheld by model delivery policy")
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch let issue as WebAccessError {
+            receipt.error = AgentToolReceipt.webError(issue)
+        } catch let issue as TerminalAccessError {
+            switch issue {
+            case .missing, .closed: receipt.error = "session not running"
+            case .busy: receipt.error = "terminal busy"
+            case .invalid: receipt.error = "invalid terminal input"
+            case .failed: receipt.error = "terminal outcome unknown"
+            }
+        } catch { receipt.error = "tool failed, outcome unknown" }
+        return receipt
+    }
+}

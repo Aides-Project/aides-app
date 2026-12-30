@@ -36,7 +36,7 @@ struct AgentToolAccess: Sendable {
         value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         let denied = #"(?:不(?:要|许|准|能|可|得)?|禁止|别|无需|拒绝|不允许|勿|do not|don['’]t|never|must not|no |without |avoid )"#
         func excludes(_ target: String) -> Bool {
-            value.range(of: denied + #"[^，。！？.!?;；]{0,40}(?:"# + target + ")", options:.regularExpression) != nil
+            value.range(of: denied + #"[^,，。！？.!?;；]{0,40}(?:"# + target + ")", options:.regularExpression) != nil
         }
         guard !value.contains(/\b(?:offline only|stay offline|work offline|without internet)\b|离线(?:处理|回答|完成|运行)/),
               !excludes(#"联网|网络|上网|互联网|外网|出网|\b(?:network|internet|online)\b"#) else { return }

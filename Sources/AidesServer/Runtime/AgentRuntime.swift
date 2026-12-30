@@ -10,13 +10,18 @@ actor AgentRuntime {
     private let registry: ComponentRegistry
     private let clock: LookupClock
     private let useLoop: Bool
+    private let web: (any WebAccess)?
+    private let terminal: (any TerminalAccess)?
     private let started = ContinuousClock.now
     private var firstText: Int?
     private var streamID: UUID?
 
     init(_ claim: ClaimedReply, gateway: ModelGateway, notifications: ReplyNotifications, registry: ComponentRegistry,
          clock: LookupClock = LookupClock(),
-         useLoop: Bool = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1") {
+         useLoop: Bool = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
+         web: (any WebAccess)? = nil, terminal: (any TerminalAccess)? = nil) {
+        self.web = web
+        self.terminal = terminal
         self.clock = clock
         self.useLoop = useLoop
         self.claim = claim
@@ -49,7 +54,18 @@ actor AgentRuntime {
             }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
-            if claim.isHomeResearch {
+            if let request, request.selection?.agentTools != nil {
+                guard useLoop, !claim.isHomeResearch else { throw ObsoleteAttempt() }
+                let toolLoop = AgentToolLoop(claim: claim, model: model, gateway: gateway, registry: registry)
+                let liveClaim = claim
+                let store = gateway.store
+                let web = self.web ?? PublicWebClient(authorize: {
+                    try Task.checkCancellation()
+                    try liveClaim.validate(in: await store.snapshot(), model: model)
+                })
+                try await toolLoop.run(request, in: state, web: web, terminal: terminal ?? HostTerminal())
+                outcome = .completed
+            } else if claim.isHomeResearch {
                 try await research(model, in: state, preparation: preparation)
                 outcome = .completed
             } else if request?.usesPreferredName == true {

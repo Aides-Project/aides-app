@@ -61,7 +61,7 @@ struct DispatchPolicy: Sendable {
             }
             try claim.validate(in: state, model: model, status: status)
             if let pin = state.context.requests[claim.run.id], pin.selection?.agentTools != nil {
-                guard let step = agentToolStep, (0...3).contains(step), plan.trace.restricted,
+                guard let step = agentToolStep, (0...AgentToolLoop.maxSteps).contains(step), plan.trace.restricted,
                       plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
                       plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
                       plan.input.blocks.allSatisfy({ $0.kind == .progress }),

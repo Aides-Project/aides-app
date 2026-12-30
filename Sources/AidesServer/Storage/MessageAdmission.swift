@@ -30,7 +30,8 @@ extension ServerState {
                                  homeResearch: HomeResearchGrant? = nil, agentToolRoute: Bool = false) throws {
         guard agentToolRoute == (input.selection?.agentTools != nil) else { throw Abort(.forbidden) }
         if agentToolRoute {
-            guard let selection = input.selection, selection.permitsAgentTools,
+            guard app.chats.contains(where: { $0.id == scope.chatID && $0.role == .task }),
+                  let selection = input.selection, selection.permitsAgentTools,
                   selection.agentTools?.offer == agentToolOffer(for: deviceID),
                   input.expectedRoute == ChatModelRoute(model, in: app), input.requestID != nil,
                   homeResearch == nil, projectWork == nil, handoff == nil, input.sensitiveReply == nil,

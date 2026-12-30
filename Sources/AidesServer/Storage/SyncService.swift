@@ -151,6 +151,10 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
+                if let tools = context.requests[task.id]?.selection?.agentTools {
+                    metadata.agentWeb = tools.web
+                    metadata.agentTerminal = tools.terminal
+                }
                 if !metadata.status.isTerminal {
                     metadata.followUpModes = context.requests[task.id]?.followUpModes(in: self)
                 }

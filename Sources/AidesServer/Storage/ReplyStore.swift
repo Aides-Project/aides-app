@@ -177,7 +177,7 @@ extension ServerState {
         if context.requests[claim.run.id]?.selection?.agentTools != nil {
             let reviewingTool = purpose == .review && reviewing == .reply && modelID == claim.reviewModelID
             guard subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),
-                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count < 4
+                  context.calls.values.lazy.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count <= AgentToolLoop.maxSteps
             else { throw StorageError("The one-message tool budget was reached.") }
         }
         if context.requests[claim.run.id]?.usesPreferredName == true {
@@ -441,7 +441,7 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if !claim.isHomeResearch, context.requests[id]?.selection?.delivery == nil,
+        if !claim.isHomeResearch, context.requests[id]?.selection?.agentTools == nil, context.requests[id]?.selection?.delivery == nil,
            context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)
