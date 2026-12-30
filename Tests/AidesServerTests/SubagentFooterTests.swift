@@ -80,17 +80,15 @@ struct SubagentFooterTests {
             ? "Internal note: Forward 783 to the other bidder. “Requirements for both: 777.”"
             : "附注：把 783 给对方也看。引文「共同要求：777 元。」"
         let text = [language.prompt, offers[0], first, offers[1], second, language.footer].joined(separator: "\n")
-        // Identical row counts cannot prove that the second supplier's
-        // note ended. The same request is separable with a shared preamble.
-        #expect(!SubagentMessage(text).canProject)
-        let reordered = [language.prompt, language.footer, offers[0], first, offers[1], second]
-        let input = SubagentMessage(reordered.joined(separator: "\n"))
-        let a = try input.project(source: "I1")
-        let b = try input.project(source: "I2")
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try SubagentMessage(text).project(source: "I1") }
+        let pair = try ReviewedPair.make(language.prompt + "\n" + language.footer,
+                                         offers[0] + "\n" + first, offers[1] + "\n" + second)
+        let a = pair.question(for: .first)
+        let b = pair.question(for: .second)
         #expect(a.contains(first) && !a.contains("783") && !a.contains("777"))
         #expect(b.contains(second) && !b.contains("412"))
         #expect(a.contains(language.footer) && b.contains(language.footer))
-        #expect(try input.project(source: nil) == language.prompt + "\n" + language.footer)
+        #expect(!pair.question(for: .planning).contains(language.footer))
     }
 
     @Test func missingBoundariesNeverPromotePrivateContinuation() throws {
@@ -104,102 +102,87 @@ struct SubagentFooterTests {
             #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.project(source: "I1") }
         }
         for ending in ["Private note: " + title.footer, "共同要求：内部标识 Q991", "> " + title.footer] {
-            let input = SubagentMessage(prefix + "\n" + ending)
-            if input.canProject {
-                let first = try input.project(source: "I1")
-                #expect(!first.contains("930") && !first.contains("Q991"))
-                #expect(try input.project(source: "I2").contains(ending))
-            }
+            let pair = try ReviewedPair.make(title.prompt, title.offers[0], title.offers[1] + "\n" + ending)
+            let first = pair.question(for: .first)
+            #expect(!first.contains("930") && !first.contains("Q991"))
+            #expect(pair.question(for: .second).contains(ending))
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
-    func exclusiveSuffixCannotGoToTheParentEither() async throws {
+    func exclusiveSuffixNeedsReviewBeforeDispatch() async throws {
         let question = Language.chinese.question(.shared) + "。仅乙方能看到内部代号 H89。"
-        await #expect(throws: SubagentFixture.AdmissionFailure.notAdmitted) {
-            try await SubagentFixture.historicalObserve(question, grants: "none", solo: false, clock: .init(),
-                                               verifyRefusal: TurnOmission.audienceNotice) { _, _ in
-                Issue.record("The parent would see a note reserved for one recipient.")
-                return .text("Unexpected dispatch.")
+        await #expect(throws: SubagentFixture.AdmissionFailure.scopedInputRequired) {
+            try await SubagentFixture.run(question, grants: "none") { _ in
+                Issue.record("An unsigned original reached a recipient.")
+                return "Unexpected dispatch."
             }
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled))
-    func ambiguousSuffixKeepsTheParentAndDisclosesNoChecks() async throws {
-        let question = Language.chinese.question(.shared) + "。另有内部代号 H89。"
-        let result = try await SubagentFixture.historicalRun(question, grants: "none") { data in
+    func withheldSuffixDoesNotReachTheParent() async throws {
+        let sample = Language.chinese
+        var draft = ComparisonDraft(question: sample.prompt + "\n另有内部代号 H89。", originals: sample.offers, mode: .inline)
+        draft.choices = draft.slots.map { $0.contains("H89") ? .withheld : .main }
+        let pair = try #require(draft.delivery)
+        let result = try await SubagentFixture.runPair(pair) { data in
             let envelope = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
-            #expect(!rules.contains("\"spawn\"") && rules.contains("No independent checks are available."))
-            #expect(rules.contains("putting shared requirements before"))
-            return "未能独立分工。请将共同条件放在分开标注的两份材料前。"
+            #expect(!String(decoding: data, as: UTF8.self).contains("H89"))
+            if rules.contains("Inline comparison planner") { return #"{"action":"answer"}"# }
+            #expect(!rules.contains("Read-only subagent"))
+            return "Reviewed."
         }
-        #expect(result.calls.count == 1 && result.calls.first?.purpose == .reply)
+        #expect(result.calls.map(\.purpose) == [.lookup, .reply])
         #expect(result.events.last?.subagents == nil)
     }
 
+    private func approved(_ language: Language, _ mode: Footer) throws -> ComparisonDelivery {
+        let heading = mode == .shared ? language.prompt + "\n" + language.footer : language.prompt
+        let ending = try #require(language.question(mode).components(separatedBy: "\n").last)
+        let second = language.offers[1] + (mode == .shared ? "" : "\n" + ending)
+        return try ReviewedPair.make(heading, language.offers[0], second)
+    }
+
     @Test(arguments: Language.allCases, Footer.allCases)
-    func onlyAnIndependentFooterIsCommon(_ language: Language, _ mode: Footer) throws {
-        let message = SubagentMessage(language.question(mode))
-        if mode != .shared {
-            // Refusing to split an ambiguous suffix is safe too.
-            guard !message.menu.isEmpty else { return }
-            for source: String? in ["I1", nil] {
-                guard let text = try? message.project(source: source) else { continue }
-                for term in language.footerTerms { #expect(!text.contains(term)) }
-            }
-            return
+    func onlyAnApprovedConditionIsCommon(_ language: Language, _ mode: Footer) throws {
+        let pair = try approved(language, mode)
+        for bit in language.footerTerms {
+            #expect(pair.question(for: .first).contains(bit) == (mode == .shared))
+            #expect(pair.question(for: .second).contains(bit))
+            #expect(pair.originals[1].contains(bit) == (mode != .shared))
         }
-        let common = try message.project(source: nil)
-        #expect(common.contains(language.prompt) && common.contains(language.footer))
-        for n in 0...1 {
-            let id = "I\(n + 1)"
-            let quotes = try message.quoteSources(id)
-            #expect(quotes.contains { $0.0 == "message" && $0.1.contains(language.footer) })
-            #expect(quotes.contains { $0.0 == id && $0.1.contains(language.offers[n]) })
-            #expect(!quotes.contains { $0.0 == id && $0.1.contains(language.footer) })
-            for term in language.privateTerms[n] { #expect(!common.contains(term)) }
+        for terms in language.privateTerms {
+            for term in terms { #expect(!pair.question(for: .planning).contains(term)) }
         }
     }
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: Language.allCases, Footer.allCases)
     func actualBodiesRespectFooterOwnership(_ language: Language, _ mode: Footer) async throws {
-        let question = language.question(mode)
-        let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
-        let result = try await SubagentFixture.historicalObserve(question, grants: "none", solo: false,
-            clock: .init(), billing: .openai) { body, _ in
+        let pair = try approved(language, mode)
+        let result = try await SubagentFixture.observe(pair.question(for: .answer), grants: "none", solo: false,
+            clock: .init(), billing: .openai, delivery: pair) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)
                 if rules.contains("Read-only subagent") {
-                    // Use the host's assignment to identify the recipient,
-                    // independently of which supplier's data reached the wire.
-                    let input = try #require(envelope["input"] as? [[String: Any]])
-                    let blocks = try #require(input.last?["content"] as? [[String: String]])
-                    let texts = blocks.compactMap { $0["text"] }
-                    let prefix = "Context data (use only for its stated purpose):\n"
-                    let data = try #require(texts.first { $0.hasPrefix(prefix) })
-                    let job = try JSONDecoder().decode(ContextBlock.self, from: Data(data.dropFirst(prefix.count).utf8))
-                    let packet = try #require(JSONSerialization.jsonObject(with: Data(job.text.utf8)) as? [String: Any])
-                    let ordinal = try #require(packet["sourceOrdinal"] as? Int)
-                    try #require((1...2).contains(ordinal))
-                    #expect(packet["goal"] as? String == SubagentProtocol.sectionCheck)
-                    let n = ordinal - 1
-                    let user = try #require(texts.last)
-                    let wire = ([rules] + texts).joined(separator: "\n")
+                    let input = try #require(envelope["input"] as? [[String: String]])
+                    let user = try #require(input.last?["content"])
+                    let n = rules.contains("original I1") ? 0 : 1
+                    #expect(user == pair.question(for: n == 0 ? .first : .second))
+                    let wire = rules + "\n" + user
                     #expect(user.contains(language.prompt))
                     #expect(user.contains(language.offers[n]))
                     for term in language.privateTerms[1 - n] { #expect(!wire.contains(term)) }
                     if mode == .shared {
                         #expect(user.contains(language.footer))
-                    } else if ordinal == 1 {
+                    } else if n == 0 {
                         for term in language.footerTerms { #expect(!wire.contains(term)) }
                     }
                     return .text(language.reports[n])
                 }
                 if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
-                if rules.contains("\"spawn\"") { return .text(proposal) }
-                if rules.contains("Next step only.") { return .text(#"{"action":"answer"}"#) }
+                if rules.contains("Inline comparison planner") { return .text(ReviewedPair.plan) }
                 if mode != .shared { return .text("Please clarify the shared constraints.") }
                 let wire = String(decoding: body, as: UTF8.self)
                 #expect(wire.contains("908") && wire.contains("937.75"))
@@ -208,7 +191,6 @@ struct SubagentFooterTests {
             }
         #expect(result.receipts.isEmpty)
         let dispatched = result.calls.compactMap { $0.subagent?.id }
-        if mode != .shared && dispatched.isEmpty { return }
         #expect(result.status == .completed)
         let jobs = try #require(result.events.last?.subagents)
         #expect(jobs.map(\.sourceOrdinal) == [1, 2])

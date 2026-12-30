@@ -18,7 +18,6 @@ struct SubagentRevisionFollowTests {
         var secondInFlight = false
         var coordinating = false
         var returnedCorrection = false
-        var corrected = false
 
         init(crossSource: Bool) { self.crossSource = crossSource }
 
@@ -37,7 +36,7 @@ struct SubagentRevisionFollowTests {
             let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(envelope["instructions"] as? String)
             let wire = String(decoding: body, as: UTF8.self)
-            if rules.contains("\"spawn\"") { return .text(SubagentRevisionFollowTests.proposal) }
+            if rules.contains("Inline comparison planner") { return .text(ReviewedPair.plan) }
             if rules.contains("Read-only subagent") {
                 let first = wire.contains("Rev 2, Monday: 80 posters")
                 #expect(wire.contains("$600"))
@@ -53,19 +52,14 @@ struct SubagentRevisionFollowTests {
                     return .text(#"{"report":"LaterFinding: 555, meets both limits.","quotes":["Rev 3, Tuesday","90 posters","delivery $60"]}"#)
                 }
                 #expect(!wire.contains("LaterFinding"))
-                if wire.contains("Use the Rev 2 figures") {
-                    #expect(!crossSource && returnedCorrection && !corrected)
-                    #expect(wire.contains("MissingPredecessor"))
-                    corrected = true
-                    return .text(#"{"report":"CorrectedFinding: taxable 485, tax 48.50, total 568.50, 80 posters, unknown minimum.","quotes":["80 posters at $5.50","setup $45","delivery $35"]}"#)
-                }
+                #expect(!wire.contains("Use the Rev 2 figures"))
                 while !secondInFlight { try await wait(deadline) }
-                return .text(#"{"report":"MissingPredecessor: I cannot verify the earlier revision because no predecessor to Rev 2 was provided.","quotes":["Rev 2, Monday","Booth print quote"]}"#)
+                return .text(#"{"report":"MissingPredecessor: I cannot verify the earlier revision because no predecessor to Rev 2 was provided.","quotes":["Rev 2, Monday","setup $45"]}"#)
             }
             if rules.contains("Subagent coordinator") {
                 if coordinating { return .text(#"{"action":"wait"}"#) }
                 let (fixture, claim) = try #require(host)
-                #expect(wire.contains("MissingPredecessor") && !wire.contains("LaterFinding"))
+                #expect(!wire.contains("MissingPredecessor") && !wire.contains("LaterFinding"))
                 let live = try await fixture.service.store.subagents(claim)
                 try #require(live.map(\.stage) == [.completed, .running])
                 coordinating = true
@@ -79,18 +73,20 @@ struct SubagentRevisionFollowTests {
                 return .text(crossSource ? command.replacingOccurrences(of: "Monday", with: "Tuesday, 90 posters") : command)
             }
             #expect(wire.contains("at least 85 posters"))
-            #expect(returnedCorrection && corrected == !crossSource)
+            #expect(returnedCorrection)
             #expect(wire.contains("LaterFinding") && wire.contains("MissingPredecessor"))
-            #expect(wire.contains("CorrectedFinding") == !crossSource)
+            #expect(!wire.contains("Use the Rev 2 figures"))
             return .text(crossSource ? "The first check remains uncertain." : "Rev 2 misses the quantity requirement. Rev 3 qualifies.")
         }
     }
 
     @Test(arguments: [false, true])
-    func lateSiblingCannotBlockAnAuthorizedCorrectionOrExpandItsScope(_ crossSource: Bool) async throws {
+    func lateCoordinatorCannotReopenEitherSignedOriginal(_ crossSource: Bool) async throws {
         let receiver = Receiver(crossSource: crossSource)
-        let result = try await SubagentFixture.historicalObserve(SubagentRevisionTests.question, grants: "none", solo: false,
-            clock: .init(), billing: .openai, setup: { await receiver.prepare($0, $1) }) { body, _ in
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try SubagentProtocol.spawn(Self.proposal, local: false) }
+        let pair = try ReviewedPair.threeLines(SubagentRevisionTests.question)
+        let result = try await SubagentFixture.observe(pair.question(for: .answer), grants: "none", solo: false,
+            clock: .init(), billing: .openai, delivery: pair, setup: { await receiver.prepare($0, $1) }) { body, _ in
                 try await receiver.respond(body)
             }
         try #require(result.status == .completed && result.receipts.isEmpty)
@@ -98,9 +94,9 @@ struct SubagentRevisionFollowTests {
         try #require(children.count == 2)
         #expect(children.map(\.stage) == [.completed, .completed])
         #expect(children.map(\.sourceOrdinal) == [1, 2])
-        #expect(children.map(\.round) == (crossSource ? [1, 1] : [2, 1]))
+        #expect(children.map(\.round) == [1, 1])
         let jobs = result.calls.compactMap(\.subagent)
-        #expect(jobs.filter { $0.id == children[0].id }.map(\.round).sorted() == (crossSource ? [1] : [1, 2]))
+        #expect(jobs.filter { $0.id == children[0].id }.map(\.round).sorted() == [1])
         #expect(jobs.filter { $0.id == children[1].id }.map(\.round) == [1])
         #expect(jobs.count <= SubagentDispatch.callsPerRun)
     }

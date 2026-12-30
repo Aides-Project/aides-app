@@ -55,35 +55,30 @@ struct SubagentInlineAssignmentTests {
     }
 
     @Test(arguments: Example.allCases)
-    func ambiguousWordingIsDiscardedBeforeAdmission(_ example: Example) throws {
-        let input = SubagentMessage(example.question)
-        let raw = try #require(try SubagentProtocol.spawn(example.proposal, local: false))
-        #expect(raw.contains { !input.allows(goal: $0.goal, source: $0.source) })
-        let assigned = try input.initialAssignments(raw)
-        #expect(assigned.map(\.source) == ["I1", "I2"])
-        #expect(Set(assigned.map(\.goal)).count == 1)
-        for job in assigned {
-            #expect(job.read == nil && !job.goal.contains(example.marker))
-            #expect(input.allows(goal: job.goal, source: job.source))
-        }
-        let reversed = try input.initialAssignments(Array(raw.reversed()))
-        #expect(reversed.map(\.source) == ["I2", "I1"])
+    func freeTextCannotAssignSignedOriginals(_ example: Example) throws {
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try SubagentProtocol.spawn(example.proposal, local: false) }
+        let body = try SubagentProtocol.object(example.proposal)
+        #expect(try InlineComparisonChoice.lookup(digest: TaskBasis.fingerprint(body)) == nil)
+        let closed = try SubagentProtocol.object(ReviewedPair.plan)
+        #expect(try InlineComparisonChoice.lookup(digest: TaskBasis.fingerprint(closed)) == .team)
+        let pair = try ReviewedPair.threeLines(example.question)
+        #expect(!pair.question(for: .planning).contains(example.marker))
     }
 
     @Test func aSecondSourceNeverValidatesAnUnknownIDOrCopiedLiteral() throws {
         let example = Example.seating
-        let input = SubagentMessage(example.question)
         for changed in [example.proposal.replacingOccurrences(of: "I2", with: "I3"),
                         example.proposal.replacingOccurrences(of: "I2", with: "I1"),
                         example.proposal.replacingOccurrences(of: "Rev 1 against", with: "Rev 1 using Wednesday against"),
                         example.proposal.replacingOccurrences(of: "Rev 2 against", with: "Rev 2 using $65 against"),
                         example.proposal.replacingOccurrences(of: "against all", with: "against $65 and all")] {
-            let proposed = try #require(try SubagentProtocol.spawn(changed, local: false))
-            #expect(throws: SubagentProtocol.Invalid.self) { _ = try input.initialAssignments(proposed) }
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try SubagentProtocol.spawn(changed, local: false) }
+            let parsed = try SubagentProtocol.object(changed)
+            #expect(try InlineComparisonChoice.lookup(digest: TaskBasis.fingerprint(parsed)) == nil)
         }
-        let previous = SubagentMessage(SubagentRevisionTests.question)
-        let valid = try #require(try SubagentProtocol.spawn(SubagentRevisionTests.proposal, local: false))
-        #expect(try previous.initialAssignments(valid).map(\.goal) == valid.map(\.goal))
+        #expect(throws: SubagentProtocol.Invalid.self) {
+            _ = try SubagentProtocol.spawn(SubagentRevisionTests.proposal, local: false)
+        }
     }
 
     @Test func closedFocusAcceptsNoFreeTextOrNonSectionSelector() throws {
@@ -96,21 +91,21 @@ struct SubagentInlineAssignmentTests {
 
     @Test(.enabled(if: RealComponentFixture.enabled), arguments: Example.allCases, [false, true])
     func theActualDispatchContainsOneSourceAndNoDisputedGoal(_ example: Example, closed: Bool) async throws {
-        let result = try await SubagentFixture.historicalObserve(example.question, grants: "none", solo: false,
-            clock: .init(), billing: .openai) { body, _ in
+        let pair = try ReviewedPair.threeLines(example.question, separate: !closed)
+        let result = try await SubagentFixture.observe(pair.question(for: .answer), grants: "none", solo: false,
+            clock: .init(), billing: .openai, delivery: pair) { body, _ in
                 let envelope = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
                 let rules = try #require(envelope["instructions"] as? String)
                 let wire = String(decoding: body, as: UTF8.self)
                 if rules.contains("\"spawn\"") {
-                    if !closed { return .text(example.proposal) }
+                    #expect(closed)
                     let proposal = #"{"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}"#
                     #expect(rules.contains(proposal))
                     return .text(proposal)
                 }
                 #expect(!wire.contains(example.marker))
                 if rules.contains("Read-only subagent") {
-                    if closed { #expect(wire.contains(SubagentProtocol.sectionCheck)) }
-                    let index = wire.contains(example.privateValues[0][0]) ? 0 : 1
+                    let index = rules.contains("original I1") ? 0 : 1
                     for bit in example.privateValues[index] { #expect(wire.contains(bit)) }
                     for bit in example.privateValues[1 - index] { #expect(!wire.contains(bit)) }
                     let common = try #require(example.question.split(separator: "\n").first)

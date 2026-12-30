@@ -31,8 +31,14 @@ enum SubagentFixture {
         let snapshot: ServerState
     }
 
-    // Only the named pre-review tests exercise historical inline prompts.
-    // All normal fixture calls and manual relays use the live admission path.
+    static func runPair(_ delivery: ComparisonDelivery,
+                        provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
+        try await observe(delivery.question(for: .answer), grants: "none", solo: false,
+                          clock: .init(), delivery: delivery) { body, _ in
+            .text(try await provider(body))
+        }
+    }
+
     static func historicalRun(_ question: String, grants: String, solo: Bool = false,
                               provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
         try await historicalObserve(question, grants: grants, solo: solo, clock: .init()) { body, _ in
