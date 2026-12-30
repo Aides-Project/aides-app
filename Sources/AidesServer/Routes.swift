@@ -226,13 +226,13 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
     // Never reinterpret an in-flight submission as a new, ordinary turn.
     api.on(.POST, ":id", "follow-ups", body: .collect(maxSize: "32kb")) { request in
         let device = try await service.authenticatedDevice(request)
-        let input = try decode(ChatFollowUpRequest.self, request)
+        let input = try decodeInput(ChatFollowUpRequest.self, request)
         let fields: Set<String> = ["workspaceID", "chatID", "taskID", "originMessageID", "attemptID",
                                    "requestID", "mode", "text", "expectedRoute", "approveCloud", "cloudPreferenceRevision",
-                                   "expectedApproval", "homeTask"]
+                                   "expectedApproval", "homeTask", "inputPolicyVersion"]
         guard let body = request.body.data,
               let values = try? JSONSerialization.jsonObject(with: Data(body.readableBytesView)) as? [String: Any],
-              fields.isSuperset(of: values.keys) else {
+              fields.isSuperset(of: ((values["explicitInput"] as? [String: Any]) ?? values).keys) else {
             throw Abort(.badRequest, reason: "Follow-ups are unavailable for this task or message.")
         }
         return try await json(service.followUp(in: id(request), input: input, deviceID: device))
@@ -370,7 +370,7 @@ private struct ChatSubmissionBody: Decodable {
 }
 
 private func chatSubmission(_ request: Request, for endpoint: ChatSubmissionRoute = .ordinary) throws -> NewMessage {
-    let body = try decode(ChatSubmissionBody.self, request)
+    let body = try decodeInput(ChatSubmissionBody.self, request)
     let input = body.value
     guard endpoint == body.route else {
         throw Abort(.badRequest, reason: "Use the dedicated route for this message.")
@@ -403,6 +403,36 @@ func id(_ request: Request) throws -> UUID {
         throw Abort(.badRequest, reason: "Invalid identifier.")
     }
     return id
+}
+
+/// The explicit client wraps its request, so a legacy server cannot
+/// interpret text or actions using an earlier selection policy. A bare
+/// request still has to pass the policy-version gate in the service. This
+/// preserves read-only calls that share a route with Home questions.
+struct ExplicitSubmission<Value: Decodable>: Decodable {
+    private struct Key: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    let value: Value
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.container(keyedBy: Key.self)
+        let key = Key(stringValue: "explicitInput")
+        guard root.contains(key) else {
+            value = try Value(from: decoder)
+            return
+        }
+        guard root.allKeys.count == 1 else { throw Abort(.badRequest) }
+        value = try root.decode(Value.self, forKey: key)
+    }
+}
+
+func decodeInput<Value: Decodable>(_ type: Value.Type, _ request: Request) throws -> Value {
+    try decode(ExplicitSubmission<Value>.self, request).value
 }
 
 func decode<Value: Decodable>(_ type: Value.Type, _ request: Request) throws -> Value {

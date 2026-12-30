@@ -11,7 +11,7 @@ func registerHomeRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     home.post("action") { request in
         let device = try await service.authenticatedDevice(request)
-        return try await json(service.homeAction(decode(HomeAgentAction.self, request), device: device))
+        return try await json(service.homeAction(decodeInput(HomeAgentAction.self, request), device: device))
     }
     home.post("claim") { request in
         let device = try await service.authenticatedDevice(request)

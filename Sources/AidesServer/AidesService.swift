@@ -295,7 +295,9 @@ struct AidesService: Sendable {
     func message(in id: UUID, input supplied: NewMessage, deviceID: UUID, preferredNameRoute: Bool = false,
                  agentToolRoute: Bool = false, terminalVersion: Int? = nil, browseRoute: Bool = false,
                  areaChangeRoute: Bool = false) async throws -> AppState {
-        guard supplied.inputPolicyVersion == AppState.currentInputPolicy else {
+        guard supplied.inputPolicyVersion == AppState.currentInputPolicy ||
+                (supplied.inputPolicyVersion == nil && supplied.selection?.messageOnly == true &&
+                 supplied.selection?.compatibleWithMessageOnly == true) else {
             throw Abort(.conflict, reason: "Update the sending app and review this message and its sources again.")
         }
         guard areaChangeRoute == (supplied.selection?.areaChange != nil),

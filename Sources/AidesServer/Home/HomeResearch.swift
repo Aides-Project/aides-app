@@ -32,13 +32,13 @@ enum HomeLegacyComparison {
 func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     api.post("preview") { request in
         let device = try await service.authenticatedDevice(request)
-        let proposal = try decode(HomeResearchProposal.self, request)
+        let proposal = try decodeInput(HomeResearchProposal.self, request)
         guard proposal.sources == nil, proposal.subagents == nil, proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchPreview(proposal, device: device))
     }
     api.post("confirm") { request in
         let device = try await service.authenticatedDevice(request)
-        let review = try decode(HomeResearchReview.self, request)
+        let review = try decodeInput(HomeResearchReview.self, request)
         guard review.proposal.sources == nil, review.materials == nil,
               review.proposal.subagents == nil, review.proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
@@ -50,13 +50,13 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.post("compare", "preview") { request in
         let device = try await service.authenticatedDevice(request)
-        let proposal = try decode(HomeResearchProposal.self, request)
+        let proposal = try decodeInput(HomeResearchProposal.self, request)
         guard proposal.sources?.count == 2, proposal.subagents == nil, proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchPreview(proposal, device: device))
     }
     api.post("compare", "confirm") { request in
         let device = try await service.authenticatedDevice(request)
-        let review = try decode(HomeResearchReview.self, request)
+        let review = try decodeInput(HomeResearchReview.self, request)
         guard review.proposal.sources?.count == 2, review.materials?.count == 2,
               review.proposal.subagents == nil, review.proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
@@ -65,13 +65,13 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     // comparison without the extra budget. Search itself is unchanged.
     api.post("compare", "subagents", "preview") { request in
         let device = try await service.authenticatedDevice(request)
-        let proposal = try decode(HomeResearchProposal.self, request)
+        let proposal = try decodeInput(HomeResearchProposal.self, request)
         guard proposal.sources?.count == 2, proposal.subagents == .v1, proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchPreview(proposal, device: device))
     }
     api.post("compare", "subagents", "confirm") { request in
         let device = try await service.authenticatedDevice(request)
-        let review = try decode(HomeResearchReview.self, request)
+        let review = try decodeInput(HomeResearchReview.self, request)
         guard review.proposal.sources?.count == 2, review.materials?.count == 2,
               review.proposal.subagents == .v1, review.proposal.delivery == nil else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
@@ -80,7 +80,7 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     // and substitute the whole question for each approved projection.
     api.post("compare", "scoped", "preview") { request in
         let device = try await service.authenticatedDevice(request)
-        let proposal = try decode(HomeResearchProposal.self, request)
+        let proposal = try decodeInput(HomeResearchProposal.self, request)
         guard proposal.sources?.count == 2, proposal.subagents == .v2, proposal.delivery != nil else {
             throw Abort(.badRequest)
         }
@@ -88,7 +88,7 @@ func registerHomeResearchRoutes(_ api: RoutesBuilder, service: AidesService) {
     }
     api.post("compare", "scoped", "confirm") { request in
         let device = try await service.authenticatedDevice(request)
-        let review = try decode(HomeResearchReview.self, request)
+        let review = try decodeInput(HomeResearchReview.self, request)
         guard review.proposal.sources?.count == 2, review.materials?.count == 2,
               review.proposal.subagents == .v2, review.proposal.delivery != nil else { throw Abort(.badRequest) }
         return try await json(service.researchConfirm(review, device: device))
