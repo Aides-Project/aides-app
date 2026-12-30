@@ -170,11 +170,10 @@ struct CenterManage: View {
                     CenterDetailFact(label: "SHA-256", value: package.text("digest"), width: width)
                 }
                 SettingsActions {
-                    if let target = OfficialInstallRequest.installed(package),
-                       let url = AidesSite.marketplace(target.id) {
+                    if let url = package.packageMarketplaceURL {
                         Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
                     }
-                    if package.text("source") == "github", let url = AidesSite.source(package.text("repository")) {
+                    if let url = package.packageRepositoryURL {
                         Link(ccText("View repository", "查看仓库"), destination: url).desktopLink()
                     }
                 }

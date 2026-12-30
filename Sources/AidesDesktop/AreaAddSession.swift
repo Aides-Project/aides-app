@@ -100,7 +100,12 @@ final class AreaAddSession {
         guard readable else { return }
         let members = Set(client.members.map(Key.init))
         if order == nil {
-            order = client.installations.map(Key.init).filter { !members.contains($0) }
+            // A committed join can already appear in membership when a lost
+            // reply is checked after relaunch. Only its journal can prove it.
+            order = client.installations.compactMap { item in
+                let key = Key(item)
+                return !members.contains(key) || (item.isRetiredInstallation && pending(item)) ? key : nil
+            }
         }
         // Removal on another device invalidates our receipt. Rejoining there
         // must not bring the local Added badge back.
@@ -111,7 +116,10 @@ final class AreaAddSession {
         guard readable, let order else { return [] }
         let byKey = Dictionary(uniqueKeysWithValues: client.installations.map { (Key($0), $0) })
         return order.compactMap { key in
-            guard let item = byKey[key], !item.isRetiredInstallation else { return nil }
+            guard let item = byKey[key] else { return nil }
+            if item.isRetiredInstallation {
+                return pending(item) || busy(key) || added.contains(key) ? item : nil
+            }
             return !client.isMember(item) || added.contains(key) || busy(key) || pending(item) ? item : nil
         }
     }
@@ -123,10 +131,11 @@ final class AreaAddSession {
     func enqueue(_ item: ComponentJSON) {
         let key = Key(item)
         guard readable, !refreshing, review == nil, !busy(key), !added.contains(key),
-              order?.contains(key) == true, let row = key.resolve(in: client),
-              AreaComponentActivation.canAdd(client: client, item: row) || pending(row) else { return }
+              order?.contains(key) == true, let row = key.resolve(in: client) else { return }
+        let checkOnly = pending(row)
+        guard checkOnly || AreaComponentActivation.canAdd(client: client, item: row) else { return }
         failures[key] = nil
-        queue.append((key, pending(row)))
+        queue.append((key, checkOnly))
         startNext()
     }
 

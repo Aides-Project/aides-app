@@ -322,6 +322,25 @@ struct ComponentSettings: View {
             if item.isRetiredInstallation {
                 Text(verbatim: item.retirementNotice).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
+                if let area = workspace.state.areas.first(where: { $0.id == client.area }),
+                   let action = AreaComponentActivation(workspace: workspace, area: area, client: client, item: item),
+                   action.journal.hasPending, action.current != nil {
+                    Button(ccText("Check result", "核实结果")) {
+                        guard !performing, !client.busy, confirmation == nil else { return }
+                        performing = true
+                        error = nil
+                        Task {
+                            defer { performing = false }
+                            // Never enter the writable activation or preview path.
+                            do {
+                                guard try await action.reconcile() else { throw ComponentActivationError.unknown }
+                            } catch {
+                                if action.current != nil { self.error = AreaComponentActivation.message(error) }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("check-retired-activation-receipt")
+                }
             } else if client.supportsActivation {
                 Text(L10n.text("Set up this existing package manually.")).foregroundStyle(DesktopSecondary())
             } else { LegacyActivationNotice() }
@@ -424,6 +443,16 @@ extension ComponentJSON {
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    var packageMarketplaceURL: URL? {
+        guard !isRetiredInstallation, let target = OfficialInstallRequest.installed(self) else { return nil }
+        return AidesSite.marketplace(target.id)
+    }
+
+    var packageRepositoryURL: URL? {
+        guard !isRetiredInstallation, text("source") == "github" else { return nil }
+        return AidesSite.source(text("repository"))
+    }
+
     @MainActor @ViewBuilder var packageDetails: some View {
         SettingsDetail(ccText("Source", "来源"), value: packageOrigin)
         if let version = self["manifest"]?["version"]?.stringValue {
@@ -433,11 +462,11 @@ extension ComponentJSON {
         if !text("digest").isEmpty {
             SettingsDetail("SHA-256", value: text("digest"))
         }
-        if let target = OfficialInstallRequest.installed(self), let url = AidesSite.marketplace(target.id) {
+        if let url = packageMarketplaceURL {
             Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
         }
         if text("source") == "github" {
-            if let url = AidesSite.source(text("repository")) {
+            if let url = packageRepositoryURL {
                 Link(text("repository"), destination: url).desktopLink()
             } else {
                 SettingsDetail(ccText("Repository", "仓库"), value: text("repository"))

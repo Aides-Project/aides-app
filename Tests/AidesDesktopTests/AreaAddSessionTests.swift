@@ -174,6 +174,44 @@ struct AreaAddSessionTests {
         #expect(session.added == [Key(row)] && session.failures.isEmpty)
     }
 
+    @Test func retiredInstallationOnlyOffersTheLostReceiptForThisGeneration() async throws {
+        for joined in [false, true] {
+            let host = Host()
+            let row = host.packages[0].updating("ownerID", .number(368857922))
+                .updating("repositoryID", .number(1499018457))
+            host.packages = [row]
+            host.member(row, joined)
+            let client = host.client()
+            var pending = true
+            var checks = 0
+            let session = AreaAddSession(client: client, area: host.area, workspaceID: host.workspace,
+                pending: { pending && Key($0) == Key(row) }, recover: { current in
+                    #expect(Key(current) == Key(row))
+                    checks += 1
+                    pending = false
+                    return joined
+                }, add: { item in host.writes.append(item.fieldID); return false })
+            await session.reload()
+            let visible = try #require(session.candidates.first)
+            #expect(session.needsReceipt(visible))
+            #expect(!AreaComponentActivation.canAdd(client: client, item: visible))
+            session.enqueue(visible)
+            try await settle(session)
+            #expect(session.added.contains(Key(row)) == joined)
+            session.enqueue(visible)
+            try await settle(session)
+            #expect(checks == 1 && host.writes.isEmpty && session.review == nil)
+            let reopened = host.session(client)
+            await reopened.reload()
+            #expect(reopened.candidates.isEmpty)
+            pending = true
+            host.packages[0] = row.updating("generation", .string(UUID().uuidString))
+            await session.reload()
+            session.enqueue(visible)
+            #expect(session.candidates.isEmpty && !session.isProcessing)
+        }
+    }
+
     @Test func reviewsSerializeAndOnlyTheirOwnCallbackMayAdvanceTheQueue() async throws {
         let host = Host()
         let client = host.client()
