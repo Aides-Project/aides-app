@@ -1230,7 +1230,8 @@ struct ChatView: View {
 
     private func canSendWhole(_ review: ChatWholeReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.guardID == protection.wrappedValue.id &&
-            review.target == turnTarget && review.approval == workspace.submissionApproval(for: chat) &&
+            review.localHost == workspace.isLocalMode && review.target == turnTarget &&
+            review.approval == workspace.submissionApproval(for: chat) &&
             review.original.utf8.elementsEqual(draft.utf8) && review.baseline.matches(workspace.turnSelections[chat.id]) &&
             workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)
     }
