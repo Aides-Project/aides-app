@@ -49,7 +49,10 @@ struct FlagshipControls {
         #expect(!result.interrupted)
         #expect(result.completed && result.pairedAnswer && result.answerMatchesWire)
         #expect(result.calls == result.steps.count && result.calls == result.received)
-        #expect(!result.otherTableMarker && !result.wrongPageMarker)
+        #expect(!result.otherTableMarker)
+        // This metric compares the paired reply to the question (Kite),
+        // independently of the title the model chose on the authorized table.
+        #expect(result.wrongPageMarker == (choice == .wrongTitle))
         #expect(result.steps.last?.purpose == "reply")
         return result
     }
@@ -124,8 +127,16 @@ struct FlagshipControls {
             case .wrongTitle:
                 // The proposal addresses a valid record in the chosen table. Never
                 // silently replace it using a title inferred from the question.
-                #expect(first.matchesOffer == [true] && result.receipts.flatMap(\.titles) == ["Cedar"])
-                #expect(result.steps.last?.wirePages.flatMap(\.titles) == ["Cedar"])
+                #expect(result.selected && result.frozenGrant && result.listCandidates == 1)
+                #expect(first.matchesOffer == [true] && first.host.contains("returned"))
+                #expect(first.receiptsAfter.count == 1 && result.receipts.count == 1)
+                #expect(result.steps.dropLast().allSatisfy { $0.wirePages.isEmpty })
+                let reply = try #require(result.steps.last)
+                #expect(reply.wirePages.count == 1 && result.titleCounts == [0,1,0])
+                for row in first.receiptsAfter + result.receipts + reply.wirePages {
+                    #expect(row.table == "tasks" && row.ids.isEmpty && row.total == 1 && !row.partial)
+                    #expect(row.items == [.object(["title":.string("Cedar")])])
+                }
             case .stale: #expect(first.matchesOffer == [false])
             case .malformed: #expect(first.proposal == ["invalid"])
             case .read: break
