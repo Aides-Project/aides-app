@@ -261,7 +261,7 @@ struct RecallDirections {
         /// extra sources, omissions or the identity of the recipient.
         static func exactPairCount(in clause: String) -> String? {
             let english = clause
-                .replacing(/ (?:in|of) (?:this|our) (?:chat|conversation)$/, with:"")
+                .replacing(/\s(?:in|of) (?:this|our) (?:chat|conversation)$/, with:"")
                 .replacing(/\b(?:rounds? of )?(?:question[ -]and[ -]answer|q\s*&\s*a)(?: pairs?)?$/, with:"exchanges")
                 .replacing(/\b(?:complete|full|whole) (?=turns?\b|rounds?\b|exchanges?\b)/, with:"")
             if let range = english.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|using|include) (?:only|just) |(?:limit|restrict) the model to |stick to )(?:our |the )?(?:last|latest|final|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
