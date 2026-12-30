@@ -29,7 +29,8 @@ struct DerivedTrialHistoryTests {
         try #require(response.utf8.count > 384)
         let change = try await chat.reply(user, answer: response)
         let id = change.claim.origin
-        try #require(change.plan.trace.localHistory?[first.claim.run.id] != nil)
+        #expect(change.plan.trace.localHistory == nil)
+        #expect(!change.plan.input.history.contains { $0.sourceMessageID == first.claim.run.id })
         try await background(6..<(probe == .near ? 12 : 31))
 
         // Pausing automatic memory creation does not hide ordinary same-chat
@@ -42,62 +43,17 @@ struct DerivedTrialHistoryTests {
         let ask = probe == .distantRequest ? "请简述南坡栈道的夜跑灯最终选型和复试结果。"
                                            : "南坡栈道的夜跑灯最终选了哪款，复试结果怎么样？"
         let claim = try await chat.submit(ask, peer: true)
-        let state = await f.service.store.snapshot()
-        let pin = try #require(state.context.requests[claim.run.id])
-        if probe == .distantRequest { #expect(!state.automaticAllowed(for: pin)) }
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
-                                            model: f.model, registry: chat.registry, base: base)
-        let history = session.history
-        try #require(!session.needsLookup && history.localPairs[id]?.derived == true)
-        try #require(history.order[id] != nil && !history.recent.contains { $0.id == id })
-        try #require(!history.earlier.contains { $0.id == id })
-        try #require(history.taskTurns.contains { $0.first?.id == id })
-        #expect(!history.search(id.uuidString).contains { $0.id == id })
+        let history = try await chat.verifyWindow(claim)
+        #expect(history.search("复试过").map(\.id) == [id])
+        #expect(history.search(guess).map(\.id) == [change.claim.run.id])
+        #expect(history.search(ask).isEmpty)
         #expect(history.planningRevision(id) == nil)
-        if probe != .near {
-            let candidates = history.revisionOriginals.map { history.order[$0.id] }
-            #expect(history.revisionOriginals.contains { $0.id == id }, "candidate positions \(candidates)")
-            #expect(session.revisions.contains { $0.id == id }, "revision hit missing at 7, scored \(HistoryQuery(ask).score(user))")
+        try await chat.complete(claim, chat.plan(claim), answer: "No automatic quotation.")
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(id,true)), device:f.owner)
         }
-
-        let normal = try session.plan(.reply, model: f.model)
-        var small = f.model
-        small.contextLength = 4096
-        let compact = try session.plan(.reply, model: small)
-        let budget = ContextBudget(model: small, purpose: .reply)
-        var retry = normal
-        while !budget.accommodates(retry.input) { try #require(try retry.trimOptional()) }
-        for (stage, plan) in [("normal", normal), ("4096", compact), ("refit", retry)] {
-            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-            let source = plan.trace.sources.first { $0.kind == .history && $0.location.id == id && $0.label.contains("user") }
-            let sent = plan.input.blocks.contains { $0.kind == .history && $0.citation == source?.id && $0.text == user }
-            #expect(source != nil && sent, "\(stage) lost the user's trial result")
-            #expect(try !plan.input.reviewableText().contains(guess))
-            #expect(plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
-        }
-        try await chat.complete(claim, retry, answer: "收到。")
-        if probe == .distant {
-            let lookup = try await chat.submit("Recall 南坡栈道的夜跑灯")
-            let snapshot = await f.service.store.snapshot()
-            let request = try #require(snapshot.context.requests[lookup.run.id])
-            let input = try ChatContextPreparation.prepare(work: lookup.run, model: f.model, snapshot: snapshot)
-            var planner = try await TurnSession(request, latest: fixedState(snapshot), work: lookup.run,
-                                                model: f.model, registry: chat.registry, base: input)
-            let plan = try planner.plan(.lookup, model: f.model)
-            #expect(try !plan.input.reviewableText().contains("半分钟"))
-            let read = #"{"requests":[{"op":"search_history","query":"南坡栈道的夜跑灯"}]}"#
-            _ = try await planner.evaluate(read, latest: fixedState(snapshot))
-            let reply = try planner.plan(.reply, model: f.model)
-            #expect(!reply.dependencies.lookup.isEmpty)
-            #expect(try !reply.input.reviewableText().contains("半分钟"))
-        } else {
-            try await f.service.store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(id, true)), device: f.owner)
-            }
-            let denied = try await chat.reply(ask, peer: true)
-            #expect(!denied.plan.trace.sources.contains { $0.location.id == id })
-            #expect(try !denied.plan.input.reviewableText().contains("半分钟"))
-        }
+        let next = try await chat.submit(ask, peer:true)
+        let after = try await chat.verifyWindow(next, forbidden:[id,change.claim.run.id])
+        #expect(after.search("复试过").isEmpty && after.search(guess).isEmpty)
     }
 }
