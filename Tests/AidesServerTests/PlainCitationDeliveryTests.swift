@@ -38,6 +38,7 @@ struct PlainCitationDeliveryTests {
         let ref = try #require(refs.count == 1 ? refs.first : nil)
         #expect(ref.citation == "R1" && ref.label.hasPrefix("Tasks"))
         #expect(ref.text == #"{"matched":true}"#)
+        #expect(rules.contains("Allowed source tokens: R1."))
         #expect(!rules.contains("Allowed source tokens: R2"))
         return try SubagentAPI.Reply.text(answer).payload()
     }
@@ -45,6 +46,16 @@ struct PlainCitationDeliveryTests {
     @Test(arguments: [false,true])
     func plainMarkdownAndHostSourceSurvivePairingAndReopen(_ hasCode: Bool) async throws {
         let rawText = hasCode ? "The code is R1.\n单据编号 R1 已存档。 [R1]\n" + Self.answer : Self.answer
+        try await verifyDelivery(rawText, searchText: "Unverified")
+    }
+
+    @Test(arguments: [#"{"status":"open"}"#, #"{"summary":"open","state":"active"}"#,
+                      #"{"payload":"open"}"#, "```json\n{\"status\":\"open\"}\n```"])
+    func strictDataAfterTasksReadKeepsOnlyTheHostCitation(_ rawText: String) async throws {
+        try await verifyDelivery(rawText, searchText: "open")
+    }
+
+    private func verifyDelivery(_ rawText: String, searchText: String) async throws {
         try await RealComponentFixture.isolated(syntheticResponses: true) { f in
             let (claim, sources, _) = try await SubagentFixture.submit(Self.question, fixture: f, grants: "tasks", billing: .openai)
             let service = f.service
@@ -66,8 +77,9 @@ struct PlainCitationDeliveryTests {
             let chat = try #require(state.app.chats.first { $0.id == claim.chatID })
             let draft = OptionsRequest(chat)
             let search = WorkspaceSearchRequest(workspace:try #require(state.workspaceID),
-                draft:draft, query:"Unverified", kind:.message)
-            #expect(stored.text == rawText)
+                draft:draft, query:searchText, kind:.message)
+            #expect(stored.text.utf8.elementsEqual(rawText.utf8))
+            #expect(stored.presentation?.blocks.map(\.kind) == ["markdown", "citation"])
             #expect(stored.presentation?.blocks.first?.text == stored.text)
             let reader = OperationGateway(registry: f.registry)
             let tasks = try #require(sources.first { $0.package == .tasks })

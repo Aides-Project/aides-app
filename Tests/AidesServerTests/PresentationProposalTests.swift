@@ -50,6 +50,51 @@ struct PresentationProposalTests {
         #expect(!PresentationProposal.parse(bare, offer: offer).text.contains("alert(1)"))
     }
 
+    @Test func ordinaryJSONStaysByteExactRegardlessOfSourceAvailability() {
+        let modes: [PresentationOffer?] = [
+            nil, PresentationOffer(kinds: ["markdown", "canvas", "chart"]),
+            PresentationOffer(kinds: ["markdown", "code", "chart", "table", "citation"], sources: ["R1"]), offer
+        ]
+        for text in [
+            #"{"status":"open"}"#, #"{"summary":"open","state":"active"}"#, #"{"payload":"open"}"#,
+            " \r\n[{\"payload\":{\"status\":\"e\u{301}\"}}, {\"count\":2}]\n",
+            "```json\n{\"status\":\"open\"}\n```", "~~~json\r\n{\"payload\":\"open\"}\r\n~~~",
+            "```js\nconst result = {\"status\":\"open\"};\n```",
+            #"{"source":"untrusted","status":"open"}"#
+        ] {
+            for mode in modes {
+                let result = PresentationProposal.parse(text, offer: mode)
+                #expect(result.text.utf8.elementsEqual(text.utf8))
+                #expect(result.isPlainAnswer && result.blocks.isEmpty)
+                let display = result.materialize { _ in
+                    Issue.record("Ordinary data must not resolve a source")
+                    return nil
+                }
+                #expect(display == nil)
+            }
+        }
+    }
+
+    @Test func unframedOrDamagedProtocolCannotMasqueradeAsOrdinaryData() throws {
+        for mode in [offer, PresentationOffer(kinds: ["markdown", "chart", "canvas"])] {
+            let nonce = String(try #require(mode.header.split(separator: " ").last))
+            for raw in [
+                mode.header + "\n" + #"{"status":"open"}"#,
+                mode.header + "\n" + #"{"summary":"incomplete","blocks":["#,
+                #"{"note":"\#(nonce)"}"#,
+                #"{"kind":"citation","source":"R1","fallback":"invented"}"#,
+                #"{"summary":"ignored","blocks":[]}"#,
+                #"{"summary":"ignored","blocks":"#,
+                #"{"payload":[{"\u0073cript":"private"}]}"#,
+                "```json\n{\"payload\":{\"initialState\":{},\"script\":\"private\"}}\n```"
+            ] {
+                let result = PresentationProposal.parse(raw, offer: mode)
+                #expect(!result.isPlainAnswer && result.blocks.isEmpty && result.materialize() == nil)
+                #expect(result.text != raw && !result.text.contains(nonce) && !result.text.contains("private"))
+            }
+        }
+    }
+
     @Test func truncatedNegotiatedDataNeverBecomesAPlainAnswer() {
         let marker = "AIDES-PRESENTATION/"
         let sample = #"{"summary":"s","blocks":[]}"#
