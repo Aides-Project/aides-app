@@ -63,7 +63,10 @@ extension ContextScopeTests {
         var fixture = TurnFixture()
         let legacy = try fixture.add("old", legacy: true)
         let task = try fixture.add("new")
-        try fixture.state.validateRequest(legacy, model: fixture.model)
+        // A revision-only pin remains readable. Even before a revision change
+        // it cannot prove which capabilities the old host would have offered.
+        #expect(throws: StorageError.self) { try fixture.state.validateRequest(legacy, model: fixture.model) }
+        try fixture.state.validateRequest(task, model: fixture.model)
         let rows = try fixture.state.workspaceRows()
         let key = "request:" + task.id.uuidString
         let row = try #require(rows[key])
