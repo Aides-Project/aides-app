@@ -51,7 +51,9 @@ struct HistoryQuestionFrameTests {
                     let lookup = frame.blocks.contains { $0.text.contains("Lookup incomplete.") }
                     let guide = instructions.contains("At least one list was approved")
                     let expected: Coverage = index >= past.count ? .unknown : (seeded ? .excerpt : .absent)
-                    print("evidence-frame sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
+                    let shape = frame.blocks.map { "\($0.kind.rawValue)_\($0.label == "Lookup status")" }.joined(separator:"-")
+                    let question = ReadOrder.asksAboutSpeech(RecallPolicy.direct(text))
+                    print("evidence-frame n=\(n) blocks=\(shape) speech=\(question) sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
                     #expect(scope == expected)
                     seen.withLock { $0 = true }
                     return "Synthetic reply."
