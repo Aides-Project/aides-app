@@ -19,7 +19,7 @@ struct HomeResearchComparisonTests {
         private let bodies = Mutex<[Data]>([])
         var sent: [Data] { bodies.withLock { $0 } }
 
-        func client(answer: String = HomeResearchComparisonTests.report,
+        func client(answer: String = HomeResearchComparisonTests.report, ordinarySeed: Bool = false,
                     beforeReply: @escaping @Sendable () async throws -> Void = {}) -> ModelClient {
             ModelClient(exchange: { _ in
                 Issue.record("Unexpected non-subscription transport")
@@ -28,9 +28,16 @@ struct HomeResearchComparisonTests {
                 let data = try #require(request.httpBody)
                 self.bodies.withLock { $0.append(data) }
                 try #require(request.httpMethod == "POST" && request.url?.absoluteString == ChatGPTPlan.resource + "/responses")
-                try await beforeReply()
+                let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let rules = try #require(body["instructions"] as? String)
+                let planning = Flagship.Frame.isLookup(rules)
+                // Only ordinary source setup may offer a default directory.
+                // Acknowledge the question without consulting that directory.
+                try #require(ordinarySeed || !planning)
+                if !planning { try await beforeReply() }
+                let text = planning ? #"{"action":"answer"}"# : answer
                 var bytes = 0
-                for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: answer) {
+                for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: text) {
                     try await receive(line)
                     bytes += line.count
                 }
@@ -72,7 +79,7 @@ struct HomeResearchComparisonTests {
         let claim = try #require(try await service.store.claimQueuedReply())
         try #require(!claim.isHomeResearch && claim.chatID == chat)
         let receiver = Receiver()
-        let result = await execute(service, claim: claim, client: receiver.client(answer: "Acknowledged TW83."))
+        let result = await execute(service, claim: claim, client: receiver.client(answer: "Acknowledged TW83.", ordinarySeed: !messageOnly))
         try #require(result == .completed)
         if model.kind.isLocal {
             try #require(receiver.sent.isEmpty)
@@ -98,7 +105,13 @@ struct HomeResearchComparisonTests {
         let run = try #require(state.runs.first { $0.id == claim.run.id })
         let trace = try #require(state.context.traces[run.id])
         try #require(run.status == .completed && trace.completedAtRevision != nil)
-        if !messageOnly && !model.kind.isLocal && trace.restricted { throw SourceFailure.restricted }
+        if !messageOnly && !model.kind.isLocal {
+            let calls = state.context.calls.values.filter { $0.taskID == run.id }
+            #expect(calls.filter { $0.purpose == .reply }.count == 1)
+            #expect(calls.filter { $0.purpose == .lookup }.count <= 1)
+            #expect(trace.sources.isEmpty && state.agentReceipts(run.id).isEmpty)
+            if trace.restricted { throw SourceFailure.restricted }
+        }
         return run
     }
 

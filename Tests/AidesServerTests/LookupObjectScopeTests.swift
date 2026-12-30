@@ -278,7 +278,7 @@ struct LookupObjectScopeTests {
 
     private enum Grant {
         case none, selected, menu, hit, miss, forged
-        var discover: Bool { self != .none && self != .selected }
+        var discover: Bool { self != .selected }
     }
 
     private func check(_ question: String, grant: Grant) async throws {

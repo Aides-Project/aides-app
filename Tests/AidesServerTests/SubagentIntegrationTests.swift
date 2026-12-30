@@ -487,7 +487,7 @@ struct SubagentIntegrationTests {
                       "请把「今天下午三点开会，会议室在二楼，记得带电脑和充电器。」翻译成英语。"])
     func directSelectionAndReviewAreSeparateFromQuotedInstructions(_ question: String) async throws {
         let result = try await SubagentFixture.observe(question, grants: "none", solo: true,
-                                                        clock: .init(), noLookup: true) { _, _ in .text("Translation") }
+                                                        clock: .init(), noLookup: true, messageOnly: true) { _, _ in .text("Translation") }
         #expect(result.calls.map(\.purpose) == [.reply])
         #expect(result.status == .completed && result.receipts.isEmpty)
         try await plannerChoosesSolo(question)

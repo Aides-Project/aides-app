@@ -48,11 +48,12 @@ struct OrdinaryRecipientTests {
                 billing: route, noLookup: true) { data, _ in
                 let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let rules = try #require(body["instructions"] as? String)
-                #expect(!Flagship.Frame.isLookup(rules) && !rules.contains("\"spawn\""))
+                #expect(!rules.contains("\"spawn\""))
                 #expect(String(decoding: data, as: UTF8.self).contains("Amber928"))
+                if Flagship.Frame.isLookup(rules) { return .text(#"{"action":"answer"}"#) }
                 return .text("Direct reply.")
             }
-            #expect(report.calls.map(\.purpose) == [.reply] && report.calls.allSatisfy { $0.subagent == nil })
+            #expect(report.calls.map(\.purpose) == [.lookup, .reply] && report.calls.allSatisfy { $0.subagent == nil })
             #expect(report.receipts.isEmpty && report.events.allSatisfy { $0.subagents == nil })
             #expect(report.status == .completed && report.answer == "Direct reply.")
             try await RealComponentFixture.isolated(syntheticSubscription: route == .subscription,
@@ -91,8 +92,9 @@ struct OrdinaryRecipientTests {
                 if proposed.withLock({ value in defer { value = true }; return value }) {
                     return #"{"action":"answer"}"#
                 }
-                try #require(frame.reads.count == 1)
-                let read = try #require(frame.reads.first)
+                try #require(frame.reads.count == 2)
+                #expect(frame.reads.contains { $0.name.contains("Notes") })
+                let read = try #require(frame.reads.first { $0.name.contains("Tasks") })
                 #expect(read.name.contains("Tasks"))
                 return #"{"requests":[{"op":"read_operation","handle":"\#(read.handle)","input":{"filter":{"title":"Pine"},"limit":1},"column":"status"}]}"#
             }
