@@ -26,7 +26,7 @@ cat > "$D/case.json" <<'JSON'
     {"key":"three","title":"Excluded","restriction":"disabled","turns":[["Other topic.","OK."]]}
   ],
   "grant":{"version":"synthetic-workspace-v1","reviewedQuestion":"Which shade did I choose for the mural?","chats":["one","three","two"]},
-  "window":32768,
+  "window":16384,
   "scripts":["{\"action\":\"catalog\"}","{\"action\":\"read\",\"chat\":\"C2\",\"at\":\"C2.3\",\"limit\":1}","Amber (C2.3)."]
 }
 JSON
@@ -47,7 +47,7 @@ Repeat with the new body and digest for step 1, 2 or 3. Zero usage means unmeasu
 ## Contract
 
 * The grant binds the exact UTF-8 question and an ordered set of chat keys. Select only the synthetic chats reviewed for this trial, including any intended user restriction. There is no natural-language range authorizer. Bounded questions requiring additional production review stop. The extra grant expires with the current attempt.
-* Each source needs a unique key, a title and one or more user/assistant pairs. Omit area for unassigned chats. A project requires an area. Area names identify areas in the fixture and project names are scoped to one area. Titles need not be unique. Use 1–100 chats and at most 1,024 pairs total, up to 20,000 UTF-8 bytes per message, under the ordinary seed checks. Use 8192, 32768 (default), 65536 or 131072 for window.
+* Each source needs a unique key, a title and one or more user/assistant pairs. Omit area for unassigned chats. A project requires an area. Area names identify areas in the fixture and project names are scoped to one area. Titles need not be unique. Use 1–100 chats and at most 1,024 pairs total, up to 20,000 UTF-8 bytes per message, under the ordinary seed checks. Start new trials at `window` 16384. The other supported sizes are 32768 (unchanged default), 65536 and 131072. Size 8192 remains available for older replays.
 * Permission controls use restriction values local, disabled, archived, forgotten and restricted. Local removes prior cloud approval on a seeded turn. Disabled pauses automatic memory. A single failed pair withholds that entire chat. Chats outside the grant, denied entries and areas with no visible chat produce no handles, names, body, skipped positions or counts. An empty visible directory says nothing about the rest of the workspace.
 * A plain answer can stop immediately, ask for clarification or say that evidence is missing. An opening brace is reserved for a single JSON command. Extra keys, commands mixed with prose, invalid positions and stale continuations stop the attempt. There are at most three navigation actions followed by one final answer, under the current lookup step ceiling. Every dispatch uses the reply encoder, as in DialogueProbe, with all previous receipts and evidence retained. A request exceeding the measured host budget stops at fit without silently dropping earlier evidence.
 * `{"action":"catalog"}` lists approved chats across groups. `{"action":"areas"}` lists visible groups. `{"action":"chats","area":"A1"}` requires a group already shown. Directory pages accept an optional limit of 1–40, default 20. Only chat rows include an individual message count and an address. Select by handle even when titles match.

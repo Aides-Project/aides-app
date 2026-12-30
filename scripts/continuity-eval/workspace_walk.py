@@ -24,6 +24,9 @@ def drive(args):
             or any(not isinstance(c, dict) or set(c) - {"key", "area", "project", "title", "turns", "restriction"}
                    for c in story["chats"])):
         raise SystemExit("Provide a synthetic workspace, exact question and explicit versioned scope.")
+    window = story.get("window")
+    if window is not None and (type(window) is not int or window not in (8192, 16384, 32768, 65536, 131072)):
+        raise SystemExit("Unsupported window. Use 16384, 32768, 65536 or 131072 (8192 for legacy replays).")
     args.out.mkdir(mode=0o700)
     with (args.out / "story.json").open("xb") as stream:
         stream.write(data)

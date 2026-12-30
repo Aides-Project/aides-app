@@ -402,6 +402,19 @@ extension WorkspaceWalkTests {
         #expect(requests[3].contains("TailNeedle") && requests[3].contains("OtherRole"))
     }
 
+    @Test func onlyDocumentedWindowSizesAreAccepted() throws {
+        var story = example(["Done."])
+        try story.check()
+        for size in [8192, 16384, 32768, 65536, 131072] {
+            story.window = size
+            try story.check()
+        }
+        for size in [16383, 16385] {
+            story.window = size
+            #expect(throws: ProbeFailure.self) { try story.check() }
+        }
+    }
+
     @Test func noAutomaticListingAndNoLookupWithoutBothPermissions() async throws {
         let ordinary = example(["No lookup needed."])
         let (report, requests) = try await capture(ordinary)

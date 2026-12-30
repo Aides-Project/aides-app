@@ -37,7 +37,7 @@ struct WalkStory: Codable, Sendable {
               (1...100).contains(chats.count), keys.count == chats.count,
               !grant.chats.isEmpty, Set(grant.chats).isSubset(of:keys), Set(grant.chats).count == grant.chats.count,
               chats.reduce(0,{ $0 + $1.turns.count }) <= 1024,
-              [8192,32768,65536,131072].contains(window ?? 32768),
+              [8192,16384,32768,65536,131072].contains(window ?? 32768),
               scripts.map({ (1...LookupLimits.callsPerRun+1).contains($0.count) }) ?? true,
               changesValid else { throw ProbeFailure.input }
         for chat in chats {
