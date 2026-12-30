@@ -50,6 +50,21 @@ A terminal case can use the following input.
 
 These proposals go only to an in-memory fixture. It reports `FAKE-READY`, `FAKE-WAITING`, then `FAKE-RECEIVED` with the input. A stop action with the same session reports `FAKE-STOPPED`. The fixture never evaluates command text. Supply a single plain-text reply to check a direct answer without tool use.
 
+## Permission and cancellation controls
+
+Use `web:false` and `terminal:false` to exercise the ordinary route without a tool selection. A reply requiring no action should cost one call both with and without tools. Try asking for an unapproved action while only the other capability is enabled. No provider action should run.
+
+One optional `event` can be added to a synthetic case.
+
+| Event | Intervention | Expected result |
+| --- | --- | --- |
+| `spentProof` | Reuse the proof consumed by host registration | No task or request |
+| `peerProof` | Bind the proof to a different paired device | No task or request |
+| `revokeFirst` | The peer revokes the host device while the first proposal is in flight | No action or later frame |
+| `cancelSecond` | The owner cancels the task while its second proposal is in flight | The first action may have run. No second action or later frame |
+
+The in-flight controls use the real service methods. Compare `committedStatus` in the paired task ledger with `status` from the runner. The two proof controls apply to turns with a tool selection. The cancellation control needs two dispatched frames. The terminal example supplies both.
+
 ## Pause and respond
 
 Omit the entire `scripts` field, start `run` with a fresh output directory such as `"$D/live"`, and leave the process running. From another shell, inspect `00.request.json` and hash those exact bytes. Keep the original request unchanged. The exchange waits for up to ten minutes, subject to the runtime's own deadlines.

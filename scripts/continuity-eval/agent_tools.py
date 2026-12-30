@@ -15,7 +15,8 @@ from dialogue_probe import cpu_runner, read, respond, unique_keys
 def load_case(path):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts"}
+    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event"}
+            or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
             or not isinstance(case.get("ask"), str) or not case["ask"].strip()

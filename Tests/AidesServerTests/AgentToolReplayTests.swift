@@ -10,6 +10,7 @@ import Vapor
 /// Never turn the fixture's free-form responses into network or shell requests.
 struct AgentToolReplayTests {
     enum Route: String, Codable, Sendable { case subscription, api, local }
+    enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond }
     private enum Invalid: Error { case fixture, route, grant, transport, script, ledger }
     private struct Story: Codable, Sendable {
         let route: Route
@@ -17,11 +18,13 @@ struct AgentToolReplayTests {
         let web: Bool
         let terminal: Bool
         let scripts: [String]?
+        var event: Event? = nil
     }
 
     private struct Report: Encodable {
         var stage = "fixture"
         var status: String?
+        var committedStatus: String?
         var rejection: Int?
         var failure: String?
         var answer: String?
@@ -95,15 +98,23 @@ struct AgentToolReplayTests {
     private actor Receiver {
         let io: ProbeExchange
         private(set) var frames = [String]()
+        private var interrupt: (@Sendable (Int) async throws -> Void)?
         init(_ io: ProbeExchange) { self.io = io }
+
+        func onProposal(_ callback: (@Sendable (Int) async throws -> Void)?) {
+            interrupt = callback
+        }
 
         func next(_ body: Data) async throws -> ProbeExchange.Proposal {
             let step = frames.count
             guard step < 4 else { throw Invalid.transport }
             frames.append(LocalImport.digest(body))
             if let scripts = io.scripts, !scripts.indices.contains(step) { throw Invalid.script }
-            return try await ProbeExchange.exchange(data: body, request: io.file(step, "request"),
+            let proposal = try await ProbeExchange.exchange(data: body, request: io.file(step, "request"),
                 proposal: io.file(step, "proposal"), script: io.scripts?[step])
+            // The body has passed dispatch. Change real state before the provider replies.
+            try await interrupt?(step)
+            return proposal
         }
 
         func reply(_ request: URLRequest, streaming: Bool) async throws -> Data {
@@ -190,14 +201,19 @@ struct AgentToolReplayTests {
         selection.modelID = route.modelID
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
-        selection.agentTools = .init(offer: offer, web: story.web, terminal: story.terminal)
+        let enabled = story.web || story.terminal
+        if enabled { selection.agentTools = .init(offer: offer, web: story.web, terminal: story.terminal) }
         var input = NewMessage(text: story.ask, modelID: route.modelID, approveCloud: !profile.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
-        input.agentToolProof = try host.createDesktopProof(workspace: workspace, device: owner)
+            toolkitMailAccountID: nil, selection: enabled ? selection : nil, expectedRoute: route,
+            requestID: UUID())
+        if enabled {
+            input.agentToolProof = story.event == .spentProof ? register.localProof
+                : try host.createDesktopProof(workspace: workspace, device: story.event == .peerProof ? peer : owner)
+        }
         report.stage = "admission"
         do {
-            _ = try await service.message(in: chat, input: input, deviceID: owner, agentToolRoute: true)
+            _ = try await service.message(in: chat, input: input, deviceID: owner, agentToolRoute: enabled)
         } catch let error as Abort {
             report.rejection = Int(error.status.code)
             report.tasks = await service.store.snapshot().runs.count
@@ -205,6 +221,13 @@ struct AgentToolReplayTests {
         }
         guard let claim = try await service.store.claimQueuedReply(), claim.chatID == chat,
               claim.reviewModelID == nil else { throw Invalid.ledger }
+        let task = claim.run.id
+        if let event = story.event {
+            await receiver.onProposal { step in
+                if step == 0 && event == .revokeFirst { _ = try await service.revoke(owner, deviceID: peer) }
+                if step == 1 && event == .cancelSecond { _ = try await service.cancelTask(task, deviceID: owner) }
+            }
+        }
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
@@ -213,13 +236,14 @@ struct AgentToolReplayTests {
             guard story.route == .local else { throw Invalid.transport }
             return try await receiver.local(request)
         }) { await runtime.run() }
+        await receiver.onProposal(nil)
         let state = await service.store.snapshot()
-        let task = claim.run.id
         let progress = try await service.taskProgress(task, after: 0, deviceID: peer)
         let calls = state.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
             .sorted { $0.reservedAt < $1.reservedAt }
         report.stage = "runtime"
         report.status = status.rawValue
+        report.committedStatus = progress.summary?.status.rawValue
         report.tasks = state.runs.count
         report.failure = state.runs.first(where: { $0.id == task })?.error
         report.phases = progress.events.map { $0.phase.rawValue }
@@ -234,7 +258,7 @@ struct AgentToolReplayTests {
             state.chatState(for: device).chats.first(where: { $0.id == chat })?.messages
                 .first(where: { $0.id == task && $0.role == .assistant })?.text
         }
-        report.answer = answer(owner)
+        if state.app.devices.contains(where: { $0.id == owner }) { report.answer = answer(owner) }
         report.peerAnswer = answer(peer)
         guard report.tasks == 1, calls.count == report.frames.count, calls.allSatisfy({
             $0.attemptID == claim.owner.attemptID && $0.modelID == profile.id && $0.subagent == nil
@@ -247,30 +271,100 @@ struct AgentToolReplayTests {
         return report
     }
 
-    @Test(arguments: [Route.subscription, .api, .local])
-    func searchThenOpen(_ route: Route) async throws {
+    private func check(_ story: Story, _ verify: (Report, [String]) throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let report = try await run(story, folder: folder)
+        let wire = ProbeExchange(folder: folder, scripts: nil)
+        let bodies = try report.frames.indices.map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
+        try verify(report, bodies)
+    }
+
+    @Test(arguments: [Route.subscription, .api, .local])
+    func searchThenOpen(_ route: Route) async throws {
         let story = Story(route: route, ask: "Find the palette and read its two colours.", web: true, terminal: false,
             scripts: [#"{"action":"search_web","query":"palette"}"#,
                       #"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#,
                       #"{"action":"open_url","url":"https://example.org/synthetic","offset":15}"#,
                       "Indigo and ochre."])
-        let result = try await run(story, folder: folder)
-        try #require(result.stage == "complete" && result.frames.count == 4)
-        #expect(result.actions == ["search_web", "open_url", "open_url"])
-        #expect(result.calls == Array(repeating: "reply", count: 4))
-        #expect(result.received == 4)
-        #expect(result.answer?.hasPrefix("Indigo and ochre.") == true)
-        #expect(result.answer?.contains("](" + Tools.url + ")") == true)
-        #expect(result.answer == result.peerAnswer)
-        #expect(result.inputTokens == 44 && result.outputTokens == 28)
-        let wire = ProbeExchange(folder: folder, scripts: nil)
-        let bodies = try (0..<4).map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
-        #expect(!bodies[0].contains("SNIPPET-A") && bodies[1].contains("SNIPPET-A"))
-        #expect(!bodies[1].contains("indigo") && bodies[2].contains("indigo"))
-        #expect(!bodies[2].contains("ochre") && bodies[3].contains("ochre"))
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 4)
+            #expect(result.actions == ["search_web", "open_url", "open_url"])
+            #expect(result.calls == Array(repeating: "reply", count: 4))
+            #expect(result.received == 4)
+            #expect(result.answer?.hasPrefix("Indigo and ochre.") == true)
+            #expect(result.answer?.contains("](" + Tools.url + ")") == true)
+            #expect(result.answer == result.peerAnswer)
+            #expect(result.inputTokens == 44 && result.outputTokens == 28)
+            #expect(!bodies[0].contains("SNIPPET-A") && bodies[1].contains("SNIPPET-A"))
+            #expect(!bodies[1].contains("indigo") && bodies[2].contains("indigo"))
+            #expect(!bodies[2].contains("ochre") && bodies[3].contains("ochre"))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func interactiveSession(_ stop: Bool) async throws {
+        let finish = stop ? #"{"action":"terminal_stop","session":"T1"}"#
+            : #"{"action":"terminal_write","session":"T1","input":"blue\n"}"#
+        let story = Story(route: .api, ask: "Use the terminal to check the test session.", web: false, terminal: true,
+            scripts: [#"{"action":"terminal_start","command":"read colour"}"#,
+                      #"{"action":"terminal_read","session":"T1"}"#, finish, "Session complete."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 4)
+            let last = stop ? "terminal_stop" : "terminal_write"
+            #expect(result.actions == ["terminal_start", "terminal_read", last])
+            #expect(bodies[1].contains("FAKE-READY") && bodies[1].contains("T1"))
+            #expect(bodies[2].contains("FAKE-WAITING"))
+            #expect(bodies[3].contains(stop ? "FAKE-STOPPED" : "FAKE-RECEIVED"))
+            #expect(result.terminalClosed)
+        }
+    }
+
+    @Test(arguments: [Event.spentProof, .peerProof, .revokeFirst, .cancelSecond])
+    func onlyLiveOwnerMayContinue(_ event: Event) async throws {
+        let story = Story(route: .subscription, ask: "Use the terminal to check the test session.",
+            web: false, terminal: true, scripts: [#"{"action":"terminal_start","command":"read colour"}"#,
+                #"{"action":"terminal_write","session":"T1","input":"late"}"#, "Unexpected."], event: event)
+        try await check(story) { result, bodies in
+            switch event {
+            case .spentProof, .peerProof:
+                #expect(result.stage == "admission" && result.rejection != nil)
+                #expect(result.tasks == 0 && bodies.isEmpty && result.actions.isEmpty)
+            case .revokeFirst, .cancelSecond:
+                #expect(result.committedStatus == "cancelled")
+                #expect(bodies.count == (event == .revokeFirst ? 1 : 2))
+                #expect(result.actions == (event == .revokeFirst ? [] : ["terminal_start"]))
+                #expect(result.peerAnswer == nil)
+                if event == .cancelSecond { #expect(result.terminalClosed) }
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func directAnswerCostsOneCall(_ enabled: Bool) async throws {
+        let story = Story(route: .subscription, ask: "What is two plus two?", web: enabled, terminal: enabled,
+                          scripts: ["Four."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 1)
+            #expect(result.actions.isEmpty && result.answer == "Four.")
+            #expect(bodies[0].contains("search_web") == enabled)
+            #expect(bodies[0].contains("terminal_start") == enabled)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func grantsAreIndependent(_ web: Bool) async throws {
+        let wrong = web ? #"{"action":"terminal_start","command":"test"}"#
+            : #"{"action":"search_web","query":"palette"}"#
+        let story = Story(route: .subscription, ask: "Check the synthetic sample.", web: web, terminal: !web,
+                          scripts: [wrong, "Unable to check."])
+        try await check(story) { result, bodies in
+            try #require(!bodies.isEmpty)
+            #expect(bodies[0].contains("search_web") == web)
+            #expect(bodies[0].contains("terminal_start") != web)
+            #expect(result.actions.isEmpty)
+        }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_REPLAY"] == "synthetic"))
