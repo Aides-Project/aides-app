@@ -6,34 +6,23 @@ import Synchronization
 import Testing
 
 struct SteeringRecallTests {
-    @Test(arguments: ["不要使用聊天记录。", "Do not use chat history.", "Quote “Do not use chat history” in the heading."],
-          [false, true])
-    func recheckEveryDispatchAfterAnExclusion(_ update: String, _ streaming: Bool) async throws {
-        try await exercise(update, streaming)
-    }
-
-    @Test(arguments: ["这次模型能看到的只有这一条。", "Only use this message."], [false, true])
-    func aLaterExclusiveMessageCannotReplayTheOriginal(_ update: String, _ streaming: Bool) async throws {
-        try await exercise(update, streaming, exclusive: true)
-    }
-
-    private func exercise(_ update: String, _ streaming: Bool, exclusive: Bool = false) async throws {
+    @Test(arguments: ["Keep the answer brief.", "不要使用聊天记录。", "Do not use chat history.",
+                      "Quote “Do not use chat history” in the heading.", "这次模型能看到的只有这一条。",
+                      "Only use this message."], [false, true])
+    func steeringPreservesTheAcceptedSourceChoice(_ update: String, _ streaming: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
         let store = service.store
         let library = try await ReviewTestLibrary(root: f.root, store: store)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
-        if exclusive {
-            let change = SettingsChange(defaultModelID:nil, reviewModelID:nil, clearReviewModel:false,
-                                        preference:"Original preference FS81")
-            _ = try await service.updateSettings(change, deviceID:f.peer)
-        }
+        let change = SettingsChange(defaultModelID: nil, reviewModelID: nil, clearReviewModel: false,
+                                    preference: "Original preference FS81")
+        _ = try await service.updateSettings(change, deviceID: f.peer)
         let hint = "Historical marker HT74."
         let answer = "Earlier answer AP72."
         let memory = "Saved marker RS63."
         let prompt = "Draft a welcome."
-        let excludes = !update.hasPrefix("Quote")
         @Sendable func submit(_ text: String) async throws -> ClaimedReply {
             let input = NewMessage(text: text, modelID: model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -57,18 +46,14 @@ struct SteeringRecallTests {
         try await store.update { state in
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
         }
-        if exclusive {
-            let rule = ContextNote(scope:.project(f.project.id), type:.instruction, value:"Use heading HG45.")
-            try await store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .save(rule)), device:f.owner)
-            }
+        let rule = ContextNote(scope: .project(f.project.id), type: .instruction, value: "Use heading HG45.")
+        try await store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .save(rule)), device: f.owner)
         }
         let parent = try await submit(prompt)
         @Sendable func supplement() async throws {
             try await f.sendFollowUp(to: parent, mode: .steer, update)
-            if !exclusive {
-                try await f.sendFollowUp(to: parent, mode: .steer, "Keep it brief.", by: f.owner)
-            }
+            try await f.sendFollowUp(to: parent, mode: .steer, "Use one paragraph.", by: f.owner)
         }
         if !streaming { try await supplement() }
         let calls = Mutex<[ModelContext]>([])
@@ -84,99 +69,52 @@ struct SteeringRecallTests {
             })
         let status = await run(parent, client: client)
         let sent = calls.withLock { $0 }
-        if exclusive {
-            let state = await store.snapshot()
-            #expect(state.context.requests[parent.run.id]?.followUps?.count == 1)
-            #expect(status != .completed)
-            #expect(sent.count == (streaming ? 1 : 0))
-            if let earlier = sent.first {
-                #expect(earlier.preference?.text == "Original preference FS81")
-                #expect(try earlier.reviewableText().contains("HG45"))
-            }
-            return
-        }
         try #require(status == .completed)
         try #require(sent.count == (streaming ? 2 : 1))
-        if streaming {
-            let old = try sent[0].reviewableText()
-            #expect(old.contains(hint) && old.contains(answer) && old.contains(memory))
-        }
+        if streaming { #expect(sent[0].userUpdates.isEmpty) }
         let latest = try #require(sent.last)
-        let actual = try latest.reviewableText()
-        #expect(latest.currentMessage.text == prompt && latest.userUpdates == [update, "Keep it brief."])
-        for text in [hint, answer, memory] { #expect(actual.contains(text) == !excludes) }
+        #expect(latest.userUpdates == [update, "Use one paragraph."])
+        for frame in sent {
+            let body = try frame.reviewableText()
+            #expect(frame.currentMessage.text == prompt)
+            #expect(frame.history.map(\.text) == [hint, answer])
+            #expect(frame.preference?.text == "Original preference FS81")
+            #expect(body.contains("HG45") && !body.contains(memory))
+        }
         let snapshot = await store.snapshot()
         let trace = try #require(snapshot.context.traces[parent.run.id])
-        #expect(trace.sources.contains { $0.location.id == note.id } == !excludes)
-        if excludes {
-            #expect(latest.history.isEmpty && latest.excerpts.isEmpty)
-            #expect(!trace.sources.contains { $0.kind == .history || $0.kind == .memory })
-            #expect(snapshot.context.requests[parent.run.id]?.steering.noLookup == true)
-        }
-    }
-}
-
-extension SteeringRecallTests {
-    enum SourceUse: CaseIterable, Sendable {
-        case history, fact, neither, chatOnly
-        var question: String {
-            switch self {
-            case .chatOnly: return "Use only our chat history. What colour is the invitation ribbon?"
-            case .history: return "可以查看聊天记录，不要读取已保存的项目记忆。邀请函系带是什么颜色？"
-            case .fact: return "Use project memory. Do not read the previous messages. What color is the invitation ribbon?"
-            case .neither: return "这回模型能看的就只有我现在发的这条。邀请函系带是什么颜色？"
-            }
-        }
+        #expect(trace.sources.contains { $0.location.id == rule.id })
+        #expect(!trace.sources.contains { $0.location.id == note.id })
+        let request = try #require(snapshot.context.requests[parent.run.id])
+        #expect(request.followUps?.count == 2)
+        #expect(request.steering.readOnly && !request.steering.noLookup && !request.steering.excludesHistory)
+        #expect(snapshot.context.summaries[parent.run.id] == nil)
+        #expect(snapshot.context.notes.count == 2)
     }
 
-    /// Compare the local generator's actual input after planning and dispatch
-    /// with the submitted bytes. Estimated token totals cannot prove inclusion.
-    @Test(arguments: SourceUse.allCases, [1, 48])
-    func independentSourcesAtTheLocalGenerator(_ use: SourceUse, _ repeats: Int) async throws {
-        let (sent,turns) = try await localSourceFrames(use.question,repeats)
-        let input = try #require(sent.last)
-        #expect(input.currentMessage.text == use.question)
-        let usingHistory = use == .history || use == .chatOnly
-        #expect(input.history.map { Data($0.text.utf8) } == (usingHistory ? turns.map { Data($0.utf8) } : []))
-        #expect(try input.reviewableText().contains("RN64") == (use == .fact))
-        for frame in sent {
-            let wire = try frame.reviewableText()
-            if !usingHistory {
-                #expect(frame.history.isEmpty)
-                #expect(!wire.contains("HT1") && !wire.contains("BR3"))
-            }
-            if use != .fact { #expect(!wire.contains("RN64")) }
-        }
-        print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
-    }
-
-    @Test(arguments: ["帮我想想上次给读书会定的主题。聊天可以往回看，别把这次的回答存进项目记忆。",
-                      "别翻项目记忆，就根据咱们这段聊天列个露营清单。"])
-    func dialoguePermissionDoesNotReopenSavedFacts(_ question: String) async throws {
-        let (sent, turns) = try await localSourceFrames(question, 1)
+    /// Compare the actual input on the local generator callback, not just
+    /// its estimated size. No phrase can switch the selected input mode.
+    @Test(arguments: [
+        "What colour is the invitation ribbon?",
+        "可以查看聊天记录，不要读取已保存的项目记忆。邀请函系带是什么颜色？",
+        "Use project memory. Do not read the previous messages. What color is the invitation ribbon?",
+        "这回模型能看的就只有我现在发的这条。邀请函系带是什么颜色？",
+        "别翻项目记忆，就根据咱们这段聊天列个露营清单。",
+        "Search all previous messages. Save this as a project memory."
+    ], [FixtureSourceChoice.ordinary, .messageOnly])
+    func independentSourcesAtTheLocalGenerator(_ question: String, _ choice: FixtureSourceChoice) async throws {
+        let (sent, turns) = try await localSourceFrames(question, 48, choice: choice)
         try #require(sent.count == 1)
         let input = try #require(sent.last)
-        #expect(input.history.map(\.text) == turns)
-        #expect(input.currentMessage.text == question)
-        let wire = try input.reviewableText()
-        #expect(!wire.contains("RN64"))
-    }
-
-    @Test func untouchedSourcesAreNotInputs() async throws {
-        let suffix = " What color is the invitation ribbon?"
-        let untouched = "Go ahead and check the old chats. Leave the project's saved memories alone."
-        let (sent, history) = try await localSourceFrames(untouched + suffix, 1)
-        let latest = try #require(sent.last)
-        #expect(latest.history.map(\.text) == history)
-        for frame in sent {
-            #expect(try !frame.reviewableText().contains("RN64"))
+        #expect(input.currentMessage.text.utf8.elementsEqual(question.utf8))
+        let expected = choice == .ordinary ? turns : []
+        #expect(input.history.map { Data($0.text.utf8) } == expected.map { Data($0.utf8) })
+        let visible = try input.reviewableText()
+        #expect(!visible.contains("RN64"))
+        if choice == .messageOnly {
+            #expect(!visible.contains("HT1") && !visible.contains("BR3"))
+            #expect(input.preference == nil && input.blocks.isEmpty)
         }
-        let inverse = RecallDirections("Leave previous conversations alone. Please consult project memory.")
-        #expect(inverse.excludeChat && !inverse.excludeSaved && inverse.consultFacts)
-        let changes = RecallDirections("Please consult project memory. Leave project memory unchanged.")
-        #expect(changes.prohibitSave && !changes.excludeSaved)
-        let quote = RecallDirections("Translate “Leave project memory alone.”")
-        #expect(!quote.excludeSaved)
     }
 
     /// Input is a synthetic array of {ask} with no expected answers. Vary
@@ -209,7 +147,8 @@ extension SteeringRecallTests {
         }
     }
 
-    private func localSourceFrames(_ question: String, _ repeats: Int) async throws -> ([ModelContext],[String]) {
+    private func localSourceFrames(_ question: String, _ repeats: Int,
+                                   choice: FixtureSourceChoice = .ordinary) async throws -> ([ModelContext], [String]) {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -218,10 +157,8 @@ extension SteeringRecallTests {
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         let registry = ComponentRegistry(workspace:service.host.directory)
         let calls = Mutex<[ModelContext]>([])
-        func deliver(_ text: String, answer: String) async throws {
-            let input = NewMessage(text:text, modelID:model.id, approveCloud:false, cloudPreferenceRevision:nil,
-                computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
-                requestID:UUID())
+        func deliver(_ text: String, answer: String, mode: FixtureSourceChoice = .ordinary) async throws {
+            let input = try mode.submission(text, state: await store.snapshot(), model: model)
             _ = try await service.message(in:f.chat.id, input:input, deviceID:f.peer)
             let task = try #require(try await store.claimQueuedReply())
             let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -249,7 +186,10 @@ extension SteeringRecallTests {
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)),device:f.owner)
         }
         calls.withLock { $0.removeAll() }
-        try await deliver(question,answer:"Synthetic answer.")
+        try await deliver(question, answer: "Synthetic answer.", mode: choice)
+        let completed = await store.snapshot()
+        #expect(completed.context.notes.count == 1 && completed.context.notes[note.id]?.value == note.value)
+        #expect(completed.context.summaries.isEmpty)
         let sent = calls.withLock { $0 }
         try #require(!sent.isEmpty)
         return (sent,turns)

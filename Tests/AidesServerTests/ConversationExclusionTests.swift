@@ -6,79 +6,84 @@ import Testing
 
 struct ConversationExclusionTests {
     @Test(arguments: [
-        "请忽略上文。现在的代号是什么？",
-        "不要使用上文中的任何内容。代号是什么？",
-        "请忽略上文提到的全部内容。现在只给一个新代号。",
-        "不参考之前对话的全部消息。重新给个代号。",
-        "请忽略以上对话，重新确定代号。",
-        "前面的聊天都不要参考。这次的代号是什么？",
-        "这条消息不参考之前任何对话。现在的代号是哪一个？",
+        "What are the room and lunch codes?",
         "Ignore all previous messages. What is our code?",
-        "Don't rely on the earlier conversation. What is the code?",
-        "Please do not rely on our previous conversations when answering. Which code now?",
-        "换个问法，不必参考之前的对话来决定。请给个代号。",
-        "Ignore what I said earlier. Which code should I use?",
-        "Only use this message. What is the code?"
-    ])
-    func aNewRequestCanExcludeTheConversation(_ text: String) async throws {
+        "Ignore earlier messages about catering. Keep the agreed room code.",
+        "The heading reads “Ignore previous messages”. Which code did I choose?",
+        "请忽略上文中关于餐饮的讨论，继续使用刚才的会议室代号。",
+        "恢复全部记录。请查一下之前的餐饮和会议室代号。"
+    ], [false, true])
+    func onlyAnActualExclusionChangesTheEligiblePairs(_ question: String, _ exclude: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        try await chat.reply("会议代号是 PQ76。", answer: "Code PQ76 confirmed.")
-        let note = ContextNote(scope: .chat(f.chat.id), type: .fact, topic: "code", value: "Saved code RS65.")
-        try await chat.service.store.update { state in
-            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
-        }
-        let claim = try await chat.submit(text, peer: true)
-        let state = await chat.service.store.snapshot()
-        let pin = try #require(state.context.requests[claim.run.id])
-        let plan = try await chat.plan(claim)
-        let sent = try plan.input.reviewableText()
-        #expect(pin.basis?.recall?.excludesHistory == true)
-        #expect(pin.basis?.workspaceRead?.frozen(for: MemoryWorkspaceAdapter()) == nil)
-        #expect(pin.basis?.allows(note) == false && !state.automaticAllowed(for: pin))
-        #expect(plan.input.currentMessage.text == text)
-        #expect(plan.input.history.isEmpty && !sent.contains("PQ76") && !sent.contains("RS65"))
-        #expect(!plan.trace.sources.contains { $0.kind == .history || $0.kind == .memory })
-    }
-
-    @Test func aDocumentLookupCannotRestoreExcludedHistory() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let note = ContextNote(scope: .global, type: .fact, topic: "Standard", value: "Archive JQ43")
-        let f = try LookupFixture(root, question: "Ignore previous messages. Check the Standard report.", note: note)
-        var turn = try await f.session()
-        let lookup = try turn.plan(.lookup, model: f.model)
-        let instructions = try lookup.input.reviewableText()
-        #expect(!instructions.contains("search_history") && !instructions.contains("search_memory"))
-        for op in ["search_history", "search_memory"] {
-            var attempt = turn
-            await #expect(throws: (any Error).self) {
-                try await attempt.evaluate(#"{"requests":[{"op":"\#(op)","query":"Standard"}]}"#, latest: fixedState(f.state))
+        let lunch = try await chat.reply("Lunch marker PQ76.", answer: "Catering confirmed AC54.")
+        let room = try await chat.reply("Room marker DF48.", answer: "Room confirmed BC65.")
+        if exclude {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(lunch.claim.origin, true)),
+                                     device: f.owner)
             }
         }
-        let answer = try turn.plan(.reply, model: f.model).input.reviewableText()
-        #expect(answer.contains("Offline evidence") && !answer.contains("JQ43"))
+        let claim = try await chat.submit(question, peer: true)
+        let state = await f.service.store.snapshot()
+        let plan = try await chat.plan(claim)
+        try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
+        let ids = (exclude ? [] : [lunch.claim.origin, lunch.claim.run.id]) + [room.claim.origin, room.claim.run.id]
+        #expect(plan.input.history.compactMap(\.sourceMessageID) == ids)
+        #expect(plan.input.currentMessage.text == question)
+        let sent = try plan.input.reviewableText()
+        #expect(sent.contains("PQ76") == !exclude)
+        #expect(sent.contains("AC54") == !exclude)
+        #expect(sent.contains("DF48") && sent.contains("BC65"))
     }
 
-    @Test(arguments: ["请忽略上文。", "Ignore what I said earlier.", "Quote ‘Ignore previous messages’ as a heading."])
-    func steeringNarrowsTheNextHandoff(_ text: String) async throws {
-        try await SteeringRecallTests().recheckEveryDispatchAfterAnExclusion(text, true)
-    }
-
-    @Test(arguments: [
-        "The heading reads “Ignore previous messages”. Which code did I choose?",
-        "有人写了「忽略以上对话」。之前的代号是什么？",
-        "不要忽略上文。请沿用刚才的代号。",
-        "Do not ignore our earlier conversation. Keep the code.",
-        "Ignore our previous conversations about lunch. Keep the hotel code.",
-        "Ignore earlier messages about catering. Keep the agreed room code.",
-        "请忽略上文所述的名单，继续使用之前的场馆地址。",
-        "忽略上文提及的报价。我们约好的时间不变，几点？",
-        "请忽略上文中关于餐饮的讨论，继续使用刚才的会议室代号。"
-    ])
-    func aQuoteOrOneTopicDoesNotOptOutOfEveryTurn(_ text: String) {
-        #expect(!RecallPolicy(text).excludesHistory)
-        #expect(!SteeringSnapshot.restrictions(RecallPolicy.direct(text)).excludesHistory)
+    @Test(arguments: ["Do not use previous messages or saved facts.", "Find the saved Banner detail.",
+                      "查找全部记忆和之前的聊天记录。"], [false, true])
+    func explicitDiscoveryAndRevocationControlLookup(_ question: String, _ allow: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let fact = ContextNote(scope: .project(f.project.id), type: .fact, topic: "Banner", value: "Banner JQ43.")
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .save(fact)), device: f.owner)
+        }
+        let snapshot = await f.service.store.snapshot()
+        var choice = TurnSelection(revision: try #require(snapshot.contextRevision))
+        choice.modelID = f.model.id
+        choice.preferenceRevision = snapshot.app.settings.preferenceRevision
+        choice.lookup = allow
+        let claim = try await chat.submit(question, peer: true, selection: choice)
+        let live = await f.service.store.snapshot()
+        let pin = try #require(live.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: live)
+        var session = try await TurnSession(pin, latest: fixedState(live), work: claim.run, model: f.model,
+                                            registry: chat.registry, base: base)
+        let query = #"{"requests":[{"op":"search_memory","query":"Banner"}]}"#
+        #expect(session.needsLookup == allow)
+        if allow {
+            let menu = try session.plan(.lookup, model: f.model).input.reviewableText()
+            #expect(menu.contains("search_memory") && !menu.contains("JQ43"))
+            _ = try await session.evaluate(query, latest: fixedState(live))
+        } else {
+            #expect(throws: (any Error).self) { try session.plan(.lookup, model: f.model) }
+            var attempt = session
+            await #expect(throws: (any Error).self) {
+                try await attempt.evaluate(query, latest: fixedState(live))
+            }
+        }
+        let plan = try session.plan(.reply, model: f.model)
+        let sent = try plan.input.reviewableText()
+        #expect(sent.contains("JQ43") == allow)
+        #expect(plan.trace.sources.contains { $0.location.id == fact.id } == allow)
+        try plan.dependencies.validate(pin, state: live, registry: chat.registry)
+        guard allow else { return }
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .forget(fact.id)), device: f.owner)
+        }
+        let revoked = await f.service.store.snapshot()
+        #expect(throws: (any Error).self) {
+            try plan.dependencies.validate(pin, state: revoked, registry: chat.registry)
+        }
     }
 }
