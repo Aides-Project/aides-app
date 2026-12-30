@@ -121,7 +121,7 @@ struct ModelGateway: Sendable {
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
                 if purpose == .reply, let offer = policy.plan.presentationOffer {
                     request.localCanvasHeader = offer.creationHeader
-                    request.allowsPresentationFallback = true
+                    request.presentationFallbackHeader = offer.header
                 }
                 if !requireComplete { request.localDraft = localDraft }
                 request.recordsLocalFailureUsage = true

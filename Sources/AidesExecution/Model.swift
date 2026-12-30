@@ -74,12 +74,20 @@ public struct ModelRequest: Sendable {
     public let localModel: MLXModelLocation?
     public let requiresCompleteOutput: Bool
     public let greedyLocalDecoding: Bool
-    // Untrusted presentation proposals can fall back to a safe summary on
-    // truncation. Unlike strict tasks they do not require a transport error.
     let prefersDirectLocalResponse: Bool
-    // The signed presentation plan can recover a verified summary
-    // independently. An ordinary local draft never has this capability.
-    package var allowsPresentationFallback = false
+    // A presentation is optional. Only this call's exact response header
+    // can distinguish its fallback path from an unfinished plain answer.
+    package var presentationFallbackHeader: String?
+    package var allowsPresentationFallback: Bool { presentationFallbackHeader != nil }
+
+    func matchesPresentationFrame(_ text: String) -> Bool {
+        guard let header = presentationFallbackHeader else { return false }
+        let response = text.drop(while: \.isWhitespace)
+        guard let line = response.firstIndex(where: { $0 == "\n" || $0 == "\r\n" }),
+              response[..<line].utf8.elementsEqual(header.utf8) else { return false }
+        return response[line...].drop(while: \.isWhitespace).first == "{"
+    }
+
     package var localCanvasHeader: PresentationHeader?
     package var localDraft: LocalReplyDraft?
     // The host can settle a failed call even when its draft is not replaceable.

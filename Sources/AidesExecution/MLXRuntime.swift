@@ -442,9 +442,10 @@ public actor MLXRuntime {
         // Being able to preview a draft does not establish its completion.
         // Delivery policy is independent of the model's reasoning setting.
         let hosted = request.recordsLocalFailureUsage || request.localDraft != nil
+        let truncated = completion.stopReason == .length
         let limit = responseError == .outputLimit ||
-            (completion.stopReason == .length && (!hasContent || request.requiresCompleteOutput ||
-                (hosted && !request.allowsPresentationFallback)))
+            (truncated && (!hasContent || request.requiresCompleteOutput ||
+                (hosted && !request.matchesPresentationFrame(text))))
         // Only the model's response channel is eligible for a final answer.
         // Reject ambiguous framing as a whole, never recover a suffix by
         // trimming hidden text or accepting an interrupted draft.
@@ -466,6 +467,12 @@ public actor MLXRuntime {
                                    !text.localizedCaseInsensitiveContains("<think") &&
                                    !text.localizedCaseInsensitiveContains("</think") && !text.contains("<|"))
         #endif
+        // Do not materialize a truncated proposal even if its prefix happens
+        // to be valid JSON. The matched header alone takes the normal safe
+        // display fallback, with the original completion counts.
+        if truncated && hosted, let header = request.presentationFallbackHeader {
+            return ModelOutput(text: header, inputTokens: promptTokens, outputTokens: generated)
+        }
         return ModelOutput(text: text, inputTokens: promptTokens, outputTokens: generated)
     }
     #endif

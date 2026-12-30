@@ -9,7 +9,17 @@ import Testing
 /// Only the token producer is synthetic. The claim, dispatch reservation,
 /// projected reply, pairing and durable model ledger are real.
 struct LocalUsageReceiptTests {
-    enum End: CaseIterable, Sendable { case finished, missing, empty, truncated, partial, interrupted, cancelled, unclosed, revoked }
+    enum End: CaseIterable, Sendable {
+        case finished, missing, empty, truncated, partial, interrupted, cancelled, unclosed, revoked
+        case bareJSON, wrongHeader, embeddedHeader, headerOnly, partialProposal, closedPrefix
+        var reachedLimit: Bool {
+            switch self {
+            case .truncated, .partial, .bareJSON, .wrongHeader, .embeddedHeader, .headerOnly, .partialProposal, .closedPrefix: true
+            default: false
+            }
+        }
+        var displayFallback: Bool { self == .partialProposal || self == .closedPrefix }
+    }
 
     @Test(arguments: End.allCases)
     func settledOnlyForAnActualLocalCompletion(_ end: End) async throws {
@@ -28,6 +38,18 @@ struct LocalUsageReceiptTests {
             localGenerate: { request, _, emit in
                 #expect(request.requiresCompleteOutput == (end == .truncated))
                 if end == .revoked { _ = try await f.service.revoke(f.peer, deviceID: f.owner) }
+                let header = try #require(request.presentationFallbackHeader)
+                let fragment = #"{"summary":"Unfinished","blocks":["#
+                let chunk: String = switch end {
+                case .bareJSON: fragment
+                case .wrongHeader: PresentationHeader().line + "\n" + fragment
+                case .embeddedHeader: "Hello!\n" + header + "\n" + fragment
+                case .headerOnly: header
+                case .partialProposal: header + "\n" + fragment
+                case .closedPrefix: header + "\r\n" + fragment +
+                    #"{"kind":"markdown","text":"Text","fallback":"Text"}]}"#
+                default: "Hello!"
+                }
                 let events = AsyncStream<Generation>.makeStream()
                 let worker = Task {
                     defer { if end != .unclosed { events.continuation.finish() } }
@@ -39,12 +61,12 @@ struct LocalUsageReceiptTests {
                         #expect(Task.isCancelled)
                         if end == .unclosed { return }
                     } else if end != .empty {
-                        events.continuation.yield(.chunk("Hello!"))
+                        events.continuation.yield(.chunk(chunk))
                     }
                     events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 9,
                         promptTime: 0, generationTime: 0, stopReason: (end == .cancelled || end == .interrupted) ? .cancelled :
-                            (end == .truncated || end == .partial ? .length : .stop))))
-                    if end == .partial || end == .finished {
+                            (end.reachedLimit ? .length : .stop))))
+                    if end.reachedLimit || end == .finished {
                         // No second envelope may alter settled usage or content.
                         events.continuation.yield(.chunk("Late text"))
                         events.continuation.yield(.info(.init(promptTokenCount: 53, generationTokenCount: 29,
@@ -57,7 +79,7 @@ struct LocalUsageReceiptTests {
                 }
                 return try await MLXRuntime.consume(events.stream, worker: worker, request: request,
                                                      promptTokens: 53) { text in
-                    #expect(text == "Hello!")
+                    #expect(text == chunk)
                     await emit(text)
                 }
             })
@@ -75,9 +97,15 @@ struct LocalUsageReceiptTests {
         let answer = state.app.chats.first?.messages.first { $0.id == claim.run.id }
         // A partial response may have been previewed, but a later stop
         // cannot turn its first length receipt into a completed reply.
-        #expect(answer?.text == (end == .finished ? "Hello!" : nil))
+        if end.displayFallback {
+            let shown = try #require(answer)
+            #expect(shown.text == "This response could not be displayed. Try again or ask for plain text.")
+            #expect(!shown.text.contains("Unfinished") && !shown.text.contains(PresentationHeader.marker))
+        } else {
+            #expect(answer?.text == (end == .finished ? "Hello!" : nil))
+        }
         let stopped = end == .cancelled || end == .unclosed || end == .revoked
-        #expect(status == (stopped ? .cancelled : end == .finished ? .completed : .failed))
+        #expect(status == (stopped ? .cancelled : (end == .finished || end.displayFallback) ? .completed : .failed))
         if end == .missing || end == .unclosed {
             #expect(call.receivedAt == nil && call.inputTokens == nil && call.outputTokens == nil)
             #expect(state.app.metrics.requests == 0)
