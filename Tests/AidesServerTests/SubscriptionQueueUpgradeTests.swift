@@ -6,6 +6,8 @@ import Foundation
 import Testing
 
 /// Run the writer with the previous host, then the reader with the candidate.
+/// Use verify-current for the control written by the current host. Reopening
+/// must retain the selection policy even for a completed answer awaiting a title.
 /// Never accept an arbitrary workspace path. No network or production account.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_UPGRADE_ID"] != nil))
 struct SubscriptionQueueUpgradeTests {
@@ -13,8 +15,9 @@ struct SubscriptionQueueUpgradeTests {
         let env = ProcessInfo.processInfo.environment
         let testID = try #require(UUID(uuidString: env["AIDES_TEST_UPGRADE_ID"] ?? ""))
         let base = URL(fileURLWithPath: "/private/tmp/aides-range-" + testID.uuidString)
-        let writer = env["AIDES_TEST_UPGRADE_STAGE"] == "write"
-        try #require(writer || env["AIDES_TEST_UPGRADE_STAGE"] == "verify")
+        let stage = env["AIDES_TEST_UPGRADE_STAGE"]
+        let writer = stage == "write"
+        try #require(writer || stage == "verify" || stage == "verify-current")
         if writer {
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         }
@@ -54,6 +57,7 @@ struct SubscriptionQueueUpgradeTests {
                 selection.connectionID = connection
                 selection.credentialRevision = route.credentialRevision
                 selection.lookup = kind == "lookup"
+                if selection.lookup { selection.approved = Array(before.context.notes.keys) }
                 let msg = NewMessage(text:ask,modelID:model.id,approveCloud:true,cloudPreferenceRevision:nil,
                     computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
                     selection:kind == "lookup" ? selection : nil,expectedRoute:route)
@@ -81,6 +85,39 @@ struct SubscriptionQueueUpgradeTests {
             let pending = try state.claimReply()
             let run = try #require(state.runs.first)
             let model = try #require(state.replyProfile(for:run))
+            let pin = try #require(state.context.requests[run.id])
+            let original = try #require(state.app.chats.flatMap(\.messages).first(where: run.matches))
+            try #require(original.text == ask && pin.origin == original.id)
+            let registry = ComponentRegistry(workspace: host.directory)
+            if stage == "verify" {
+                // Do not fabricate an old row by stripping a current pin.
+                let basis = try #require(pin.basis)
+                let encoded = try AppJSON.encoder().encode(basis)
+                let stored = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+                try #require(stored["selectionPolicy"] == nil)
+                let calls = Set(state.context.calls.keys)
+                let token = AttemptToken(workspaceID: try #require(state.workspaceID), taskID: run.id,
+                                         attemptID: try #require(state.attemptID(for: run.id)))
+                let claim = ClaimedReply(owner: token, run: run, reviewModelID: state.app.settings.reviewModelID)
+                let purpose: ContextPurpose = kind == "title" ? .title : kind == "lookup" ? .lookup : .reply
+                let input = kind == "title" ? ChatTitleGeneration.context(for: original) :
+                    ModelContext(applicationInstructions: "Synthetic request",
+                                 currentMessage: .init(role: .user, text: ask, sourceMessageID: original.id))
+                let policy = DispatchPolicy(claim: claim, model: model,
+                    plan: ContextPlan(purpose: purpose, input: input, trace: .init()), registry: registry)
+                #expect(throws: StorageError.self) {
+                    try ChatContextPreparation.prepare(work: run, model: model, snapshot: state)
+                }
+                do {
+                    try policy.validate(state)
+                    Issue.record("Unexpectedly allowed a pre-selection-policy \(kind)")
+                } catch let error as ApprovalExpired {
+                    #expect(error.errorDescription == "Review the message and its sources again before sending.")
+                }
+                #expect(Set(state.context.calls.keys) == calls && state.agentReceipts(run.id).isEmpty)
+                print("upgrade-boundary \(kind) validated=true")
+                continue
+            }
             let claim: ClaimedReply
             let plan: ContextPlan
             if kind == "title" {
@@ -99,27 +136,19 @@ struct SubscriptionQueueUpgradeTests {
                     let received = state.receive(previous, for: claim.owner)
                     try #require(received && state.consumedLookups(for:run.id) == 1)
                 }
-                let registry = ComponentRegistry(workspace:host.directory)
-                let pin = try #require(state.context.requests[run.id])
                 let preparation = try ChatContextPreparation.prepare(work:run,model:model,snapshot:state)
                 let frozen = state
                 var turn = try await TurnSession(pin,latest:{ frozen },work:run,model:model,registry:registry,base:preparation)
                 plan = try turn.plan(kind == "lookup" ? .lookup : .reply,model:model)
             }
-            let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:ComponentRegistry(workspace:host.directory))
-            try claim.validate(in:state,model:model,status:policy.status)
+            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            try claim.validate(in: state, model: model, status: policy.status)
+            try policy.validate(state)
             if writer {
-                try policy.validate(state)
                 print("prior-policy \(kind) permitted=true")
-                continue
+            } else {
+                print("current-policy \(kind) validated=true")
             }
-            do {
-                try policy.validate(state)
-                Issue.record("Unexpectedly allowed \(kind)")
-            } catch let error as ApprovalExpired {
-                #expect(error.errorDescription == (local ? "Select a local model to process this message." : TurnOmission.cloudRangeNotice))
-            }
-            print("upgrade-boundary \(kind) validated=true")
         }
     }
 }
