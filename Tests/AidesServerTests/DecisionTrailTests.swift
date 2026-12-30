@@ -15,52 +15,10 @@ struct DecisionTrailTests {
     }
 
     private func check(_ chat: ContinuityConversation, ask: String, required: [UUID],
-                       exclude: UUID? = nil, retire: UUID? = nil) async throws {
-        let f = chat.fixture
+                       neighbour: UUID? = nil, retire: UUID? = nil) async throws {
         let claim = try await chat.submit(ask, peer: true)
-        let state = await f.service.store.snapshot()
-        let pin = try #require(state.context.requests[claim.run.id])
-        let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
-        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
-                                             registry: chat.registry, base: base)
-        var small = f.model
-        small.contextLength = 4096
-        var large = f.model
-        large.contextLength = 8192
-        let normal = try session.plan(.reply, model: large)
-        let narrow = try session.plan(.reply, model: small)
-        var refit = normal
-        while !ContextBudget(model: small, purpose: .reply).accommodates(refit.input) {
-            try #require(try refit.trimOptional())
-        }
-        for (label, plan) in [("8192", normal), ("4096", narrow), ("refit", refit)] {
-            let sources = plan.trace.sources.filter { $0.kind == .history }
-            let sent = sources.map(\.location.id) + plan.input.history.compactMap(\.sourceMessageID)
-            for id in required {
-                let message = try #require(thread.messages.first { $0.id == id })
-                let role = message.role == .user ? "user" : "assistant"
-                if let reference = sources.first(where: { $0.location.id == id }) {
-                    #expect(reference.location.version > 0 && reference.label.contains(role))
-                    #expect(plan.input.blocks.contains { $0.citation == reference.id && $0.text == message.text })
-                } else {
-                    let original = plan.input.history.first { $0.sourceMessageID == id }
-                    #expect(original?.text == message.text && original?.role.rawValue == role,
-                            "\(label) omitted \(role) \(message.text)")
-                }
-            }
-            #expect(sent.filter(required.contains) == required, "\(label) must keep original order")
-            if let exclude { #expect(!sent.contains(exclude), "\(label) unrelated neighbour") }
-            #expect(!sources.contains { $0.label.contains("adoption request") || $0.label.contains("requested version") })
-            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            try policy.validate(state)
-            if let retire, sent.contains(retire) {
-                var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(retire, true)), device: f.owner)
-                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
-            }
-        }
+        let peers = neighbour.map { [$0] } ?? []
+        try await chat.verifyOriginals(claim, ordered: required, others: peers, retiring: retire)
     }
 
     @Test(arguments: [false, true], ["No, stick with the willow instead.", "That works, but only on the top edge.",
@@ -77,7 +35,7 @@ struct DecisionTrailTests {
         var ids = [suggestion.claim.origin, suggestion.claim.run.id]
         if !unrelated { ids.append(follow.claim.origin) }
         try await check(chat, ask: "Which border did I choose for the copper sunrise mural?", required: ids,
-                        exclude: unrelated ? follow.claim.origin : nil, retire: unrelated ? nil : follow.claim.origin)
+                        neighbour: unrelated ? follow.claim.origin : nil, retire: unrelated ? nil : follow.claim.origin)
     }
 
     @Test func aLaterNoteOnTheSameObjectDoesNotEraseAFieldWithdrawal() async throws {
@@ -142,5 +100,42 @@ extension DecisionTrailTests {
         if movedAgain && question.contains("哪里") { ids.append(latest.claim.origin) }
         try await fill(chat, archive: false)
         try await check(chat, ask: question, required: ids, retire: withdrawal)
+    }
+}
+
+extension ContinuityConversation {
+    /// A quoted example, correction and unrelated aside have the same
+    /// eligibility rules. A changed topic must not revoke an existing user
+    /// message, nor may it select one for the model outside the rolling window.
+    @discardableResult
+    func verifyOriginals(_ claim: ClaimedReply, ordered: [UUID], others: [UUID] = [],
+                         retiring: UUID? = nil) async throws -> ChatHistory {
+        let state = await service.store.snapshot()
+        let chat = try #require(state.app.chats.first { $0.id == claim.run.chatID })
+        let index = try #require(chat.messages.firstIndex { $0.id == claim.origin })
+        let history = try await verifyWindow(claim)
+        let rows = history.earlier + history.recent
+        #expect(rows.map(\.id).filter(ordered.contains) == ordered)
+        for id in ordered + others {
+            let original = try #require(chat.messages.first { $0.id == id })
+            let row = try #require(rows.first { $0.id == id })
+            #expect(row.role == original.role && row.text.utf8.elementsEqual(original.text.utf8))
+            if history.earlier.contains(where: { $0.id == id }) {
+                #expect(history.search(id.uuidString).map(\.id) == [id])
+            }
+        }
+        if let retiring {
+            var changed = state
+            try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(retiring, true)), device: fixture.peer)
+            let checked = ChatHistory(changed, chat: chat, before: index, work: claim.run, local: true)
+            #expect(checked.search(retiring.uuidString).isEmpty)
+            #expect(!checked.recent.contains { $0.id == retiring })
+            let plan = try await plan(claim)
+            if plan.input.history.contains(where: { $0.sourceMessageID == retiring }) {
+                let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: registry)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
+            }
+        }
+        return history
     }
 }

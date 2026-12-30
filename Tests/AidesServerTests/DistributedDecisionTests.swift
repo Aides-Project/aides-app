@@ -32,7 +32,7 @@ struct DistributedDecisionTests {
         let final = try await chat.submit("What are the admission requirements at Coronet?", peer:true)
         try await checkPlans(chat:chat, f:f, final:final,
                              origins:[first,second,third,fourth].map { $0.claim.origin },
-                             requireAll:path == .allow || path == .deny)
+                             hidden: path == .excluded)
     }
 
     @Test(arguments: Trail.allCases, [false, true])
@@ -65,7 +65,7 @@ struct DistributedDecisionTests {
         let final = try await chat.submit(question, peer:true)
         try await checkPlans(chat:chat, f:f, final:final,
                              origins:[first,second,third,fourth].map { $0.claim.origin },
-                             requireAll:example == .permission || example == .noPermission)
+                             hidden: example == .revoked)
     }
 
     func background(_ range: Range<Int>, in chat: ContinuityConversation) async throws {
@@ -76,7 +76,10 @@ struct DistributedDecisionTests {
     }
 
     private func checkPlans(chat: ContinuityConversation, f: OperationFixture, final: ClaimedReply,
-                            origins: [UUID], requireAll: Bool) async throws {
+                            origins: [UUID], hidden: Bool) async throws {
+        let history = try await chat.verifyWindow(final, forbidden: hidden ? [origins[0]] : [])
+        let expected = hidden ? Array(origins.dropFirst()) : origins
+        #expect(history.recent.map(\.id).filter(origins.contains) == expected)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[final.run.id])
         let base = try ChatContextPreparation.prepare(work: final.run, model: f.model, snapshot: state)
@@ -92,9 +95,9 @@ struct DistributedDecisionTests {
         while !budget.accommodates(direct.input) { try #require(try direct.trimOptional()) }
         for (stage, plan) in [("direct", direct), ("refit", refit)] {
             let kept = plan.input.history.compactMap(\.sourceMessageID).filter(origins.contains)
-            if requireAll {
-                #expect(kept == origins, "\(stage) retained \(origins.indices.filter { kept.contains(origins[$0]) })")
-            } else { #expect(!kept.contains(origins[0])) }
+            #expect(kept == expected.filter(Set(kept).contains), "\(stage) changed original order")
+            #expect(!plan.input.blocks.contains { $0.kind == .history })
+            #expect(!plan.input.history.isEmpty)
             let policy = DispatchPolicy(claim: final, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
             try policy.validateMaterial(state)
@@ -134,7 +137,8 @@ extension DistributedDecisionTests {
         small.contextLength = 4096
         let budget = ContextBudget(model:small,purpose:.reply)
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        let positions = Set(plan.input.history.compactMap(\.sourceMessageID))
+        let history = try await chat.verifyWindow(final, forbidden: hidden ? [proposal.claim.origin, proposal.claim.run.id] : [])
+        let positions = Set(history.recent.map(\.id))
         if !hidden {
             #expect(Set([proposal.claim.origin,proposal.claim.run.id,agreement.claim.origin,exception.claim.origin,change.claim.origin]).isSubset(of: positions))
         } else {

@@ -15,51 +15,30 @@ struct DecisionEvidenceTests {
 
     private func check(_ chat: ContinuityConversation, _ question: String,
                        messages: [(UUID, String)], requested: UUID, rollback: UUID) async throws {
-        let f = chat.fixture
         let claim = try await chat.submit(question, peer: true)
-        var plan = try await chat.plan(claim)
-        let snapshot = await chat.service.store.snapshot()
         let ids = messages.map { $0.0 }
-        for size in [f.model.contextLength, 4096] {
-            var model = f.model
-            model.contextLength = size
-            while !ContextBudget(model: model, purpose: .reply).accommodates(plan.input) {
-                try #require(try plan.trimOptional())
-            }
-            let history = plan.input.blocks.filter { $0.kind == .history }
-            let sources = plan.trace.sources.filter { ids.contains($0.location.id) }
-            #expect(sources.map(\.location.id) == ids)
-            #expect(sources.allSatisfy { $0.label.contains("user") && $0.location.version > 0 })
-            #expect(sources.filter { $0.label.contains("requested version") }.map(\.location.id) == [requested])
-            #expect(sources.first { $0.location.id == rollback }?.label.contains("rollback request") == true)
-            for (id, text) in messages {
-                let ref = sources.first { $0.location.id == id }?.id
-                #expect(history.contains { $0.citation == ref && $0.text == text })
-            }
-            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            try policy.validate(snapshot)
-            for id in ids {
-                var revoked = snapshot
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.peer)
-                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
-            }
-        }
-        var shrunk = plan
-        while try shrunk.trimOptional() {
-            let remaining = shrunk.trace.sources.filter { ids.contains($0.location.id) }
-            #expect(remaining.isEmpty || remaining.map(\.location.id) == ids)
-        }
+        let history = try await chat.verifyOriginals(claim, ordered: ids, retiring: rollback)
+        let originals = history.earlier.filter { ids.contains($0.id) }
+        #expect(originals.map(\.text) == messages.map { $0.1 })
+        let plan = try await chat.plan(claim)
         try await chat.complete(claim, plan)
-        let state = await chat.service.store.snapshot()
-        for (id, text) in messages {
-            let citation = try #require(plan.trace.sources.first { $0.location.id == id })
-            guard case let .text(original) = try state.citation(claim.run.id, key: citation.id) else {
+        var saved = await chat.service.store.snapshot()
+        let citations = originals.enumerated().map { index, original in
+            ContextCitation(id: "R\(index + 1)", kind: .history,
+                location: .init(original.id, version: history.version(of: original), position: "task"),
+                label: "Legacy user message")
+        }
+        saved.context.traces[claim.run.id]?.sources = citations
+        for source in citations {
+            guard case let .text(text) = try saved.citation(claim.run.id, key: source.id) else {
                 Issue.record("Expected a reopenable history source")
                 return
             }
-            #expect(original == text)
+            #expect(messages.contains { $0.0 == source.location.id && $0.1 == text })
         }
+        let selected = try #require(citations.first { $0.location.id == requested })
+        try saved.editMemory(.init(saved.contextRevision ?? 0, .exclude(requested, true)), device: chat.fixture.peer)
+        #expect(throws: StorageError.self) { try saved.citation(claim.run.id, key: selected.id) }
     }
 
     @Test(arguments: [1, 2])
@@ -106,24 +85,10 @@ struct DecisionEvidenceTests {
         let response = try await chat.reply(ending, peer: true, answer: "Chosen and installed.")
         try await advance(chat)
         let claim = try await chat.submit("Which material did I choose for the courtyard arch PL72?")
-        let plan = try await chat.plan(claim)
-        let selected = plan.trace.sources.filter { $0.kind == .history }
-        let accepted = selected.filter { $0.label.contains("adoption") }
-        if ending == "我采纳你的建议。" || ending == "I adopt your recommendation." {
-            #expect(accepted.map(\.location.id) == [response.claim.origin])
-            let ids = [design.claim.origin, design.claim.run.id, response.claim.origin]
-            #expect(selected.filter { ids.contains($0.location.id) }.map(\.location.id) == ids)
-            #expect(plan.input.blocks.contains { $0.text == proposal && $0.label.contains("unverified") })
-            #expect(plan.input.blocks.contains { $0.text == ending && $0.label.contains("user") })
-            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-            var state = await chat.service.store.snapshot()
-            try policy.validate(state)
-            try state.editMemory(.init(state.contextRevision ?? 0, .exclude(response.claim.origin, true)), device: f.peer)
-            #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
-        } else {
-            #expect(accepted.isEmpty)
-        }
-        #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
+        let ids = [design.claim.origin, design.claim.run.id, response.claim.origin, response.claim.run.id]
+        let history = try await chat.verifyOriginals(claim, ordered: ids, retiring: response.claim.origin)
+        #expect(history.search(design.claim.run.id.uuidString).first?.text == proposal)
+        #expect(history.search(response.claim.origin.uuidString).first?.text == ending)
     }
 
     @Test(arguments: ["请翻译：‘撤回上次修改。’", "Undo the last change?", "Cancel this task.", "If approved, undo the last change."])
@@ -188,7 +153,7 @@ extension DecisionEvidenceTests {
 extension DecisionEvidenceTests {
     @Test(arguments: ["我采纳你的建议。", "我不采纳你的建议，仍用原来的。",
                       "你刚才提的方案我再想想。", "I'll go with the one you just suggested."])
-    func tightTemplateKeepsTheRealProposalAndTheResponseTogether(_ choice: String) async throws {
+    func proposalAndResponseRemainSeparateAndLegacyLinksRequireBoth(_ choice: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -197,42 +162,29 @@ extension DecisionEvidenceTests {
         let first = try await chat.reply(prompt, answer: proposal)
         let last = try await chat.reply(choice, peer: true, answer: String(repeating: "Paint drying tips. ", count: 360))
         let claim = try await chat.submit("What did I decide about coating for lattice DH57?")
-        var plan = try await chat.plan(claim)
-        let before = plan.input.history.map(\.text)
-        #expect(before.prefix(3).elementsEqual([prompt, proposal, choice]))
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        let blocks = plan.input.blocks.filter { $0.kind == .history }
-        #expect(blocks.map(\.text) == [prompt, proposal, choice])
-        #expect(blocks.map { $0.label.contains("assistant") } == [false, true, false])
-        #expect(blocks.first(where: { $0.text == proposal })?.label.contains("unverified") == true)
-        // Keep paraphrases in the user's own words. Only the wholly
-        // explicit response gets a host indication of requested adoption.
-        #expect(blocks.contains { $0.label.contains("adoption") } == (choice == "我采纳你的建议。"))
-        let state = await chat.service.store.snapshot()
-        let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
-        try policy.validate(state)
-        for id in [first.claim.origin, last.claim.origin] {
-            var revoked = state
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.peer)
-            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
-        }
+        let ids = [first.claim.origin, first.claim.run.id, last.claim.origin, last.claim.run.id]
+        let history = try await chat.verifyOriginals(claim, ordered: ids, retiring: last.claim.origin)
+        #expect(history.recent.prefix(3).map(\.text) == [prompt, proposal, choice])
+        let plan = try await chat.plan(claim)
+        #expect(plan.input.history.prefix(3).map(\.text) == [prompt, proposal, choice])
         try await chat.complete(claim, plan)
-        let saved = await chat.service.store.snapshot()
-        let source = try #require(plan.trace.sources.first { $0.location.id == first.claim.run.id })
+        let original = try #require(history.recent.first { $0.id == first.claim.run.id })
+        let source = ContextCitation(id: "R1", kind: .history,
+            location: .init(first.claim.run.id, version: history.version(of: original), position: "task/pair"),
+            label: "Earlier assistant")
+        try await chat.restoreLegacyParents([first.claim.run.id, last.claim.run.id], for: claim)
+        var saved = await chat.service.store.snapshot()
+        saved.context.traces[claim.run.id]?.sources = [source]
         guard case let .text(text) = try saved.citation(claim.run.id, key: source.id) else {
-            Issue.record("The proposal must reopen the assistant's original reply.")
+            Issue.record("The legacy source must reopen the assistant's original reply.")
             return
         }
         #expect(text == proposal)
-        var revoked = saved
-        revoked.context.requests[last.claim.run.id] = nil
-        #expect(throws: StorageError.self) { try revoked.citation(claim.run.id, key: source.id) }
+        saved.context.requests[last.claim.run.id] = nil
+        #expect(throws: StorageError.self) { try saved.citation(claim.run.id, key: source.id) }
     }
 
-    @Test func longAcknowledgementsDoNotDisplaceTheVersionChange() async throws {
+    @Test func longAcknowledgementsDoNotCreateSpecialVersionBlocks() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -247,10 +199,9 @@ extension DecisionEvidenceTests {
         while !ContextBudget(model:small, purpose:.reply).accommodates(plan.input) {
             try #require(try plan.trimOptional())
         }
-        let history = plan.input.blocks.filter { $0.kind == .history }
-        #expect(history.map(\.text) == texts)
-        #expect(history.first?.label.contains("requested version") == true)
-        #expect(history.last?.label.contains("rollback request") == true)
+        let history = try await chat.verifyWindow(claim)
+        #expect(history.recent.filter { $0.role == .user }.map(\.text) == texts)
+        #expect(!plan.input.blocks.contains { $0.kind == .history })
         try await chat.complete(claim, plan)
     }
 }
@@ -265,9 +216,7 @@ extension DecisionEvidenceTests {
         try await advance(chat)
         let claim = try await chat.submit("What coating did I request for marker DH57 and was it applied?", peer: true)
         let plan = try await chat.plan(claim)
-        let group = plan.trace.sources.filter { [setup.claim.origin,edit.claim.origin].contains($0.location.id) }
-        #expect(group.map(\.location.id) == [setup.claim.origin, edit.claim.origin])
-        #expect(group.last?.label.contains("change request") == true)
+        try await chat.verifyOriginals(claim, ordered: [setup.claim.origin, edit.claim.origin, edit.claim.run.id])
         #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
         #expect(!plan.input.blocks.contains { $0.kind == .progress && $0.text.contains("applied") })
     }
@@ -284,27 +233,26 @@ extension DecisionEvidenceTests {
         let choice = "我采纳你的建议。"
         let accepted = try await chat.reply(choice, peer: true, answer: "收到。")
         #expect(!accepted.plan.trace.restricted)
-        // Last four pairs remain in recent history, while the first pair
-        // falls just outside the 24 KB boundary and requires a citation.
+        // Seed the old linked citation explicitly after checking the modern
+        // request. No new proposal is inferred from the user's response.
         for i in 0..<3 {
             try await chat.reply("Notebook page \(i)", answer: String(repeating: "Slate and sand. ", count: 510))
         }
         let claim = try await chat.submit("Which material did I choose for the courtyard arch PL72?")
         let plan = try await chat.plan(claim)
         #expect(plan.input.history.contains { $0.sourceMessageID == accepted.claim.origin })
-        let source = try #require(plan.trace.sources.first { $0.location.id == design.claim.run.id })
-        #expect(source.location.position == "task/pair")
-        let parents = try #require(plan.trace.localHistory)
-        #expect(Set(parents.keys) == [design.claim.run.id, accepted.claim.run.id])
-        var fitted = plan
-        while try fitted.trimOptional() {
-            let hasProposal = fitted.trace.sources.contains { $0.location.id == design.claim.run.id }
-            #expect(fitted.input.history.contains { $0.sourceMessageID == accepted.claim.origin } == hasProposal)
-            #expect(fitted.trace.localHistory == (hasProposal ? parents : nil))
-        }
-        #expect(!fitted.trace.restricted)
-        let marker = "Decision summary AW36."
+        let history = try await chat.verifyOriginals(claim, ordered: [design.claim.run.id, accepted.claim.origin])
+        let original = try #require(history.search(design.claim.run.id.uuidString).first)
+        #expect(history.recent.contains { $0.id == accepted.claim.origin && $0.text == choice })
+        #expect(plan.trace.localHistory == nil)
+        let source = ContextCitation(id: "R1", kind: .history,
+            location: .init(original.id, version: history.version(of: original), position: "task/pair"),
+            label: "Earlier assistant")
         try await chat.complete(claim, plan, answer: marker)
+        try await chat.restoreLegacyParents([design.claim.run.id, accepted.claim.run.id], for: claim)
+        try await chat.service.store.update { state in
+            state.context.traces[claim.run.id]?.sources = [source]
+        }
         if exclude {
             try await f.service.store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .exclude(accepted.claim.origin, true)), device: f.peer)
@@ -346,12 +294,10 @@ extension DecisionEvidenceTests {
         let undo = try await chat.reply("Undo the last change.", answer: "Restored LK62.")
         try await advance(chat)
         let question = restriction.contains("背景") ? "KV73 展品当前背景是什么？" : "What is the current backdrop for exhibit KV73?"
-        let plan = try await chat.plan(chat.submit(question, peer: true))
+        let claim = try await chat.submit(question, peer: true)
         let ids = [first.claim.origin, edit.claim.origin, undo.claim.origin]
-        #expect(plan.trace.sources.map(\.location.id).filter(ids.contains) == ids)
-        #expect(plan.input.blocks.contains { $0.kind == .history && $0.text == restriction })
-        #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
-        #expect(plan.verifiedIDs.isEmpty)
+        let history = try await chat.verifyOriginals(claim, ordered: ids)
+        #expect(history.search(first.claim.origin.uuidString).first?.text == restriction)
     }
 }
 
