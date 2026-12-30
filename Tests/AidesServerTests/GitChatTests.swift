@@ -2,6 +2,7 @@
 import AidesCore
 @testable import AidesExecution
 import Foundation
+import Synchronization
 import Testing
 @testable import AidesServer
 
@@ -170,12 +171,21 @@ struct GitChatTests {
             let source = try #require(state.bindings?.first { $0.id == binding })
             let pack = try #require(state.installed?[source.component])
             let actions = try ComponentContextRead.available(source, package:pack, state:state, basis:basis, offset:0)
-            #expect(actions.map(\.id) == (explicit ? ["status","diff"] : []))
+            #expect(actions.map(\.id) == (model.kind.isLocal ? ["status","diff"] : []))
+            #expect(actions.allSatisfy { $0.explicit == explicit })
+            #expect(basis.permitsAreaTool(binding) == model.kind.isLocal)
+            #expect(state.agentReceipts(work.id).isEmpty)
+            var changed = state
+            changed.components.settings[binding] = .object(["operations": .array([])])
+            #expect(try ComponentContextRead.available(source, package:pack, state:changed,
+                                                        basis:basis, offset:0).isEmpty)
         }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func discoveryCannotReadAnUnselectedRepository(_ selectSibling: Bool, _ discovery: Bool) async throws {
+    enum RepositoryScope: CaseIterable { case ordinary, lookup, messageOnly }
+
+    @Test(arguments: [false, true], RepositoryScope.allCases)
+    func discoveryPreservesEachRepositoryGrant(_ selectSibling: Bool, _ scope: RepositoryScope) async throws {
         let repo = try Repository()
         defer { repo.remove() }
         let f = try await OperationFixture()
@@ -197,34 +207,52 @@ struct GitChatTests {
             }
             selected = [other]
         }
-        var choice = TurnSelection(revision:await f.service.store.snapshot().contextRevision ?? 0)
-        choice.lookup = discovery
+        let before = await f.service.store.snapshot()
+        let route = try #require(ChatModelRoute(f.model, in: before.app))
+        var choice = TurnSelection(revision:before.contextRevision ?? 0)
+        choice.preferenceRevision = before.app.settings.preferenceRevision
+        let isolated = scope == .messageOnly
+        choice.lookup = scope == .lookup
         choice.modelID = f.model.id
-        choice.approved = selected
+        if isolated { choice.messageOnly = true }
+        else { choice.approved = selected }
         let input = NewMessage(text:"Read status and the diff for one.txt.",modelID:f.model.id,approveCloud:false,
             cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
-            toolkitMailAccountID:nil,selection:choice)
+            toolkitMailAccountID:nil,selection:choice,expectedRoute:route,requestID:UUID())
         _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let gateway = OperationGateway(registry:registry)
         let (_, catalog) = try gateway.runCatalog(for:pin,in:state,local:true,checking:nil)
-        #expect(catalog.operations.map(\.binding.id) == selected)
-        if !discovery {
-            let basis = try #require(pin.basis)
-            #expect(basis.bindings[page.uuidString] == nil)
-            #expect(Set(basis.bindings.keys) == Set(selected.map(\.uuidString)))
-        }
-        let binding = try #require(state.bindings?.first { $0.id == id })
-        for name in ["status","diff"] {
-            let args = name == "status" ? CJ.object([:]) : .object(["path":.string("one.txt")])
-            await #expect(throws:(any Error).self) {
-                try await gateway.invokeAgent(store:f.service.store,request:pin,binding:binding,operation:name,
-                    input:args,host:f.service.host,delivery:.init(testHostHandler: { _ in
-                        Issue.record("An unselected repository reached the command host")
-                        throw ComponentAdapterError.denied
-                    }))
+        let basis = try #require(pin.basis)
+        let ids = Set([id] + selected)
+        #expect(basis.defaultTools == !isolated)
+        #expect((basis.bindings[page.uuidString] != nil) == !isolated)
+        #expect(Set(catalog.operations.map(\.binding.id)) == (isolated ? [] : ids))
+        #expect(Set(basis.selectedConnectors ?? []) == (isolated ? [] : Set(selected)))
+        #expect(catalog.operations.allSatisfy { $0.explicit == selected.contains($0.binding.id) })
+        #expect(state.agentReceipts(claim.run.id).isEmpty)
+
+        // Stop at the host boundary. Neither a sibling's selection nor
+        // discovery can add an operation to either repository's grant.
+        for target in ids {
+            let binding = try #require(state.bindings?.first { $0.id == target })
+            for name in ["status","diff"] {
+                let args = name == "status" ? CJ.object([:]) : .object(["path":.string("one.txt")])
+                let reached = Mutex<[UUID]>([])
+                let delivery = ComponentDelivery(testHostHandler: { request in
+                    #expect(request.action == name && request.input == args)
+                    reached.withLock { $0.append(request.binding.id) }
+                    throw ComponentAdapterError.denied
+                })
+                await #expect(throws:(any Error).self) {
+                    try await gateway.invokeAgent(store:f.service.store,request:pin,binding:binding,
+                        operation:name,input:args,host:f.service.host,delivery:delivery)
+                }
+                // Both repositories offer status; only the original grants diff.
+                let allowed = name == "diff" ? target == id : target == (selected.first ?? id)
+                #expect(reached.withLock { $0 } == (!isolated && allowed ? [target] : []))
             }
         }
     }
@@ -266,6 +294,11 @@ struct GitChatTests {
                 saved.basis?.namedFile = try JSONDecoder().decode(TaskBasis.NamedFile.self,from:bytes)
                 saved.basis?.lookupScope = .namedDocument
                 saved.basis?.recall = .excluded
+                // A named ticket may not also retain an ordinary v3 catalog.
+                #expect(throws: StorageError.self) { try saved.validateFormat() }
+                saved.basis?.workspaceRead = nil
+                saved.basis?.ordinaryToolsVersion = nil
+                saved.basis?.hostToolOffer = nil
                 try saved.validateFormat()
                 state.context.requests[claim.run.id] = saved
             }
@@ -328,7 +361,7 @@ struct GitChatTests {
             let grants = try #require(basis.operationGrants)
             #expect(Set(basis.bindings.keys) == [binding.uuidString, page.uuidString])
             #expect(Array(grants.keys) == [binding.uuidString])
-            #expect(basis.selectedConnectors == [binding] && basis.workspaceRead == nil)
+            #expect(basis.defaultTools && basis.selectedConnectors == [binding] && basis.workspaceRead != nil)
         }
         let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model, registry: registry,

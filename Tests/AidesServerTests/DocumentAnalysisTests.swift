@@ -110,7 +110,10 @@ struct DocumentAnalysisTests {
             let details = scenario.localModel ? ["OnlyFirst": "\nGate: West", "OnlySecond": "\n\nGate: East" + extra] : [:]
             let docs = try ["OnlyFirst", "OnlySecond", "unit,count\nThird,9", "NeverSelected"].map { content in
                 let bytes = Data((content + (details[content] ?? "")).utf8)
-                let name = content.contains("Third") ? "data.csv" : content + ".md"
+                // A local directory may advertise a filename. Its content
+                // marker is separate so that a mistaken read is observable.
+                let name = content == "NeverSelected" ? "DirectoryOnly.md" :
+                    content.contains("Third") ? "data.csv" : content + ".md"
                 let doc = LibraryDocument(binding: connector.id, name: name,
                                           digest: LocalImport.digest(bytes), version: 1)
                 try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
@@ -151,7 +154,7 @@ struct DocumentAnalysisTests {
             let data = try #require(request.httpBody)
             let wire = String(decoding: data, as: UTF8.self)
             let n = bodies.withLock { list in list.append(wire); return list.count }
-            #expect(!wire.contains("NeverSelected"))
+            #expect(!wire.contains("NeverSelected") && !wire.contains("DirectoryOnly.md"))
             #expect(!wire.contains(sender.uuidString))
             #expect(!documents.contains { wire.contains($0.uuidString) })
             if n == 1 && scenario != .ordinary {
@@ -180,7 +183,7 @@ struct DocumentAnalysisTests {
             if n == 2 && scenario == .timeout { throw LookupTimedOut() }
             if n == 3 && scenario == .exhausted { throw ModelExecutionError.unavailable }
             if n == 2 && scenario == .partial { throw ModelExecutionError.unexpectedResponse }
-            var text = "Final synthesis"
+            var text = scenario == .ordinary && n == 1 ? #"{"action":"answer"}"# : "Final synthesis"
             if wire.contains("read-only document analyst") {
                 text = wire.contains("OnlyFirst") ? "OnlyFirst" : wire.contains("OnlySecond") ? "OnlySecond" : "Third,9"
                 if scenario == .swappedLines { text = n == 1 ? "OnlySecond" : "OnlyFirst" }
@@ -208,6 +211,10 @@ struct DocumentAnalysisTests {
             let wire = try request.context.reviewableText()
             let n = bodies.withLock { list in list.append(wire); return list.count }
             #expect(!wire.contains("NeverSelected"))
+            if scenario == .localDirect && request.maxOutputTokens == ContextPurpose.lookup.outputLimit {
+                #expect(n == 1 && wire.contains("DirectoryOnly.md"))
+                return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 20, outputTokens: 4)
+            }
             let instructions = request.context.applicationInstructions
             let worker = instructions.hasPrefix("You are a read-only document analyst.")
             if scenario == .local || scenario == .localDirect {
@@ -350,7 +357,7 @@ struct DocumentAnalysisTests {
             let secondFailed = [.localSpoof, .localSiblingLine, .localAttachment, .localLimit,
                                 .localWindow, .localTruncated].contains(scenario)
             let missing = secondFailed || scenario == .localEmpty
-            try #require(first == .completed && sent.count == (direct ? 1 : 3))
+            try #require(first == .completed && sent.count == (direct ? 2 : 3))
             let final = try #require(sent.last)
             #expect(Set(audit.opened) == Set(documents.prefix(2)))
             #expect(!final.contains("PrivateNote"))
@@ -367,7 +374,7 @@ struct DocumentAnalysisTests {
             if scenario == .localTruncated {
                 #expect(result.app.metrics.inputTokens == 77 && result.app.metrics.outputTokens == 19)
             }
-            #expect(result.consumedLookups(for: claim.run.id) == (direct ? 0 : 2))
+            #expect(result.consumedLookups(for: claim.run.id) == (direct ? 1 : 2))
             for source in sources {
                 let text = try operations.citation(claim.run.id, key: source.id, device: viewer, in: result)
                 let firstSource = source.location.id == documents[0]
@@ -391,6 +398,8 @@ struct DocumentAnalysisTests {
                 #expect(final.contains(gap) == (missing && !firstSource))
             }
             if direct {
+                #expect(!final.contains("DirectoryOnly.md"))
+                #expect(Set(audit.physicalReads) == Set(documents.prefix(2)))
                 #expect(summary.workers == nil)
                 return
             }
@@ -409,7 +418,10 @@ struct DocumentAnalysisTests {
             return
         }
         if scenario == .ordinary {
-            #expect(summary.workers == nil && sent.count == 1)
+            try #require(first == .completed && summary.workers == nil && sent.count == 2)
+            #expect(result.consumedLookups(for: claim.run.id) == 1)
+            #expect(Set(audit.opened) == Set(documents.prefix(2)))
+            #expect(Set(audit.physicalReads) == Set(documents.prefix(2)))
             return
         }
         let workers = try #require(summary.workers)

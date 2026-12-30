@@ -160,8 +160,10 @@ struct ExternalWorkspaceAdapterTests {
         #expect(throws: (any Error).self) { try changed.validateWorkspaceSource(hit.source) }
     }
 
-    @Test(arguments: [false, true])
-    func localModelCannotBorrowAnInboxOrReuseARevokedDevice(_ lookup: Bool) async throws {
+    enum InboxScope: CaseIterable { case ordinary, lookup, messageOnly }
+
+    @Test(arguments: InboxScope.allCases)
+    func localModelCannotBorrowAnInboxOrReuseARevokedDevice(_ scope: InboxScope) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = try await Fixture(root)
@@ -175,16 +177,22 @@ struct ExternalWorkspaceAdapterTests {
         let initial = await store.snapshot()
         var choice = TurnSelection(revision: try #require(initial.contextRevision))
         choice.modelID = model.id
-        choice.lookup = lookup
+        choice.lookup = scope == .lookup
+        choice.preferenceRevision = initial.app.settings.preferenceRevision
+        if scope == .messageOnly { choice.messageOnly = true }
+        let route = try #require(ChatModelRoute(model, in: initial.app))
         let input = NewMessage(text: "Find Agenda", modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: lookup ? choice : nil)
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: scope == .ordinary ? nil : choice,
+            expectedRoute: route, requestID: UUID())
         let device = fixture.f.remote.id
         _ = try await fixture.f.service.message(in: fixture.chat.id, input: input, deviceID: device)
         let claim = try #require(try await store.claimQueuedReply())
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        #expect((pin.basis?.workspaceRead != nil) == lookup)
+        let basis = try #require(pin.basis)
+        #expect(basis.defaultTools == (scope != .messageOnly))
+        #expect((basis.workspaceRead != nil) == (scope != .messageOnly))
         let search = WorkspaceSearchRequest(workspace: fixture.account.workspace, draft: OptionsRequest(fixture.chat),
                                            query: "Agenda", area: fixture.f.area.id, kind: .external)
         func searchInbox() async throws -> WorkspaceSearchPage {
@@ -195,7 +203,8 @@ struct ExternalWorkspaceAdapterTests {
             Issue.record("A workspace query cannot spend the view's inbox permission.")
             throw ServiceTransportError.connection
         }) {
-            if lookup {
+            if scope != .messageOnly {
+                // Discovery cannot spend the inbox view's own authority.
                 let result = try await searchInbox()
                 #expect(result.total == 0 && result.hits.isEmpty && result.issues.first?.reason == .unauthorized)
             } else {
