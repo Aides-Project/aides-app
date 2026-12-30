@@ -204,17 +204,17 @@ extension ContextRequest {
         }
         // Freeze Area capabilities independently from the broader workspace
         // source search. A document/reference remains a concrete selection.
-        let discover = selection?.lookup == true && !messageOnly && !exclusive && !interval && !comparison && !report
+        let legacySearch = selection?.lookup == true && !messageOnly && !exclusive && !interval && !comparison && !report
         let ordinary = chat.role == .task && permitsDefaultTools && work.handoffID == nil &&
             work.operationSeal == nil && work.editSeal == nil &&
             ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
-        let areaTools = ordinary || discover
+        let discover = ordinary || legacySearch
         let direct = local && !exclusive && !messageOnly && !interval && !comparison && !report
         let connectorIDs = direct ? Set((state.bindings ?? []).filter {
             $0.kind == .connector && approved.contains($0.id)
         }.map(\.id)) : []
         let lookup: LookupScope = messageOnly ? .messageOnly :
-            areaTools || !connectorIDs.isEmpty || (direct && selection?.skill != nil) ? .standard : .noDiscovery
+            discover || !connectorIDs.isEmpty || (direct && selection?.skill != nil) ? .standard : .noDiscovery
         let recall: RecallPolicy = exclusive ? .selectedOnly :
             (messageOnly || interval || comparison ? .excluded : .standard)
         if messageOnly {
@@ -265,10 +265,10 @@ extension ContextRequest {
             // A manual binding can be requested by the agent. It is never
             // loaded merely because it is present in this frozen catalog.
             if binding.kind == .skill && selection?.skill != binding.id &&
-               (!areaTools || (!ordinary && binding.manual) || (!local && !(binding.eligible && (ordinary || approved.contains(binding.id))))) {
+               (!discover || (!ordinary && binding.manual) || (!local && !(binding.eligible && (ordinary || approved.contains(binding.id))))) {
                 continue
             }
-            if !areaTools && !report && !connectorIDs.contains(binding.id) {
+            if !discover && !report && !connectorIDs.contains(binding.id) {
                 if binding.kind == .view {
                     // Pin only navigation for the selected repository's own result card.
                     guard let id = state.components.settings[binding.id]?["connector"]?.uuid, connectorIDs.contains(id),
@@ -292,7 +292,7 @@ extension ContextRequest {
                 packages[binding.component] = try TaskBasis.fingerprint(package)
             }
             bindings[binding.id.uuidString] = try TaskBasis.fingerprint(binding)
-            if areaTools || connectorIDs.contains(binding.id), binding.kind == .connector, let settings = state.components.settings[binding.id],
+            if discover || connectorIDs.contains(binding.id), binding.kind == .connector, let settings = state.components.settings[binding.id],
                local || (binding.eligible && (ordinary || approved.contains(binding.id))) {
                 if approved.contains(binding.id) { selected.append(binding.id) }
                 grants[binding.id.uuidString] = try state.agentGrant(binding, settings)
@@ -338,7 +338,8 @@ extension ContextRequest {
         }
         if ordinary {
             basis?.ordinaryToolsVersion = 1
-            basis?.hostToolOffer = state.agentToolOffer(for: deviceID)
+            let offer = state.agentToolOffer(for: deviceID)
+            basis?.hostToolOffer = offer
         }
         basis?.lookupScope = lookup
         if !discover { basis?.suppressAutomaticDocuments = true }
@@ -368,6 +369,8 @@ extension ContextRequest {
         }
         try freezeSubagents(message: message)
     }
+
+    var permitsWorkspaceDiscovery: Bool { basis?.defaultTools == true || selection?.lookup == true }
 
     var permitsDefaultTools: Bool {
         homeResearch == nil && handoffDigest == nil && sensitiveReply == nil && projectWork == nil &&

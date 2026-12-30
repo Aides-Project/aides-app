@@ -79,7 +79,7 @@ struct TurnSession: Sendable {
     private var workspaceDirectory = [String]()
     private(set) var workspaceCoverage = Set<String>()
     private var workspaceAvailable: Bool {
-        selection?.lookup == true && request.basis?.workspaceRead?.hasSearchTargets == true &&
+        request.permitsWorkspaceDiscovery && request.basis?.workspaceRead?.hasSearchTargets == true &&
             mailSources.isEmpty &&
             selection?.record == nil && request.projectWork == nil && request.handoffDigest == nil &&
             request.sensitiveReply == nil
@@ -156,7 +156,7 @@ struct TurnSession: Sendable {
             connectors.contains("connector:" + list.binding.entry)
     }
 
-    private var canDiscover: Bool { request.basis?.defaultTools == true || selection?.lookup == true }
+    private var canDiscover: Bool { request.permitsWorkspaceDiscovery }
     private var lookupEnabled: Bool { request.explicitLookup(local: local) }
 
     private(set) var targetAvailable = false
