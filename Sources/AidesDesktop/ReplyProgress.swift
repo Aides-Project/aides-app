@@ -8,6 +8,10 @@ extension RunSummary {
             (origin == nil || inputMessageID == nil || inputMessageID == origin)
     }
 
+    // A migrated reply may have no progress ledger. Only the host can
+    // classify the original approval, never the wording or selected model.
+    var needsFreshMessage: Bool { status == .waiting && reselectForNewMessage == true }
+
     var isPendingReply: Bool { isChatReply && (status == .running || status == .queued) }
 
     func showsOperationDetails(editSummary: Bool, event: TaskProgress?) -> Bool {
@@ -71,7 +75,8 @@ struct ChatReplyRows {
             }
         }
         for task in tasks where task.chatID == chat.id {
-            let needsOrigin = task.hasOperations == true || (origins == nil && task.status != .completed)
+            let needsOrigin = task.hasOperations == true || task.needsFreshMessage ||
+                (origins == nil && task.status != .completed)
             let origin = origins?[task.id] ?? (needsOrigin ? task.inputMessageID : nil)
             guard task.isReply(in: chat.id, to: origin) else { continue }
             if task.status == .completed, origins?[task.id] != nil, let turn = turns[task.id] {

@@ -319,6 +319,11 @@ struct ReplyRecovery: View {
                                 "尚未确认请求是否送达，可能已计入用量。请先核对结果，再决定是否另发请求。"))
                         .foregroundStyle(DesktopWarning())
                     checkOutcome
+                } else if task.needsFreshMessage {
+                    Text(ccText("The original authorization is missing. This reply can’t continue. Choose the model and sources again, then send a new message.",
+                                "缺少原授权，这条回复无法继续。请在新消息中重新选择模型和来源后发送。"))
+                        .accessibilityIdentifier("reply-new-message-required")
+                    if canReview { reviewAction }
                 } else if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                     reviewAction
@@ -370,6 +375,7 @@ struct ReplyRecovery: View {
         if !archived {
             if canReview {
                 Button(L10n.text("Review sources"), action: review)
+                    .accessibilityIdentifier("reply-sources")
             } else {
                 Text(L10n.text("Choose a model before sending"))
             }
@@ -386,11 +392,13 @@ struct ReplyRecovery: View {
                     guard let id else { return }
                     Task { await workspace.rebindReplyModel(task.id, to: id) }
                 }), options: models.map { DesktopOption(Optional($0.id), $0.localPickerName) }, showsLabel: false)
+                .accessibilityIdentifier("reply-rebind")
             }
         } else if workspace.replyOrigins == nil || event?.status == .waiting {
             Button(L10n.text("Continue reply")) {
                 Task { await workspace.resume(task.id, after: event?.sequence) }
             }
+            .accessibilityIdentifier("reply-retry")
         }
     }
 }

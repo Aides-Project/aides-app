@@ -149,6 +149,41 @@ extension MessageLocationTests {
         }
     }
 
+    @Test func missingAuthorizationInvalidatesAlreadyRenderedRetryAndRebind() async throws {
+        try await withInputPolicyPeer(cloud: false, active: true) { workspace, peer, _ in
+            let id = peer.task.id
+            workspace.state.tasks[0].status = .waiting
+            workspace.state.tasks[0].error = RunSummary.reselectModelAndSources
+            // The wording alone doesn't identify an old request.
+            try #require(!workspace.state.tasks[0].needsFreshMessage)
+            workspace.state.tasks[0].reselectForNewMessage = true
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [DowngradedInputTransport.self]
+            let session = URLSession(configuration: config)
+            var posts = [String]()
+            DowngradedInputTransport.reject = { url, _ in
+                posts.append(url.path)
+                return 409
+            }
+            defer {
+                DowngradedInputTransport.reject = nil
+                session.invalidateAndCancel()
+            }
+            await ServerClient.$testSession.withValue(session) {
+                await workspace.resume(id, after: 3)
+                await workspace.rebindReplyModel(id, to: UUID())
+                #expect(posts.isEmpty)
+                // The same transport sees an actual retry of an eligible task.
+                workspace.state.tasks[0].reselectForNewMessage = false
+                await workspace.resume(id, after: 3)
+                #expect(posts == ["/api/v1/tasks/\(id.uuidString)/resume"])
+                workspace.state.tasks[0].reselectForNewMessage = nil
+                await workspace.rebindReplyModel(id, to: UUID())
+                #expect(posts.last == "/api/v1/tasks/\(id.uuidString)/model" && posts.count == 2)
+            }
+        }
+    }
+
     @Test func explicitInputWithdrawalStaysReadableOnTheOldHost() async throws {
         try await withInputPolicyPeer(cloud: false, active: true) { workspace, peer, target in
             let live = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,

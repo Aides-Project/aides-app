@@ -425,9 +425,11 @@ struct ChatView: View {
                             ThinkingIndicator().padding(.top, messages.isEmpty ? 0 : metrics.replyGap)
                         }
                         ForEach(replies.legacyErrors) { task in
-                            if let error = task.error {
+                            if task.needsFreshMessage || task.error != nil {
                                 VStack(alignment: .leading, spacing: metrics.actionsGap) {
-                                    Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
+                                    if let error = task.error, !task.needsFreshMessage {
+                                        Text(L10n.error(error)).foregroundStyle(DesktopSecondary())
+                                    }
                                     ReplyRecovery(workspace: workspace, task: task, event: nil,
                                                   archived: chat.archivedAt != nil, canReview: false, review: {})
                                 }
