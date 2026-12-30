@@ -15,20 +15,20 @@ extension AgentScaleTests {
         defer { f.cleanup() }
         let accounts = pair == .separateBindings ? 2 : 1
         let different = pair == .distinctResults || pair == .narrowWindow
-        try await install(accounts, enabled: accounts, perPackage: 1, on: f, paged: true)
+        try await install(accounts, enabled: accounts, perPackage: 1, on: f, paged: true, titled:true)
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         try await store.update { state in
             for id in Array(state.components.datasets.keys) {
                 let second: CJ = pair == .narrowWindow
-                    ? .object(["id": .string("entry-F35"), "note": .string(String(repeating: "sample ", count: 900))])
-                    : .object(["id": .string("entry-F35")])
-                state.components.datasets[id]?.records["rows"] = [.object(["id": .string("entry-G42")]), second]
+                    ? .object(["id": .string("entry-F35"), "title": .string(String(repeating: "sample ", count: 900))])
+                    : .object(["id": .string("entry-F35"),"title": .string("second")])
+                state.components.datasets[id]?.records["rows"] = [.object(["id": .string("entry-G42"),"title": .string("first")]), second]
             }
             state.revise()
         }
-        let claim = try await chat.submit("Check the catalog and compare the results.", peer: true)
+        let claim = try await chat.submit("Check the catalog and compare the results.", peer: true, selection:selected(f))
         let state = await latest()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)

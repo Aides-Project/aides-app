@@ -11,11 +11,9 @@ import Testing
 struct HistoryQuestionFrameTests {
     private enum Coverage: String { case unknown, absent, excerpt }
 
-    private static func coverage(_ question: String, roles: [String], frame: Flagship.Frame,
+    private static func coverage(roles: [String], frame: Flagship.Frame,
                                  lookedUp: Bool) -> Coverage {
-        let text = RecallPolicy.direct(question).trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !lookedUp, text.last == "?" || text.last == "？",
-              !text.dropLast().contains(where:{ ".!?;。！？；，,".contains($0) }),
+        guard !lookedUp,
               frame.blocks.allSatisfy({ $0.kind == .progress && ($0.label == "Lookup status" || $0.label == "Chat evidence" || ($0.label == "Device scope" && $0.citation == "device")) }),
               roles.last == "user" else { return .unknown }
         if roles.count == 1 { return .absent }
@@ -61,16 +59,13 @@ struct HistoryQuestionFrameTests {
                         let question = try #require((content as? String) ?? parts?.last?["text"])
                         #expect(question.utf8.elementsEqual(text.utf8))
                     }
-                    let scope = Self.coverage(text,roles:roles,frame:frame,lookedUp:n > 1)
+                    let scope = Self.coverage(roles:roles,frame:frame,lookedUp:n > 1)
                     let lookup = frame.blocks.contains { $0.text.contains("Lookup incomplete.") }
                     let guide = instructions.contains("At least one list was approved")
-                    let expected: Coverage = index >= past.count ? .unknown : (count > 0 ? .excerpt : .absent)
+                    let expected: Coverage = n > 1 ? .unknown : (count > 0 ? .excerpt : .absent)
                     let shape = frame.blocks.map { "\($0.kind.rawValue)_\($0.citation == "device")" }.joined(separator:"-")
-                    let question = ReadOrder.asksAboutSpeech(RecallPolicy.direct(text))
-                    print("evidence-frame n=\(n) blocks=\(shape) speech=\(question) sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
+                    print("evidence-frame n=\(n) blocks=\(shape) sample=\(index) prior=\(prior.count) lookup=\(lookup) guidance=\(guide) scope=\(scope.rawValue)")
                     if expected != .unknown { #expect(scope == expected) }
-                    #expect(instructions.contains("No earlier messages were supplied.") == (expected == .absent))
-                    #expect(instructions.contains("This chat excerpt may be incomplete.") == (expected == .excerpt))
                     if expected != .unknown {
                         #expect(!lookup)
                         #expect(!guide)

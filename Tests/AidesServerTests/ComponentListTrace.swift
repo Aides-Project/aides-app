@@ -68,19 +68,9 @@ final class ComponentListTrace: Sendable {
             var e = Entry(stage:stage)
             e.tables = lists.map { table($0.binding.id) }.sorted()
             guard let c else { e.resolution = "unknown"; return e }
-            let row = c.recordRestriction
-            e.namedList = c.probeNamedList.map(table)
-            e.scope = c.scope?.map(table).sorted()
-            e.unblocked = lists.filter { !c.blocks($0) }.map { table($0.binding.id) }.sorted()
-            e.target = row?.target.map { table($0.id) }
-            e.record = row?.probeKind ?? "nil"
-            if c.scope?.isEmpty == true { e.resolution = "empty-scope" }
-            else if let row { e.resolution = row.resolved ? "resolved" : "unresolved" }
-            else { e.resolution = "no-predicate" }
-            e.forbidden = c.forbidden
-            e.needsCount = c.needsCount
-            e.requiresMethod = c.method
-            e.exactCommand = row?.exactRecordCommand
+            e.scope = c.selected.map(table).sorted()
+            e.unblocked = lists.filter { c.permits($0) }.map { table($0.binding.id) }.sorted()
+            e.resolution = c.selected.isEmpty ? "empty-scope" : "selected"
             return e
         }
         switch event {
@@ -95,12 +85,10 @@ final class ComponentListTrace: Sendable {
             e.ready = ready
             record(e)
         case let .selector(c, action, input, rejected):
-            let row = c?.recordRestriction
             var e = Entry(stage:rejected ? "selector-rejected" : "selector-passed")
             e.source = table(action.binding.id)
-            e.record = c == nil ? "unknown" : row?.probeKind ?? "nil"
-            e.matchesSource = row?.target.map { $0 == action.location ? "yes" : "no" } ?? "unknown"
-            e.matchesPredicate = row?.resolved == true ? (row?.matches(input) == true ? "yes" : "no") : "unknown"
+            e.record = input?["filter"] != nil ? "filter" : input?["ids"] != nil ? "ids" : "page"
+            e.matchesSource = c.map { $0.permits(action) ? "yes" : "no" } ?? "unknown"
             record(e)
         case .barrierRejected: record(Entry(stage:"barrier-rejected"))
         case .invoking: record(Entry(stage:"gateway-entered"))
