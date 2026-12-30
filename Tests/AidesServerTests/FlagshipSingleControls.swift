@@ -42,9 +42,9 @@ struct FlagshipSingleControls {
             skill:"notes",tables:["notes"],correction:.init(mode:mode,text:"Only check the note titled Lake instead."))
         let report = try await Flagship.run(.tasks,.unrestricted,withSkill:false,single:row) { n,purpose,frame in
             if purpose == .reply {
-                let ids = frame.pages.flatMap(\.ids)
-                guard ids == ["N17"] else { throw Flagship.Failure.rows }
-                return ids.joined(separator:", ")
+                let values = frame.pages.flatMap(\.titles)
+                guard values == ["Kite"] && frame.pages.allSatisfy({ $0.ids.isEmpty }) else { throw Flagship.Failure.rows }
+                return values.joined(separator:", ")
             }
             guard n == 1 else { return #"{"action":"answer"}"# }
             guard frame.reads.count == 1, let op = frame.reads.first else { throw Flagship.Failure.unexpectedWire }
@@ -52,10 +52,10 @@ struct FlagshipSingleControls {
         }
         let update = try #require(report.followUp)
         #expect(report.completed && report.pairedAnswer && report.answerMatchesWire)
-        #expect(report.receipts.flatMap(\.ids) == ["N17"] && update.receiptsBefore == 1)
+        #expect(report.receipts.flatMap(\.titles) == ["Kite"] && update.receiptsBefore == 1)
         #expect(update.advertised == false && update.status == 400 && update.state == "unsupported")
         #expect(update.newEntries == 0 && update.newRuns == 0 && update.newCalls == 0)
-        #expect(report.pairedMarkers?["notes"]?.matchedIDs == ["N17"])
+        #expect(report.pairedMarkers?["notes"]?.matchedIDs == [] && report.pairedMarkers?["notes"]?.titleCounts == [1,0,0])
         print("FlagshipAfter \(mode.rawValue) state=\(update.state) receiptsBefore=\(update.receiptsBefore) newRuns=\(update.newRuns) newEntries=\(update.newEntries) newCalls=\(update.newCalls)")
     }
 }
