@@ -44,11 +44,18 @@ struct PreviousAnswerBoundaryTests {
         let live = await reopened.store.snapshot()
         let input = try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: live)
         #expect(input.history.compactMap(\.sourceMessageID) == [prior.claim.origin, prior.claim.run.id])
+        let pin = try #require(live.context.requests[claim.run.id])
+        var session = try await TurnSession(pin, latest: fixedState(live), work: claim.run, model: fixture.model,
+                                            registry: chat.registry, base: input)
+        let plan = try session.plan(.reply, model: fixture.model)
+        let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: chat.registry)
+        try policy.validate(live)
         try await reopened.store.update { state in
             try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, true)), device: fixture.owner)
             try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, false)), device: fixture.owner)
         }
         let changed = await reopened.store.snapshot()
+        #expect(throws: (any Error).self) { try policy.validate(changed) }
         #expect(throws: (any Error).self) {
             try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: changed)
         }
@@ -93,17 +100,35 @@ struct PreviousAnswerBoundaryTests {
             let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: chat.registry)
             #expect(plan.input.preference == nil)
             #expect(plan.input.excerpts.isEmpty && plan.input.attachments.isEmpty && plan.input.userUpdates.isEmpty)
-            #expect(plan.input.blocks.map(\.kind).isEmpty, "Non-history blocks \(plan.input.blocks.map(\.kind))")
-            #expect(plan.trace.sources.isEmpty, "Source types \(plan.trace.sources.map(\.kind))")
+            let device = try #require(pin.deviceTurn)
+            let block = ContextBlock(.progress, citation: DeviceTurn.citation, label: "Device scope",
+                                     text: device.modelFacts(available: false))
+            #expect(plan.input.blocks == [block])
+            #expect(plan.trace.sources.isEmpty)
             try policy.validate(approved)
+            let replacements: [[ContextBlock]] = [
+                [], [block, block],
+                [.init(.progress, citation: block.citation, label: block.label, text: block.text + " extra")],
+                [.init(.progress, citation: block.citation, label: "Other", text: block.text)],
+                [.init(.progress, citation: "D2", label: block.label, text: block.text)],
+                [.init(.history, citation: block.citation, label: block.label, text: block.text)]
+            ]
+            for blocks in replacements {
+                let input = plan.input.including(blocks, localOnly: plan.input.localOnly, removalOrder: [])
+                let modified = ContextPlan(purpose: .reply, input: input, trace: plan.trace, dependencies: plan.dependencies)
+                let invalid = DispatchPolicy(claim: claim, model: fixture.model, plan: modified, registry: chat.registry)
+                #expect(throws: (any Error).self) { try invalid.validate(approved) }
+            }
             // Same pin and dependencies, different bytes, order, or an
             // incomplete pair. Authority is checked against the final frame.
             let pair = plan.input.history
             try #require(pair.count == 2)
             let injected = ModelMessage(role: .assistant, text: "Different", sourceMessageID: prior.claim.run.id)
-            for represented in [[pair[0], injected], [pair[1], pair[0]], [pair[1]], [injected] + pair] {
+            let sameText = ModelMessage(role: .assistant, text: pair[1].text, sourceMessageID: UUID())
+            for represented in [[pair[0], injected], [pair[0], sameText], [pair[1], pair[0]], [pair[1]], [injected] + pair] {
                 let input = ModelContext(applicationInstructions: plan.input.applicationInstructions,
                     history: represented, currentMessage: plan.input.currentMessage)
+                    .including(plan.input.blocks, localOnly: plan.input.localOnly, removalOrder: [])
                 let modified = ContextPlan(purpose: .reply, input: input, trace: plan.trace, dependencies: plan.dependencies)
                 let invalid = DispatchPolicy(claim: claim, model: fixture.model, plan: modified, registry: chat.registry)
                 #expect(throws: (any Error).self) { try invalid.validate(approved) }

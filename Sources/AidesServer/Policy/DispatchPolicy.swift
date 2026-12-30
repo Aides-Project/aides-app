@@ -62,9 +62,22 @@ struct DispatchPolicy: Sendable {
     private func matchesAdjacentReply(_ pin: ContextRequest, in chat: Chat) -> Bool {
         guard pin.basis?.adjacentReplyDigest != nil, model.kind.isLocal, !claim.run.approvedCloud,
               plan.purpose == .reply, plan.sideQuestionID == nil, comparison == nil, subagent == nil,
-              plan.input.history.count == 2, plan.input.blocks.isEmpty, plan.trace.sources.isEmpty,
+              plan.input.history.count == 2, plan.trace.sources.isEmpty,
               plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
               let end = chat.messages.firstIndex(where: { $0.id == pin.origin }), end >= 2 else { return false }
+        // An ordinary message carries a required sender block. This scope
+        // has no target or device actions, so only the frozen sender facts
+        // can appear here. Progress, offers and lookup results are not history.
+        if let turn = pin.deviceTurn {
+            guard let digest = pin.basis?.deviceDigest, (try? TaskBasis.fingerprint(turn)) == digest,
+                  turn.target == nil, turn.action == nil, !turn.clarify,
+                  plan.input.blocks.count == 1, let block = plan.input.blocks.first,
+                  block.kind == .progress, block.citation == DeviceTurn.citation,
+                  block.label == "Device scope", block.offers == nil,
+                  block.text.utf8.elementsEqual(turn.modelFacts(available: false).utf8) else { return false }
+        } else {
+            guard pin.basis?.deviceDigest == nil, plan.input.blocks.isEmpty else { return false }
+        }
         let pair = plan.input.history
         guard pair[0].role == .user, pair[1].role == .assistant else { return false }
         return zip(pair, chat.messages[(end-2)..<end]).allSatisfy { item, original in
