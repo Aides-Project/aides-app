@@ -367,8 +367,8 @@ private struct ProjectFolderForm: View {
                     .accessibilityIdentifier("project-check-platform")
                     if draft.platform == .linux { LinuxPreparationNote() }
                     if draft.platform == .trustedMac {
-                        Text(ccText("This check allows manual proposals with individual review. Direct edits need separate file access.",
-                                    "此检查允许逐次复核的手动修改建议。直接编辑须单独授予文件权限。"))
+                        Text(ccText("With this check, choose “Suggest file changes” below an eligible project reply. Preview and confirm each proposal. Direct editing requires separate file access.",
+                                    "设置此检查后，可在符合条件的项目回复下点“建议文件修改”，逐次预览并确认。直接编辑须单独授予文件权限。"))
                             .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }

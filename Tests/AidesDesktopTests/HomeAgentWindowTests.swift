@@ -469,6 +469,7 @@ extension HomeAgentDesktopTests {
     private enum Sample: String, CaseIterable {
         case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
         case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
+        case noModelChinese, noModelEnglish
         case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
@@ -477,9 +478,9 @@ extension HomeAgentDesktopTests {
         var correction: Bool { self == .correctionChinese || self == .correctionEnglish }
         var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
+        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese, .noModelChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
         var dark: Bool { [.correctionEnglish, .scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self) }
+        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed, .noModelChinese, .noModelEnglish].contains(self) }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
@@ -514,7 +515,11 @@ extension HomeAgentDesktopTests {
             workspace.state.areas = [area]
             workspace.state.chats = [home, chat]
         }
-        if sample != .noModel && sample != .settingsEnglish && !sample.usesReplay {
+        let withoutModel = [.noModel, .noModelChinese, .noModelEnglish].contains(sample)
+        if sample.settingsPane || sample == .noModelChinese || sample == .noModelEnglish {
+            snapshot.scopeQueryVersion = 1
+        }
+        if !withoutModel && sample != .settingsEnglish && !sample.usesReplay {
             workspace.state.models = [model]
             snapshot.settings.modelID = model.id
             snapshot.modelAvailable = true
@@ -696,7 +701,7 @@ extension HomeAgentDesktopTests {
         }
         if [.overview, .englishDark, .compact, .compactEnglish].contains(sample) {
             let editor = try #require(composer(in: host))
-            #expect(editor.placeholder == (sample.english ? "Ask about this workspace…" : "询问工作区…"))
+            #expect(editor.placeholder == (sample.english ? "Ask the local model…" : "向本地模型提问…"))
         }
         if sample == .editing || sample.sourceWithdrawn {
             let editor = try #require(composer(in: host))
@@ -740,6 +745,22 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
+        if withoutModel {
+            let editor = try #require(composer(in: host))
+            #expect(editor.placeholder == (sample.english ? "Choose a model to ask a question…" : "选择模型后提问…"))
+            #expect(hasControl("home-agent-tasks", in: host) == (sample != .noModel))
+            let draft = sample.english ? "Unsent note" : "尚未发送的草稿"
+            reading.draft = draft
+            reading.reply(to: linked, in: snapshot)
+            try await Task.sleep(for: .milliseconds(260))
+            host.layoutSubtreeIfNeeded()
+            let itemEditor = try #require(composer(in: host))
+            #expect(itemEditor.placeholder == (sample.english ? "Check this item’s status…" : "核对当前事项的状态…"))
+            #expect(!hasControl("home-agent-tasks", in: host))
+            try save(sample.rawValue + "-item")
+            reading.overview()
+            #expect(reading.draft == draft)
+        }
         if sample.correction {
             let scope = try #require(reading.scopeCorrection(in: snapshot))
             let thread = try #require(reading.target.conversation)
@@ -893,10 +914,20 @@ extension HomeAgentDesktopTests {
         let language = english ? "en" : "zh"
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
         var requests = [HomeAgentAction]()
+        var settingsOpens = 0
         let api = HomeAgentAPI(fetch: { snapshot }, action: { action in
             requests.append(action)
             let id = try #require(action.conversationID)
-            try #require(action.action == .ask && action.question == nil && action.language == language)
+            try #require(action.action == .ask && action.language == language)
+            if let text = action.question {
+                try #require(action.scopeQuery == nil && action.scopeEdit == nil)
+                var reply = HomeAgentConversation(id: id)
+                reply.itemID = action.itemID
+                reply.itemVersion = action.version
+                reply.turns = [.init(question: text, answer: english ? "Reviewed" : "已核对")]
+                snapshot.conversations.append(reply)
+                return snapshot
+            }
             let next = !snapshot.conversations.isEmpty
             let expected: HomeScopeQuery = next ? .more(turn: 0, revision: 9) : .start(status: .queued, revision: 8)
             try #require(action.scopeQuery == expected)
@@ -914,12 +945,14 @@ extension HomeAgentDesktopTests {
             snapshot.conversations = [thread]
             if !next { snapshot.nextScopeTurns = [id: 0] }
             return snapshot
-        }, claim: { _ in throw CancellationError() })
+        }, claim: { _ in throw CancellationError() }, inputCurrent: { [weak workspace] in
+            workspace?.acceptsCurrentInput == true
+        })
         workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: UUID(), revision: 8, api: api, notices: .disabled)
         defer { workspace.home.disconnect() }
         await workspace.home.refresh()
         let page = HomeAgentPage(workspace: workspace, reading: reading, covered: false,
-                                 settings: {}, open: { _, _ in })
+                                 settings: { settingsOpens += 1 }, open: { _, _ in })
             .frame(width: 540, height: 522).desktopWindowStyle().defaultAppStorage(defaults)
         let host = NSHostingView(rootView: page)
         let panel = ScopeKeyPanel(contentRect: .init(x: 0, y: 0, width: 540, height: 522),
@@ -962,6 +995,12 @@ extension HomeAgentDesktopTests {
             }
             return nil
         }
+        func pressReturn() async throws {
+            let field = try #require(composer(in: host))
+            try #require(panel.makeFirstResponder(field))
+            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await settle()
+        }
         workspace.state.inputPolicyVersion = nil
         try await settle()
         #expect(!hasControl("home-agent-tasks", in: host))
@@ -978,6 +1017,13 @@ extension HomeAgentDesktopTests {
         try await settle()
         #expect(!hasControl("home-agent-input-policy", in: host))
         try save("start", view: host)
+        #expect(hasControl("home-agent-send", in: host, enabled: false))
+        _ = hasControl("home-agent-send", in: host, press: true)
+        try await pressReturn()
+        #expect(requests.isEmpty && reading.draft == draft && editor.string == draft)
+        try #require(hasControl("home-agent-choose-model", in: host, press: true))
+        try await settle()
+        #expect(settingsOpens == 1 && requests.isEmpty && reading.draft == draft)
         let anchor = try #require(menu(in: host))
         anchor.open(fromKeyboard: true)
         let popup = try #require(anchor.popup)
@@ -990,9 +1036,14 @@ extension HomeAgentDesktopTests {
         popup.selection.confirm()
         try await settle()
         try #require(requests.count == 1 && reading.target.conversation == requests.first?.conversationID)
+        // A status list has a conversation, but no item is attached to an ordinary question.
+        #expect(composer(in: host)?.placeholder == (english ? "Choose a model to ask a question…" : "选择模型后提问…"))
         let followUp = english ? "My unsent reply" : "还没发的追问"
         reading.draft = followUp
         try await settle()
+        #expect(hasControl("home-agent-send", in: host, enabled: false))
+        try await pressReturn()
+        #expect(requests.count == 1 && reading.draft == followUp)
         try save("first", view: host)
         let transcript = try #require(transcriptFrame(in: host))
         let editorFrame = try #require(composer(in: host))
@@ -1013,6 +1064,87 @@ extension HomeAgentDesktopTests {
         try await settle()
         #expect(reading.draft == draft && composer(in: host)?.string == draft)
         #expect(requests.count == 2)
+
+        // Restoring an answerer must not send a draft. Menu version and
+        // proactive suggestions are independent of ordinary questions.
+        snapshot.scopeQueryVersion = nil
+        snapshot.settings.pausedUntil = Date.now.addingTimeInterval(3600)
+        snapshot.settings.modelID = UUID()
+        await workspace.home.refresh()
+        try await settle()
+        #expect(hasControl("home-agent-send", in: host, enabled: false))
+        try await pressReturn()
+        #expect(requests.count == 2 && reading.draft == draft)
+        snapshot.modelAvailable = true
+        await workspace.home.refresh()
+        try await settle()
+        try #require(hasControl("home-agent-send", in: host, enabled: true))
+        // Change the projection between handling Return and the asynchronous
+        // POST. Neither the refresh shell nor the lost model may consume text.
+        let ready = try #require(composer(in: host))
+        try #require(panel.makeFirstResponder(ready))
+        ready.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try #require(reading.sending)
+        var changed = HomeAgentSnapshot(workspaceID: snapshot.workspaceID, revision: snapshot.revision + 1)
+        changed.settings = snapshot.settings
+        changed.conversations = snapshot.conversations
+        snapshot = changed
+        workspace.home.observe(changed.revision)
+        try #require(workspace.home.isRechecking)
+        try await settle()
+        #expect(!reading.sending && !workspace.home.isRechecking && requests.count == 2)
+        #expect(hasControl("home-agent-send", in: host, enabled: false))
+        snapshot.modelAvailable = true
+        await workspace.home.refresh()
+        try await settle()
+        try #require(hasControl("home-agent-send", in: host, enabled: true))
+        #expect(requests.count == 2 && reading.draft == draft && composer(in: host)?.string == draft)
+        try save("restored", view: host)
+        if english {
+            try await pressReturn()
+        } else {
+            try #require(hasControl("home-agent-send", in: host, press: true))
+            try await settle()
+        }
+        try #require(requests.count == 3)
+        #expect(requests[2].question == draft && requests[2].itemID == nil && requests[2].version == nil)
+        reading.overview()
+        try await settle()
+        #expect(reading.draft.isEmpty)
+
+        // A valid item supplies status even without a model. A withdrawn
+        // binding never becomes a general question on model recovery.
+        panel.makeFirstResponder(nil)
+        var item = HomeAgentItem(id: "item", version: "first", kind: .waiting)
+        item.isRead = true
+        snapshot.settings.pausedUntil = nil
+        snapshot.modelAvailable = false
+        snapshot.items = [item]
+        await workspace.home.refresh()
+        try await settle()
+        if hasControl("home-agent-reveal-updates", in: host) {
+            try #require(hasControl("home-agent-reveal-updates", in: host, press: true))
+            try await settle()
+        }
+        try save("item", view: host)
+        try #require(hasControl("home-agent-reply", in: host, press: true))
+        try await settle()
+        let itemDraft = english ? "What is the status?" : "现在进展如何？"
+        reading.draft = itemDraft
+        try await settle()
+        try #require(hasControl("home-agent-send", in: host, enabled: true))
+        try save("item-ready", view: host)
+        try await pressReturn()
+        try #require(requests.count == 4)
+        #expect(requests[3].question == itemDraft && requests[3].itemID == item.id && requests[3].version == item.version)
+        reading.draft = followUp
+        snapshot.modelAvailable = true
+        snapshot.items = []
+        await workspace.home.refresh()
+        try await settle()
+        #expect(hasControl("home-agent-send", in: host, enabled: false))
+        try await pressReturn()
+        #expect(requests.count == 4 && reading.draft == followUp)
     }
 
     @MainActor private func checkScopeKeys(_ snapshot: HomeAgentSnapshot, draft: String,
@@ -1145,7 +1277,7 @@ extension HomeAgentDesktopTests {
     }
 
     @MainActor private func hasControl(_ identifier: String, in host: NSView, press: Bool = false,
-                                       label: String? = nil, inside: NSRect? = nil) -> Bool {
+                                       label: String? = nil, inside: NSRect? = nil, enabled: Bool? = nil) -> Bool {
         if let window = host.window {
             var windows: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
@@ -1156,6 +1288,7 @@ extension HomeAgentDesktopTests {
         while let element = pending.popLast(), seen.count < 1_000 {
             guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
             if element.accessibilityIdentifier?() == identifier {
+                if let enabled, element.isAccessibilityEnabled?() != enabled { continue }
                 if let inside {
                     guard let frame = element.accessibilityFrame?(), !frame.isEmpty, inside.contains(frame) else { continue }
                 }

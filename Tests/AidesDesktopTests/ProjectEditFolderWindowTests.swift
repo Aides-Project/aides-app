@@ -24,8 +24,7 @@ struct ProjectEditFolderWindowTests {
         let key = UserDefaults.argumentDomain
         let original = UserDefaults.standard.volatileDomain(forName: key)
         try await DesktopLocalization.$shared.withValue(local) {
-            for narrow in [false, true] {
-                let language: AppLanguage = narrow ? .simplifiedChinese : .english
+            for (narrow, language) in [(false, AppLanguage.english), (true, .simplifiedChinese), (true, .english)] {
                 UserDefaults.standard.setVolatileDomain(original.merging(["aides.language": language.rawValue]) { _, new in new },
                                                           forName: key)
                 defer { UserDefaults.standard.setVolatileDomain(original, forName: key) }
@@ -49,7 +48,6 @@ struct ProjectEditFolderWindowTests {
                 window.ignoresMouseEvents = true
                 window.alphaValue = 0
                 window.contentView = host
-                window.orderBack(nil)
                 defer { window.close() }
                 try await Task.sleep(for: .milliseconds(250))
                 window.setContentSize(host.fittingSize)
@@ -58,7 +56,8 @@ struct ProjectEditFolderWindowTests {
                 let image = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: image)
                 let data = try #require(image.representation(using: .png, properties: [:]))
-                try data.write(to: folder.appending(path: narrow ? "fields-330-zh-dark.png" : "fields-520-en-light.png"))
+                let file = language == .english ? "fields-330-en-dark.png" : "fields-330-zh-dark.png"
+                try data.write(to: folder.appending(path: narrow ? file : "fields-520-en-light.png"))
                 @MainActor func toggle(in view: NSView) -> NSSwitch? {
                     if let item = view as? NSSwitch { return item }
                     for child in view.subviews {

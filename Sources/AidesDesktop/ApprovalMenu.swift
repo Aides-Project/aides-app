@@ -29,9 +29,9 @@ extension ChatApprovalChoice {
 
     func explanation(for chat: Chat) -> LocalizedText {
         switch self {
-        case .project: "Ask before running checks. Allow routine edits without asking only in folders set to direct editing."
+        case .project: "Ask before checks. Confirm “Suggest file changes” separately. Direct editing can skip a second review for eligible saves."
         case .mode(.ask) where chat.projectID != nil: "Ask before running checks and before editing project files, even in folders set to direct editing."
-        case .mode(.delegate) where chat.projectID != nil: "Let the local reviewer decide eligible requests. Routine file edits follow project permissions."
+        case .mode(.delegate) where chat.projectID != nil: "Let the local reviewer decide eligible requests. File access limits still apply. You confirm manual proposals."
         case .mode(let mode): mode.explanation
         }
     }
@@ -79,7 +79,7 @@ private struct ApprovalConfirmation {
 
     var warning: LocalizedText {
         option == .project
-            ? "In folders set to direct editing, Aides can create and change ordinary files when you ask, without another prompt. Sensitive changes still require review or are blocked."
+            ? "A message alone won’t edit project files. Use “Suggest file changes” below a project reply to preview and confirm a change. In folders with direct editing, eligible actions can create or edit ordinary text files without another prompt. Saving a weekly reading report creates a new file without overwriting files. Sensitive changes still require review or are blocked."
             : "Aides can run eligible steps without asking each time. Access stays within this chat’s authorized scope. Area limits, denials, outbound checks, isolation and required human approvals still apply."
     }
 }

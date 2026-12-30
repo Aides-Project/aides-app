@@ -165,7 +165,7 @@ struct HomeAgentSettingsView: View {
                     }
                 }
             } footer: {
-                Text(L10n.text("Home runs its own model locally on the workspace host. Without a model, you can still check tasks and approvals. Home never uses a cloud model."))
+                Text(L10n.text("The Home model runs on the workspace host. Questions don’t switch to the cloud. To check a specific item, choose “Ask about this” on the item."))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Section {
@@ -195,8 +195,12 @@ struct HomeAgentSettingsView: View {
             } header: {
                 DesktopSectionHeader(L10n.text("Proactive suggestions"))
             } footer: {
-                Text(L10n.text("Turning off model review keeps confirmed items and questions available. Pausing hides items and stops Home notifications on all devices. You can still ask about other tasks."))
+                Text(L10n.text("Turning off model review keeps confirmed items available. Pausing hides items and stops Home notifications on all devices."))
                     .fixedSize(horizontal: false, vertical: true)
+                if !snapshot.taskListChoices.isEmpty {
+                    Text(L10n.text("While paused, you can still choose “View tasks by status” in Home."))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Section {
                 ForEach(HomeAgentItem.Kind.allCases, id: \.self) { kind in

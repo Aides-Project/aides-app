@@ -16,8 +16,8 @@ private extension ProjectEditMode {
                                "Aides 可读取范围内的文件并提出建议，不能写入。")
         case .ask: ccText("Review the changes before Aides writes any files.",
                           "每次写入前，先由你复核具体改动。")
-        case .direct: ccText("When you ask, Aides can create and edit ordinary text files. Undo verified changes in the reply for at least 24 hours. Moves, deletions and risky changes still require review or are blocked.",
-                             "你明确要求时，Aides 可直接新建和修改普通文本。核验成功后至少 24 小时内可在回复中撤销。移动、删除和高风险改动仍需复核或会被阻止。")
+        case .direct: ccText("If the chat allows it, eligible actions can create or edit ordinary text files without another review. On a weekly reading report, “Save original to project…” requires a new file name and won’t overwrite files. You have at least 24 hours to undo verified changes from the reply. Moves, deletions and risky changes still require review or are blocked.",
+                             "对话权限允许时，符合条件的操作可直接新建或修改普通文本文件。例如，在阅读周报上点“原版存入项目…”须使用新文件名，不会覆盖已有文件。核验成功后至少 24 小时内可在回复中撤销。移动、删除和高风险改动仍需复核或会被阻止。")
         }
     }
 }
@@ -88,6 +88,11 @@ struct ProjectEditFolderFields: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else {
                 Text(draft.mode.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if draft.mode != .readOnly {
+                    Text(ccText("A chat message alone won’t edit files. When available, choose “Suggest file changes” below a project reply. Preview the changes, then confirm separately to write.",
+                                "只发送聊天消息不会改动文件。项目回复下如有“建议文件修改”，可点开后选取文件并预览，另行确认后才会写入。"))
+                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                }
             }
             Toggle(ccText("Include subfolders", "包含子文件夹"), isOn: $draft.recursive)
                 .toggleStyle(.switch).accessibilityIdentifier("project-edit-recursive")
@@ -382,7 +387,8 @@ struct ProjectEditFolderSheet: View {
                 guard request.remove || next.binding?.folder == folder else { throw ServerError.invalidResponse }
                 reset(to: next)
                 feedback = request.remove ? ccText("File access revoked.", "文件权限已撤销。") :
-                    ccText("Access saved. Send a new request to use it.", "权限已保存。请重新发出请求以使用新权限。")
+                    ccText("Access saved. Start a new file action from a project reply to use it.",
+                           "权限已保存。请从项目回复中重新发起文件操作，以使用新权限。")
             } catch {
                 guard current else { return }
                 draft.invalidate()
