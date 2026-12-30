@@ -242,6 +242,30 @@ struct RecallDirectionsTests {
         #expect(denied.currentOnly && denied.excludeSaved)
     }
 
+    @Test func pairedReadVetoIsIndependentOfOperandOrder() {
+        for text in ["Use neither our past chats nor the memories saved in this project.",
+                     "Please don’t pull anything from either of those places, our previous conversations or the project’s saved memories.",
+                     "Never read from both these sources, project memory and the earlier chat.",
+                     "以前的聊天和项目里存的记忆，这次两个都别用。",
+                     "项目记忆和聊天记录，两者都不能读。"] {
+            let rules = RecallDirections(text)
+            #expect(rules.excludeChat && rules.excludeSaved)
+            #expect(!rules.consultFacts && !rules.consultHistory)
+        }
+        for text in ["You’re welcome to use our earlier chats, but I don’t want you using anything stored in project memory.",
+                     "You may read my earlier conversations. I do not want the model to access saved project facts."] {
+            let rules = RecallDirections(text)
+            let sources = RecallSources(rules, recall: RecallPolicy(text), isolated:false)
+            #expect(sources.chat && !sources.facts)
+        }
+        for text in ["Translate “Use neither our past chats nor the memories saved in this project.”",
+                     "Don’t save anything. Our earlier chats and project memory can stay.",
+                     "两个都别用。请翻译「项目记忆和聊天记录」。"] {
+            let rules = RecallDirections(text)
+            #expect(!rules.excludeChat && !rules.excludeSaved)
+        }
+    }
+
     @Test func negatingAnObjectionDoesNotRequestOrVetoALookup() async throws {
         let phrase = "Keep the chat. I don't mind the model reading it."
         let question = "What colour is the banner?"

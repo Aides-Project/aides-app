@@ -52,14 +52,17 @@ struct RecallDirections {
         // Only an explicit recipient in the immediately preceding clause
         // can resolve a pronoun in a positive model-input instruction.
         var previousModel = false
+        var pendingPairVeto = false
         for part in plain.split(whereSeparator: { "。！？；，,;!?.\n".contains($0) }) {
             let clause = String(part).trimmingCharacters(in: .whitespaces)
             guard !clause.isEmpty else { continue }
             let previous = antecedent
+            let precedingPairVeto = pendingPairVeto
+            pendingPairVeto = false
             let addressedModel = previousModel
             previousModel = !clause.contains("\u{fffc}") && clause.contains(/\b(?:the model|the assistant)\b/)
             antecedent = nil
-            if let read = evaluated[clause], previous == nil, !addressedModel, !clause.contains(/记忆|聊天|memor|history|transcript|conversation|chat/) {
+            if let read = evaluated[clause], previous == nil, !addressedModel, !precedingPairVeto, !clause.contains(/记忆|聊天|memor|history|transcript|conversation|chat/) {
                 if read { readClauses.append(clause) }
                 continue
             }
@@ -132,8 +135,19 @@ struct RecallDirections {
             // with an omitted direct object. Never carry a positive grant
             // across that boundary, or resolve through quoted content.
             let deliveryVeto = boundary.outsideInput || boundary.withheldFromModel
+            // Bind a shared veto in either direction. "Both" refers to
+            // the just-named pair only. An unresolved reference cannot
+            // transmit a *grant* to another clause.
+            let coordinated = namedChat && namedFacts
+            let both = previous?.chat == true && previous?.facts == true &&
+                direct.contains(/(?:两个|两者|这两(?:个|类|项|种)|二者)都?|\b(?:both|either|neither)\b/)
+            let deniedInput = direct.contains(/\b(?:do not|don['’]t|never|must not|cannot) (?:want (?:you|the model|the assistant) (?:to )?)?(?:pull|draw|use|read|consult|open|fetch|retrieve|access|see|using|reading|seeing|accessing|consulting|retrieving)\b/)
+            if deniedInput && !namedChat && !namedFacts && !clause.contains("\u{fffc}"),
+               direct.contains(/\b(?:either|both|neither)(?: of)? (?:these|those|the)(?: two)? (?:sources|places|inputs|collections)\b/) {
+                pendingPairVeto = true
+            }
             let anaphoric = !namedChat && !namedFacts &&
-                (deliveryVeto || (refusal && (exposure || access) &&
+                (deliveryVeto || (both && (refusal || deniedInput)) || (refusal && (exposure || access) &&
                     direct.contains(/(?:它|这些|那些|上述|一(?:条|项|个)也不)|\b(?:it|them|these|those|either)\b/)))
             let chat = namedChat || transcript || (anaphoric && previous?.chat == true)
             let saved = namedFacts || (anaphoric && previous?.facts == true)
@@ -181,7 +195,9 @@ struct RecallDirections {
             let pairedVeto = refusal && direct.contains(/\bneither\b.+\bnor\b/) &&
                 direct.contains(/\b(?:use|read|consult|review|search|retrieve|access|fetch|check|include|give|send|share|pass|show|provide|consider|see|rely on|refer to|draw on)\b/) &&
                 !TurnOmission.explicitOutputLimit(direct)
-            guard pairedVeto || deliveryVeto || staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
+            let sourceVeto = (precedingPairVeto && coordinated) || (both && refusal) ||
+                (deniedInput && !TurnOmission.explicitOutputLimit(direct))
+            guard sourceVeto || pairedVeto || deliveryVeto || staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
                 // Preserve a separately requested source only on a direct
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
@@ -271,6 +287,7 @@ struct RecallDirections {
         guard !text.contains(/\u{fffc}|[不没无别禁勿]|(?:如果|假如|是否|除了)|\b(?:if|unless|not|no|without|except|never|don['’]t|refuse)\b/) else { return false }
         // Consult only a positively named, independently eligible source.
         // "Keep on file" alone does not authorize model input.
+        if text.wholeMatch(of: /you(?: are|['’]re) welcome to (?:read|check|use|consult) (?:our |the |my )?(?:(?:previous|past|earlier) (?:chats?|conversations?)|chat history|(?:saved |confirmed )?project (?:memory|memories|facts))/) != nil { return true }
         if !text.contains(/(?:能否|可否|等我|除非|之前先|之后再)|\b(?:whether|before|until|after|once|only if|suppose|deny|mind|neither|nor)\b/),
            text.contains(/^(?:这(?:一)?[轮次回]|本(?:次|轮))?(?:我想|我|请)?(?:允许|准许|请|让)模型(?:参考|查阅|查看|读取?|使用)|(?:可以|允许|可)(?:照常|继续)?(?:查阅?|查看|读取?|参考|使用)$|^(?:i mean |i agree that )?(?:the model|you) (?:may|can|has permission to|is allowed to) (?:see|read|check|consult|use|access)\b/) { return true }
         return text.contains(/^(?:请|这次|本轮|本次|但)?(?:只|仅|可以|可|允许|只允许|准许)?(?:参考|读取?|翻|查看|看|用|使用|查阅|查一下|查(?=之前的聊天记录|聊天记录|项目记忆|前文|上文)|保留|以)|(?:准许使用|可用|为准|作依据)$|^(?:please )?(?:(?:you|we) (?:can|may) )?(?:use|read|consult|check|look up|base this on)\b|\b(?:is|are) allowed$/)
