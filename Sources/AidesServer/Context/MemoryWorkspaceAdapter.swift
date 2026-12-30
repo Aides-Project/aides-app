@@ -220,6 +220,14 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 }
             }
         }
+        // The original checks above decide access. Only the field-free
+        // classifications below are pure, keyed by the exact UTF-8 bytes.
+        if CurrentChatPositions.current != nil, cloud,
+           HistoryClassification.level(chat.title) == .ordinary,
+           HistoryClassification.level(user.text) == .ordinary,
+           HistoryClassification.level(reply.text) == .ordinary {
+            return Pair(user: user, reply: reply, revision: end, localOnly: false)
+        }
         var level = CloudBoundary.classify(chat.title, inherited: cloud ? .ordinary : .localOnly)
         level = CloudBoundary.classify(user.text, inherited: level)
         level = CloudBoundary.classify(reply.text, inherited: level)
@@ -259,14 +267,15 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         guard route.available(in: state.app),
               let profile = state.app.models.first(where: { $0.id == route.modelID }),
               let chat = state.app.chats.first(where: { $0.id == interval.chat }),
-              let start = interval.start(in: chat) else { throw unavailable }
+              let start = CurrentChatPositions.start(interval, in: chat) else { throw unavailable }
         let scope = try state.resolve(chat)
         let auth = try WorkspaceSourceAuth(state)
         let legacy = state.excludedLegacyCopies(in: chat)
         let showTitle = permitsTitle(chat, in: state)
         var sources = [WorkspaceSource]()
         for i in stride(from: start, to: start + interval.ids.count, by: 2) {
-            guard let run = state.runs.first(where: { $0.id == chat.messages[i + 1].id }),
+            let runs = CurrentChatPositions.replies(state, id: chat.messages[i + 1].id)
+            guard let run = runs.first(where: { $0.id == chat.messages[i + 1].id }),
                   let prior = state.context.requests[run.id], prior.basisVersion == 1,
                   prior.steeredReplyID == nil, prior.queuedAfter == nil, !prior.usesPreferredName,
                   prior.followUps?.contains(where: { $0.display.mode == .steer && !$0.hostProgressOnly }) != true,
@@ -400,9 +409,11 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         var origin: ResolvedScope?
         var entry: Entry?
         if let id = source.kind == .message ? source.id : note?.source {
-            guard let run = state.runs.first(where: { $0.inputMessageID == id || $0.id == id }),
+            let runs = CurrentChatPositions.runs(state, id: id)
+            guard let run = runs.first(where: { $0.inputMessageID == id || $0.id == id }),
                   let chat = state.app.chats.first(where: { $0.id == run.chatID && $0.archivedAt == nil }),
-                  let index = chat.messages.firstIndex(where: { $0.id == run.inputMessageID }) else { throw unavailable }
+                  let index = CurrentChatPositions.messages(chat, id: run.inputMessageID)
+                    .firstIndex(where: { $0.id == run.inputMessageID }) else { throw unavailable }
             let scope = try state.resolve(chat)
             guard let turn = pair(run, chat: chat, index: index, scope: scope, state: state, access: access)
             else { throw unavailable }

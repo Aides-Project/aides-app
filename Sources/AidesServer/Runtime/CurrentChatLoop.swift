@@ -12,6 +12,15 @@ extension ChatBrowseLoop {
               pin.selection?.permitsChatBrowse == true, pin.selection?.chatBrowse == grant,
               grant.chats.count == 1, let selected = grant.chats.first, selected.chat == claim.chatID
         else { throw ObsoleteAttempt() }
+        // Reuse only identical ordinary-text classifications within this one
+        // reviewed reply. Resolve the signed window anew at each checkpoint.
+        try await HistoryClassification.$current.withValue(HistoryClassification()) {
+            try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
+        }
+    }
+
+    private func readCurrentChat(_ pin: ContextRequest, in state: ServerState,
+                                 grant: ChatBrowseGrant, selected: ChatBrowseSelection) async throws {
         let offer = try ChatReadAccess.offer(task: pin.taskID, firstUser: selected.firstUser,
                                              lastReply: selected.lastReply, in: state)
         let approval = ChatReadAccess.Approval(version: 1, id: grant.id, offer: offer)
@@ -32,7 +41,7 @@ extension ChatBrowseLoop {
         // selection must qualify in full; subsequent checks pin the same pairs.
         let initial = try ChatReadAccess.resolve(approval, in: snapshot(state))
         guard !initial.hasGaps, initial.pairs.count == selected.turns else { throw ObsoleteAttempt() }
-        let reader = try await ChatReader.bind(gateway: OperationGateway(registry: registry)) {
+        let reader = try await ChatReader.bind(gateway: OperationGateway(registry: registry), store: gateway.store) {
             try snapshot(await gateway.store.snapshot())
         }
         func policy(for frame: ChatReadFrame) -> DispatchPolicy {

@@ -57,8 +57,12 @@ enum ChatReadAccess {
         let target = try Target(task: expected.task, firstUser: expected.firstUser,
                                 lastReply: expected.lastReply, in: state)
         guard target.offer == expected else { throw Failure.changed }
-        return try HistoryClassification.$current.withValue(HistoryClassification()) {
-            try target.window(approved, in: state)
+        let index = CurrentChatPositions.applies(target.request)
+            ? CurrentChatPositions(state, chat: target.chat.id, count: target.bounds.count) : nil
+        return try CurrentChatPositions.$current.withValue(index) {
+            try HistoryClassification.$current.withValue(HistoryClassification.current ?? HistoryClassification()) {
+                try target.window(approved, in: state)
+            }
         }
     }
 

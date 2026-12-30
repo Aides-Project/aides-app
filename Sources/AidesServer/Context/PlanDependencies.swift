@@ -377,6 +377,11 @@ struct TurnAccess {
     func validate(_ uses: Set<SourceUse>, verifyFiles: Bool, in state: ServerState? = nil) throws {
         let changed = StorageError("A source or its authorization changed. Review the selection and send a new message.")
         var verified = Set<UUID>()
+        let index = state.flatMap { live -> CurrentChatPositions? in
+            guard let id = scope.run, let pin = live.context.requests[id], CurrentChatPositions.applies(pin)
+            else { return nil }
+            return .init(live, chat: scope.chat, count: uses.count)
+        }
         var workspaceRequest: ContextRequest?
         var messages = [UUID: Message]()
         if let history {
@@ -398,7 +403,10 @@ struct TurnAccess {
                     workspaceRequest = pin
                 }
                 guard let pin = workspaceRequest else { throw changed }
-                try state.validateWorkspaceSource(source, for: pin)
+                let positions = source.kind == .message && source.chat == scope.chat ? index : nil
+                try CurrentChatPositions.$current.withValue(positions) {
+                    try state.validateWorkspaceSource(source, for: pin)
+                }
                 if verifyFiles, source.kind == .document, verified.insert(source.id).inserted {
                     guard let reader = source.binding, let doc = state.documents?.first(where: {
                         $0.id == source.id && $0.version == source.version

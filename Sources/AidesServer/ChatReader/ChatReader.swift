@@ -12,11 +12,16 @@ actor ChatReader {
     private let window: ChatReadAccess.Window
     private let current: Current
     private let gateway: OperationGateway
+    private let store: StateStore<ServerState>?
+    #if DEBUG
+    @TaskLocal static var beforeReadingSide: (@Sendable (UUID) async throws -> Void)?
+    #endif
     private let deadline: ContinuousClock.Instant
     private var reading = ChatReading()
     private var busy = false
 
-    static func bind(gateway: OperationGateway, current: @escaping Current) async throws -> ChatReader {
+    static func bind(gateway: OperationGateway, store: StateStore<ServerState>? = nil,
+                     current: @escaping Current) async throws -> ChatReader {
         let initial = try await current()
         guard let grant = initial.approval else { throw Failure.unavailable }
         let window = try ChatReadAccess.resolve(grant, in: initial)
@@ -25,10 +30,12 @@ actor ChatReader {
         guard initial.state.consumedLookups(for: window.request.taskID) == 0,
               !initial.state.context.calls.values.contains(where: { $0.taskID == window.request.taskID &&
                   ($0.purpose == .lookup || $0.purpose == .reply) }) else { throw Failure.changed }
-        return ChatReader(window: window, gateway: gateway, current: current)
+        return ChatReader(window: window, gateway: gateway, store: store, current: current)
     }
 
-    private init(window: ChatReadAccess.Window, gateway: OperationGateway, current: @escaping Current) {
+    private init(window: ChatReadAccess.Window, gateway: OperationGateway, store: StateStore<ServerState>?,
+                 current: @escaping Current) {
+        self.store = store
         self.window = window
         self.gateway = gateway
         self.current = current
@@ -92,6 +99,20 @@ actor ChatReader {
         return receipt
     }
 
+    struct CheckedBatch: Sendable {
+        let window: ChatReadAccess.Window
+        let state: ServerState
+        let store: StateStore<ServerState>
+
+        // Only after the paired call, selection, signatures and ledger
+        // have been checked for this exact snapshot and running attempt.
+        fileprivate init(_ window: ChatReadAccess.Window, _ state: ServerState, _ store: StateStore<ServerState>) {
+            self.window = window
+            self.state = state
+            self.store = store
+        }
+    }
+
     private func apply(_ call: CallResult, stamp: ChatReadFrame.Account, in state: ServerState) async throws -> ChatReading {
         func record(_ result: ChatReadReceipt.Result, positions: [Int] = [], hits: [Int] = [],
                     next: Int? = nil) -> ChatReading {
@@ -120,9 +141,20 @@ actor ChatReader {
             let assistant = try await gateway.readWorkspace(pair.assistant, caller: .run(window.request), in: state)
             return .init(user: user, assistant: assistant)
         }
+        func load(_ needed: [Int]) async throws -> [Int: ChatReading.Text] {
+            guard !needed.isEmpty else { return [:] }
+            if CurrentChatPositions.applies(window.request), let store {
+                return try await gateway.readCurrentChat(CheckedBatch(window, state, store),
+                                                         positions: needed, deadline: deadline)
+            }
+            var result = [Int: ChatReading.Text]()
+            for n in needed { result[n] = try await fetch(n) }
+            return result
+        }
         if case let .search(_, start, _, _, _) = action {
             guard window.pairs.indices.contains(start - 1) else { return record(.invalid) }
-            for n in start...window.pairs.count where pages[n] == nil { pages[n] = try await fetch(n) }
+            let needed = (start...window.pairs.count).filter { pages[$0] == nil }
+            pages.merge(try await load(needed)) { prior, _ in prior }
         }
         let available = pages
         guard let picks = try? action.select(count: window.pairs.count, breaks: gaps, listed: reading.listed,
@@ -134,7 +166,8 @@ actor ChatReader {
             }
         }) else { return record(.invalid) }
         guard !picks.groups.isEmpty else { return record(.empty) }
-        for n in Set(picks.groups.joined()).sorted() where pages[n] == nil { pages[n] = try await fetch(n) }
+        let needed = Set(picks.groups.joined()).filter { pages[$0] == nil }.sorted()
+        pages.merge(try await load(needed)) { prior, _ in prior }
         func candidate(_ count: Int) throws -> ChatReading {
             let positions = Set(picks.groups.prefix(count).joined()).sorted()
             let hits = search ? Array(picks.starts.prefix(count)) : []

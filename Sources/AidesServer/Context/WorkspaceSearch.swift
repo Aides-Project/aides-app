@@ -295,3 +295,84 @@ extension OperationGateway {
                                  host: nil, store: nil, area: nil, kind: .message)
     }
 }
+
+extension OperationGateway {
+    /// One immutable snapshot for the workspace read, bracketed by full
+    /// frame checks in ChatReader.read. Never use a cached body as authority.
+    func readCurrentChat(_ batch: ChatReader.CheckedBatch, positions: [Int],
+                         deadline: ContinuousClock.Instant) async throws -> [Int: ChatReading.Text] {
+        let state = batch.state, window = batch.window, pin = window.request
+        guard CurrentChatPositions.applies(pin), let grant = pin.selection?.chatBrowse,
+              grant.id == window.approval.id, !window.hasGaps, grant.chats[0].turns == window.pairs.count,
+              let run = state.runs.firstIndex(where: { $0.id == pin.taskID && $0.status == .running }),
+              !positions.isEmpty, positions.count <= window.pairs.count, Set(positions).count == positions.count,
+              positions.allSatisfy({ (1...window.pairs.count).contains($0) }) else { throw Denied() }
+        let caller = WorkspaceCaller.run(pin)
+        let reader = try WorkspaceReader(caller, policy: policy, in: state)
+        try reader.recheck(caller, gateway: self, in: state)
+        guard reader.handoff == nil, !reader.local, reader.persisted, reader.device == pin.deviceID,
+              reader.scope.chatID == window.approval.offer.chat else { throw Denied() }
+        let adapter = MemoryWorkspaceAdapter()
+        let access = try reader.access(adapter, in: state, gateway: self, host: nil, store: nil,
+                                       area: reader.scope.areaID, kind: .message)
+        let index = CurrentChatPositions(state, chat: reader.scope.chatID, count: positions.count * 2)
+        // Check liveness at each side without reconstructing all 2048
+        // original digests for every individual message. The caller resolves
+        // the entire current grant again before accepting any of this batch.
+        func checkpoint() async throws -> ServerState {
+            try Task.checkCancellation()
+            let live = await batch.store.snapshot()
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw ChatReadAccess.Failure.exhausted }
+            guard live.workspaceID == state.workspaceID, live.app.revision == state.app.revision,
+                  live.contextRevision == state.contextRevision, live.workspaceSourceKey == state.workspaceSourceKey,
+                  live.runs.indices.contains(run), live.runs[run].id == pin.taskID, live.runs[run].status == .running,
+                  let current = live.context.requests[pin.taskID], current.attemptID == window.approval.offer.attempt,
+                  current.needsNewApproval != true, current.basisVersion == 13, current.scope == pin.scope,
+                  current.taskID == pin.taskID, current.origin == pin.origin, current.cutoff == pin.cutoff,
+                  current.steering.sequence == 0, !current.steering.noLookup,
+                  current.selection?.permitsChatBrowse == true, current.reviewModelID == pin.reviewModelID,
+                  live.app.settings.reviewModelID == pin.reviewModelID, window.approval.offer.route.available(in: live.app),
+                  current.deviceID == pin.deviceID, current.modelID == pin.modelID,
+                  current.connectionID == pin.connectionID, current.credentialRevision == pin.credentialRevision,
+                  current.selection?.chatBrowse == grant, grant.offer == live.agentToolOffer(for: pin.deviceID)
+            else { throw ChatReadAccess.Failure.changed }
+            try live.requirePairedDevice(reader.device)
+            return live
+        }
+        func original(_ source: WorkspaceSource) async throws -> String {
+            #if DEBUG
+            try await ChatReader.beforeReadingSide?(source.id)
+            #endif
+            let live = try await checkpoint()
+            guard source.kind == .message, source.chat == reader.scope.chatID, source.area == reader.scope.areaID,
+                  source.project == reader.scope.projectID, !source.localOnly,
+                  live.context.forgotten[source.id] == nil, live.includesOriginal(source.id, through: pin.cutoff),
+                  live.disabledMemory?.isDisjoint(with: reader.scope.path) != false,
+                  reader.scope.path.allSatisfy({ live.automaticEpochs?[$0] == state.automaticEpochs?[$0] })
+            else { throw Denied() }
+            let body = try await CurrentChatPositions.$current.withValue(index) {
+                try reader.check(source, in: state)
+                let text = try await adapter.read(source, access: access)
+                return try observed("read_workspace", scope: reader.subject, target: source.id, key: String(source.version)) {
+                    try reader.check(source, in: state)
+                    guard text.utf8.count <= ReviewedInterval.messageBytes else { throw Denied() }
+                    try CloudBoundary.validate(text, local: reader.local)
+                    return text
+                }
+            }
+            _ = try await checkpoint()
+            return body
+        }
+        var pages = [Int: ChatReading.Text]()
+        for n in positions {
+            let pair = window.pairs[n-1]
+            let user = try await original(pair.user)
+            let assistant = try await original(pair.assistant)
+            pages[n] = .init(user: user, assistant: assistant)
+        }
+        let latest = try await checkpoint()
+        try reader.recheck(caller, gateway: self, in: latest)
+        return pages
+    }
+}
