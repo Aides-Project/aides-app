@@ -105,9 +105,15 @@ extension ContextRequest {
         if !basis.target.provider.isLocal {
             guard permitsCloudFollowUp(contextRevision: state.contextRevision),
                   basis.attachmentDigest == nil, projectWork == nil, editIntent == nil,
-                  deviceTurn?.target == nil, deviceTurn?.action == nil,
-                  (lookupCount ?? 0) == 0, basis.operationGrants == nil else { return [] }
+                  deviceTurn?.target == nil, deviceTurn?.action == nil else { return [] }
+            // Freezing a v3 directory discloses no data. After a lookup,
+            // keep the reviewed exchange intact. Only queue a separately
+            // admitted question with its own recipient and source snapshot.
+            if (lookupCount ?? 0) > 0 || basis.operationGrants != nil && !basis.defaultTools {
+                return basis.defaultTools ? [.queue] : []
+            }
         }
+        if hostActionAttempt != nil { return [.queue] }
         if (deviceTurn?.target != nil && projectWork == nil && editIntent == nil) ||
             editIntent.map({ state.editFolders?[$0.project]?.remoteSelection != nil }) == true {
             return [.queue]

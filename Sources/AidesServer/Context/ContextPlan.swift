@@ -41,6 +41,9 @@ struct ContextRequest: Codable, Sendable {
     let cutoff: Int
     var selection: TurnSelection?
     var lookupCount: Int?
+    // A reviewed external action is never resumable. Persist only the
+    // attempt marker, never the command, input or external request.
+    var hostActionAttempt: UUID?
     var reviewModelID: UUID?
     var contextLength: Int?
     var attemptID: UUID?

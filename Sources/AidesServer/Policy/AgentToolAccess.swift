@@ -71,6 +71,7 @@ extension AidesService {
 extension ContextRequest {
     var ordinaryHostOffer: AgentToolOffer? {
         guard permitsDefaultTools, basis?.defaultTools == true, steering.sequence == 0,
+              hostActionAttempt == nil || hostActionAttempt == attemptID,
               !hasQuestion, needsNewApproval != true, let offer = basis?.hostToolOffer,
               offer.host == deviceID, offer.version == AgentToolOffer.currentVersion else { return nil }
         return offer

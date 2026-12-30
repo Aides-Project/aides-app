@@ -128,6 +128,12 @@ struct AgentToolLoop: Sendable {
                     permitted = try await AgentActionReviews.shared.ask(prompt, owner: claim.owner) {
                         try policy.validate(await gateway.store.snapshot())
                     }
+                    if turn.access.reviewEachAction {
+                        try await gateway.store.update { state in
+                            try policy.validate(state)
+                            state.context.requests[claim.run.id]?.hostActionAttempt = claim.owner.attemptID
+                        }
+                    }
                 }
                 // The exact request was derived from a received provider frame.
                 // Repeat live checks after any delay and before adopting results.

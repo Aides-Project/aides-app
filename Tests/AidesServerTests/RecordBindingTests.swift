@@ -136,15 +136,16 @@ struct RecordBindingTests {
     }
 
     @Test(arguments: ["Read Studio Index.", "只看 Harbor Index。", "Do not open the example ‘Studio Index’.", "Hola"])
-    func selectedBindingAloneControlsTheMenu(_ wording: String) async throws {
+    func selectedBindingLeadsWithoutExcludingAnotherGrantedBinding(_ wording: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let (seed, claim) = try await prepare(f, wording, only:"Studio",lookup:false)
         var turn = seed
         _ = try turn.prepareLookup(model:f.model)
         let choices = turn.offers.filter { $0.op == "read_operation" }
-        try #require(choices.count == 1 && choices[0].name.contains("Studio Index"))
-        #expect(!turn.offers.contains { $0.name.contains("Harbor") })
+        try #require(choices.count == 2 && choices[0].name.contains("Studio Index"))
+        #expect(choices[0].name.contains("(selected)"))
+        #expect(choices[1].name.contains("Harbor Index") && !choices[1].name.contains("(selected)"))
         let store = f.service.store
         let forged = read("o999", #"{"limit":1}"#)
         await #expect(throws:LookupFailure.self) { try await turn.evaluate(forged,latest:{ await store.snapshot() }) }
