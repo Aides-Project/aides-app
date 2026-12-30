@@ -165,8 +165,8 @@ struct HostTerminalTests {
     }
 
     @Test func stopGroupDoesNotInterruptAnotherSession() async throws {
-        try await isolated { terminal, _ in
-            let first = try await terminal.start(command: "sleep 20 & printf '%s %s ready' $$ $!; wait")
+        try await isolated { terminal, root in
+            let first = try await terminal.start(command: "sleep 20 & printf '%s %s ready' $$ $!; wait; print ran > overrun")
             let (text, _) = try await collect(terminal, first, until: "ready")
             let other = try await terminal.start(command: "stty -echo; printf ok; read v; print -nr -- \"$v\"")
             _ = try await collect(terminal, other, until: "ok")
@@ -175,6 +175,7 @@ struct HostTerminalTests {
             let again = try await terminal.stop(id: first.id)
             #expect(stopped.exitCode == again.exitCode)
             try await expectGone(text.split(separator: " ").compactMap { pid_t($0) })
+            #expect(!FileManager.default.fileExists(atPath: root.appending(path: "overrun").path))
             let remaining = try await terminal.write(id: other.id, input: "alive\n")
             let (result, code) = try await collect(terminal, remaining)
             #expect(result == "alive" && code == 0)
@@ -224,6 +225,104 @@ struct HostTerminalTests {
                 let (_, code) = try await collect(terminal, terminal.start(command: "exit 37"))
                 #expect(code == 37)
             }
+        }
+    }
+
+    @Test func persistentShellAcrossSeparateCommands() async throws {
+        try await isolated { terminal, root in
+            let first = try await terminal.start(command: "stty -echo; printf ready; exec /bin/zsh -f +m +o zle +o promptsp -i")
+            _ = try await collect(terminal, first, until: "ready")
+            let setup = try await terminal.write(id: first.id, input: "mkdir room && cd room && value='two words'; printf set-up\n")
+            _ = try await collect(terminal, setup, until: "set-up")
+            let command = try await terminal.write(id: first.id, input: "printf '%s:%s' \"$value\" \"$PWD\"; exit 19\n")
+            let (text, code) = try await collect(terminal, command)
+            let retained = text.hasSuffix("two words:" + root.appending(path: "room").path)
+            #expect(retained)
+            #expect(code == 19)
+        }
+    }
+
+    @Test func foregroundAndBackgroundJobGroupsStopTogether() async throws {
+        try await isolated { terminal, _ in
+            let first = try await terminal.start(command: """
+                setopt monitor || exit 74
+                sleep 16 & a=$!
+                sleep 16 & b=$!
+                printf '%s %s %s ready' $$ $a $b
+                wait
+                """)
+            let (text, _) = try await collect(terminal, first, until: "ready")
+            let children = text.split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }.suffix(3)
+            try #require(children.count == 3)
+            #expect(Set(children.map { getpgid($0) }).count > 1)
+            await terminal.close()
+            try await expectGone(Array(children))
+        }
+    }
+
+    @Test func naturalExitCleansUpJobsAndSignalsAreReported() async throws {
+        try await isolated { terminal, _ in
+            let first = try await terminal.start(command: "sleep 16 & printf '%s' $!; exit 12")
+            let (text, code) = try await collect(terminal, first)
+            #expect(code == 12)
+            try await expectGone([try #require(pid_t(text))])
+            let signalled = try await terminal.start(command: "kill -TERM $$")
+            let (_, status) = try await collect(terminal, signalled)
+            #expect(status == 128 + SIGTERM)
+        }
+    }
+
+    @Test func noisyJobCannotStarveRevocation() async throws {
+        try await isolated { terminal, _ in
+            let first = try await terminal.start(command: "printf '%s ready' $$; for n in {1..300}; do printf '%08192d' 0; done; sleep 15")
+            let (text, _) = try await collect(terminal, first, until: "ready")
+            let pid = try #require(pid_t(text.prefix(while: \.isNumber)))
+            try await Task.sleep(for: .milliseconds(200))
+            let start = ContinuousClock.now
+            await terminal.close()
+            let elapsed = start.duration(to: .now)
+            #expect(elapsed < .seconds(2))
+            try await expectGone([pid])
+        }
+    }
+
+    @Test func droppedOwnerDoesNotLeakAProcess() async throws {
+        try await isolated { _, root in
+            func launch() async throws -> pid_t {
+                let owner = HostTerminal(directory: root)
+                let job = try await owner.start(command: "printf '%s ready' $$; exec sleep 15")
+                let (text, _) = try await collect(owner, job, until: "ready")
+                return try #require(pid_t(text.prefix(while: \.isNumber)))
+            }
+            let pid = try await launch()
+            try await expectGone([pid])
+        }
+    }
+
+    @Test func silentStartAcceptsInputAfterControllerIsReady() async throws {
+        try await isolated { terminal, _ in
+            let first = try await terminal.start(command: "stty -echo; IFS= read -r word; printf 'input=%s' \"$word\"")
+            #expect(first.running && first.text.isEmpty)
+            let next = try await terminal.write(id: first.id, input: "teal\n")
+            let (text, code) = try await collect(terminal, next)
+            #expect(text == "input=teal")
+            #expect(code == 0)
+        }
+    }
+
+    @Test func stopIncludesLiveChildInItsOwnSession() async throws {
+        try await isolated { terminal, _ in
+            // This child has no controlling tty or shared process group. It stays
+            // below our shell, and also has a short self-imposed test deadline.
+            let first = try await terminal.start(command: """
+                /usr/bin/python3 -I -B -S -c 'import os,time; os.setsid(); print(os.getpid(), "ready", flush=True); time.sleep(5)'
+                exit 0
+                """)
+            let (text, _) = try await collect(terminal, first, until: "ready")
+            let child = try #require(pid_t(text.prefix(while: \.isNumber)))
+            try #require(getsid(child) == child)
+            await terminal.close()
+            try await expectGone([child])
         }
     }
 }

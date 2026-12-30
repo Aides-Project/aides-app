@@ -10,6 +10,8 @@ final class TerminalProcess {
     private(set) var exitCode: Int32?
     private(set) var cleanup: Task<Void, Never>?
 
+    var hasForegroundGroup: Bool { master >= 0 && tcgetpgrp(master) > 0 }
+
     init(command: String, directory: URL, temporary: URL, executable: URL) throws {
         var master: Int32 = -1
         var slave: Int32 = -1
@@ -63,7 +65,7 @@ final class TerminalProcess {
         let environment = [
             "HOME=" + cwd, "PWD=" + cwd, "TMPDIR=" + tmp + "/", "TERM=dumb",
             "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-            "ZDOTDIR=/var/empty", "HISTFILE=/dev/null", "LC_ALL=en_US.UTF-8"
+            "PS1=> ", "PS2=... ", "ZDOTDIR=/var/empty", "HISTFILE=/dev/null", "LC_ALL=en_US.UTF-8"
         ]
         var argv = arguments.map { strdup($0) }
         var envp = environment.map { strdup($0) }
@@ -119,22 +121,61 @@ final class TerminalProcess {
         exitCode = Self.reap(pid)
     }
 
+    private static func processes(_ kind: UInt32, _ value: UInt32) -> ArraySlice<pid_t> {
+        let length = proc_listpids(kind, value, nil, 0)
+        guard length > 0 else { return [] }
+        var result = [pid_t](repeating: 0, count: Int(length) / MemoryLayout<pid_t>.stride + 16)
+        let bytes = result.withUnsafeMutableBytes {
+            proc_listpids(kind, value, $0.baseAddress, Int32($0.count))
+        }
+        return result.prefix(max(0, Int(bytes)) / MemoryLayout<pid_t>.stride)
+    }
+
+    private struct Child: Equatable {
+        let pid: pid_t
+        let parent: pid_t
+        let started: UInt64
+        var connected: Bool { Child(pid, parent: parent) == self }
+
+        init?(_ pid: pid_t, parent: pid_t) {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout.size(ofValue: info))
+            guard pid > 1, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+                  info.pbi_ppid == UInt32(parent) else { return nil }
+            self.pid = pid
+            self.parent = parent
+            started = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+        }
+    }
+
+    /// A tool can create its own session while the shell still waits for it.
+    /// Walk only our live tree on cancellation. Verify parent and birth time
+    /// before visiting or signalling a PID, and stop leaves before their parents.
+    private func stopDescendants() {
+        var jobs = [Child]()
+        var seen: Set<pid_t> = [pid]
+        func collect(_ parent: pid_t) {
+            for id in Self.processes(UInt32(PROC_PPID_ONLY), UInt32(parent)) where seen.insert(id).inserted {
+                if let child = Child(id, parent: parent) { jobs.append(child) }
+            }
+        }
+        collect(pid)
+        var cursor = 0
+        while cursor < jobs.count {
+            let child = jobs[cursor]
+            cursor += 1
+            if child.connected { collect(child.pid) }
+        }
+        for job in jobs.reversed() where job.connected { kill(job.pid, SIGKILL) }
+    }
+
     private func signalJobs() {
-        // A foreground program or a job-control shell may have created additional
-        // process groups on this tty. Never signal a group in a different session.
+        // Job-control shells may have created additional groups on this tty.
         var metadata = stat()
         if fstat(slave, &metadata) == 0 {
-            let device = UInt32(bitPattern: metadata.st_rdev)
-            let length = proc_listpids(UInt32(PROC_TTY_ONLY), device, nil, 0)
-            if length > 0 {
-                var jobs = [pid_t](repeating: 0, count: Int(length) / MemoryLayout<pid_t>.stride + 16)
-                let count = jobs.withUnsafeMutableBytes {
-                    proc_listpids(UInt32(PROC_TTY_ONLY), device, $0.baseAddress, Int32($0.count))
-                }
-                for job in jobs.prefix(max(0, Int(count)) / MemoryLayout<pid_t>.stride)
-                where job > 1 && job != pid && getsid(job) == pid {
-                    kill(job, SIGKILL)
-                }
+            for job in Self.processes(UInt32(PROC_TTY_ONLY), UInt32(bitPattern: metadata.st_rdev))
+            where job > 1 && job != pid && getsid(job) == pid {
+                kill(job, SIGKILL)
             }
         }
         kill(-pid, SIGKILL)
@@ -151,6 +192,9 @@ final class TerminalProcess {
 
     func terminate(timeout: Bool = false) {
         guard exitCode == nil else { return }
+        // Do not let a waiting shell advance to the next command when a child dies.
+        kill(-pid, SIGSTOP)
+        stopDescendants()
         signalJobs()
         exitCode = timeout ? 124 : 128 + SIGKILL
         closeDescriptors()

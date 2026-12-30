@@ -76,7 +76,7 @@ actor HostTerminal: TerminalAccess {
                 catch { return }
             }
         }
-        return try await exchange(id: id)
+        return try await exchange(id: id, launching: true)
     }
 
     func read(id: UUID) async throws -> TerminalFrame { try await exchange(id: id) }
@@ -86,7 +86,7 @@ actor HostTerminal: TerminalAccess {
         try await exchange(id: id, input: input)
     }
 
-    private func exchange(id: UUID, input: String? = nil) async throws -> TerminalFrame {
+    private func exchange(id: UUID, input: String? = nil, launching: Bool = false) async throws -> TerminalFrame {
         guard !closed else { throw TerminalAccessError.closed }
         guard let session = sessions[id] else { throw TerminalAccessError.missing }
         guard !session.busy else { throw TerminalAccessError.busy }
@@ -94,6 +94,19 @@ actor HostTerminal: TerminalAccess {
         defer { session.busy = false }
         do {
             try Task.checkCancellation()
+            if launching {
+                // The first signed host launch can take longer than a normal read.
+                // Do not return an input prompt before the child owns the terminal.
+                let startup = ContinuousClock.now + .seconds(3)
+                while !closed && session.process.exitCode == nil && !session.process.hasForegroundGroup {
+                    guard .now < startup else {
+                        session.stop()
+                        await session.process.cleanup?.value
+                        throw TerminalAccessError.failed
+                    }
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+            }
             if let input {
                 guard session.process.exitCode == nil else { throw TerminalAccessError.missing }
                 guard !input.isEmpty, input.utf8.count <= 16 * 1024 else { throw TerminalAccessError.invalid }
