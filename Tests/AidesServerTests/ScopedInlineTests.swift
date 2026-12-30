@@ -23,6 +23,74 @@ struct ScopedInlineTests {
     private static let markers = ["Orchid41", "Sycamore82", "Cobalt56", "Juniper73", "Lark31", "Finch62"]
     private static let proposal = #"{"spawn":[{"source":"I2","focus":"requirements"},{"source":"I1","focus":"requirements"}]}"#
 
+    /// Both sides cite three ranges with the maximum number of decimal digits.
+    /// Signed projections, real host usage and provider wire are checked together.
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments: [415, 416, 472, 520, 546, 561, 562, 563, 564], [false, true])
+    func compactInlineWindow(_ extra: Int, _ separate: Bool) async throws {
+        let unicode = extra == 546
+        let usable = extra == 561 ? 0 : (extra == 562 ? 1 : 2)
+        let first = "Quote A: 123 credits." + String(repeating: " abc.", count: 22) +
+            String(repeating: "x", count: extra) + (unicode ? "é雨🦉" : "")
+        var draft = ComparisonDraft(question: "Compare both totals.",
+                                    originals: [first, "Quote B: 127 credits."], mode: .inline)
+        draft.separateChecks = separate
+        draft.choices = [.checksAndMain]
+        let delivery = try #require(draft.delivery)
+        let question = delivery.question(for: .answer)
+        let run = try await SubagentFixture.observe(question, grants: "none", solo: false,
+            clock: .init(), delivery: delivery, subscriptionWindow: 4096) { data, _ in
+            var request = URLRequest(url: URL(string: ChatGPTPlan.resource + "/responses")!)
+            request.httpMethod = "POST"
+            request.httpBody = data
+            let frame = try Frame(request, route: .subscription)
+            if frame.rules.contains("Inline comparison planner") {
+                #expect(!separate && frame.current == delivery.question(for: .planning))
+                return .text(Self.proposal)
+            }
+            try #require(extra <= 563)
+            if frame.rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
+            if frame.rules.contains("Read-only subagent") {
+                let i1 = frame.rules.contains("original I1")
+                #expect(frame.current == delivery.question(for: i1 ? .first : .second))
+                if usable < (i1 ? 1 : 2) { return .text(#"{"report":"BadQuote","quotes":["not in source"]}"#) }
+                if !i1 { return .text(#"{"report":"OK","quotes":["credits","dits","s."]}"#) }
+                return .text(unicode ? #"{"report":"OK","quotes":["é","雨","🦉"]}"# :
+                    #"{"report":"OK","quotes":["abc.x","abc.xx","abc.xxx"]}"#)
+            }
+            #expect(frame.current.utf8.elementsEqual(question.utf8))
+            #expect(frame.rules.contains("received \(usable) of 2 usable independent reports"))
+            try #require(frame.blocks.map(\.citation) == ["checks"])
+            let block = frame.blocks[0]
+            let input = ModelContext(applicationInstructions: frame.rules, currentMessage: .init(role: .user, text: frame.current))
+                .including(frame.blocks, localOnly: false, removalOrder: [])
+            let cost = try ContextPurpose.estimatedCost(input.reviewableText())
+            #expect(cost <= 1536)
+            if extra == 415 || extra == 563 { #expect(cost == 1536) }
+            if extra == 415 {
+                let rows = try frame.rows("checks")
+                #expect(rows.allSatisfy { ($0["quotedUTF8Ranges"] as? [[Int]])?.count == 3 })
+            } else {
+                #expect(block.label.contains("zero-based UTF-8 byte ranges start:end (start included, end excluded)"))
+                let offsets = unicode ? "677:679,679:682,682:686" : "127:132,127:133,127:134"
+                let one = usable >= 1 ? "completed " + offsets : "failed unverified"
+                let two = usable == 2 ? "completed 13:20,16:20,19:21" : "failed unverified"
+                #expect(block.text == "I1 \(one)\nI2 \(two)")
+            }
+            return .text("Verified.")
+        }
+        let plans = run.calls.filter { $0.purpose == .lookup && $0.subagent == nil }
+        #expect(plans.count == (separate ? 0 : 1))
+        if extra == 564 {
+            #expect(run.status == .failed && run.calls.count == plans.count && run.answer == nil)
+            #expect(run.events.allSatisfy { $0.subagents == nil })
+        } else {
+            #expect(run.status == .completed && run.answer == "Verified.")
+            #expect(run.calls.compactMap { $0.subagent?.id }.count == 2)
+            #expect(run.calls.filter { $0.purpose == .reply }.count == 1)
+            #expect(run.events.last?.subagents?.filter { $0.stage == .completed }.count == usable)
+        }
+    }
+
     enum Scenario: CaseIterable, Sendable {
         case team, solo, falseEvidence, invalidPlan, revoke
         case beforeDispatch, reviewInterrupted, legacyWaitAfterPlan
@@ -219,11 +287,11 @@ struct ScopedInlineTests {
         }
     }
 
-    private static func open(_ host: AidesServer.Host, route: SubagentFixture.Route) async throws -> AidesService {
+    private static func open(_ host: AidesServer.Host, route: SubagentFixture.Route, window: Int = 65536) async throws -> AidesService {
         let blocked = ModelClient(exchange: { _ in throw SubagentAPI.Failure.unexpectedWire },
                                   exchangeLines: { _, _ in throw SubagentAPI.Failure.unexpectedWire })
         if route == .subscription {
-            return try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: blocked) { #","context_window":65536"# }
+            return try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: blocked) { #","context_window":\#(window)"# }
         }
         return try await AidesService(host: host, jobClient: blocked, cloudCatalog: { method, _ in
             guard method == .openAIKey else { throw SubagentAPI.Failure.invalidFixture }
@@ -565,10 +633,14 @@ extension ScopedInlineTests {
     /// full payload, not arrival order, since the children may overlap.
     private actor WithheldReviewProbe {
         let delivery: ComparisonDelivery
+        let compact: Bool
         private var pending = Set<Data>()
         private(set) var sent = [String]()
 
-        init(_ delivery: ComparisonDelivery) { self.delivery = delivery }
+        init(_ delivery: ComparisonDelivery, compact: Bool) {
+            self.delivery = delivery
+            self.compact = compact
+        }
 
         func review(_ context: ModelContext) throws -> ModelOutput {
             try ScopedInlineTests.checkWithheld(try context.reviewableText())
@@ -610,7 +682,13 @@ extension ScopedInlineTests {
                 role = .planning
             } else {
                 try #require(frame.rules.contains("Inline comparison answer"))
-                _ = try frame.rows("checks")
+                if compact {
+                    try #require(frame.blocks.map(\.citation) == ["checks"])
+                    #expect(frame.blocks[0].text == "I1 completed 13:24\nI2 completed 14:25")
+                    #expect(frame.rules.contains("received 2 of 2 usable independent reports"))
+                } else {
+                    _ = try frame.rows("checks")
+                }
                 name = "answer"
                 role = .answer
             }
@@ -620,7 +698,7 @@ extension ScopedInlineTests {
             for (index, source) in ScopedInlineTests.originals.enumerated() {
                 let included = role == .answer || name == "I\(index + 1)"
                 try #require(frame.wire.contains(source) == included)
-                try #require(frame.wire.contains(ScopedInlineTests.findings[index]) == (role == .answer))
+                try #require(frame.wire.contains(ScopedInlineTests.findings[index]) == (role == .answer && !compact))
             }
             switch name {
             case "plan": return ScopedInlineTests.proposal
@@ -649,13 +727,23 @@ extension ScopedInlineTests {
 
     @Test(.timeLimit(.minutes(1)), arguments: [SubagentFixture.Route.subscription, .openai], [false, true])
     func withheldInlineReview(_ route: SubagentFixture.Route, _ separate: Bool) async throws {
+        try await verifyReview(route, separate, compact: false)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func compactInlineReview(_ separate: Bool) async throws {
+        try await verifyReview(.subscription, separate, compact: true)
+    }
+
+    private func verifyReview(_ route: SubagentFixture.Route, _ separate: Bool, compact: Bool) async throws {
+        let window = compact ? 4096 : 65536
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: [
             "AIDES_DATA_DIR": root.appending(path: "workspace").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
         ])
-        let service = try await Self.open(host, route: route)
+        let service = try await Self.open(host, route: route, window: window)
         let owner = try await service.pair(code: host.createInvite(), name: "Owner").deviceID
         let peer = try await service.pair(code: host.createInvite(), name: "Sender").deviceID
         let connection: UUID
@@ -679,8 +767,14 @@ extension ScopedInlineTests {
             state.revise()
         }
         let state = await service.store.snapshot()
+        var originals = Self.originals
+        if compact {
+            // Use the same padding as the window fixture. Hundreds of
+            // sentence boundaries would turn this into a parser stress test.
+            originals[0] += String(repeating: " abc.", count: 22) + String(repeating: "x", count: 550)
+        }
         var draft = ComparisonDraft(question: Self.privateSupplements.joined(separator: "\n"),
-                                    originals: Self.originals, mode: .inline)
+                                    originals: originals, mode: .inline)
         try #require(draft.delivery == nil)
         draft.withholdAll()
         draft.separateChecks = separate
@@ -705,7 +799,7 @@ extension ScopedInlineTests {
         let claim = try #require(try await service.store.claimQueuedReply())
         try #require(claim.reviewModelID == reviewer.id)
 
-        let probe = WithheldReviewProbe(delivery)
+        let probe = WithheldReviewProbe(delivery, compact: compact)
         let client = ModelClient(exchange: { request in
             try #require(route == .openai)
             let output = try await probe.respond(Frame(request, route: route))
@@ -743,9 +837,10 @@ extension ScopedInlineTests {
             #expect(call.modelID == model.id)
             #expect(reviews.filter { $0.inlineReviewFor == call.purpose && $0.subagent == call.subagent }.count == 1)
         }
-        let reopened = try await Self.open(host, route: route)
+        let reopened = try await Self.open(host, route: route, window: window)
         #expect(try await reopened.store.claimQueuedReply() == nil)
         let restored = await reopened.store.snapshot()
+        if compact { #expect(restored.context.requests[claim.run.id]?.contextLength == window) }
         #expect(Set(restored.context.calls.keys) == Set(end.context.calls.keys))
         for device in [owner, peer] {
             let view = try #require(restored.chatState(for: device).chats.first { $0.id == chat.id })

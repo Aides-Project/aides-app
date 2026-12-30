@@ -60,6 +60,19 @@ enum InlineComparisonStep: Sendable {
         let reason: SubagentProgress.Failure?
         let result: SubagentProtocol.Report?
         let quotedUTF8Ranges: [[Int]]?
+
+        // Only host fields and decimal offsets. Avoid escaping nested arrays
+        // twice in the context block when even the short JSON form won't fit.
+        var positions: String {
+            var line = "\(source) \(status.rawValue)"
+            if let reason { line += " " + reason.rawValue }
+            if let quotedUTF8Ranges {
+                line += " " + quotedUTF8Ranges.map { pair in
+                    pair.map(String.init).joined(separator: ":")
+                }.joined(separator: ",")
+            }
+            return line
+        }
     }
 
     private func reviewed(_ claim: ClaimedReply, in state: ServerState) throws -> ComparisonDelivery {
@@ -158,13 +171,23 @@ enum InlineComparisonStep: Sendable {
             rules = ChatContextPreparation.applicationInstructions + "\n" + synthesis +
                 "\nSolo comparison. You chose to answer directly. No independent checks ran."
         }
-        return try ComparisonGuidance.input(rules, message: .init(role: .user, text: delivery.question(for: .answer),
-            localOnly: model.kind.isLocal, sourceMessageID: origin), blocks: blocks, model: model, purpose: .reply)
+        let message = ModelMessage(role: .user, text: delivery.question(for: .answer),
+                                   localOnly: model.kind.isLocal, sourceMessageID: origin)
+        do {
+            return try ComparisonGuidance.input(rules, message: message, blocks: blocks, model: model, purpose: .reply)
+        } catch ModelExecutionError.inputLimit {
+            guard let records else { throw ModelExecutionError.inputLimit }
+            let positions = ContextBlock(.progress, citation: "checks",
+                label: "Reports omitted. Recheck originals. Quotes per original use zero-based UTF-8 byte ranges start:end (start included, end excluded).",
+                text: records.map(\.positions).joined(separator: "\n"))
+            return try ComparisonGuidance.input(rules, message: message, blocks: [positions], model: model, purpose: .reply)
+        }
     }
 
     // Bound the actual encoded fallback, including escaped JSON. Each
     // completed check can cite three ranges. No offset has more digits than
-    // the byte length. An unsuccessful check has only a shorter status/reason.
+    // the byte length. Even for one-digit offsets, "completed 1:1,1:1,1:1"
+    // covers the longest unsuccessful status and reason ("failed missingSource").
     // These sizes never become a receipt, journal entry or model input.
     static func preflightPair(_ delivery: ComparisonDelivery, origin: UUID, model: ModelProfile) throws {
         let bound = try delivery.originals.enumerated().map { index, original in
