@@ -7,30 +7,69 @@ import Testing
 /// Compare evidence after it has left recent dialogue. A clickable source
 /// alone does not establish what survived in the actual model input.
 struct RolledOriginalTests {
-    private func roll(_ chat: ContinuityConversation, asking question: String) async throws
+    private func roll(_ chat: ContinuityConversation, asking question: String,
+                      picking: [UUID] = [], queries: [String] = []) async throws
             -> (ClaimedReply, [(String, ContextPlan)]) {
         for n in 1...6 {
             try await chat.reply("Notebook page \(n)", answer: String(repeating: "Slate and sand. ", count: 340))
         }
         let f = chat.fixture
-        let claim = try await chat.submit(question, peer: true)
+        try #require(picking.isEmpty != queries.isEmpty)
+        var selection: TurnSelection
+        if picking.isEmpty {
+            let ordinary = try await chat.reply(question, peer: true, answer: "Please select a source.")
+            #expect(ordinary.plan.trace.sources.isEmpty && ordinary.plan.verifiedIDs.isEmpty)
+            selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+            selection.modelID = f.model.id
+            selection.lookup = true
+        } else {
+            selection = try await chat.revisionSelection(question, picking: picking)
+        }
+        let claim = try await chat.submit(question, peer: true, selection: selection)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                             model: f.model, registry: chat.registry, base: base)
-        let normal = try session.plan(.reply, model: f.model)
-        var small = f.model
-        small.contextLength = 4096
-        let compact = try session.plan(.reply, model: small)
-        let budget = ContextBudget(model: small, purpose: .reply)
-        var retry = normal
-        while !budget.accommodates(retry.input) { try #require(try retry.trimOptional()) }
-        #expect(budget.accommodates(compact.input))
-        let variants = [("normal", normal), ("4096", compact), ("refit", retry)]
-        for (_, plan) in variants {
+        if !queries.isEmpty {
+            let before = try session.plan(.reply, model: f.model)
+            #expect(before.trace.sources.isEmpty && before.verifiedIDs.isEmpty)
+            let menu = try session.plan(.lookup, model: f.model)
+            #expect(try menu.input.reviewableText().contains("search_history"))
+            let actions = queries.map { ["op": "search_history", "query": $0] }
+            let batch = try JSONEncoder().encode(["requests": actions])
+            let result = try await session.evaluate(String(decoding: batch, as: UTF8.self), latest: fixedState(state))
+            try #require(result.gained)
+        }
+        func fit(_ draft: ContextPlan, to model: ModelProfile) throws -> ContextPlan {
+            let budget = ContextBudget(model: model, purpose: .reply)
+            var plan = draft
+            while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
             try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
+            #expect(plan.trace.calls == (queries.isEmpty ? 1 : 2))
+            #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))
+            #expect(plan.trace.restricted && plan.input.history.count.isMultiple(of: 2))
+            return plan
+        }
+        var wide = f.model, small = f.model
+        wide.contextLength = 32_768
+        small.contextLength = 16_384
+        let normal = try fit(session.plan(.reply, model: wide), to: wide)
+        let compact = try fit(session.plan(.reply, model: small), to: small)
+        let retry = try fit(normal, to: small)
+        // Selected sources are required even on a template retry. Optional
+        // search excerpts can be trimmed, but cannot leave phantom citations.
+        small.contextLength = 4096
+        let narrow = try fit(normal, to: small)
+        let kept = narrow.trace.sources.map(\.id)
+        let sent = narrow.input.blocks.filter { $0.kind != .progress }
+        #expect(kept == sent.map(\.citation))
+        #expect(sent.allSatisfy { normal.input.blocks.contains($0) })
+        var variants = [("32K", normal), ("16K", compact), ("refit", retry)]
+        if queries.isEmpty || kept.count == normal.trace.sources.count {
+            variants.append(("4096", narrow))
+        } else {
+            #expect(narrow.trace.omissions.contains("Optional context trimmed to fit."))
         }
         return (claim, variants)
     }
@@ -45,11 +84,12 @@ struct RolledOriginalTests {
         let source = header + String(repeating: "按展柜编号顺序排版", count: repeats) + restriction
         if repeats == 100 { try #require(source.count > 700) }
         let seed = try await chat.reply(source, answer: "收到。")
-        let (claim, variants) = try await roll(chat, asking: "展台样签 MY46 的配色能直接采用吗？")
+        let (claim, variants) = try await roll(chat, asking: "展台样签 MY46 的配色能直接采用吗？", queries: ["MY46"])
         for (stage, plan) in variants {
             #expect(!plan.input.history.contains { $0.sourceMessageID == seed.claim.origin })
-            let item = plan.trace.sources.first { $0.location.id == seed.claim.origin && $0.label.contains("user") }
-            let delivered = plan.input.blocks.filter { $0.kind == .history && $0.citation == item?.id }
+            #expect(plan.verifiedIDs == [seed.claim.origin])
+            let item = try #require(plan.trace.sources.first { $0.location.id == seed.claim.origin && $0.label.contains("user") })
+            let delivered = plan.input.blocks.filter { $0.kind == .history && $0.citation == item.id }
             let intact = delivered.contains { $0.text.contains(header) && $0.text.contains(restriction) }
             // A generic excerpt label or ellipsis does not say a qualifying
             // part of this source is missing. Require a host-visible gap.
@@ -59,12 +99,15 @@ struct RolledOriginalTests {
         let retry = try #require(variants.last?.1)
         if let item = retry.trace.sources.first(where: { $0.location.id == seed.claim.origin }) {
             try await chat.complete(claim, retry, answer: "待核对。")
-            let saved = await chat.service.store.snapshot()
+            let saved = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
             guard case let .text(reopened) = try saved.citation(claim.run.id, key: item.id) else {
                 Issue.record("Expected the original message")
                 return
             }
             #expect(reopened == source)
+            var revoked = saved
+            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(seed.claim.origin, true)), device: f.peer)
+            #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: item.id) }
         }
     }
 
@@ -97,15 +140,18 @@ struct RolledOriginalTests {
             let sent = try await chat.reply(text, answer: "收到。")
             ids.append(sent.claim.origin)
         }
-        let (claim, variants) = try await roll(chat, asking: "继续。现在灯罩应该用什么颜色？")
+        let (claim, variants) = try await roll(chat, asking: "继续。现在灯罩应该用什么颜色？", picking: ids)
         let state = await chat.service.store.snapshot()
         for (stage, plan) in variants {
             let evidence = plan.trace.sources.filter { ids.contains($0.location.id) }
             #expect(evidence.map(\.location.id) == ids, "\(stage) lost a distinct user turn")
             let keys = Set(evidence.map(\.id))
             #expect(plan.input.blocks.filter { keys.contains($0.citation) }.map(\.text) == versions + undos, "\(stage)")
-            let selected = evidence.filter { $0.label.contains("requested version") }.map(\.location.id)
-            #expect(selected == [ids[0]], "\(stage) wrong version")
+            // The host attests the original order, never guesses the current version.
+            #expect(plan.verifiedIDs == Set(ids))
+            #expect(evidence.allSatisfy { $0.kind == .reference && $0.location.workspaceSource?.messageAuthor == .user })
+            #expect(!evidence.contains { $0.label.contains("requested version") })
+            #expect(keys.count == versions.count + undos.count)
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             for id in ids.suffix(undos.count) where evidence.contains(where: { $0.location.id == id }) {
                 var revoked = state
@@ -127,15 +173,18 @@ struct RolledOriginalTests {
         let first = try await chat.reply("Undo the last change.",
             file: attachment ? .init(name: "sample.txt", text: "Private note UG46") : nil,
             answer: "Private acknowledgment PJ92")
-        try await chat.reply("撤销上次修改。", answer: "OK.")
+        let remaining = try await chat.reply("撤销上次修改。", answer: "OK.")
         let excluded = first.claim.origin
         if !attachment {
             try await f.service.store.update { state in
                 try state.editMemory(.init(state.contextRevision ?? 0, .exclude(excluded, true)), device: f.owner)
             }
         }
-        let (_, variants) = try await roll(chat, asking: "Continue. What is the current backing?")
+        let (_, variants) = try await roll(chat, asking: "Continue. What is the current backing?",
+                                            queries: ["Undo the last change.", "撤销上次修改。"])
         for (stage, plan) in variants {
+            #expect(plan.verifiedIDs == [remaining.claim.origin])
+            #expect(plan.trace.sources.map(\.location.id) == [remaining.claim.origin])
             #expect(!plan.trace.sources.contains { $0.location.id == excluded || $0.label.contains("requested version") },
                     "\(stage) linked across a missing decision")
             let text = try plan.input.reviewableText()

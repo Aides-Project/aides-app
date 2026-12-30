@@ -4,6 +4,35 @@ import Foundation
 import Testing
 @testable import AidesServer
 
+extension ContinuityConversation {
+    /// First send the same wording with no picks. Then have the paired
+    /// user pick signed results in reverse order, including identical turns.
+    /// This exercises the picker and the host's ordering, not a guessed join.
+    func revisionSelection(_ question: String, picking ids: [UUID]) async throws -> TurnSelection {
+        let ordinary = try await reply(question, peer: true, answer: "Please choose the originals.")
+        #expect(ordinary.plan.trace.sources.isEmpty && ordinary.plan.verifiedIDs.isEmpty)
+        #expect(Set(ordinary.plan.input.history.compactMap(\.sourceMessageID)).isDisjoint(with: ids))
+        let state = await service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let chat = try #require(state.app.chats.first { $0.id == fixture.chat.id })
+        let draft = OptionsRequest(chat)
+        let gateway = OperationGateway(registry: registry)
+        var picks = [WorkspaceSource]()
+        for id in ids.reversed() {
+            let original = try #require(chat.messages.first { $0.id == id && $0.role == .user })
+            let query = String(original.text.prefix { !$0.isNewline }.prefix(60))
+            let search = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: query, kind: .message)
+            let page = try await gateway.searchWorkspace(search, caller: .page(device: fixture.peer, draft: draft), in: state)
+            let hit = try #require(page.hits.first { $0.source.id == id && $0.source.chat == chat.id })
+            picks.append(hit.source)
+        }
+        var selection = TurnSelection(revision: state.contextRevision ?? 0)
+        selection.modelID = fixture.model.id
+        selection.workspaceSources = picks
+        return selection
+    }
+}
+
 struct RelatedOriginalTests {
     private func shift(_ chat: ContinuityConversation, _ n: Int, _ start: Int = 0) async throws {
         for i in start..<(start+n) {
@@ -22,11 +51,15 @@ struct RelatedOriginalTests {
                                          answer:repeatCode ? "Check local rules." : "需要留茶样还是水杯？")
         if !repeatCode { try await chat.reply("Both, please.",answer:"OK.") }
         try await shift(chat,6,10)
-        let query = try await chat.submit("Which logo is assigned to the riverside festival?",peer:true)
+        let question = "Which logo is assigned to the riverside festival?"
+        let selected = try await chat.revisionSelection(question, picking: [anchor.claim.origin])
+        let query = try await chat.submit(question, peer: true, selection: selected)
         let plan = try await chat.plan(query)
         let ids = plan.trace.sources.map(\.location.id)
         #expect(ids.contains(anchor.claim.origin))
         #expect(!ids.contains(other.claim.origin))
+        #expect(try !plan.input.reviewableText().contains(other.plan.input.currentMessage.text))
+        #expect(plan.verifiedIDs == [anchor.claim.origin])
     }
 
     @Test(arguments: ["one","two","other","quote","gap","aside"])
@@ -50,9 +83,14 @@ struct RelatedOriginalTests {
         let change = sample == "aside" ? "南湖集市的主入口牌，今天还没印刷。" : "南湖集市的主入口牌，撤销最后\(count)次修改。"
         let confirm = try await chat.reply(change,answer:"好的。")
         try await shift(chat,6,10)
-        let claim = try await chat.submit("南湖集市的主入口牌现在用哪个设计？只答编号。",peer:true)
-        var plan = try await chat.plan(claim)
+        let question = "南湖集市的主入口牌现在用哪个设计？只答编号。"
         let positive = sample == "one" || sample == "two"
+        let chosen = positive ? [one, two, three, confirm] : [one, two, confirm]
+        let originals = chosen.map(\.claim.origin)
+        let selection = try await chat.revisionSelection(question, picking: originals)
+        let claim = try await chat.submit(question, peer: true, selection: selection)
+        var plan = try await chat.plan(claim)
+        let state = await chat.service.store.snapshot()
         for length in [65536,4096] {
             var model = f.model
             model.contextLength = length
@@ -61,11 +99,16 @@ struct RelatedOriginalTests {
             }
             let ids = plan.trace.sources.map(\.location.id)
             #expect(ids.contains(three.claim.origin) == positive)
-            if positive {
-                let originals = [one,two,three,confirm].map(\.claim.origin)
-                #expect(ids.filter(originals.contains) == originals)
-            }
-            #expect(!(try plan.input.reviewableText()).contains("U6W"))
+            #expect(ids == originals && plan.verifiedIDs == Set(originals))
+            #expect(plan.input.blocks.filter { $0.kind == .reference }.map(\.text) ==
+                    chosen.map { $0.plan.input.currentMessage.text })
+            let text = try plan.input.reviewableText()
+            #expect(!text.contains("U6W") && text.contains("P4Z") == positive)
+            let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
+            try policy.validate(state)
+            var revoked = state
+            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(two.claim.origin, true)), device: f.owner)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
         }
     }
 
@@ -109,10 +152,11 @@ struct RelatedOriginalTests {
             query = "Which printer should the Sundial ticket office use? Only give the code."
         }
         try await shift(chat,6,10)
-        let claim = try await chat.submit(query,peer:true)
+        let origins = expected.map(\.claim.origin)
+        let selection = try await chat.revisionSelection(query, picking: origins)
+        let claim = try await chat.submit(query, peer: true, selection: selection)
         var plan = try await chat.plan(claim)
         let state = await f.service.store.snapshot()
-        let origins = expected.map(\.claim.origin)
         for length in [65536,4096] {
             var model = f.model
             model.contextLength = length
@@ -122,6 +166,9 @@ struct RelatedOriginalTests {
             let text = try plan.input.reviewableText()
             let ids = plan.trace.sources.map(\.location.id)
             #expect(ids.filter(origins.contains) == origins, "Missing positions \(origins.indices.filter { !ids.contains(origins[$0]) })")
+            #expect(plan.verifiedIDs == Set(origins))
+            #expect(plan.input.blocks.filter { $0.kind == .reference }.map(\.text) ==
+                    expected.map { $0.plan.input.currentMessage.text })
             for value in prohibited { #expect(!text.contains(value)) }
             #expect(plan.trace.calls == 1)
             #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))
