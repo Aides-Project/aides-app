@@ -125,7 +125,7 @@ struct ChatBrowseLoop: Sendable {
                       entry.sources.indices.contains(n - 1) else { throw ObsoleteAttempt() }
                 let source = entry.sources[n - 1]
                 let key = "W\(page.step)-\(n)"
-                let label = "\(part.position) \(part.role) UTF-8 [\(part.startByte),\(part.endByte))"
+                let label = BrowseReceipt.label(part.position, role: part.role, bounds: part.startByte..<part.endByte)
                 trace.sources.append(.init(id: key, kind: .reference, location: source.location, label: label))
             }
         }

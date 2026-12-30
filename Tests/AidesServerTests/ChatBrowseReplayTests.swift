@@ -195,6 +195,26 @@ struct ChatBrowseReplayTests {
             #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 45 && $0.outputTokens == 9 })
         }
         let run = try #require(state.runs.first { $0.id == task })
+        if scenario == .locate {
+            try #require(frames.count == 3)
+            let traces = try #require(state.context.traces[task])
+            try #require(traces.sources.count == 1)
+            let key = try #require(traces.sources.first?.id)
+            let access = OperationGateway(registry: .init(workspace: host.directory))
+            guard case let .workspace(address, draft) = try access.resolveCitation(task, key: key, device: peer, in: state)
+            else { throw Invalid.source }
+            let original = try await access.readWorkspace(address, caller: .page(device: peer, draft: draft),
+                in: state, host: host, store: service.store)
+            let part = try state.receivedWorkspaceText(task: task, key: key, original: original)
+            #expect(original.contains("StartMark") && part.hasSuffix(" CoralMark") && !part.contains("StartMark"))
+            #expect(part.utf8.count < 600)
+            let invented = try? state.receivedWorkspaceText(task: task, key: "C1.10", original: original)
+            let changed = try? state.receivedWorkspaceText(task: task, key: key, original: original + "!")
+            #expect(invented == nil && changed == nil)
+            let frame = try ComponentJSONDocument.decode(Data(frames[2].utf8), path: "opened")
+            let wireText = try Self.receipt(frame, id: "find_02", name: "find_message")
+            #expect(wireText.contains(part))
+        }
         let answer = state.chatState(for: peer).chats.first { $0.id == target }?.messages
             .first { $0.role == .assistant && $0.id == task }?.text
         for marker in ["HiddenDiary", "HiddenUser", "HiddenReply", "UnselectedTurn", "UnselectedReply", "EditedMark",

@@ -504,15 +504,18 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             if let ref = state.context.traces[task]?.sources.first(where: { $0.id == key })?.location.workspaceSource {
                 guard case let .workspace(source, draft) = try gateway.resolveCitation(task, key: key, device: device, in: state),
                       ref == source else { throw Abort(.notFound) }
-                text = try await gateway.readWorkspace(source, caller: .page(device: device, draft: draft),
+                let original = try await gateway.readWorkspace(source, caller: .page(device: device, draft: draft),
                     in: state, host: service.host, store: service.store)
+                text = try state.receivedWorkspaceText(task: task, key: key, original: original)
             } else {
                 text = try gateway.citation(task, key: key, device: device, in: state)
             }
             let latest = await service.store.snapshot()
             _ = try gateway.resolveCitation(task, key: key, device: device, in: latest)
-            guard state.context.traces[task]?.sources.first(where: { $0.id == key })?.location ==
-                  latest.context.traces[task]?.sources.first(where: { $0.id == key })?.location else { throw Abort(.notFound) }
+            guard let issued = state.context.traces[task]?.sources.first(where: { $0.id == key }),
+                  let current = latest.context.traces[task]?.sources.first(where: { $0.id == key }),
+                  issued.location == current.location, issued.label.utf8.elementsEqual(current.label.utf8)
+            else { throw Abort(.notFound) }
             if request.query[String.self, at: "display"] == "citation" {
                 return try json(latest.sourcePanel(task: task, key: key, device: device, text: text))
             }
