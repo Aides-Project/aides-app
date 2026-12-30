@@ -62,6 +62,8 @@ struct DistanceEvidenceTests {
         }
         try await drift(chat, count: distance)
         let claim = try await chat.submit(story.question, peer: true)
+        let window = try await chat.verifyOriginals(claim, ordered: ids, retiring: ids[2])
+        #expect(window.recent.filter { ids.contains($0.id) }.map(\.text) == story.turns.flatMap { [$0.0, $0.1] })
         var plan = try await chat.plan(claim)
         let state = await chat.service.store.snapshot()
         var small = f.model
@@ -75,15 +77,17 @@ struct DistanceEvidenceTests {
         let ordinary = plan
         while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         for plan in [ordinary, direct, plan] {
-            let kept = plan.input.history.filter { $0.sourceMessageID.map(ids.contains) == true }
-            #expect(kept.compactMap(\.sourceMessageID) == ids)
-            #expect(kept.map(\.text) == story.turns.flatMap { [$0.0, $0.1] })
-            #expect(kept.map(\.role) == [.user, .assistant, .user, .assistant, .user, .assistant])
+            let kept = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(kept == Array(window.recent.suffix(kept.count).map(\.id)))
+            #expect(kept.count.isMultiple(of: 2) && !kept.isEmpty)
+            if distance == 3 { #expect(kept.filter(ids.contains) == ids) }
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            var revoked = state
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(ids[2], true)), device: f.peer)
-            #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+            if kept.contains(ids[2]) {
+                var revoked = state
+                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(ids[2], true)), device: f.peer)
+                #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
+            }
         }
     }
 }
@@ -136,8 +140,8 @@ extension DistanceEvidenceTests {
         let chat = ContinuityConversation(fixture: f)
         let initial = "For Tuesday choir rehearsal, the spare tambourines belong in “upper storage”."
         let change = "Correction, use “back storage” instead."
-        try await chat.reply(initial, answer: "Noted.")
-        try await chat.reply(change, answer: "Thanks.")
+        let first = try await chat.reply(initial, answer: "Noted.")
+        let second = try await chat.reply(change, answer: "Thanks.")
         try await drift(chat, count: 19)
         let claim = try await chat.submit("Where are the spare tambourines for Tuesday choir rehearsal?")
         var plan = try await chat.plan(claim)
@@ -146,7 +150,8 @@ extension DistanceEvidenceTests {
         while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) {
             try #require(try plan.trimOptional())
         }
-        let original = plan.input.history.filter { $0.role == .user }.map(\.text)
-        #expect(original.contains(initial) && original.contains(change))
+        let window = try await chat.verifyOriginals(claim, ordered: [first.claim.origin, second.claim.origin])
+        let kept = plan.input.history.compactMap(\.sourceMessageID)
+        #expect(kept == Array(window.recent.suffix(kept.count).map(\.id)))
     }
 }

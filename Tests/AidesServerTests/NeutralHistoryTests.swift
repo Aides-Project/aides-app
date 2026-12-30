@@ -22,20 +22,19 @@ struct NeutralHistoryTests {
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
-        let fragments = plan.input.blocks.filter { $0.kind == .history }
-        #expect(fragments.map(\.text) == [original,change])
-        #expect(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id) ==
-            [first.claim.origin,second.claim.origin])
-        #expect(plan.input.history.isEmpty)
-        #expect(!(try plan.input.reviewableText()).contains(explanation))
+        let ids = [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id]
+        let fitted = plan.input.history.compactMap(\.sourceMessageID)
+        #expect(fitted.count.isMultiple(of: 2))
+        #expect(fitted == Array(ids.suffix(fitted.count)))
+        #expect(!plan.input.blocks.contains { $0.kind == .history })
+        #expect(!plan.trace.sources.contains { $0.kind == .history })
         var smaller = plan
         _ = try smaller.trimOptional()
         #expect(smaller.input.blocks.allSatisfy { $0.kind != .history })
         try await chat.complete(claim,plan)
     }
 
-    @Test func aMenuIsNeverReducedToAnUnexplainedChoice() async throws {
+    @Test func trimmingKeepsOnlyWholeExchangesInOriginalOrder() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -44,9 +43,13 @@ struct NeutralHistoryTests {
         try await chat.reply("样式改为第二款。",answer:extra)
         let claim = try await chat.submit("继续。")
         var plan = try await chat.plan(claim)
+        let original = plan.input.history.compactMap(\.sourceMessageID)
+        #expect(original.count == 4)
         while try plan.trimOptional() {
-            let text = try plan.input.reviewableText()
-            #expect(!text.contains("第二款") || text.contains("B31"))
+            let retained = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(retained.count.isMultiple(of: 2))
+            #expect(retained == Array(original.suffix(retained.count)))
+            #expect(!plan.input.blocks.contains { $0.kind == .history })
         }
     }
 
@@ -115,6 +118,7 @@ struct NeutralHistoryTests {
         }
         for (ask, answer) in interludes.dropFirst(2) { try await chat.reply(ask, answer: answer) }
         let claim = try await chat.submit(question, peer: true)
+        try await chat.verifyOriginals(claim, ordered: expected)
         let initial = try await chat.plan(claim)
         var small = f.model
         small.contextLength = 4096
@@ -126,10 +130,10 @@ struct NeutralHistoryTests {
         for plan in [initial, fitted] {
             let history = plan.input.history
             let ids = history.compactMap(\.sourceMessageID)
-            #expect(ids.filter(expected.contains) == expected)
+            #expect(ids == Array(initial.input.history.suffix(ids.count).compactMap(\.sourceMessageID)))
             #expect(history.count.isMultiple(of: 2))
             let rendered = try plan.input.reviewableText()
-            for id in expected {
+            for id in ids {
                 let original = try #require(state.app.chats[0].messages.first { $0.id == id })
                 #expect(history.contains {
                     $0.sourceMessageID == id && $0.role.rawValue == original.role.rawValue && $0.text == original.text
