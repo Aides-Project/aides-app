@@ -72,7 +72,7 @@ actor ColumnChecks {
             if jobs.isEmpty { return #"{"action":"answer"}"# }
             return try SubagentProtocol.json(CJ.object([solo ? "requests" : "spawn":.array(jobs)]))
         }
-        if rules.contains("Next step only.") { return #"{"action":"answer"}"# }
+        if Flagship.Frame.isLookup(rules) { return #"{"action":"answer"}"# }
         let delegated = rules.contains("Read-only subagent")
         let references = frame.blocks.filter { $0.kind == .reference }
         let expected = failure == nil ? columns.keys.filter { grants.contains($0) }.count : 0

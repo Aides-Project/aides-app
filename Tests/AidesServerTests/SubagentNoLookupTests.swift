@@ -15,7 +15,7 @@ struct SubagentNoLookupTests {
             billing: api ? .openai : .subscription, noLookup: true) { data, _ in
             let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(obj["instructions"] as? String)
-            #expect(!rules.contains("Next step only.") && !rules.contains("\"spawn\""))
+            #expect(!Flagship.Frame.isLookup(rules) && !rules.contains("\"spawn\""))
             #expect(!String(decoding: data, as: UTF8.self).contains("Quartz"))
             return .text("Direct response.")
         }

@@ -37,7 +37,7 @@ struct SubagentPresenceScopeTests {
                  #""priority":"high""#, #""source":{}"#]
             #expect(!privateValues.contains(where: wire.contains))
             #expect(!instructions.contains(#""spawn""#))
-            if instructions.contains("Next step only.") {
+            if Flagship.Frame.isLookup(instructions) {
                 #expect(refs.isEmpty)
                 if checked == 2 { return #"{"action":"answer"}"# }
                 if checked == 1 {

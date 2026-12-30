@@ -69,7 +69,7 @@ struct SubagentTwoListTests {
                          #""priority":"high""#, #""priority":"normal""#, #""source":{}"#] {
                 #expect(!unescaped.contains(pair))
             }
-            if !frame.reads.isEmpty || rules.contains("Next step only.") {
+            if !frame.reads.isEmpty || Flagship.Frame.isLookup(rules) {
                 #expect(refs.isEmpty)
                 return try plan(frame, wire: wire)
             }

@@ -132,7 +132,7 @@ struct SubagentPartialGrantTests {
                 let key = mode.delegate ? "spawn" : "requests"
                 return String(decoding: try JSONSerialization.data(withJSONObject: [key: jobs]), as: UTF8.self)
             }
-            if rules.contains("Next step only.") {
+            if Flagship.Frame.isLookup(rules) {
                 #expect(!mode.delegate && refs.isEmpty)
                 return #"{"action":"answer"}"#
             }

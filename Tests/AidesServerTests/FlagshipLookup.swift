@@ -43,6 +43,12 @@ enum Flagship {
     }
 
     struct Frame: Sendable {
+        // A follow-up may have no more read handles. Identify the planning
+        // contract by its stop action, independently of the menu's wording.
+        static func isLookup(_ instructions: String) -> Bool {
+            instructions.contains(#"{"action":"answer"}"#)
+        }
+
         let roles: Data
         let blocks: [ContextBlock]
         var offers: [ContextBlock.Offer] { blocks.flatMap { $0.offers ?? [] } }

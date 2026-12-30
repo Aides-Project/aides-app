@@ -166,7 +166,7 @@ struct SubscriptionFieldWireTests {
                 let frame = try Flagship.Frame(request, expectsStream:route == .subscription)
                 let envelope = try #require(JSONSerialization.jsonObject(with:body) as? [String:Any])
                 let rules = try #require(envelope["instructions"] as? String)
-                if rules.contains("Next step only.") {
+                if Flagship.Frame.isLookup(rules) {
                     let first = proposed.withLock { flag in
                         defer { flag = true }
                         return !flag

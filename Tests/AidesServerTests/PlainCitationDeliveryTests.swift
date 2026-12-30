@@ -28,7 +28,7 @@ struct PlainCitationDeliveryTests {
             return try JSONDecoder().decode(ContextBlock.self, from: Data(text.dropFirst(prefix.count).utf8))
         }
         let refs = blocks.filter { $0.kind == .reference }
-        if rules.contains("Next step only.") {
+        if Flagship.Frame.isLookup(rules) {
             if !refs.isEmpty { return try SubagentAPI.Reply.text(#"{"action":"answer"}"#).payload() }
             let reads = blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
             let op = try #require(reads.count == 1 ? reads.first : nil)

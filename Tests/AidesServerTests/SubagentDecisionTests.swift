@@ -25,7 +25,7 @@ struct SubagentDecisionTests {
         let result = try await SubagentFixture.run(shared, grants: "none", solo: choice == .noConsent) { body in
             let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(object["instructions"] as? String)
-            if rules.contains("Next step only.") {
+            if Flagship.Frame.isLookup(rules) {
                 #expect(rules.contains("\"spawn\"") == (choice != .noConsent))
                 return choice.proposal
             }

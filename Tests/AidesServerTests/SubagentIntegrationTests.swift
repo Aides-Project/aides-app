@@ -199,7 +199,7 @@ struct SubagentIntegrationTests {
                 return #"{"action":"wait"}"#
             }
             if !frame.reads.isEmpty { return try plan(frame, instructions: instructions) }
-            if instructions.contains("Next step only.") { return #"{"action":"answer"}"# }
+            if Flagship.Frame.isLookup(instructions) { return #"{"action":"answer"}"# }
             if mode == .stale || mode == .unauthorized { return "Need a valid selection." }
             if mode == .projected {
                 let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
@@ -497,7 +497,7 @@ struct SubagentIntegrationTests {
         let result = try await SubagentFixture.run(question, grants: "none") { body in
             let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let rules = try #require(fields["instructions"] as? String)
-            if rules.contains("Next step only.") {
+            if Flagship.Frame.isLookup(rules) {
                 #expect(rules.contains("\"spawn\""))
                 return #"{"action":"answer"}"#
             }

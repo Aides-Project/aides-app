@@ -35,7 +35,7 @@ struct SubagentSingleTitleTests {
                 ["Kite", "Cedar", "Lake", "Orchid", "2027-04-", "Quartz", "Drift", "Spruce"]
             #expect(!hidden.contains(where: wire.contains))
             let refs = frame.blocks.filter { $0.kind == .reference }
-            if rules.contains("Next step only.") {
+            if Flagship.Frame.isLookup(rules) {
                 #expect(refs.isEmpty)
                 if proposed { return #"{"action":"answer"}"# }
                 proposed = true

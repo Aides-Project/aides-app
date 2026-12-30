@@ -48,7 +48,7 @@ struct OrdinaryRecipientTests {
                 billing: route, noLookup: true) { data, _ in
                 let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let rules = try #require(body["instructions"] as? String)
-                #expect(!rules.contains("Next step only.") && !rules.contains("\"spawn\""))
+                #expect(!Flagship.Frame.isLookup(rules) && !rules.contains("\"spawn\""))
                 #expect(String(decoding: data, as: UTF8.self).contains("Amber928"))
                 return .text("Direct reply.")
             }
@@ -78,7 +78,7 @@ struct OrdinaryRecipientTests {
             let rules = try #require(body["instructions"] as? String)
             #expect(!rules.contains("\"spawn\""))
             let refs = frame.blocks.filter { $0.kind == .reference }
-            if rules.contains("Next step only.") {
+            if Flagship.Frame.isLookup(rules) {
                 try #require(refs.isEmpty)
                 if proposed.withLock({ value in defer { value = true }; return value }) {
                     return #"{"action":"answer"}"#
