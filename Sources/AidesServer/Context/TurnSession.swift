@@ -1344,6 +1344,13 @@ extension TurnSession {
         let state = await latest()
         var restored = self
         _ = try restored.syncSteering(in: state)
+        // A project-only checkpoint carries its verified steps in the operation
+        // ledger. Resuming that approval neither requires nor grants discovery.
+        if request.projectWork != nil, !lookupEnabled, !request.permitsSubagents,
+           record.operations.isEmpty, record.dependencies.isEmpty, restored.consulted.isEmpty {
+            self = restored
+            return
+        }
         let access = try restored.currentAccess(state)
         let receipts = state.agentReceipts(request.taskID).map(\.1)
         let written = Set(receipts.compactMap { row -> UUID? in
