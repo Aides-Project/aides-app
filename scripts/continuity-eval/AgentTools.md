@@ -50,6 +50,12 @@ A terminal case can use the following input.
 
 These proposals go only to an in-memory fixture. It reports `FAKE-READY`, `FAKE-WAITING`, then `FAKE-RECEIVED` with the input. A stop action with the same session reports `FAKE-STOPPED`. The fixture never evaluates command text. Supply a single plain-text reply to check a direct answer without tool use.
 
+## Native Responses calls
+
+Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes all remaining arguments without adding defaults. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only the seven known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.
+
+Each simulated cloud frame also writes `NN.response.json` with its provider response before stream wrapping. For a native call, inspect the next request's `input` array. A `function_call` and its `function_call_output` must share the same `call_id`. Check `parallel_tool_calls` is false, function schemas are strict and the terminal input and stop actions become available only while the session is live.
+
 ## Permission and cancellation controls
 
 Use `web:false` and `terminal:false` to exercise the ordinary route without a tool selection. A reply requiring no action should cost one call both with and without tools. Try asking for an unapproved action while only the other capability is enabled. No provider action should run.
@@ -80,7 +86,21 @@ python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH
   --text-file "$D/proposal.txt" --input-tokens 20 --output-tokens 8
 ```
 
-Repeat for each new request. Steps start at zero. Each accepts one raw assistant string bound to its request digest. The ceiling is six actions followed by one answer. Only the injected assistant's response text should be provided. Scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage is supplied by the reviewer.
+Use `--text-file` for the same convenience conversion as `scripts`. For an exact simulated provider reply, use `--response-file` instead. It accepts a complete Responses `output` array or a whole JSON response with `status` and `output`. Only synthetic public response data belongs here. Omit any credentials, HTTP headers and private reasoning. The strict input limit is 32,768 UTF-8 bytes per response. A refusal control cannot be combined with this option. The local route uses text only.
+
+With a fresh paused API case and a request that offers `search_web`, the following supplies an explicit first call.
+
+```sh
+cat > "$D/response.json" <<'JSON'
+[{"type":"function_call","id":"fc_trial","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}","call_id":"call_trial"}]
+JSON
+python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH" \
+  --response-file "$D/response.json" --input-tokens 20 --output-tokens 8
+```
+
+An output array gets a completed response envelope and the supplied token counts. A whole response retains its own completion status and usage. Both preserve all items, order, IDs and argument strings. A native assistant message containing an action example stays text. To test mixed messages, unfinished calls, refusals or invalid arguments, inject those provider items intact. Never extract the first item or a JSON prefix. To replay the same format in batch, add `"responseScripts":true` and supply one array or body encoded as a JSON string for each entry in `scripts`.
+
+Repeat for each new request. Steps start at zero. Each accepts one answer bound to its request digest. The ceiling is six actions followed by one answer. Default scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage for text or arrays comes from the reviewer.
 
 The script verifies all captured request and proposal digests. A successful process can record an intentional rejection. In `result.json`, check `stage`, `status`, `rejection`, `tasks`, ordered provider calls and received counts. `actions` records calls reaching the provider fixtures, including denied or failed attempts. Verify actual passages in the following request and final `answer` and `peerAnswer` separately. The fake actions establish plumbing and authorization behavior only.
 

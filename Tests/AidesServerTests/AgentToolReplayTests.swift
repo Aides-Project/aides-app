@@ -461,6 +461,106 @@ struct AgentToolReplayTests {
         try verify(report, bodies)
     }
 
+    private static func wire(_ text: String) throws -> ComponentJSON {
+        try ComponentJSONDocument.decode(Data(text.utf8), path: "request")
+    }
+
+    private static func nativeNames(_ frame: ComponentJSON) throws -> Set<String> {
+        let items = try #require(frame["tools"]?.arrayValue)
+        #expect(frame["parallel_tool_calls"]?.boolValue == false)
+        var names = Set<String>()
+        for item in items {
+            let name = try #require(item["name"]?.stringValue)
+            guard names.insert(name).inserted,
+                  let schema = item["parameters"], let fields = schema["properties"]?.objectValue,
+                  let required = schema["required"]?.arrayValue else { throw Invalid.transport }
+            #expect(item["type"]?.stringValue == "function")
+            #expect(item["strict"]?.boolValue == true)
+            #expect(schema["type"]?.stringValue == "object")
+            #expect(schema["additionalProperties"]?.boolValue == false)
+            #expect(Set(required.compactMap(\.stringValue)) == Set(fields.keys))
+            if name == "open_url" { #expect(fields["offset"]?["type"]?.stringValue == "integer") }
+        }
+        return names
+    }
+
+    private static func verifyPair(_ frame: ComponentJSON, id: String, name: String, arguments: ComponentJSON,
+                                   marker: String) throws {
+        let input = try #require(frame["input"]?.arrayValue)
+        let pair = input.filter { $0["call_id"]?.stringValue == id }
+        try #require(pair.count == 2)
+        #expect(pair[0]["type"]?.stringValue == "function_call")
+        #expect(pair[0]["name"]?.stringValue == name)
+        let raw = try #require(pair[0]["arguments"]?.stringValue)
+        let actual = try wire(raw)
+        #expect(actual == arguments)
+        #expect(pair[1]["type"]?.stringValue == "function_call_output")
+        #expect(pair[1]["output"]?.stringValue?.contains(marker) == true)
+    }
+
+    @Test func nativeReplyPreservesSuppliedCallID() async throws {
+        let call = #"[{"type":"function_call","id":"fc_alpha","call_id":"call_beta","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}]"#
+        let answer = #"{"status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Found."}]}],"usage":{"input_tokens":30,"output_tokens":4}}"#
+        let story = Story(route: .api, ask: "Find the sample.", web: true, terminal: false,
+                          scripts: [call, answer], responseScripts: true)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(result.actions == ["search_web"])
+            #expect(result.inputTokens == 41 && result.outputTokens == 11)
+            let followup = try Self.wire(bodies[1])
+            try Self.verifyPair(followup, id: "call_beta", name: "search_web",
+                                arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
+        }
+    }
+
+    // Exercise actual provider blocks, without giving the script adapter a
+    // chance to extract a valid command from an otherwise invalid response.
+    @Test func nativeMalformedRepliesNeverAct() async throws {
+        let call = #"{"type":"function_call","id":"fc_one","call_id":"call_one","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}"#
+        let text = #"{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}"#
+        let refusal = #"{"type":"message","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"Cannot do that."}]}"#
+        let invalid = [
+            "[\(text),\(call)]",
+            "[\(call),\(text)]",
+            "[\(call),\(call.replacing("one", with: "two"))]",
+            "[\(call),\(refusal)]",
+            "[\(call.replacing("completed", with: "incomplete"))]",
+            #"{"status":"incomplete","output":[\#(call)]}"#,
+            "[\(call.replacing("query", with: "term"))]",
+            "[\(call.replacing("search_web", with: "terminal_start").replacing("query", with: "command"))]",
+            #"[{"type":"function_call","id":"fc_a","call_id":"call_a","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\"}"}]"#,
+            #"[{"type":"function_call","id":"fc_b","call_id":"call_b","status":"completed","name":"search_web","arguments":"{\"query\":\"a\",\"query\":\"b\"}"}]"#
+        ]
+        for (index, raw) in invalid.enumerated() {
+            let story = Story(route: .api, ask: "Find the sample.", web: true, terminal: false,
+                              scripts: [raw], responseScripts: true)
+            try await check(story) { result, bodies in
+                try #require(bodies.count == 1, "case \(index)")
+                let frame = try Self.wire(bodies[0])
+                #expect(frame["tools"] != nil)
+                #expect(result.stage == "runtime" && result.committedStatus == "failed", "case \(index)")
+                #expect(result.actions.isEmpty && result.reviews.isEmpty, "case \(index)")
+                #expect(result.answer == nil && result.peerAnswer == nil, "case \(index)")
+            }
+        }
+    }
+
+    @Test func nativeMessageTextCannotStartATool() async throws {
+        let call = #"{"action":"search_web","query":"palette"}"#
+        for text in [call, call + call, call + " and more"] {
+            let item: [String: Any] = ["type": "message", "status": "completed", "role": "assistant",
+                "content": [["type": "output_text", "text": text]]]
+            let raw = try JSONSerialization.data(withJSONObject: [item])
+            let story = Story(route: .api, ask: "Show an example JSON object.", web: true, terminal: false,
+                              scripts: [String(decoding: raw, as: UTF8.self)], responseScripts: true)
+            try await check(story) { result, bodies in
+                #expect(bodies.count == 1 && result.stage == "complete")
+                #expect(result.actions.isEmpty && result.reviews.isEmpty)
+                #expect(result.answer == text)
+            }
+        }
+    }
+
     @Test(arguments: [Route.api, .subscription], [Event.refusal, .mixedRefusal])
     func aRefusalCannotExecute(_ route: Route, _ event: Event) async throws {
         for proposal in [#"{"action":"search_web","query":"palette"}"#,
@@ -476,9 +576,10 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test func businessJSONIsAnAnswer() async throws {
+    @Test(arguments: [Route.api, .subscription])
+    func businessJSONIsAnAnswer(_ route: Route) async throws {
         let output = #"{"action":"summarize","version":"1.2"}"#
-        let story = Story(route: .subscription, ask: "Return a JSON object.", web: true, terminal: true,
+        let story = Story(route: route, ask: "Return a JSON object.", web: true, terminal: true,
                           scripts: [output])
         try await check(story) { result, bodies in
             #expect(result.stage == "complete" && bodies.count == 1)
@@ -576,14 +677,23 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test func maximumStepsLeaveAReplyAndNeverReplayAnOperation() async throws {
+    @Test(arguments: [Route.api, .subscription])
+    func maximumStepsLeaveAReplyAndNeverReplayAnOperation(_ route: Route) async throws {
         let request = #"{"action":"search_web","query":"palette"}"#
-        let story = Story(route: .subscription, ask: "Check the synthetic sample.", web: true, terminal: false,
+        let story = Story(route: route, ask: "Check the synthetic sample.", web: true, terminal: false,
                           scripts: Array(repeating: request, count: 6) + ["Done."])
         try await check(story) { result, bodies in
             try #require(result.stage == "complete" && bodies.count == 7)
             #expect(result.actions.count == 6)
-            #expect(bodies[6].contains("Final answer now"))
+            let first = try Self.wire(bodies[0])
+            if route == .api || first["tools"] != nil {
+                let last = try Self.wire(bodies[6])
+                #expect(last["tools"] == nil || last["tools"]?.arrayValue?.isEmpty == true)
+                try Self.verifyPair(last, id: "call_005", name: "search_web",
+                                    arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
+            } else {
+                #expect(bodies[6].contains("Final answer now"))
+            }
             #expect(result.received == 7)
         }
     }
@@ -607,6 +717,16 @@ struct AgentToolReplayTests {
             #expect(!bodies[0].contains("SNIPPET-A") && bodies[1].contains("SNIPPET-A"))
             #expect(!bodies[1].contains("indigo") && bodies[2].contains("indigo"))
             #expect(!bodies[2].contains("ochre") && bodies[3].contains("ochre"))
+            let first = try Self.wire(bodies[0])
+            if route == .api || first["tools"] != nil {
+                let names = try Self.nativeNames(first)
+                #expect(names == Set(["search_web", "open_url"]))
+                try Self.verifyPair(Self.wire(bodies[1]), id: "call_000", name: "search_web",
+                                    arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
+                try Self.verifyPair(Self.wire(bodies[2]), id: "call_001", name: "open_url",
+                                    arguments: .object(["url": .string(Tools.url), "offset": .number(0)]),
+                                    marker: "indigo")
+            }
         }
     }
 
@@ -624,6 +744,11 @@ struct AgentToolReplayTests {
             #expect(bodies[1].contains("FAKE-READY") && bodies[1].contains("T1"))
             #expect(bodies[2].contains("FAKE-WAITING"))
             #expect(bodies[3].contains(stop ? "FAKE-STOPPED" : "FAKE-RECEIVED"))
+            let catalogs = try bodies.map { try Self.nativeNames(Self.wire($0)) }
+            #expect(catalogs[0] == Set(["terminal_start"]))
+            #expect(catalogs[1].isSuperset(of: ["terminal_read", "terminal_write", "terminal_stop"]))
+            #expect(catalogs[2] == catalogs[1])
+            #expect(!catalogs[3].contains("terminal_write") && !catalogs[3].contains("terminal_stop"))
             #expect(result.terminalClosed)
         }
     }
@@ -649,15 +774,17 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func directAnswerCostsOneCall(_ enabled: Bool) async throws {
-        let story = Story(route: .subscription, ask: "What is two plus two?", web: enabled, terminal: enabled,
+    @Test(arguments: [Route.api, .subscription], [true, false])
+    func directAnswerCostsOneCall(_ route: Route, _ enabled: Bool) async throws {
+        let story = Story(route: route, ask: "What is two plus two?", web: enabled, terminal: enabled,
                           scripts: ["Four."])
         try await check(story) { result, bodies in
             try #require(result.stage == "complete" && bodies.count == 1)
             #expect(result.actions.isEmpty && result.answer == "Four.")
             #expect(bodies[0].contains("search_web") == enabled)
             #expect(bodies[0].contains("terminal_start") == enabled)
+            let frame = try Self.wire(bodies[0])
+            if !enabled { #expect(frame["tools"] == nil) }
         }
     }
 
