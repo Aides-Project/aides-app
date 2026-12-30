@@ -104,16 +104,20 @@ struct FileAgentTests {
                 let text = request.context.blocks.map(\.text).joined(separator:"\n")
                 #expect(!text.contains(folder.path) && !text.contains(output.path))
                 let lines = text.components(separatedBy:"\n")
-                func tool(_ title:String) throws -> String {
-                    let row = try #require(lines.first { $0.contains(title) })
-                    let range = try #require(row.range(of:"^o[0-9]+-[0-9A-Fa-f]{8}",options:.regularExpression))
-                    return String(row[range])
+                let offers = request.context.blocks.flatMap { $0.offers ?? [] }
+                func tool(_ title:String, change:Bool = false) throws -> ContextBlock.Offer {
+                    let matches = offers.filter { $0.name.contains(" · " + title + " [") }
+                    try #require(matches.count == 1, "Expected a single offer for \(title) in frame \(call)")
+                    let offer = try #require(matches.first)
+                    try #require(offer.op == (change ? "invoke_operation" : "read_operation"))
+                    return offer
                 }
-                func invoke(_ title:String, _ args:CJ) throws -> CJ {
-                    .object(["op":.string("invoke_operation"),"handle":.string(try tool(title)),"input":args])
+                func invoke(_ title:String, _ args:CJ, change:Bool = false) throws -> CJ {
+                    let offer = try tool(title, change:change)
+                    return .object(["op":.string(offer.op),"handle":.string(offer.handle),"input":args])
                 }
                 func result(_ title:String) throws -> CJ {
-                    let prefix = try tool(title) + " result "
+                    let prefix = try tool(title).handle + " result "
                     let row = try #require(lines.first { $0.hasPrefix(prefix) })
                     return try JSONDecoder().decode(CJ.self,from:Data(row.dropFirst(prefix.count).utf8))
                 }
@@ -135,7 +139,7 @@ struct FileAgentTests {
                     #expect(duplicates["items"]?.list.filter { $0["status"] == .string("verified") }.count == count)
                     let preview = try result("Preview a rename rule")
                     #expect(preview["items"]?.list.compactMap { $0["name"]?.stringValue } == renamed)
-                    ops = [try invoke("Propose moves",.object(["items":try #require(preview["proposals"])]))]
+                    ops = [try invoke("Propose moves",.object(["items":try #require(preview["proposals"])]),change:true)]
                 default:
                     let receipt = try #require(request.context.blocks.first { $0.label.contains("Verified receipt") })
                     let value = try JSONDecoder().decode(CJ.self,from:Data(receipt.text.utf8))

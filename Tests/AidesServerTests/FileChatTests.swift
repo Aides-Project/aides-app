@@ -94,32 +94,45 @@ struct FileChatTests {
         var turn = try await TurnSession(request, latest: latest, work: claim.run, model: model, registry: registry,
             base: base, componentStore: service.store, componentHost: service.host)
         let operations = turn.catalog.operations
-        func handle(_ id: String, in text: String) throws -> String {
+        func read(_ id: String, in frame: ModelContext) throws -> ContextBlock.Offer {
             let operation = try #require(operations.first { $0.binding.id == binding && $0.id == id })
-            let range = try #require(text.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
-            return String(text[range])
+            let matches = frame.blocks.flatMap { $0.offers ?? [] }.filter {
+                $0.name.hasPrefix(operation.title + " [") && $0.handle.hasPrefix(operation.handle + "-")
+            }
+            try #require(matches.count == 1)
+            let offer = try #require(matches.first)
+            try #require(offer.op == "read_operation")
+            return offer
         }
-        let prompt = try turn.plan(.lookup, model: model).input.reviewableText()
-        let list = try handle("files", in: prompt)
-        _ = try await turn.evaluate(#"{"requests":[{"op":"invoke_operation","handle":"\#(list)","input":{}}]}"#, latest: latest)
-        let next = try turn.plan(.lookup, model: model).input.blocks.map(\.text).joined(separator: "\n")
-        let prefix = list + " result "
-        let line = try #require(next.components(separatedBy: "\n").first { $0.contains(prefix) })
-        let source = try #require(line.components(separatedBy: prefix).last)
+        let prompt = try turn.plan(.lookup, model: model).input
+        let list = try read("files", in: prompt)
+        // A read handle must not be accepted as a change proposal, even for a list.
+        let wrong = #"{"requests":[{"op":"invoke_operation","handle":"\#(list.handle)","input":{}}]}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(wrong, latest: latest) }
+        #expect(turn.reads == 0)
+        let command = #"{"requests":[{"op":"\#(list.op)","handle":"\#(list.handle)","input":{}}]}"#
+        let listed = try await turn.evaluate(command, latest: latest)
+        try #require(listed.gained && turn.reads == 1)
+        let next = try turn.plan(.lookup, model: model).input
+        let prefix = list.handle + " result "
+        let lines = next.blocks.flatMap { $0.text.components(separatedBy: "\n") }
+        let line = try #require(lines.first { $0.hasPrefix(prefix) })
+        let source = String(line.dropFirst(prefix.count))
         let listing = try JSONDecoder().decode(CJ.self, from: Data(source.utf8))
         let aliases = try #require(listing["items"]?.list.compactMap { $0["handle"]?.text })
         try #require(aliases.count == 2)
         let directory = try #require(listing["directory"]?.text)
-        let compare = try handle("compare", in: next), plan = try handle("plan", in: next)
+        let compare = try read("compare", in: next), plan = try read("plan", in: next)
         let batch = #"""
         {"requests":[
-          {"op":"invoke_operation","handle":"\#(compare)","input":{"handle":"\#(aliases[0])","other":"\#(aliases[1])"}},
-          {"op":"invoke_operation","handle":"\#(plan)","input":{"action":"move","items":[
+          {"op":"\#(compare.op)","handle":"\#(compare.handle)","input":{"handle":"\#(aliases[0])","other":"\#(aliases[1])"}},
+          {"op":"\#(plan.op)","handle":"\#(plan.handle)","input":{"action":"move","items":[
             {"handle":"\#(aliases[0])","directory":"\#(directory)","name":"new.txt"},
             {"handle":"\#(aliases[1])","directory":"\#(directory)","name":"busy.txt"}]}}
         ]}
         """#
-        _ = try await turn.evaluate(batch, latest: latest)
+        let checked = try await turn.evaluate(batch, latest: latest)
+        try #require(checked.gained && turn.reads == 3)
         let reply = try turn.plan(.reply, model: model)
         let promptText = try reply.input.reviewableText()
         #expect(!promptText.contains(folder.path) && !promptText.contains(output.path))
