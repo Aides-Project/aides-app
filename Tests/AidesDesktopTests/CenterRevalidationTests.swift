@@ -13,6 +13,7 @@ import Testing
     var unavailable = false
     var suspended = false
     var cached = false
+    var manualInstallation = false
 
     init() { workspace.deviceID = device }
 
@@ -25,9 +26,16 @@ import Testing
                 "componentRetirementVersion": .number(1), "backgroundUpdates": .bool(true)
             ]
             switch action {
-            case "catalog": reply["installations"] = .array([])
+            case "catalog":
+                let item = ComponentJSON.object(["source": .string("github"), "official": .bool(true),
+                                                 "id": .string(device.uuidString), "updatePolicy": .string("manual")])
+                reply["installations"] = .array(manualInstallation ? [item] : [])
             case "revision": break
             case "updates":
+                if request["cachedOnly"] == .bool(true) {
+                    reply["updates"] = .array([])
+                    break
+                }
                 #expect(request["fresh"] == .bool(true))
                 throw URLError(.timedOut)
             case "index":
@@ -58,11 +66,15 @@ import Testing
 @MainActor struct CenterRevalidationTests {
     @Test func passiveReadRefreshesOnlyStaleMediaAndLeavesManualFailureVisible() async throws {
         let host = RevalidationHost(), model = host.model()
+        // A manual scan is only offered with an eligible installed item.
+        host.manualInstallation = true
         host.stamp = Date().addingTimeInterval(-301)
         await model.load()
-        #expect(host.calls == ["catalog", "index", "center"])
+        #expect(host.calls.filter { $0 != "updates" } == ["catalog", "index", "center"])
+        #expect(host.calls.filter { $0 == "updates" }.count == 1)
         #expect(model.media.checkedAt == host.stamp.ISO8601Format())
         await model.checkUpdates()
+        #expect(host.calls.suffix(2) == ["revision", "updates"])
         let failure = try #require(model.checkFailure)
         host.calls.removeAll()
         host.stamp = Date()
