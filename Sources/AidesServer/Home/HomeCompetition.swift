@@ -186,7 +186,7 @@ enum HomeCompetition {
                     let local = try sample.window.map { try inference.benchmark(at: $0) } ?? inference
                     _ = try await local.reply(model: model, question: prompt, evidence: sample.evidence,
                         history: (sample.history ?? []).map { ($0.question, $0.answer) },
-                        language: sample.language ?? "en", drafting: sample.drafting == true) {}
+                        language: sample.language ?? "en") {}
                 } else {
                     _ = try await inference.benchmark(model: model, evidence: sample.evidence, window: sample.window)
                 }

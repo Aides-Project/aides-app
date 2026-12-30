@@ -45,19 +45,14 @@ extension ProjectAuthority {
 }
 
 extension Policy {
-    /// A verdict is evidence, never permission. Process execution remains
-    /// human-reviewed in delegated mode. Only a deterministic new report with
-    /// an explicit positive, exact user command can qualify for delegation.
-    func reviewRule(_ result: OperationReviewResult, for proposal: ProjectProposal, original: String) -> OperationRule {
+    // A reviewer may refuse an operation but cannot substitute for
+    // approval of a side effect, even on a matching signed target.
+    func reviewRule(_ result: OperationReviewResult, for proposal: ProjectProposal) -> OperationRule {
         guard proposal.rule == .localReview else { return proposal.rule }
         guard result.fingerprint == proposal.fingerprint, result.ruleVersion == OperationReviewRules.version
         else { return .blocked }
         if result.decision == .deny { return .blocked }
-        guard result.decision == .allow, result.reason == .consistent, result.environment == .native,
-              proposal.record.operation.action == .createReport, proposal.record.operation.environment == .native,
-              ["Run check.sh and create \(proposal.target)", "运行 check.sh 并新建 \(proposal.target)"].contains(original)
-        else { return .human }
-        return .routine
+        return .human
     }
 }
 
@@ -86,7 +81,7 @@ extension OperationGateway {
         var reason = proposal.record.operation.environment == .linuxVM ? "manual" : "ask"
         if rule == .localReview {
             guard let chat = state.app.chats.first(where: { $0.id == claim.chatID }) else { throw ObsoleteAttempt() }
-            let original = try claim.run.acceptedInput(in: chat, request: state.context.requests[claim.run.id]).message.text
+            _ = try claim.run.acceptedInput(in: chat, request: state.context.requests[claim.run.id])
             let input: OperationReviewInput
             if entry.operation.action == .validate {
                 input = .init(operationID: entry.operation.id, fingerprint: entry.fingerprint, action: .runProcess,
@@ -105,7 +100,7 @@ extension OperationGateway {
             }
             entry.review = .init(model: result.modelVersion, rules: result.ruleVersion,
                                  decision: result.decision, reason: result.reason, milliseconds: result.elapsedMS)
-            rule = policy.reviewRule(result, for: proposal, original: original)
+            rule = policy.reviewRule(result, for: proposal)
             reason = result.decision == .allow ? "reviewSuggested" : "reviewUnavailable"
         }
         guard rule == .routine else {

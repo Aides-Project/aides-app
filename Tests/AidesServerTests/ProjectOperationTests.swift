@@ -137,11 +137,11 @@ extension ProjectOperationTests {
         let plan = try #require(pin.projectWork)
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
         var book = try await f.service.store.operationBook(claim)
-        func allow(_ proposal: ProjectProposal, _ command: String, fingerprint: String? = nil) -> OperationRule {
+        func allow(_ proposal: ProjectProposal, fingerprint: String? = nil) -> OperationRule {
             let response = OperationReviewResult(decision: .allow, environment: .native, reason: .consistent,
                 modelVersion: "fixture", elapsedMS: 1, fingerprint: fingerprint ?? proposal.fingerprint,
                 ruleVersion: OperationReviewRules.version)
-            return gateway.policy.reviewRule(response, for: proposal, original: command)
+            return gateway.policy.reviewRule(response, for: proposal)
         }
         for op in plan.operations.prefix(3) {
             if platform == .untrustedMac && op.action == .validate {
@@ -150,13 +150,11 @@ extension ProjectOperationTests {
             }
             let proposal = try gateway.proposal(op, pin: pin, book: book, state: state)
             if op.action == .validate {
-                #expect(allow(proposal, command) == .human)
+                #expect(allow(proposal) == .human)
                 #expect(op.environment == (platform == .linux ? .linuxVM : .seatbelt))
             } else if op.action == .createReport {
-                #expect(allow(proposal, command) == .routine)
-                #expect(allow(proposal, command + ". Do not write.") == .human)
-                #expect(allow(proposal, "Run check.sh and create other.md") == .human)
-                #expect(allow(proposal, command, fingerprint: "stale") == .blocked)
+                #expect(allow(proposal) == .human)
+                #expect(allow(proposal, fingerprint: "stale") == .blocked)
                 return
             }
             // Synthetic receipts only advance this in-memory policy test.
