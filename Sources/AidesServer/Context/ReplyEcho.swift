@@ -38,58 +38,35 @@ extension ServerState {
         return result
     }
 
-    // A bare repeat has no independently supplied subject. Bind the
-    // reply to the actual last pair, including paraphrases. Other short
-    // answers need both a field match and a whole value in that pair.
+    // A literal copy in a short answer is a revocation dependency only.
+    // The wording of a request cannot assert or cancel that dependency.
+    // Check just the preceding fitted pair, and exempt independently supplied text.
     private static func repeatsLabel(_ answer: String, question: String, user: String, reply: String) -> Bool {
-        guard question.utf8.count <= 256, !isAcknowledgement(answer),
-              RecallPolicy.direct(question) == question else { return false }
+        guard answer.utf8.count <= 128 else { return false }
         let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        let ask = question.trimmingCharacters(in: edges).lowercased()
-        if ask.wholeMatch(of: /(?:请)?(?:再)?(?:复述|重复)(?:一下|一遍)?|(?:please )?repeat(?: it| that)?/) != nil {
-            return true
+        let tail = answer.trimmingCharacters(in: edges)
+        guard tail.utf8.count >= 3 else { return false }
+        func boundary(before count: Int, in text: String) -> Bool {
+            guard let last = text.dropLast(count).last else { return true }
+            return !last.isLetter || last.unicodeScalars.first?.properties.isIdeographic == true
         }
-        guard answer.utf8.count <= 128, !TaskContext.startsScope(question) else { return false }
-        let refers = ask.contains(/复述|重复|再说|上[轮条]|刚才|\b(?:repeat|(?:last|previous|earlier) (?:reply|answer|message|turn)|say .{1,36} again)\b/)
-        let statement = answer.trimmingCharacters(in: edges)
-        let field = statement.matches(of: /[是叫为:：]|(?i:\bis\s+)/).last
-        let value = statement[(field?.range.upperBound ?? statement.startIndex)...].trimmingCharacters(in: edges)
-        let words = value.split(separator: " ")
-        guard (2...16).contains(value.count), (1...2).contains(words.count), words.allSatisfy({ $0.allSatisfy(\.isLetter) }),
-              !ask.contains(value.lowercased()) else { return false }
-        func containsLabel(_ source: String) -> Bool {
-            guard source.utf8.count <= 1024, source.contains(value) else { return false }
-            return source.split(whereSeparator: { $0.isNewline || ".,!?;，。！？；".contains($0) }).contains { part in
+        for source in [user, reply] where source.utf8.count <= 1024 {
+            for part in source.split(whereSeparator: { $0.isNewline || ".,!?;:，。！？；：".contains($0) }) {
                 let clause = part.trimmingCharacters(in: edges)
-                guard clause.hasSuffix(value) else { return false }
-                return value.unicodeScalars.allSatisfy(\.properties.isIdeographic) ||
-                    clause.dropLast(value.count).last.map { !$0.isLetter || $0.unicodeScalars.first?.properties.isIdeographic == true } != false
+                let length = zip(tail.reversed(), clause.reversed()).prefix { $0.0 == $0.1 }.count
+                let shared = tail.suffix(length)
+                guard shared.count >= 2, shared.utf8.count >= 3 else { continue }
+                // An ASCII or Latin-script suffix inside another word is not a copy.
+                let ideographic = shared.first?.unicodeScalars.first?.properties.isIdeographic == true
+                let word = shared.reversed().prefix { $0.isLetter || $0.isNumber }
+                let token = ideographic ? shared : shared.suffix(word.count)
+                guard token.count >= 2, token.utf8.count >= 3,
+                      ideographic || (boundary(before: token.count, in: tail) && boundary(before: token.count, in: clause)),
+                      !question.contains(String(token)) else { continue }
+                return true
             }
         }
-        // The value may have originated in the assistant's proposal.
-        // This records a dependency, not adoption or independent evidence.
-        let offered = containsLabel(reply)
-        guard offered || (!user.contains(where: { "?？".contains($0) }) &&
-            containsLabel(user) && RecallPolicy.direct(user) == user) else { return false }
-        if refers { return true }
-        let inquiry = question.contains(where: { "?？".contains($0) })
-        let bareCopy = offered && statement == value
-        guard inquiry || bareCopy else { return false }
-        // A follow-up may be an imperative. In addition to an actual
-        // verbatim answer, require a reference back or shared subject.
-        // A fresh naming task and a coincidental word are not a copy.
-        guard !ask.contains(/另(?:一|外)|其他|\b(?:another|different|other)\b/) else { return false }
-        if !inquiry {
-            // A request for a new proposal is independent. For a field
-            // question, “new” can be part of the field in both messages.
-            guard !ask.contains(/新的|\bnew\b/) else { return false }
-            if ask.contains(/你.{0,10}的|[这那](?:一?[个条项句份]|一?种)|\b(?:that|this|your|it)\b/) ||
-                TaskContext.recalls(ask) { return true }
-        }
-        guard user.utf8.count <= 512 else { return false }
-        var shared = [String]()
-        _ = HistoryQuery(ask).score(user, matches: &shared)
-        return shared.count >= 2
+        return false
     }
 
     // Only actual final input counts. A user who supplies the value afresh
