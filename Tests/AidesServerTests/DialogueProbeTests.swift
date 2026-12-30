@@ -147,6 +147,7 @@ struct DialogueProbeTests {
             Or {"action":"range","start":1,"end":5} for an inclusive span, or {"action":"all"} for the entire approved excerpt. Choose based on the question and cost. Each call resends all visible pairs. \(atomic) An oversized request costs a step and adds no pairs.
             Estimated input limit \(budget.limit) units after reserving \(ContextPurpose.reply.outputLimit) output tokens. This frame ~CURRENT_U units. With all approved pairs ~ALL_UNITS units before new receipts.
             """
+            if dialogue.paged { rules += " Approximate spare input: SPARE___U units before the next receipt." }
         }
         func material(_ instructions:String, _ turns:[ProbeDialogue.Pair]) -> ModelContext {
             let device = pin.deviceTurn
@@ -167,6 +168,9 @@ struct DialogueProbeTests {
             let all = try units(material(rules,dialogue.pairs))
             rules = rules.replacing("CURRENT_U",with:String(format:"%9d",now))
                          .replacing("ALL_UNITS",with:String(format:"%9d",all))
+            if dialogue.paged {
+                rules = rules.replacing("SPARE___U",with:String(format:"%9d",max(0,budget.limit-now)))
+            }
         }
         let input = material(rules,pairs)
         guard budget.accommodates(input) else { throw Capacity(required:try units(input)) }
