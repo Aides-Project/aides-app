@@ -141,7 +141,9 @@ struct RecallDirectionsTests {
         ("不要读聊天记录，可以查看已保存的项目记忆。", false),
         ("项目记忆先别读，可以用之前的聊天记录。", true),
         ("之前的聊天记录，这次不要看。请读取项目记忆。", false),
-        ("项目记忆，这次别调取。可以查聊天记录。", true)
+        ("项目记忆，这次别调取。可以查聊天记录。", true),
+        ("聊天可以往回看，别把这次的回答存进项目记忆。", true),
+        ("别翻项目记忆，就根据咱们这段聊天列个清单。", true)
     ])
     func aSourceIsNotPermissionForItsNeighbour(_ sample: (String, Bool)) async throws {
         let f = try await OperationFixture()
@@ -171,6 +173,23 @@ struct RecallDirectionsTests {
         #expect(sent.contains("XF81") != sample.1)
         try pin.validateRecall(of:question, state:restored)
         try DispatchPolicy(claim:claim,model:f.model,plan:plan,registry:chat.registry).validate(restored)
+    }
+
+    @Test func anIndependentReadMustIdentifyTheCurrentChat() {
+        let ban = "别把这次的回答存进项目记忆。"
+        for request in ["", "可以看这个。", "如果我同意，聊天可以往回看。",
+                        "根据别的聊天写清单。", "翻译‘聊天可以往回看’。",
+                        "聊天可以往回看。以前的聊天记录不要读。"] {
+            let input = request + ban
+            let directions = RecallDirections(input)
+            let sources = RecallSources(directions, recall:RecallPolicy(input), isolated:false)
+            #expect(directions.prohibitSave && !sources.chat && !sources.facts && !sources.suggestions, "\(request)")
+        }
+        let input = "聊天可以往回看。" + ban
+        let rules = RecallDirections(input)
+        #expect(rules.prohibitSave && rules.requestsIndependentSource)
+        #expect(!RecallSources(rules, recall:RecallPolicy(input), isolated:true).chat)
+        #expect(!RecallSources(rules, recall:.selectedOnly, isolated:false).chat)
     }
 
     @Test(arguments: [

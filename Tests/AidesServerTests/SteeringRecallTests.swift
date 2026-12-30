@@ -150,6 +150,18 @@ extension SteeringRecallTests {
         print("local-sources mode=\(use) size=\(repeats) frames=\(sent.count) turns=\(input.history.count) bytes=\(input.history.reduce(0) { $0 + $1.text.utf8.count })")
     }
 
+    @Test(arguments: ["帮我想想上次给读书会定的主题。聊天可以往回看，别把这次的回答存进项目记忆。",
+                      "别翻项目记忆，就根据咱们这段聊天列个露营清单。"])
+    func dialoguePermissionDoesNotReopenSavedFacts(_ question: String) async throws {
+        let (sent, turns) = try await localSourceFrames(question, 1)
+        try #require(sent.count == 1)
+        let input = try #require(sent.last)
+        #expect(input.history.map(\.text) == turns)
+        #expect(input.currentMessage.text == question)
+        let wire = try input.reviewableText()
+        #expect(!wire.contains("RN64"))
+    }
+
     @Test func untouchedSourcesAreNotInputs() async throws {
         let suffix = " What color is the invitation ribbon?"
         let untouched = "Go ahead and check the old chats. Leave the project's saved memories alone."

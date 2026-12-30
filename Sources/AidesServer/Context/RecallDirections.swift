@@ -171,6 +171,13 @@ struct RecallDirections {
             if clause.contains(/(?:别|不要|禁止|不得|请勿|不能|不许)(?:再)?(?:记下|保存|记录|记住|存下|写入|存入|留存)|\b(?:do not|don['’]t|never|without|no) (?:record|store|save|retain|remember|log|recording|saving|storing|retaining)\b/) {
                 prohibitSave = true
             }
+            // A ban on storing the new reply does not address an
+            // earlier chat. Keep the conservative saved-source ceiling
+            // and do not produce even an unconfirmed memory suggestion.
+            if Self.vetoesReplyCapture(clause) {
+                prohibitSave = true
+                excludeSaved = true
+            }
             // A limit on what may be quoted is an output instruction
             // only when that verb takes the entire dated object. Do not
             // ignore a second action, destination or input restriction.
@@ -350,6 +357,15 @@ struct RecallDirections {
                 excludeSaved = true
                 if direct.contains(/偏好|\bpreferences?\b/) { excludePreferences = true }
             }
+        }
+        // A memory veto cannot by itself make chat available. Resolve
+        // a separate, explicit reference to this conversation only after
+        // all clauses have had a chance to withhold it. No other source,
+        // binding, instruction or lookup bit is changed here.
+        if excludeSaved, !rejectsChat, !currentOnly, !projectFactsOnly, !consultHistory,
+           readClauses.contains(where: Self.requestsThisChat),
+           !readClauses.contains(where: { $0.contains(/若|如果|假如|除非|等我|同意后|批准后|先别|暂缓|撤[销回]|作废|是否|能否|可否|\b(?:if|unless|until|wait|withdraw|revoke)\b/) }) {
+            consultHistory = true
         }
         // General permission and the narrower request may occur in
         // either order. Vetoes and unaccounted qualifiers always win.
@@ -626,6 +642,20 @@ struct RecallDirections {
         let command = text.replacing(/^(?:这次|本次|本轮|请|这回|这一问|(?:for (?:this|the current) (?:question|request|answer) |please |(?:you|the model) (?:may|can) ))/, with:"")
         if command.wholeMatch(of: /(?:只|仅)(?:能|可)?(?:读取?|使用|用|参考|查阅|查看|从|根据|依据)(?:我们|本次|这个|本|之前|先前|的)*(?:聊天记录|聊天历史|对话记录|上文|前文|之前的消息)(?:中|里)?(?:找依据|回答|作答|作为依据)?/) != nil { return true }
         return command.wholeMatch(of: /(?:(?:only|solely) (?:consult|use|read|refer to)|(?:consult|use|read|refer to) (?:only|solely)) (?:the |our |this )?(?:chat history|conversation history|previous messages|earlier messages|previous exchanges)(?: to answer(?: this question)?)?/) != nil
+    }
+
+    private static func vetoesReplyCapture(_ clause: String) -> Bool {
+        clause.wholeMatch(of: /(?:请)?(?:别|不要|不许|禁止|请勿)(?:把|将)(?:本次|这次|本轮|这一轮)的?(?:回答|答复|回复)(?:存入|存进|保存到|写入)(?:项目|长期)记忆/) != nil
+    }
+
+    private static func requestsThisChat(_ clause: String) -> Bool {
+        if clause.wholeMatch(of: /(?:本次|这次|本轮)?(?:这段|本次|本)?(?:聊天|对话)(?:记录)?(?:可以|允许|可)(?:往回看|回看|翻看|查阅)/) != nil { return true }
+        // A deictic subject must be this chat, not some other chat
+        // or a subset of messages from one participant.
+        guard let source = clause.prefixMatch(of: /^(?:请)?(?:就)?(?:根据|参考|依据)(?:咱们|我们)?(?:这段|这次|本次|本)(?:聊天|对话)(?:记录)?/) else { return false }
+        let task = String(clause[source.range.upperBound...])
+        return task.isEmpty || (task.contains(/^(?:来|帮我|请)?(?:列|写|给|做|生成|整理|总结|回答|告诉|规划)/) &&
+            !qualifiesRange(task))
     }
 
     private static func consult(_ text: String) -> Bool {
