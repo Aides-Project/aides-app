@@ -65,11 +65,12 @@ actor HostTerminal: TerminalAccess {
             guard directory.hasPrefix("/"), !directory.utf8.contains(0) else { throw TerminalAccessError.invalid }
         }
         guard sessions.values.count(where: { $0.process.exitCode == nil }) < 4 else { throw TerminalAccessError.busy }
+        var eviction: UUID?
         if sessions.count >= 12 {
             guard let expired = sessions.filter({
                 !$0.value.busy && $0.value.process.exitCode != nil && !$0.value.output.hasOutput
             }).min(by: { $0.value.deadline < $1.value.deadline }) else { throw TerminalAccessError.busy }
-            sessions[expired.key] = nil
+            eviction = expired.key
         }
         let bundle = Bundle(for: TerminalProcess.self)
         let executable = bundle.bundleURL.pathExtension == "xctest"
@@ -80,6 +81,7 @@ actor HostTerminal: TerminalAccess {
                                           temporary: temporary, executable: executable, columns: columns, rows: rows)
         let id = UUID()
         let session = Session(process, deadline: .now + timeout)
+        if let eviction { sessions[eviction] = nil }
         sessions[id] = session
         session.monitor = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.service(id) {
@@ -99,6 +101,16 @@ actor HostTerminal: TerminalAccess {
     }
 
     func read(id: UUID) async throws -> TerminalFrame { try await exchange(id: id) }
+
+    /// This turn only. Inspecting a page never pulls data from the PTY or
+    /// changes the next read, and is subject to the same output sharing grant.
+    func scrollback(id: UUID, offset: Int?) async throws -> TerminalScrollback {
+        guard !closed else { throw TerminalAccessError.closed }
+        try Task.checkCancellation()
+        guard let session = sessions[id] else { throw TerminalAccessError.missing }
+        guard !session.failed else { throw TerminalAccessError.failed }
+        return try session.output.scrollback(offset: offset)
+    }
 
     /// A read deadline does not extend the session or terminate a quiet command.
     func read(id: UUID, waitSeconds: Int) async throws -> TerminalFrame {

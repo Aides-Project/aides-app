@@ -1,5 +1,15 @@
 import Foundation
 
+/// Offsets count bytes of sanitized UTF-8 from the start of this session.
+/// [firstOffset, endOffset) is the retained range, [offset, nextOffset) this page.
+struct TerminalScrollback: Sendable {
+    let firstOffset: Int
+    let offset: Int
+    let nextOffset: Int
+    let endOffset: Int
+    let text: String
+}
+
 /// A plain-text stream, never a terminal emulator. Keep parser state across PTY
 /// reads, including split OSC/DCS payloads and the trailing bytes of a scalar.
 struct TerminalOutput {
@@ -11,6 +21,9 @@ struct TerminalOutput {
     private var pending = Data()
     private var overflow = false
     private let capacity: Int
+    private static let historyBytes = 128 * 1024
+    private var history = Data()
+    private var total = 0
 
     init(capacity: Int = 512 * 1024) { self.capacity = capacity }
 
@@ -76,18 +89,57 @@ struct TerminalOutput {
             }
         }
         let part = String(visible)
+        guard !part.isEmpty else { return }
+        // Keep the latest diagnostics even if the sequential reader fell behind.
+        history.append(contentsOf: part.utf8)
+        total += part.utf8.count
+        if history.count > Self.historyBytes {
+            var first = history.endIndex - Self.historyBytes
+            while history[first] & 0xc0 == 0x80 { first += 1 }
+            history.removeFirst(first - history.startIndex)
+            // Data slices can otherwise keep an arbitrarily large past allocation.
+            if history.startIndex >= Self.historyBytes {
+                history = history.withUnsafeBytes { Data($0) }
+            }
+        }
         if !overflow && pending.count + part.utf8.count <= capacity {
             pending.append(contentsOf: part.utf8)
-        } else if !part.isEmpty {
+        } else {
             // Never silently join the prefix and suffix across a lost region.
             overflow = true
         }
     }
 
+    /// Nil reads the tail. A stale or mid-scalar cursor must not silently
+    /// point at different text after the buffer rotates.
+    func scrollback(offset: Int?) throws -> TerminalScrollback {
+        let first = total - history.count
+        var start: Int
+        if let offset {
+            guard (first...total).contains(offset) else { throw TerminalAccessError.invalid }
+            start = history.startIndex + (offset - first)
+            guard start == history.endIndex || history[start] & 0xc0 != 0x80 else {
+                throw TerminalAccessError.invalid
+            }
+        } else {
+            start = history.endIndex - min(Self.frameBytes, history.count)
+            while start < history.endIndex && history[start] & 0xc0 == 0x80 { start += 1 }
+        }
+        let end = Self.pageEnd(history, from: start)
+        return TerminalScrollback(firstOffset: first, offset: first + (start - history.startIndex),
+                                  nextOffset: first + (end - history.startIndex), endOffset: total,
+                                  text: String(decoding: history[start..<end], as: UTF8.self))
+    }
+
+    private static func pageEnd(_ data: Data, from start: Int) -> Int {
+        var end = start + min(frameBytes, data.endIndex - start)
+        while end < data.endIndex && data[end] & 0xc0 == 0x80 { end -= 1 }
+        return end
+    }
+
     mutating func take() -> (text: String, truncated: Bool) {
         let start = pending.startIndex
-        var end = start + min(Self.frameBytes, pending.count)
-        while end < pending.endIndex && pending[end] & 0xc0 == 0x80 { end -= 1 }
+        let end = Self.pageEnd(pending, from: start)
         let text = String(decoding: pending[start..<end], as: UTF8.self)
         pending.removeFirst(end - start)
         let truncated = hasOutput
