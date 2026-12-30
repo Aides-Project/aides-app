@@ -52,6 +52,7 @@ struct HomeLightReviewTests {
     @Test func explicitSelectionEchoesOnlyTheReviewedInventoryInOrder() async throws {
         let scope = try #require(review(binding))
         #expect(scope.state == .ready)
+        #expect(scope.state.showsSingleLightSetup)
         #expect(scope.targets == ["Study | light.desk=Desk@single.v1",
                                   "Hall | light.a=Wall@hue.dim@single.v1",
                                   "Hall | light.b=Ceiling@smartthings.power@single.v1"])
@@ -96,6 +97,7 @@ struct HomeLightReviewTests {
             for value in [binding, unmarked, markedRead, unmarked.updating("operations", .array([.string("scene")]))] {
                 let outdated = try #require(review(value, version: version))
                 #expect(outdated.state == .updateHost && outdated.blocksSave)
+                #expect(!outdated.state.showsSingleLightSetup)
                 #expect(throws: ComponentActivationError.self) { try outdated.submission(value, confirmed: nil) }
             }
         }
@@ -104,9 +106,13 @@ struct HomeLightReviewTests {
         #expect(review(binding.updating("entry", .string("homehistory"))) == nil)
         let active = try #require(review(binding, activation: true))
         #expect(active.state == .readOnlyActivation && active.blocksSave)
+        #expect(!active.state.showsSingleLightSetup)
+        let oldActivation = try #require(review(binding, version: nil, activation: true))
+        #expect(oldActivation.state == .updateHost && !oldActivation.state.showsSingleLightSetup)
         #expect(throws: ComponentActivationError.self) { try active.submission(binding, confirmed: active) }
         let legacy = try #require(review(unmarked))
         #expect(legacy.state == .unmarked)
+        #expect(legacy.state.showsSingleLightSetup)
         #expect(try legacy.submission(unmarked, confirmed: nil)["homeLightReview"]?["resources"] == .array([]))
         #expect(throws: ComponentActivationError.self) { try legacy.submission(unmarked, confirmed: legacy) }
     }
@@ -180,7 +186,8 @@ extension HomeLightReviewTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = DesktopLocalization(preferences: defaults)
-        let samples = [("ready", review(binding)), ("old", review(binding, version: nil)),
+        let unmarked = binding.updating("resources", .array([.string("Study|light.desk=Desk")]))
+        let samples = [("ready", review(binding)), ("unmarked", review(unmarked)), ("old", review(binding, version: nil)),
                        ("activation", review(binding, activation: true))]
         try await DesktopLocalization.$shared.withValue(settings) {
             for language in [AppLanguage.english, .simplifiedChinese] {

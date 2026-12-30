@@ -7,6 +7,8 @@ import SwiftUI
 struct HomeLightReview: Equatable {
     enum State: Equatable {
         case updateHost, readOnlyActivation, invalidTargets, unavailable, selectDevices, unmarked, ready
+
+        var showsSingleLightSetup: Bool { self == .unmarked || self == .ready }
     }
 
     let state: State
@@ -97,16 +99,44 @@ struct HomeLightReview: Equatable {
 
 struct HomeLightResourceHelp: View {
     var body: some View {
+        Text(verbatim: ccText(
+            "Enter one room per line. Use the exact entity IDs and labels, and keep any existing provider mappings.",
+            "每行填写一个房间。请按原样填写实体 ID 和名称，保留已有厂商标记。"))
+            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+    }
+}
+
+/// Keep wrapped lines together and separate declarations without adding
+/// numbering or punctuation to the text people copy into the resource field.
+private struct HomeLightDeclarations: View {
+    let entries: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(entries.indices, id: \.self) { index in
+                if index > 0 { Divider() }
+                Text(verbatim: entries[index]).textSelection(.enabled)
+            }
+        }
+    }
+}
+
+private struct HomeLightSetup: View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: ccText(
-                "Use one room per line. To view status only, keep your existing entries. Single-light control is for one independent light, never a group or a strip segment.",
-                "每行填写一个房间。只查看状态，无需改动。单灯控制仅适用于独立的一盏灯，不能用于灯组或灯带分段。"))
+                "For status only, keep your existing entries. Single-light control is for one independent light, never a group or a strip segment.",
+                "只查看状态，无需改动。单灯控制仅适用于独立的一盏灯，不能用于灯组或灯带分段。"))
             Text(verbatim: ccText(
                 "Append @single.v1 to each light you want to control. Keep the exact entity ID, label and any provider mapping.",
                 "在需要控制的每盏灯的原声明末尾追加 @single.v1，保留原实体 ID、名称和厂商标记。"))
-            Text(verbatim: ccText(
-                "Study|light.desk=Desk@single.v1\nLibrary|light.nook=Reading@hue.dim@single.v1\nHall|light.wall=Wall@smartthings.power@single.v1",
-                "书房|light.desk=台灯@single.v1\n客厅|light.nook=阅读灯@hue.dim@single.v1\n走廊|light.wall=壁灯@smartthings.power@single.v1"))
+            Text(ccText("Examples", "填写示例")).desktopUIFont(.caption, weight: .medium)
+            HomeLightDeclarations(entries: [
+                ccText("Study|light.desk=Desk@single.v1", "书房|light.desk=台灯@single.v1"),
+                ccText("Library|light.nook=Reading@hue.dim@single.v1", "客厅|light.nook=阅读灯@hue.dim@single.v1"),
+                ccText("Hall|light.wall=Wall@smartthings.power@single.v1", "走廊|light.wall=壁灯@smartthings.power@single.v1")
+            ])
             Text(verbatim: ccText(
                 "In Home Assistant, add the Assist alias aides.single.v1 to the same entity. Keep its existing ID and provider aliases.",
                 "在 Home Assistant 中，为同一实体添加 Assist 别名 aides.single.v1，保留原 ID 和厂商别名。"))
@@ -122,10 +152,13 @@ struct HomeLightConfirmation: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if review.state.showsSingleLightSetup {
+                HomeLightSetup()
+            }
             switch review.state {
             case .ready:
                 Text(ccText("Marked lights", "已标记的灯")).desktopUIFont(.callout, weight: .medium)
-                Text(verbatim: review.targets.joined(separator: "\n")).textSelection(.enabled)
+                HomeLightDeclarations(entries: review.targets)
                 Toggle(isOn: Binding(get: { confirmed == review }, set: { confirmed = $0 ? review : nil })) {
                     Text(ccText("I checked each target above and confirmed it controls just one light.",
                                 "我已逐一确认，上列每个目标实际只控制一盏灯。"))
@@ -136,8 +169,8 @@ struct HomeLightConfirmation: View {
                             "主机无法核实实际接线。未勾选时，这些目标仅可查看状态。控制仍需启用设备服务，并通过原有操作审批。"))
                     .foregroundStyle(DesktopSecondary())
             case .updateHost:
-                Text(ccText("Update the host for single-light control. For read-only access, remove @single.v1 and turn off light and preset controls.",
-                            "单灯控制需要更新主机。若只查看状态，请移除 @single.v1 并关闭灯光和预设控制。"))
+                Text(ccText("Update the host to confirm single lights. For read-only access on the older host, turn off light and preset controls and use only entries without single-light markers.",
+                            "核对单灯需要更新主机。若要在旧主机上只读启用，请关闭灯光和预设控制，仅使用未加单灯标记的声明。"))
                     .foregroundStyle(DesktopWarning())
             case .readOnlyActivation:
                 Text(ccText("Turn off light and preset controls to set up read-only access. Then edit this source in the Area to confirm individual lights.",
