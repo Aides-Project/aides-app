@@ -65,6 +65,8 @@ extension CloudflareAPI {
         }
     }
 
+    private struct ReportedQueryError: Error {}
+
     private func measure(_ metric: Metric, start: String, end: String) async throws -> [String:Double] {
         let tag = metric.accountLevel ? account : zoneID
         var vars: [String:CJ] = ["tag":.string(tag),"start":.string(start),"end":.string(end)]
@@ -73,11 +75,9 @@ extension CloudflareAPI {
         let command = ServiceCommand.graphql(metric.query,variables:.object(vars))
         let body = try checked(await session.send(command,path:["graphql"]))
         if let errors = body["errors"], errors != .null && errors.arrayValue != [] {
-            // Only classify the error. Never forward provider messages, paths or query text.
-            let messages = errors.list.compactMap { $0["message"]?.text.lowercased() }
-            if messages.contains(where: { $0.contains("rate limit") }) { throw CloudflareIssue("rateLimited") }
-            let denied = messages.contains { $0.contains("not authorized") || $0.contains("permission denied") }
-            throw CloudflareIssue(denied ? "restricted" : "unavailable")
+            // checked() handles HTTP denials and throttling. A GraphQL error
+            // alone identifies neither the cause nor a usable partial result.
+            throw ReportedQueryError()
         }
         let parents = body["data"]?["viewer"]?[metric.accountLevel ? "accounts" : "zones"]?.list ?? []
         guard parents.count == 1, let parent = parents.first,
@@ -158,6 +158,14 @@ extension CloudflareAPI {
         var fields: [String:CJ] = ["timezone":.string("UTC"),"start":.string(boundary(days)),
                                   "end":.string(boundary(0)),"sampling":.string("adaptive")]
         var rows: [CJ] = [], issues: [String] = [], totals: [String:Double] = [:]
+        var visibleZone = verifiedZone
+        func recordGap(_ issue: CloudflareIssue, at start: String) {
+            issues.append(issue.status)
+            var gap: [String:CJ] = ["date":.string(start)]
+            if operation == "traffic" { gap["status"] = .string(issue.status) }
+            rows.append(row(start,issue.status,gap))
+            if let retry = issue.retry { fields["retryAfter"] = .int(retry) }
+        }
         for offset in 0..<days {
             let start = boundary(offset+1)
             do {
@@ -172,12 +180,14 @@ extension CloudflareAPI {
                 }
                 item["date"] = .string(start)
                 rows.append(row(start, ServiceRowText.details(metrics), item))
+            } catch is ReportedQueryError {
+                // Access may have changed. Do not request any remaining days.
+                visibleZone = nil
+                recordGap(CloudflareIssue("unavailable"), at:start)
+                break
             } catch let issue as CloudflareIssue {
-                issues.append(issue.status)
-                var gap: [String:CJ] = ["date":.string(start)]
-                if operation == "traffic" { gap["status"] = .string(issue.status) }
-                rows.append(row(start,issue.status,gap))
-                if let retry = issue.retry { fields["retryAfter"] = .int(retry) }
+                recordGap(issue, at:start)
+                if issue.status == "restricted" { visibleZone = nil }
                 if ["rateLimited","restricted"].contains(issue.status) { break }
             }
         }
@@ -189,8 +199,8 @@ extension CloudflareAPI {
         else if totals.isEmpty && Set(issues).count == 1 { status = issues.first ?? "empty" }
         else { status = "partial" }
         // A late denial can leave the aggregate status partial.
-        if let verifiedZone, ["ok", "partial", "empty"].contains(status), !issues.contains("restricted") {
-            fields["zone"] = .string(verifiedZone)
+        if let visibleZone, ["ok", "partial", "empty"].contains(status) {
+            fields["zone"] = .string(visibleZone)
         }
         fields["source"] = .string(ServiceRowText.qualified("Cloudflare GraphQL", by: metric.rawValue))
         return result(rows.reversed(), status:status, fields:fields)

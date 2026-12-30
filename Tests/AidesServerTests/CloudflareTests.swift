@@ -33,6 +33,34 @@ struct CloudflareTests {
         }
     }
 
+    private func checkTrafficErrors(_ root: URL, fetchWeek: () async throws -> CJ) async throws {
+        let calls = root.appending(path:"calls")
+        for (status, message, after, expected) in [
+            (200, "Not available for plan", 0, "unavailable"),
+            (200, "Not authorized", 0, "unavailable"),
+            (200, "Rate limit", 0, "unavailable"),
+            (200, "Permission denied", 1, "unavailable"),
+            (401, "Rate limit", 0, "restricted"),
+            (429, "Permission denied", 0, "rateLimited")
+        ] {
+            let spec: [String:Any] = ["status":status, "message":message, "after":after]
+            try JSONSerialization.data(withJSONObject:spec).write(to:root.appending(path:"traffic-fault"))
+            let before = try Data(contentsOf:calls).count
+            let data = try #require(try await fetchWeek()["data"])
+            let sent = String(decoding:try Data(contentsOf:calls).dropFirst(before), as:UTF8.self)
+            #expect(sent == "GET zones/" + String(repeating:"b",count:32) + "\n" + String(repeating:"POST graphql\n",count:after+1))
+            #expect(data["status"] == .string(after == 0 ? expected : "partial"))
+            let rows = try #require(data["items"]?.arrayValue)
+            #expect(rows.count == after+1 && rows.first?["status"] == .string(expected))
+            #expect(rows.first?["requests"] == nil && data["requests"] == nil)
+            if after == 1 { #expect(rows.last?["requests"] == .int(100)) }
+            #expect(data["zone"] == nil && data["summary"]?.list.first?["zone"] == nil)
+            #expect(data["retryAfter"] == (status == 429 ? CJ.int(21) : nil))
+            let output = String(decoding:try JSONEncoder().encode(data),as:UTF8.self)
+            #expect(!output.contains("never-raw") && !output.contains(message))
+        }
+    }
+
     private func testToken(_ root: URL, _ transport: ServiceTransport) async throws {
         let delivery = ComponentDelivery(testHostHandler: {
             if $0.capability == "sync" { return try await SyncHost.execute($0, transport:transport) }
@@ -204,6 +232,7 @@ struct CloudflareTests {
         #expect(revoked?["items"]?.list.first?["status"] == .string("restricted"))
         #expect(revoked?["zone"] == nil)
         #expect(revoked?["summary"]?.list.first?["zone"] == nil)
+        try await checkTrafficErrors(root) { try await call("traffic",week) }
         let security = try await call("security",selection)["data"]
         #expect(security?["events"] == .int(21))
         #expect(security?["zone"] == nil)

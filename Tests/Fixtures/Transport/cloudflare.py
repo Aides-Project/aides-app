@@ -191,11 +191,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     restriction.write_text("restrict")
                 if pathlib.Path("missing").exists():
                     pathlib.Path("missing").unlink()
-                    return self.respond(200, dict(errors=[dict(message="Not available for plan")]))
+                    return self.respond(503, {})
                 stats = [dict(count=n, dimensions=dict(edgeResponseStatus=code, cacheStatus=status),
                               sum=dict(edgeResponseBytes=n*100)) for n, code, status in
                          [(90, 200, "hit"), (8, 404, "miss"), (2, 503, "miss")]]
                 viewer = dict(zones=[dict(zoneTag=zone, httpRequestsAdaptiveGroups=stats)])
+                fault = pathlib.Path("traffic-fault")
+                if fault.exists():
+                    spec = json.loads(fault.read_text())
+                    if spec["after"]:
+                        spec["after"] -= 1
+                        fault.write_text(json.dumps(spec))
+                    else:
+                        fault.unlink()
+                        error = dict(message=spec["message"] + " never-raw", path=["never-raw"],
+                                     extensions=dict(code="unrecognized-never-raw"))
+                        return self.respond(spec["status"], dict(data=dict(viewer=viewer), errors=[error]))
             elif "workersInvocationsAdaptive" in document:
                 assert variables["tag"] == account and variables["name"] == "demo"
                 viewer = dict(accounts=[dict(accountTag=account,
