@@ -3,7 +3,7 @@
   "Replace contents": "替换文件内容",
   "Delete file": "删除文件",
   "Choose the bound project folder. Only direct children are supported. Use up to 16 files, 64 KiB each and 256 KiB in total.": "请选择已绑定的项目文件夹，仅支持其中的直属文件。最多 16 个文件，每个不超过 64 KiB，合计不超过 256 KiB。",
-  "For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here.": "如需模型起草，请用“建议文件修改：”开头发送新消息，按顺序描述各文件的完整内容。请勿添加附件、引用或技能。也可以在这里手动输入。",
+  "Choose an existing file or add a new one. In “Complete proposed text”, enter or paste the entire file as you want it saved. Previewing does not write files. You confirm writing separately.": "选择已有文件或添加新文件，在“拟写入的完整文本”中输入或粘贴希望保存的完整文件内容。预览不会写入文件，写入前还需单独确认。",
   "Choose project folder…": "选择项目文件夹…",
   "Select files directly inside this folder.": "请选择此文件夹中的直属文件。",
   "Check names, sizes and draft assignments. Use unique names, keep the extension when renaming and exclude check.sh.": "请检查名称、大小和草稿分配。文件名不得重复，重命名须保留扩展名，不可选择 check.sh。",
