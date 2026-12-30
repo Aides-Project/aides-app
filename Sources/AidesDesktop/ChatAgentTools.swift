@@ -10,7 +10,8 @@ extension ChatTurnTarget {
     }
 
     @MainActor func verifiesAgentToolOffer(_ offer: AgentToolOffer, in workspace: Workspace) -> Bool {
-        guard offer.version == 1, !workspace.isPreview,
+        guard offer.version == AgentToolOffer.currentVersion,
+              workspace.state.inputPolicyVersion == AppState.currentInputPolicy, !workspace.isPreview,
               workspace.isLocalMode, session == ChatSession(workspace),
               let client = try? workspace.authenticated(), client.endpoint.isLoopback,
               client.credential?.deviceID == offer.host, offer.host == session.device,
@@ -38,10 +39,12 @@ extension AgentToolGrant {
 
 extension TurnSelection {
     func validHostToolScope(for target: ChatTurnTarget, in state: AppState) -> Bool {
+        guard state.inputPolicyVersion == AppState.currentInputPolicy else { return false }
         if let chatBrowse {
-            return agentTools == nil && permitsChatBrowse && target.reviewedChats(chatBrowse, in: state) != nil
+            return chatBrowse.offer.version == AgentToolOffer.currentVersion &&
+                agentTools == nil && permitsChatBrowse && target.reviewedChats(chatBrowse, in: state) != nil
         }
-        return agentTools != nil && permitsAgentTools
+        return agentTools?.offer.version == AgentToolOffer.currentVersion && permitsAgentTools
     }
 
     @MainActor func approvedHostOffer(for target: ChatTurnTarget, in workspace: Workspace,
@@ -60,6 +63,7 @@ extension TurnSelection {
                                    advertisedTerminalVersion: Int? = nil) {
         guard chatBrowse == nil else { return }
         guard web || terminal else { agentTools = nil; return }
+        guard offer.version == AgentToolOffer.currentVersion else { return }
         var next = self
         if let version = AgentToolGrant.desktopTerminalVersion(enabled: terminal, advertised: advertisedTerminalVersion) {
             next.agentTools = AgentToolGrant(offer: offer, web: web, terminal: terminal, terminalVersion: version)

@@ -97,12 +97,12 @@ struct ChatTurnTarget: Equatable {
         if let browse = selection.chatBrowse {
             guard selection.agentTools == nil, selection.permitsChatBrowse,
                   route.kind == .openAI || route.kind == .chatGPT,
-                  options.chatBrowse == browse.offer, browse.offer.version == 1,
+                  options.chatBrowse == browse.offer, browse.offer.version == AgentToolOffer.currentVersion,
                   browse.offer.workspace == workspaceID, browse.offer.host == session.device else { return false }
         }
         if let tools = selection.agentTools {
             guard selection.permitsAgentTools, tools.web || tools.terminal, options.agentTools == tools.offer,
-                  tools.matchesTerminalOffer(options), tools.offer.version == 1, tools.offer.workspace == workspaceID,
+                  tools.matchesTerminalOffer(options), tools.offer.version == AgentToolOffer.currentVersion, tools.offer.workspace == workspaceID,
                   tools.offer.host == session.device else { return false }
         }
         if let interval = selection.reviewedInterval {

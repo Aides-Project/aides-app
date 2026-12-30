@@ -133,7 +133,8 @@ extension TurnSelection {
     /// The lookup bit belongs only to this grant. It must not survive removal
     /// as a general workspace lookup permission.
     func selectingChats(_ chats: [ChatBrowseSelection], offer: AgentToolOffer, reviewer: UUID? = nil) -> Self? {
-        guard agentTools == nil, chatBrowse?.offer == offer || (chatBrowse == nil && !hasChoices) else { return nil }
+        guard chats.isEmpty || offer.version == AgentToolOffer.currentVersion,
+              agentTools == nil, chatBrowse?.offer == offer || (chatBrowse == nil && !hasChoices) else { return nil }
         var next = self
         next.chatBrowse = chats.isEmpty ? nil : ChatBrowseGrant(offer: offer, chats: chats, reviewer: reviewer)
         next.lookup = !chats.isEmpty
