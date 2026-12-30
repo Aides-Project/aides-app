@@ -1100,7 +1100,7 @@ struct TurnSession: Sendable {
             #endif
             value = try await access.gateway.invokeAgent(store:componentStore, request:request,
                 binding:operation.binding, operation:operation.id, input:resolved,
-                host:componentHost, delivery:invocation, requestKey:key)
+                host:componentHost, delivery:invocation, requestKey:key, projecting:page)
             #if DEBUG
             ListReadProbe.observe?(request.taskID, .returned)
             #endif
