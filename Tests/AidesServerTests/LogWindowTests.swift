@@ -44,6 +44,45 @@ struct LogWindowTests {
         #expect(try scan(bytes, ["keyword": .string(extra)]).rows.isEmpty)
     }
 
+    @Test func protectValuesBeforeSearchingWithoutMaskingIsolatedLabels() throws {
+        let plain = ["monkey", "token", "用户", "姓名", "credential", "key", "display name"]
+        let lines = plain.map { "INFO [monkey] \($0)\n" }.joined()
+        let rows = try scan(Data(lines.utf8)).rows
+        #expect(rows.map(\.line.message) == plain)
+        #expect(rows.allSatisfy { $0.line.source == "monkey" })
+        let hidden = ["name Alex", "用户 小李", "姓名张三", "passport EZ321", "token short", "key xyz",
+                      "customer 123", "private-key.pem", "132-58-0099", "github_pat_test", "/tmp/a"]
+        let records = Data(hidden.map { "INFO \($0)\n" }.joined().utf8)
+        #expect(try scan(records).rows.map(\.line.message) == hidden.map { _ in "[redacted]" })
+        #expect(try scan(records, ["keyword":.string("Alex")]).rows.isEmpty)
+    }
+
+    @Test func incompleteValuesStayHiddenAcrossPagesAndTail() throws {
+        let first = Data("INFO Authorization: Bearer\n".utf8)
+        let rest = Data("tinyValue\nINFO ok\n".utf8)
+        let query = try LogFilter(.object(["limit":.int(1)]))
+        let page = try LogWindow(bytes:first,position:.init(),size:first.count,filter:query)
+        let resumed = try LogWindow(bytes:rest,position:page.next,size:first.count + rest.count,filter:query)
+        #expect(resumed.rows.first?.line.message == "[redacted]")
+        let bytes = first + rest
+        #expect(try scan(bytes,tail:2).rows.map(\.line.message) == ["[redacted]", "ok"])
+        #expect(try scan(bytes,["keyword":.string("tinyValue")]).rows.isEmpty)
+        let unaligned = try LogWindow(bytes:rest,position:.init(offset:18),size:18 + rest.count,
+                                      filter:LogFilter(.object([:])))
+        #expect(unaligned.partial && unaligned.rows.map(\.line.message) == ["ok"])
+    }
+
+    @Test func suppressedStartsCannotExposeValueFragments() throws {
+        let overlong = String(repeating:"x", count:LogLine.maximum) + " key=\nshort\nINFO ok\n"
+        let page = try scan(Data(overlong.utf8))
+        #expect(page.partial && page.rows.map(\.line.message) == ["[redacted]", "ok"])
+        let quoted = Data("token=\"first\nsecond\nlast\"\nINFO ok\n".utf8)
+        #expect(try scan(quoted).rows.map(\.line.message) == ["[redacted]", "[redacted]", "[redacted]", "ok"])
+        #expect(try scan(quoted,tail:2).rows.map(\.line.message) == ["[redacted]", "ok"])
+        let block = Data("-----BEGIN PRIVATE KEY-----\nfirst\nlast\n-----END PRIVATE KEY-----\nINFO ok\n".utf8)
+        #expect(try scan(block,tail:3).rows.map(\.line.message) == ["[redacted]", "[redacted]", "ok"])
+    }
+
     @Test func boundedProgressAcrossOverlongInvalidAndSplitRecords() throws {
         let bytes = Data(repeating: 120, count: LogWindow.capacity)
         let first = try LogWindow(bytes: bytes, position: .init(), size: bytes.count + 8, filter: LogFilter(.object([:])))

@@ -77,26 +77,36 @@ struct LogLine: Sendable {
 
     // Whole-field redaction prevents exposing the tail of quoted, escaped,
     // or space-separated credentials. No caller-controlled expression.
-    private static let sensitive = try! NSRegularExpression(pattern:
-        #"(?i)(?:bearer|basic\s|auth(?:orization)?\s*[:=]|cookie|token|pass(?:word|wd|code)|secret|api[_ -]?key|credential|signature|private[_ -]?key|session|headers?|connection[_ -]?string|dsn\b|data source|://|@|/Users/|/private/|[\w-]{22,}|(?:\d{1,3}\.){3}\d{1,3}|(?:\d[ -]?){8}|[:=]|\b(?:user(?:name|id)?|email|e-mail|address|phone|mobile|ssn|name|customer|recipient|sender|contact|otp|ip|uid)\b|\b(?:sk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[baprs]-)|验证码|密码|电话|地址|姓名|邮箱|手机|密钥|用户|令牌)"#)
-
     private static func mask(_ raw: String) -> String {
         let field = raw.precomposedStringWithCompatibilityMapping
         guard field.utf8.count <= maximum, ComponentContentText.safe(field, multiline: false),
-              !field.contains("\\"), !field.contains("%"), !field.contains("{"),
-              sensitive.firstMatch(in: field, range: NSRange(field.startIndex..., in: field)) == nil else {
+              !field.contains("{"), !OutputPrivacy.hides(field) else {
             return "[redacted]"
         }
         return field
     }
 
     init?(_ bytes: Data) {
+        var privacy = OutputPrivacy.clear
+        self.init(bytes, privacy: &privacy)
+    }
+
+    fileprivate init?(_ bytes: Data, privacy: inout OutputPrivacy) {
         guard bytes.count <= Self.maximum, var raw = String(data: bytes, encoding: .utf8) else { return nil }
         if raw.last == "\r" { raw.removeLast() }
         if raw.first == "\u{feff}" { raw.removeFirst() }
         let text = raw.replacingOccurrences(of: "\t", with: " ").trimmingCharacters(in: .whitespaces)
         guard ComponentContentText.safe(text, multiline: false) else { return nil }
-        if text.hasPrefix("{") || text.hasPrefix("[{") {
+        let structured = text.hasPrefix("{") || text.hasPrefix("[{")
+        // Never interpret fields outside the approved JSON projection.
+        if !structured || privacy != .clear {
+            let continuation = privacy != .clear
+            if privacy.consumes(text.precomposedStringWithCompatibilityMapping) && continuation {
+                time = ""; level = ""; source = ""; message = "[redacted]"
+                return
+            }
+        }
+        if structured {
             // Never stringify an unknown JSON field or fall back to raw JSON.
             guard let json = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String:Any] else { return nil }
             func first(_ keys: String...) -> String {
@@ -124,7 +134,7 @@ struct LogLine: Sendable {
             if rest.first == "[", rest.prefix(while: { !$0.isWhitespace }).last == "]" {
                 source = Self.mask(take())
             } else { source = "" }
-            message = Self.mask(String(rest))
+            message = privacy == .clear ? Self.mask(String(rest)) : "[redacted]"
         }
     }
 }
@@ -135,6 +145,8 @@ struct LogWindow {
         var offset = 0
         var number = 1
         var discarding = false
+        var aligned = false
+        var privacy = OutputPrivacy.clear
     }
     struct Entry {
         let number: Int
@@ -177,15 +189,35 @@ struct LogWindow {
                 next.number += bytes[..<start].count(where: { $0 == 10 })
             }
             next.offset += start - bytes.startIndex
+            if start > bytes.startIndex {
+                // A tail can hide the label or the start of an armored block.
+                let prefix = bytes[..<start]
+                if let begin = prefix.range(of: Data("-----BEGIN".utf8), options: .backwards),
+                   prefix[begin.upperBound...].range(of: Data("-----END".utf8)) == nil {
+                    next.privacy = .armored
+                } else {
+                    let suffix = String(decoding: prefix.suffix(LogLine.maximum), as: UTF8.self)
+                    _ = next.privacy.consumes(suffix.trimmingCharacters(in:.whitespacesAndNewlines)
+                        .precomposedStringWithCompatibilityMapping)
+                }
+            }
+        } else if position.offset > 0 && !position.aligned {
+            next.discarding = true
         }
         while let lf = bytes[start...].firstIndex(of: 10) {
             try Task.checkCancellation()
             let range = next.offset..<(position.offset + lf - bytes.startIndex)
-            if !next.discarding, range.count <= LogLine.maximum, let line = LogLine(bytes[start..<lf]) {
+            if !next.discarding, range.count <= LogLine.maximum, let line = LogLine(bytes[start..<lf], privacy: &next.privacy) {
                 if filter.matches(line) {
                     rows.append(Entry(number: next.number, range: range, line: line))
                 }
-            } else { partial = true }
+            } else {
+                partial = true
+                // A skipped fragment may itself end in a dangling assignment.
+                let suffix = String(decoding: bytes[start..<lf].suffix(LogLine.maximum), as: UTF8.self)
+                _ = next.privacy.consumes(suffix.trimmingCharacters(in: .newlines).precomposedStringWithCompatibilityMapping)
+            }
+            next.aligned = true
             next.offset = range.upperBound + 1
             if next.number > 0 { next.number += 1 }
             next.discarding = false

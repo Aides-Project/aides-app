@@ -68,6 +68,24 @@ struct LogReaderTests {
         #expect(throws: ComponentAdapterError.denied) { try f.read(.string("fake")) }
     }
 
+    @Test func incompleteSensitiveValuesNeverReceiveReferencesOnFollow() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try Fixture(root,Data("INFO token=\n".utf8))
+        let first = try f.read()
+        try f.append("tiny")
+        let partial = try f.read(first["cursor"])
+        #expect(partial["partial"] == .bool(true) && partial["items"]?.list.isEmpty == true)
+        try f.append("Value\nINFO monkey\n")
+        let page = try f.read(partial["cursor"])
+        let rows = try #require(page["items"]?.list)
+        #expect(rows.first?["reference"] == .string("") && rows.first?["message"] == .string("[redacted]"))
+        let ref = try #require(rows.last?["reference"])
+        #expect(try f.reader.excerpt(.object(["reference":ref]))["message"] == .string("monkey"))
+        try f.append("INFO next\n")
+        #expect(throws: ComponentAdapterError.conflict) { try f.reader.excerpt(.object(["reference":ref])) }
+    }
+
     @Test func growingLogCanBeFollowedUnderConcurrentAppend() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

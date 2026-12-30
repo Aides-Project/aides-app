@@ -38,6 +38,23 @@ struct CommandOutputTests {
         #expect(large.text.utf8.count <= 4096 && large.truncated && !large.text.contains("abc"))
     }
 
+    @Test func ordinaryLabelsAreNotCredentialValues() {
+        let publicLines = ["monkey", "hockey scores", "author", "token", "key", "用户", "姓名", "display name"]
+        let text = publicLines.joined(separator: "\n")
+        let snippet = CommandSnippet(Data(text.utf8))
+        #expect(snippet.text == text)
+        #expect(!snippet.redacted && !snippet.truncated)
+        let sensitive = ["token short", "api-token.txt", "API_KEY=short", "--key abc", "姓名 王小平",
+                         "姓名张三", "passport Q92314", "用户：甲", "123-45-6789", "ghp_short",
+                         "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "private_key.pem", "uid 504", "a/b"]
+        for row in sensitive {
+            let value = CommandSnippet(Data(row.utf8))
+            #expect(value.redacted && value.text.isEmpty)
+        }
+        let split = CommandSnippet(Data("first\r\nAuthorization: Bearer\r\nsmall\r\ntoken=\r\nother\r\nlast".utf8))
+        #expect(split.text == "first\nlast" && split.redacted)
+    }
+
     @Test func twoStreamsHaveOneUnambiguousReceipt() {
         let output = Data("abc".utf8)
         #expect(CommandOutputCache.digest(output, standardError: nil) == LocalImport.digest(output))
