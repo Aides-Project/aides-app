@@ -36,6 +36,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     package var followUpAttemptID: UUID?
     /// Optional composer restriction, never an authorization. Older hosts
     /// omit this and validate follow-ups on submission as before.
+    package var chatBrowse: Bool?
     package var agentWeb: Bool?
     package var agentTerminal: Bool?
     package var followUpModes: [ChatFollowUpMode]?
@@ -61,7 +62,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     enum Keys: String, CodingKey {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case projectEditAccessNeeded, projectEditReview, hasOperationDetails, projectEditHistory
-        case followUpAttemptID, followUpModes, agentWeb, agentTerminal
+        case followUpAttemptID, followUpModes, agentWeb, agentTerminal, chatBrowse
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -75,6 +76,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         inputMessageID = try box.decodeIfPresent(UUID.self, forKey: .inputMessageID)
         projectEditHistory = try box.decodeIfPresent(UUID.self, forKey: .projectEditHistory)
         followUpAttemptID = try box.decodeIfPresent(UUID.self, forKey: .followUpAttemptID)
+        chatBrowse = try box.decodeIfPresent(Bool.self, forKey: .chatBrowse)
         agentWeb = try box.decodeIfPresent(Bool.self, forKey: .agentWeb)
         agentTerminal = try box.decodeIfPresent(Bool.self, forKey: .agentTerminal)
         followUpModes = try box.decodeIfPresent([ChatFollowUpMode].self, forKey: .followUpModes)
@@ -108,6 +110,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(inputMessageID, forKey: .inputMessageID)
         try box.encodeIfPresent(projectEditHistory, forKey: .projectEditHistory)
         try box.encodeIfPresent(followUpAttemptID, forKey: .followUpAttemptID)
+        try box.encodeIfPresent(chatBrowse, forKey: .chatBrowse)
         try box.encodeIfPresent(agentWeb, forKey: .agentWeb)
         try box.encodeIfPresent(agentTerminal, forKey: .agentTerminal)
         try box.encodeIfPresent(followUpModes, forKey: .followUpModes)
