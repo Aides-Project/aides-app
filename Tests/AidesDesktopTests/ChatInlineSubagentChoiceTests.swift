@@ -91,11 +91,18 @@ struct ChatInlineSubagentChoiceTests {
         var protected = ComparisonDraftGuard()
         protected.protect()
         #expect(preview(original, protection: protected) == nil)
-        for text in ["", "   ", "Do not delegate.", "The planner must not receive these prices.",
-                     "Compare.\nQuote A: 1\nQuote B: 2"] {
+        for text in ["", "   ", "Compare.\nI1: left\nI2: right", "I2: incomplete"] {
             #expect(preview(text) == nil)
         }
-        if !local { #expect(preview("Local processing only. " + original) == nil) }
+        for text in ["Do not delegate.", "The planner must not receive these prices.",
+                     "Local processing only. " + original, "Compare.\nQuote A: 1\nQuote B: 2",
+                     "1. 领票\n2. 入场\n3. 离场", "星期一：排练"] {
+            let pending = try #require(preview(text))
+            #expect(pending.original == text)
+            let permission = choice.take(pending)
+            #expect(permission == nil)
+            #expect(preview(text, protection: protected) == nil)
+        }
         var oldHost = current
         oldHost.sharedSubagentVersion = nil
         #expect(preview(original, changed: oldHost) == nil)

@@ -20,7 +20,7 @@ struct InlineMaterialIdentifierTests {
 
     private func approve(_ pair: [Offer], target: ChatTurnTarget, separate: Bool) throws -> ChatComparisonGrant {
         let lead = ["Compare both offers.", "Check rule 704.", "Check rule 211.", "Memo Cedar719."]
-        let originals = pair.map(\.source)
+        let originals = pair.enumerated().map { "I\($0.offset + 1): \($0.element.source)" }
         let text = (lead + originals).joined(separator: "\n")
         let draft = try #require(ComparisonDraft.inline(text))
         try #require(draft.originals == originals && draft.slots == lead)
@@ -91,7 +91,7 @@ struct InlineMaterialIdentifierTests {
         try #require(restored.messages.map(\.id) == chat.messages.map(\.id))
         for (index, pair) in pairs.enumerated() {
             let original = restored.messages[2 * index], reply = restored.messages[2 * index + 1]
-            let suffix = "[I1]\n\(pair[0].source)\n[I2]\n\(pair[1].source)"
+            let suffix = "[I1]\nI1: \(pair[0].source)\n[I2]\nI2: \(pair[1].source)"
             #expect(original.role == .user && original.text.hasSuffix(suffix))
             #expect(!original.text.contains("Cedar719"))
             let source: String

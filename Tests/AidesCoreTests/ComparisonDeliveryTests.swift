@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 struct ComparisonDeliveryTests {
-    private let originals = ["报价甲：AmberLake 120, $85", "报价乙：BlueGeese 116, $81"]
+    private let originals = ["I1: AmberLake 120, $85", "I2: BlueGeese 116, $81"]
 
     @Test(arguments: [ComparisonDelivery.Mode.home, .inline])
     func onlyApprovedBytesCanTravel(_ mode: ComparisonDelivery.Mode) throws {
@@ -91,13 +91,9 @@ struct ComparisonDeliveryTests {
 
     @Test func onlyDeclaredMarkersProposeAReview() throws {
         for (first, second) in [
-            ("I1: 10", "I2: 20"), ("I1\nOne", "I2\nTwo"),
-            ("供货商1：橙", "供货商2：蓝"), ("报价甲：1", "报价乙：2"),
-            ("材料1: first", "材料2: second"), ("一组：甲", "二组：乙"),
-            ("Quote A: total 32.", "Quote B: total 29."), ("A: 1", "B: 2"),
-            ("### I1: A", "### I2: B"), ("[I1] A", "[I2] B"),
-            ("【甲】正文一", "【乙】正文二"), ("1. One", "2. Two"),
-            ("Rev 2, Monday: old", "Rev 3, Tuesday: new")
+            ("I1: 10", "I2: 20"), ("I1：橙", "I2：蓝"),
+            ("I1:\nOne", "I2:\nTwo"), ("I1 : 1", "I2 : 2"),
+            ("I1: Quote A: total 32.", "I2: Quote B: total 29.")
         ] {
             let lead = "Translate these lines."
             let privateContinuation = "\nTotal budget: 315.20\n双方共同要求：仍是这一份的内容。"
@@ -118,8 +114,7 @@ struct ComparisonDeliveryTests {
             "I2: right\nI1: left", "I1: left\nI3: wrong",
             "I1:\nI2: right", "I1: left\nI2: ", "I1: left\nI2: right\nI3: extra",
             "I11: left\nI12: right", "I1: left\nQuote B: right",
-            "材料1: left\n材料3: wrong", "材料甲：left\n文档乙：right",
-            "Quote A: left\nQuote B: right\nQuote C: extra"
+            "I01: left\nI02: right", "I1：  \r\nI2： right", "I3: first", "I0: lost"
         ] {
             #expect(ComparisonDraft.inline(input) == nil)
             #expect(!ComparisonLayout.permitsWholeReview(input))
@@ -128,6 +123,10 @@ struct ComparisonDeliveryTests {
 
     @Test func unmarkedMessagesStillNeedExactWholeMessageApproval() {
         for input in [
+            "星期一：排练", "1. 领票\n2. 入场\n3. 离场", "I have A: blue",
+            "Quote A: old\nQuote B: new", "报价甲：1\n报价乙：2", "Rev 2, Monday\nRev 3, Tuesday",
+            "材料1: left\n材料3: wrong", "A: red\nB: blue", "I1 and I2", "This is I1: and I2:",
+            "[I1] blue\n[I2] red", "I10 without a colon", "10:00", "1. two\n2. one",
             "请给我回复一", "Status 2", "12.50\n32.60", "Use the last three, 2 per turn.",
             "[R1] and [R2]", "[链接](https://example.org/)", "[A](https://example.org/)",
             "  上限 1,200，2 人。\r\n只翻译 I1: 示例。  ",
@@ -146,6 +145,9 @@ struct ComparisonDeliveryTests {
     }
 
     @Test func existingFormatsRemainIdentifiableWithoutAddingCopyApproval() throws {
+        // Already reviewed formats retain their original bytes. No new parser
+        // may reinterpret a stored pair as full-message consent.
+        let originals = ["Quote A: 120", "Quote B: 130"]
         var draft = ComparisonDraft(question: "Do not delegate.", originals: originals, mode: .inline)
         draft.choices = [.main]
         let current = try #require(draft.delivery)

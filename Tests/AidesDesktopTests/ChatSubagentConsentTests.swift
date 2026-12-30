@@ -133,7 +133,7 @@ struct ChatSubagentConsentTests {
         submitted.clearSubagentConsent(local: local)
         #expect(ChatReviewBaseline(plain).matches(submitted))
 
-        var draft = try #require(ComparisonDraft.inline("Compare offers.\nQuote A: 15 units.\nQuote B: 16 units."))
+        var draft = try #require(ComparisonDraft.inline("Compare offers.\nI1: 15 units.\nI2: 16 units."))
         draft.shareAll()
         submitted = menu
         submitted.delivery = draft.delivery
