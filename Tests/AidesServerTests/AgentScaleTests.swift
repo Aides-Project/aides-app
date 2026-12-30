@@ -161,12 +161,46 @@ struct AgentScaleTests {
                 let before = Date()
                 let claim = try await submit(text,to:server,in:f)
                 let runtime = AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry)
-                #expect(await runtime.run() == .completed)
+                // A v3 directory is an opportunity to plan, not a request to
+                // read a row. Measure the same path for every message.
+                #if DEBUG
+                let observations = Mutex((catalog: 0, reads: 0))
+                let status = await ListReadProbe.$observe.withValue({ task, event in
+                    guard task == claim.run.id else { return }
+                    observations.withLock { counts in
+                        switch event {
+                        case .menu(_, let operations, true): counts.catalog = operations.count
+                        case .selector, .invoking, .returned: counts.reads += 1
+                        default: break
+                        }
+                    }
+                }) { await runtime.run() }
+                #else
+                let status = await runtime.run()
+                #endif
                 samples.append(Date().timeIntervalSince(before)*1000)
+                try #require(status == .completed)
                 let state = await server.store.snapshot()
+                let pin = try #require(state.context.requests[claim.run.id])
+                #expect((pin.basis?.operationGrants?.count ?? 0) == enabled)
+                let expected: [ContextPurpose] = enabled == 0 ? [.reply] : [.lookup, .reply]
                 let calls = state.context.calls.values.filter { $0.taskID == claim.run.id }
-                #expect(calls.map(\.purpose) == [.reply])
-                bytes.append(try #require(state.context.traces[claim.run.id]?.estimatedBytes))
+                    .sorted { $0.reservedAt < $1.reservedAt }
+                #expect(calls.map(\.purpose) == expected)
+                #expect(calls.allSatisfy {
+                    $0.attemptID == claim.owner.attemptID && $0.modelID == f.model.id &&
+                        $0.dispatchedAt != nil && $0.receivedAt != nil && $0.networkBytes == 0 && $0.subagent == nil
+                })
+                let trace = try #require(state.context.traces[claim.run.id])
+                #expect(trace.calls == expected.count)
+                #expect(!trace.sources.contains { $0.location.position.hasPrefix("operation/") })
+                #expect(state.agentReceipts(claim.run.id).isEmpty)
+                #if DEBUG
+                let counts = observations.withLock { $0 }
+                #expect(counts.catalog == enabled * size)
+                #expect(counts.reads == 0)
+                #endif
+                bytes.append(trace.estimatedBytes)
             }
             #expect(packages.withLock { $0 } == 0 && network.withLock { $0 } == 0)
             var resources = rusage()
