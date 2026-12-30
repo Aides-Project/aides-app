@@ -101,7 +101,6 @@ struct AreaHandoffHTTPTests {
             #expect(try await sender.send(route, message)["status"] == .int(200))
             #expect(try await service.store.claimQueuedReply() == nil)
             let status: HandoffNotice.Status = approve ? .completed : .declined
-            var signed: WorkspaceSource?
             for client in [sender, reviewer] {
                 let result = try await state(client)
                 #expect(result.chats.first { $0.id == home.id }?.messages.last?.handoff?.status == status)
