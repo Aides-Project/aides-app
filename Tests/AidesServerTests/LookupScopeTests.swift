@@ -65,7 +65,9 @@ struct LookupScopeTests {
         #expect(menu.contains("Standard.md") && menu.contains("Broken.md"))
         #expect(!menu.contains("Offline evidence") && !menu.contains("LK67"))
         #expect(f.audit.opened.isEmpty && f.audit.physicalReads.isEmpty)
-        let offered = try #require(turn.catalog.resources.first { $0.document.id == f.first.id })
+        let offers = plan.input.blocks.flatMap { $0.offers ?? [] }
+        let offered = try #require(offers.first { $0.op == "search_resources" && $0.name == f.first.name })
+        #expect(!offers.contains { $0.op == "load_skill" })
         let search = #"{"requests":[{"op":"search_resources","handle":"\#(offered.handle)","query":"Offline"}]}"#
         _ = try await turn.evaluate(search, latest: latest)
         let result = try turn.plan(.reply, model: f.model)
@@ -85,7 +87,7 @@ struct LookupScopeTests {
     func requiredDocumentAndOptionalMethodUseOnlySelectedIDs(_ question: String, _ method: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let note = ContextNote(scope: .global, type: .instruction, value: "Use format ZB41.")
+        let note = ContextNote(scope: .global, type: .fact, value: "Library meeting ZB41.")
         let f = try LookupFixture(root, question: question, note: note, chooseBoth: method, selectedOnly: true)
         try f.pin.validateFormat()
         let basis = try #require(f.pin.basis)
