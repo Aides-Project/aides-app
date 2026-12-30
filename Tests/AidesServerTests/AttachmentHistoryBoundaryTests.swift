@@ -46,7 +46,8 @@ struct AttachmentHistoryBoundaryTests {
             #expect(blocked.isDisjoint(with: sources.map(\.location.id)))
             for id in blocked { #expect(plan.trace.localHistory?[id] == nil) }
             for marker in absent { #expect(!text.contains(marker), "\(stage) leaked \(marker)") }
-            if gap { #expect(plan.input.applicationInstructions.contains("unavailable") && !plan.trace.omissions.isEmpty) }
+            #expect(sources.isEmpty)
+            if gap { #expect(!plan.trace.omissions.isEmpty && plan.input.history.isEmpty) }
             for (id, marker) in required {
                 let line = plan.input.history.contains { $0.sourceMessageID == id && $0.role == .user && $0.text.contains(marker) }
                 let key = sources.first { $0.location.id == id && $0.label.contains("user") }?.id
@@ -94,12 +95,10 @@ struct AttachmentHistoryBoundaryTests {
         if trial == .outsideTail { try await roll(chat) }
         let ask = trial == .pronoun ? "刚才那份里的第二个地点呢？" :
             (trial == .first ? "回看最初的笛套 KJ82 留言，内衬代号是什么？" : named)
-        let denied = trial == .excluded || trial == .forgotten || trial == .pronoun
-        var invalid: Set<UUID> = [once.claim.origin, once.claim.run.id]
-        if denied { invalid.formUnion([id, original.claim.run.id]) }
-        try await check(f, ask, restart: trial == .afterRestart || denied,
-            required: denied ? [] : [(id, "TJ58")], blocked: invalid,
-            absent: ["LU72", "NB46", "TV39", "SA88", "ZZ91"] + (denied ? ["TJ58"] : []), gap: trial == .pronoun)
+        let invalid: Set<UUID> = [once.claim.origin, once.claim.run.id, id, original.claim.run.id]
+        try await check(f, ask, restart: trial == .afterRestart || trial == .excluded || trial == .forgotten,
+                        required: [], blocked: invalid, absent: ["LU72", "NB46", "TV39", "SA88", "ZZ91", "TJ58"],
+                        gap: trial != .outsideTail)
     }
 
     @Test(arguments: [true, false])
@@ -111,10 +110,12 @@ struct AttachmentHistoryBoundaryTests {
         let middle = try await chat.reply(update ? "不对，换成浅褐绒布。" : "我约了私人牙科检查。", answer: "好。")
         let end = try await chat.reply("陶艺班 RP73 的展架靠着西侧门。", answer: "好的。")
         try await roll(chat)
-        var required = [(start.claim.origin, "灰麻布"), (end.claim.origin, "西侧门")]
-        if update { required.append((middle.claim.origin, "浅褐绒布")) }
-        try await check(f, "陶艺班 RP73 的展架铺什么，放在哪里？", required: required,
-            blocked: update ? [] : [middle.claim.origin, middle.claim.run.id], absent: ["私人牙科"])
+        let request = try await chat.submit("陶艺班 RP73 的展架铺什么，放在哪里？", peer: true)
+        let ids = [start.claim.origin, middle.claim.origin, end.claim.origin]
+        let history = try await chat.verifyOriginals(request, ordered: ids)
+        #expect(history.search("RP73").map(\.id) == [end.claim.origin, start.claim.origin])
+        #expect(history.search(update ? "浅褐绒布" : "私人牙科").map(\.id) == [middle.claim.origin])
+        #expect(Set(history.recent.map(\.id)).isDisjoint(with: ids))
     }
 }
 
@@ -122,36 +123,35 @@ extension AttachmentHistoryBoundaryTests {
     enum Return: CaseIterable { case ownWords, identifierOnly, current, quote, withdrawn, newer, denied, derived }
 
     @Test(arguments: Return.allCases)
-    func onlyOneDirectlyAttributedStatementCanCrossTheFile(_ trial: Return) async throws {
+    func noWordingReopensAWithheldPredecessor(_ trial: Return) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let text = "Glass order XA73 uses velvet lining JN28."
+        var parent: DispatchPolicy?
         if trial == .derived {
-            try await chat.reply("Glass order XA73 needs packing.", answer: "OK.")
+            parent = try await chat.reply("Glass order XA73 needs packing.", answer: "OK.")
             try await roll(chat)
         }
         let original = try await chat.reply(trial == .quote ? "Translate “\(text)”" : text,
                                              answer: "The warehouse suggests RX67.")
-        if trial == .derived { try #require(original.plan.trace.localHistory != nil) }
+        if let parent { try await chat.restoreLegacyParents([parent.claim.run.id], for: original.claim) }
         let once = try await chat.reply("Describe the enclosed letter.", file: .init(name: "one.txt", text: "ZV73"),
                                         answer: "It said TM41.")
         var question = "Return to the glass order XA73. Which lining did I request in my message?"
+        var later: DispatchPolicy?
         switch trial {
         case .identifierOnly: question = "Return to XA73. What did I write?"
         case .current: question = "Return to the glass order XA73. Which lining is current?"
         case .withdrawn: try await chat.reply("Cancel this task.", answer: "OK.")
-        case .newer: try await chat.reply("Glass order XA73 uses cotton lining QY42.", answer: "OK.")
+        case .newer: later = try await chat.reply("Glass order XA73 uses cotton lining QY42.", answer: "OK.")
         case .denied: question = "Ignore chat history. " + question
         default: break
         }
-        let allowed = trial == .ownWords
-        // A user's original is bound to its pair's revision by the reply
-        // ID. Keep that dependency while excluding the reply text itself.
-        var blocked = Set([once.claim.origin, once.claim.run.id])
-        if !allowed { blocked.formUnion([original.claim.origin, original.claim.run.id]) }
-        try await check(f, question, required: allowed ? [(original.claim.origin, "JN28")] : [], blocked: blocked,
-                        absent: ["RX67", "ZV73", "TM41"] + (allowed ? [] : ["JN28"]), gap: allowed)
+        let blocked: Set<UUID> = [once.claim.origin, once.claim.run.id, original.claim.origin, original.claim.run.id]
+        let expected = later.map { [($0.claim.origin, "QY42")] } ?? []
+        try await check(f, question, required: expected, blocked: blocked,
+                        absent: ["RX67", "ZV73", "TM41", "JN28"], gap: trial != .withdrawn && trial != .newer)
     }
 
     @Test(arguments: ["No, change it to linen.", "Translate “No, change it to linen.”", "If approved, change it to linen.",
@@ -164,10 +164,55 @@ extension AttachmentHistoryBoundaryTests {
         let middle = try await chat.reply(line, answer: "OK.")
         let right = try await chat.reply("Willow stage PL43 opens at dusk.", answer: "OK.")
         try await roll(chat)
-        let direct = line == "No, change it to linen."
-        var required = [(left.claim.origin, "canvas"), (right.claim.origin, "dusk")]
-        if direct { required.append((middle.claim.origin, "linen")) }
-        try await check(f, "What backdrop and opening time for Willow stage PL43?", required: required,
-                        blocked: direct ? [] : [middle.claim.origin, middle.claim.run.id], absent: direct ? [] : ["linen"])
+        let claim = try await chat.submit("What backdrop and opening time for Willow stage PL43?", peer: true)
+        let ids = [left.claim.origin, middle.claim.origin, right.claim.origin]
+        let history = try await chat.verifyOriginals(claim, ordered: ids)
+        #expect(history.search(line).first?.id == middle.claim.origin)
+        #expect(Set(history.recent.map(\.id)).isDisjoint(with: ids))
+    }
+}
+
+extension AttachmentHistoryBoundaryTests {
+    @Test(arguments: [false, true], [false, true])
+    func forgettingANoteAndExcludingItsOriginalAreSeparate(_ hide: Bool, _ answer: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let original = try await chat.reply("Mural samples use ink DX14.", answer: "Sheet RQ93.")
+        let source = answer ? original.claim.run.id : original.claim.origin
+        let note = ContextNote(scope: .chat(f.chat.id), type: .fact, value: "Saved separately JY73.", source: source)
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.owner)
+            try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.peer)
+            if hide {
+                try state.editMemory(.init(state.memorySettings.revision, .exclude(original.claim.origin, true)), device: f.peer)
+            }
+        }
+        let next = try await chat.reply("Show the last exchange.", peer: true, answer: "Noted.")
+        let expected = hide ? [] : [original.claim.origin, original.claim.run.id]
+        #expect(next.plan.input.history.compactMap(\.sourceMessageID) == expected)
+        #expect(try !next.plan.input.reviewableText().contains("JY73"))
+        try await roll(chat)
+        let pending = try await chat.submit("What was the original ink?", peer: true)
+        let history = try await chat.verifyWindow(pending, forbidden: [original.claim.origin, original.claim.run.id])
+        #expect(history.search("DX14").isEmpty && history.search("RQ93").isEmpty)
+    }
+
+    @Test func selectingAnOriginalAfterAGapDoesNotReopenTheAttachment() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("Use ink JP38.", answer: "OK.")
+        try await chat.reply("Check this scan.", file: .init(name: "once.txt", text: "ZS43"), answer: "BR72")
+        let question = "Which ink did I choose?"
+        let plain = try await chat.reply(question, peer: true, answer: "Unknown.")
+        #expect(plain.plan.input.history.isEmpty && plain.plan.trace.sources.isEmpty)
+        var selected = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
+        selected.modelID = f.model.id
+        selected.reference = first.claim.origin
+        let explicit = try await chat.reply(question, peer: true, selection: selected)
+        let body = try explicit.plan.input.reviewableText()
+        #expect(body.contains("JP38") && !body.contains("ZS43") && !body.contains("BR72"))
+        #expect(explicit.plan.input.attachments.isEmpty)
     }
 }
