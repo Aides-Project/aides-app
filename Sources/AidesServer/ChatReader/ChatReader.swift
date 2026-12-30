@@ -1,0 +1,173 @@
+import AidesCore
+import AidesExecution
+import Foundation
+
+/// One host-owned instance per explicitly approved running attempt. This is
+/// not a new gateway, an admission path or a provider client. The caller owns
+/// dispatch and accounting. Recheck the issued frame at the actual handoff.
+actor ChatReader {
+    typealias Snapshot = ChatReadAccess.Snapshot
+    typealias Failure = ChatReadAccess.Failure
+    typealias Current = @Sendable () async throws -> Snapshot
+    private let window: ChatReadAccess.Window
+    private let current: Current
+    private let gateway: OperationGateway
+    private let deadline: ContinuousClock.Instant
+    private var reading = ChatReading()
+    private var busy = false
+
+    static func bind(gateway: OperationGateway, current: @escaping Current) async throws -> ChatReader {
+        let initial = try await current()
+        guard let grant = initial.approval else { throw Failure.unavailable }
+        let window = try ChatReadAccess.resolve(grant, in: initial)
+        // Never turn a restart into a fresh lookup allowance or replay a
+        // provider response that the original host may already have used.
+        guard initial.state.consumedLookups(for: window.request.taskID) == 0,
+              !initial.state.context.calls.values.contains(where: { $0.taskID == window.request.taskID &&
+                  ($0.purpose == .lookup || $0.purpose == .reply) }) else { throw Failure.changed }
+        return ChatReader(window: window, gateway: gateway, current: current)
+    }
+
+    private init(window: ChatReadAccess.Window, gateway: OperationGateway, current: @escaping Current) {
+        self.window = window
+        self.gateway = gateway
+        self.current = current
+        deadline = .now.advanced(by: LookupLimits.attemptDuration)
+    }
+
+    private func checked(_ snapshot: Snapshot, adding: ChatReadFrame.Account? = nil) throws {
+        try ChatReadFrame.check(snapshot, window: window, prior: reading.receipts, adding: adding)
+    }
+
+    private func available() -> Bool {
+        LookupLimits.permitsCall(after: reading.receipts.count) &&
+            LookupLimits.permitsRead(after: reading.receipts.count) &&
+            reading.receipts.last?.result != .answer && ContinuousClock.now < deadline
+    }
+
+    /// A reply may be requested immediately. Only an explicit .lookup frame
+    /// carries the menu. Merely constructing a frame never makes a model call.
+    func plan(_ purpose: ContextPurpose) async throws -> ContextPlan {
+        guard !busy else { throw Failure.changed }
+        busy = true
+        defer { busy = false }
+        let snapshot = try await current()
+        try checked(snapshot)
+        if purpose == .lookup && !available() { throw Failure.exhausted }
+        let plan = try reading.plan(purpose, window: window)
+        try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
+        return plan
+    }
+
+    func handoff(_ purpose: ContextPurpose) throws -> ChatReadFrame {
+        guard !busy else { throw Failure.changed }
+        if purpose == .lookup && !available() { throw Failure.exhausted }
+        return try ChatReadFrame(purpose, window: window, reading: reading, deadline: deadline)
+    }
+
+    func validate(_ plan: ContextPlan, in snapshot: Snapshot) throws {
+        try handoff(plan.purpose).validate(plan, in: snapshot)
+        try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
+    }
+
+    /// Call only with the host's own accounted lookup result. No raw provider
+    /// payload is accepted from a remote device. Invalid proposals consume the
+    /// already issued model call, but never produce original-message citations.
+    func read(_ call: CallResult) async throws -> ChatReadReceipt {
+        guard !busy, available() else { throw Failure.exhausted }
+        busy = true
+        defer { busy = false }
+        let snapshot = try await current()
+        let stamp = try ChatReadFrame(.lookup, window: window, reading: reading, deadline: deadline).account(call)
+        try checked(snapshot, adding: stamp)
+        guard let issued = snapshot.state.context.calls[call.id], let start = issued.dispatchedAt,
+              let end = issued.receivedAt, end >= start,
+              end.timeIntervalSince(start) <= Double(LookupLimits.callDuration.components.seconds)
+        else { throw Failure.exhausted }
+        let updated = try await apply(call, stamp: stamp, in: snapshot.state)
+        try checked(try await current(), adding: stamp)
+        guard ContinuousClock.now < deadline, let receipt = updated.receipts.last else { throw Failure.exhausted }
+        try Task.checkCancellation()
+        reading = updated
+        return receipt
+    }
+
+    private func apply(_ call: CallResult, stamp: ChatReadFrame.Account, in state: ServerState) async throws -> ChatReading {
+        func record(_ result: ChatReadReceipt.Result, positions: [Int] = [], hits: [Int] = [],
+                    next: Int? = nil) -> ChatReading {
+            var candidate = reading
+            candidate.preview = [:]
+            candidate.receipts.append(.init(account: stamp, result: result,
+                positions: positions, hits: hits, nextStartAt: next))
+            return candidate
+        }
+        guard let action = try? ChatReadCommand.parse(call.output.text) else { return record(.invalid) }
+        if action == .answer { return record(.answer) }
+        let directory: Bool
+        if case .browse = action {
+            guard LookupLimits.permitsCall(after: reading.receipts.count + 1) else { return record(.invalid) }
+            directory = true
+        } else { directory = false }
+        let search: Bool
+        if case .search = action { search = true } else { search = false }
+        let gaps = Set(window.pairs.indices.filter { window.pairs[$0].gapBefore }.map { $0 + 1 })
+        var pages = reading.originals
+        func fetch(_ n: Int) async throws -> ChatReading.Text {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw Failure.exhausted }
+            let pair = window.pairs[n-1]
+            let user = try await gateway.readWorkspace(pair.user, caller: .run(window.request), in: state)
+            let assistant = try await gateway.readWorkspace(pair.assistant, caller: .run(window.request), in: state)
+            return .init(user: user, assistant: assistant)
+        }
+        if case let .search(_, start, _, _, _) = action {
+            guard window.pairs.indices.contains(start - 1) else { return record(.invalid) }
+            for n in start...window.pairs.count where pages[n] == nil { pages[n] = try await fetch(n) }
+        }
+        let available = pages
+        guard let picks = try? action.select(count: window.pairs.count, breaks: gaps, listed: reading.listed,
+                                            opened: Set(reading.originals.keys), matches: { position, terms in
+            guard let text = available[position] else { return false }
+            return terms.contains { term in
+                text.user.range(of: term, options: [.literal, .caseInsensitive]) != nil ||
+                text.assistant.range(of: term, options: [.literal, .caseInsensitive]) != nil
+            }
+        }) else { return record(.invalid) }
+        guard !picks.groups.isEmpty else { return record(.empty) }
+        for n in Set(picks.groups.joined()).sorted() where pages[n] == nil { pages[n] = try await fetch(n) }
+        func candidate(_ count: Int) throws -> ChatReading {
+            let positions = Set(picks.groups.prefix(count).joined()).sorted()
+            let hits = search ? Array(picks.starts.prefix(count)) : []
+            let next = count < picks.groups.count ? picks.starts[count-1] + 1 : picks.nextStartAt
+            var value = record(directory ? .directory : .originals, positions: positions, hits: hits, next: next)
+            for n in positions {
+                if directory {
+                    value.preview[n] = pages[n]
+                    value.listed.insert(n)
+                } else { value.originals[n] = pages[n] }
+            }
+            _ = try value.plan(.reply, window: window)
+            if LookupLimits.permitsCall(after: value.receipts.count) {
+                _ = try value.plan(.lookup, window: window)
+            }
+            return value
+        }
+        // Shrink only a paged operation, at complete hit boundaries. A
+        // requested range or an all-read either fits in full or stays out.
+        do { return try candidate(picks.groups.count) }
+        catch Failure.tooLarge {
+            guard directory || search else { return record(.tooLarge) }
+            var low = 1, high = picks.groups.count - 1
+            var best = record(.tooLarge)
+            while low <= high {
+                try Task.checkCancellation()
+                let mid = low + (high-low)/2
+                do {
+                    best = try candidate(mid)
+                    low = mid + 1
+                } catch Failure.tooLarge { high = mid - 1 }
+            }
+            return best
+        }
+    }
+}
