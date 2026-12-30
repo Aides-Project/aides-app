@@ -507,10 +507,105 @@ extension HomeResearchReceiverTests {
         }
     }
 
+    @Test(arguments: ["A medical record.", "解释一下故障诊断这个词。", "诊断：测试"])
+    func reviewedQuestionWithMedicalVocabularySurvivesRestart(_ question: String) async throws {
+        try await isolated { f in
+            let base = f.proposal
+            var proposal = HomeResearchProposal(workspaceID: base.workspaceID, requestID: UUID(),
+                chatID: base.chatID, modelID: base.modelID, question: question)
+            #expect(HomeResearchReader.accepts(question))
+            #expect(CloudBoundary.classify(question) == .ordinary)
+            #expect(CloudBoundary.classify(question, field: "diagnosis") == .sensitive)
+            #expect(CloudBoundary.classify(question, inherited: .sensitive) == .sensitive)
+            #expect(CloudBoundary.classify(question, inherited: .localOnly) == .localOnly)
+            proposal.inputPolicyVersion = 1
+            let denied = try await f.post("preview", proposal)
+            #expect((400..<500).contains(denied.status.code))
+            proposal.inputPolicyVersion = AppState.currentInputPolicy
+            let review = try await f.read(f.post("preview", proposal), as: HomeResearchReview.self)
+            let wrongSender = try await f.post("confirm", review, as: f.peer)
+            #expect((400..<500).contains(wrongSender.status.code))
+            let accepted = try await f.confirm(review)
+            let reopened = try await f.reopen()
+            let state = await reopened.store.snapshot()
+            let pin = try #require(state.context.requests[accepted.id])
+            #expect(pin.sensitiveReply == nil)
+            #expect(pin.selection?.messageOnly == true && pin.homeResearch?.subagents == nil)
+            #expect(state.context.calls.isEmpty && state.runs.count == 1)
+            let receiver = Receiver()
+            try #require(try await f.execute(receiver.client(.text), reopened: reopened) == .completed)
+            try #require(receiver.sent.count == 1)
+            let bytes = try #require(receiver.sent.first)
+            let body = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let input = try #require(body["input"] as? [[String: String]])
+            #expect(input == [["role": "user", "content": question]])
+            #expect(body["instructions"] as? String == ServerState.homeResearchInstructions)
+            let result = await reopened.store.snapshot()
+            #expect(result.context.calls.count == 1 && result.context.traces[accepted.id]?.restricted == true)
+        }
+    }
+
+    @Test func medicalVocabularyInTwoReviewedSourcesDoesNotChangeTheirScope() async throws {
+        try await isolated(setupComparison: true) { f in
+            let originals = ["Quote A uses medical record in its glossary.",
+                             "Quote B uses patient history in its glossary."]
+            var ids = [UUID]()
+            for text in originals {
+                let run = try await HomeResearchComparisonTests.ordinarySource(text, service: f.service,
+                    owner: f.owner.deviceID, modelID: f.route.modelID)
+                ids.append(run.inputMessageID)
+            }
+            let base = f.proposal
+            let query = HomeResearchSourceRequest(workspaceID: base.workspaceID, chatID: base.chatID,
+                                                   modelID: base.modelID, query: "Quote")
+            let hits = try await f.read(f.post("compare/search", query), as: [HomeResearchMaterial].self)
+            let materials = try ids.map { id in try #require(hits.first { $0.source.id == id }) }
+            try #require(materials.map(\.text) == originals)
+            let question = "Compare how the quotes describe a medical record."
+            let proposal = HomeResearchProposal(workspaceID: base.workspaceID, requestID: UUID(),
+                chatID: base.chatID, modelID: base.modelID, question: question, sources: materials.map(\.source))
+            let denied = try await f.post("compare/preview", proposal, as: f.peer)
+            #expect((400..<500).contains(denied.status.code))
+            let review = try await f.read(f.post("compare/preview", proposal), as: HomeResearchReview.self)
+            #expect(review.materials == materials)
+            let accepted = try await f.read(f.post("compare/confirm", review), as: HomeResearchSummary.self)
+            let receiver = Receiver()
+            try #require(try await f.execute(receiver.client(.text)) == .completed)
+            try #require(receiver.sent.count == 1)
+            let text = String(decoding: try #require(receiver.sent.first), as: UTF8.self)
+            #expect(text.contains(question) && originals.allSatisfy { text.contains($0) })
+            #expect(!text.contains("QR32") && !text.contains("KM71"))
+            let stored = await f.service.store.snapshot()
+            let pin = try #require(stored.context.requests[accepted.id])
+            #expect(pin.selection?.workspaceSources == proposal.sources && pin.homeResearch?.subagents == nil)
+            #expect(pin.sensitiveReply == nil && pin.selection?.lookup == false)
+        }
+    }
+
+    @Test func homeAcceptsMedicalVocabularyWithoutEscalatingToCloud() async throws {
+        try await isolated { f in
+            var action = HomeAgentAction(workspaceID: f.proposal.workspaceID, action: .ask)
+            action.conversationID = UUID()
+            action.question = "What is a medical record?"
+            let answer = try await f.service.homeAction(action, device: f.owner.deviceID)
+            #expect(!answer.modelAvailable && answer.conversations.first?.turns.first?.question == action.question)
+            action.inputPolicyVersion = 1
+            let older = action
+            await #expect(throws: Abort.self) {
+                try await f.service.homeAction(older, device: f.owner.deviceID)
+            }
+            let final = try await f.home(f.owner)
+            #expect(final.conversations.first?.turns.count == 1)
+            #expect(await f.service.store.snapshot().context.calls.isEmpty)
+        }
+    }
+
     @Test func forgedOrReplayedReviewsCannotChangeAnyApprovedField() async throws {
         try await isolated { f in
             let base = f.proposal
-            for text in ["  ", String(repeating: "x", count: 20_001), "A medical record.", "password: demo"] {
+            for text in ["  ", String(repeating: "x", count: 20_001), "Medical record with SSN 123-45-6789",
+                         "病历与护照号 A1234567", "password: demo", "Discuss diagnosis. Password: synthetic"] {
+                #expect(!HomeResearchReader.accepts(text))
                 let invalid = HomeResearchProposal(workspaceID: base.workspaceID, requestID: UUID(),
                     chatID: base.chatID, modelID: base.modelID, question: text)
                 let response = try await f.post("preview", invalid)
