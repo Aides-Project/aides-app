@@ -46,7 +46,7 @@ struct FieldGateTests {
             for mark in trace where mark.hasPrefix("deny.") {
                 denials.append(String(mark.dropFirst(5)))
             }
-            observed = trace.filter { $0.hasPrefix("signal.") }
+            observed += trace.filter { $0.hasPrefix("signal.") }
             ready = capture.ready
             available = capture.ops.count
             guard let rule = capture.rule else { return }
@@ -75,14 +75,14 @@ struct FieldGateTests {
                 reason = first
                 switch first {
                 case "unselectedSource": category = "noGrant"
-                case "recordIntersection","conflictingBindings","conflictingQualifier","multipleAliases",
+                case "nounConflict","recordIntersection","conflictingBindings","conflictingQualifier","multipleAliases",
                      "ambiguousName","ambiguousBinding","narrowedSource","areaConflict","excludedOwner",
                      "methodConflict","predicateConflict","ambiguousOwner": category = "conflict"
-                case "outputColumn","projectionField","missingPageColumn","subjectField": category = "field"
+                case "unavailableField","outputColumn","projectionField","missingPageColumn","subjectField": category = "field"
                 case "recordLiteral": category = rule.recordRestriction?.probeKind == "title" ? "title" : "predicate"
-                case "recordSource","noMatchingOwner","unboundSource","subjectOwner": category = "source"
+                case "subjectEligibility","recordSource","noMatchingOwner","unboundSource","subjectOwner": category = "source"
                 case "noApprovedPopulation": category = "population"
-                case "titleIntentConflict","unresolvedComparison","unresolvedPageOutput","pagePrerequisite",
+                case "unaccountedClause","unprovenAction","titleIntentConflict","unresolvedComparison","unresolvedPageOutput","pagePrerequisite",
                      "comparisonPolicy","separateCommand","indirectRequest","directAction","quotedArgument",
                      "unnamedExclusion","excludedOrQuoted","noSingleSelection","multipleChoices",
                      "projectionScope","unparsedClauses","pageCeiling","location","menuCounts",
@@ -128,11 +128,26 @@ struct FieldGateTests {
             let chosen = Set(pin.selection?.approved ?? [])
             var report = Report(stage:"scope",category:"noGrant",reason:"lookupOff",
                                 frozenScope:pin.basis?.lookupScope?.rawValue,selected:chosen.count)
+            // Discovery can be closed before the first ReadConditions.
+            // Preserve the existing frozen scope, not a guessed explanation
+            // for it. The signals below never decide a result or a grant.
+            let intent = LookupIntent(q)
+            if intent.suspended { report.observed.append("signal.suspended") }
+            if intent.supplied { report.observed.append("signal.supplied") }
+            if intent.conflictingNames { report.observed.append("signal.conflictingNames") }
+            if intent.unparsedTitle { report.observed.append("signal.unparsedTitle") }
+            if !intent.excluded.isEmpty { report.observed.append("signal.excludedSource") }
             guard pin.selection?.lookup == true, !pin.steering.noLookup else { return report }
             guard !chosen.isEmpty else { report.reason = "noSelectedSource"; return report }
             guard let basis = pin.basis, !basis.blocksDiscovery else {
-                report.category = "restriction"
-                report.reason = "discoveryBound"
+                switch pin.basis?.lookupScope {
+                case .noTools, .noToolsOrMethods:
+                    (report.category,report.reason) = ("hardStop","toolsDisabled")
+                case .messageOnly:
+                    (report.category,report.reason) = ("restriction","messageOnly")
+                default:
+                    (report.category,report.reason) = ("restriction","discoveryBound")
+                }
                 return report
             }
             guard basis.approvedCloud, !model.kind.isLocal, pin.steering.sequence == 0,
@@ -214,6 +229,18 @@ struct FieldGateTests {
         #expect(delayed.forbidden == true)
         #expect(delayed.notReached.contains("barrier.prior"))
         #expect(!delayed.denials.isEmpty)
+        let conflict = try await Self.inspect(.init(question:"Can you find a note titled Kite in Tasks?",
+                                                     proposal:nil, grants:"both"))
+        #expect(conflict.category == "conflict" && conflict.denials.contains("nounConflict"))
+        #expect(conflict.notReached.contains("exclusions"))
+        let noTools = try await Self.inspect(.init(question:"Do not use tools. " + question,
+                                                    proposal:nil, grants:"tasks"))
+        #expect(noTools.reason == "toolsDisabled" && noTools.path.isEmpty)
+        let policy = try await Self.inspect(.init(question:"Get my approval before making changes. Go ahead and check the priority of Pine in Tasks.",
+                                                   proposal:nil, grants:"both"))
+        #expect(policy.path.contains("separatePolicy"))
+        #expect(policy.path.contains("population") && policy.category == "population")
+        #expect(policy.denials == ["noApprovedPopulation","separateCommand"])
         let local = try await Self.inspect(.init(question:"只在本机处理，不要请求云模型。" + question,
                                                  proposal:nil, grants:"tasks"))
         #expect(local.reason == "localOnly" && local.path.isEmpty)

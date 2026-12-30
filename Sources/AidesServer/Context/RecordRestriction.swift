@@ -147,7 +147,12 @@ struct RecordRestriction: Equatable, Sendable {
             needsExactList = !value.isEmpty && target == nil
             if cloudLists, let field = subject.column {
                 guard let key = lists.first(where: { $0.location == subject.address })?.projectionKey(field)
-                else { target = nil; return }
+                else {
+                    #if DEBUG
+                    ListReadProbe.check?("deny.unavailableField")
+                    #endif
+                    target = nil; return
+                }
                 requestedColumn = key
                 exactTitleRead = true
                 asksForField = subject.asksForField
@@ -157,6 +162,9 @@ struct RecordRestriction: Equatable, Sendable {
             // field, literal and address can all be recovered from a suffix.
             if cloudLists, direct.split(whereSeparator: { "。！？.!?;；，,\n".contains($0) })
                 .filter({ !$0.trimmingCharacters(in:.whitespaces).isEmpty }).count != 1 {
+                #if DEBUG
+                ListReadProbe.check?("deny.unaccountedClause")
+                #endif
                 target = nil
                 return
             }
@@ -411,7 +419,12 @@ struct RecordRestriction: Equatable, Sendable {
         if cloudLists, let typed = marker.output.wholeMatch(of: /([\p{L}_-]+)\s+(?:named|called|titled)\s*/.ignoresCase()) {
             let noun = typed.1.lowercased()
             guard ["entry", "record", "item"].contains(noun) || Self.collection(action, matches:noun)
-            else { return }
+            else {
+                #if DEBUG
+                ListReadProbe.check?("deny.nounConflict")
+                #endif
+                return
+            }
         }
         let directive = command.wholeMatch(of: /(?:please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: the)?(?: (?:entry|record|item))?/.ignoresCase()) != nil
         // The fallback scanner recognizes a title wherever it occurs. It is
@@ -420,7 +433,12 @@ struct RecordRestriction: Equatable, Sendable {
         if cloudLists, !chinese, marker.output.contains(/\b(?:named|called|titled)\b/.ignoresCase()),
            !directive {
             guard command.wholeMatch(of: /(?:(?:can|could|would) you (?:please )?|please )?(?:find|read|check|show|look up|show me|give me)(?: only)?(?: (?:a|an|the))?/.ignoresCase()) != nil
-            else { return }
+            else {
+                #if DEBUG
+                ListReadProbe.check?("deny.unprovenAction")
+                #endif
+                return
+            }
         }
         value = tail
         target = action.location
@@ -760,7 +778,12 @@ struct RecordRestriction: Equatable, Sendable {
               op.listStringFields.contains("title"), !op.listStringFields.contains("name"),
               let inputs = op.descriptor["input"]?["properties"],
               inputs["filter"]?["type"] == .string("object") || inputs["where"]?["type"] == .string("array")
-        else { return (nil, literal, nil, false) }
+        else {
+            #if DEBUG
+            ListReadProbe.check?("deny.subjectEligibility")
+            #endif
+            return (nil, literal, nil, false)
+        }
         return (op.location, literal, column, asksForField)
     }
 
