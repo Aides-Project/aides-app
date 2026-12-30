@@ -37,6 +37,20 @@ struct ChatHistory {
     private let planningTail: [(Int, [Message])]
     var planningTurns: [[Message]] { planningTail.map(\.1) }
 
+    /// A withheld exchange is a structural break. Ordinary replies may use
+    /// only the subsequent pairs, even if the prompt asks for older messages.
+    /// Explicit sources and reviewed intervals have separate validation.
+    func automaticTail(for request: ContextRequest, local: Bool) -> Int? {
+        guard let recentSinceGap, request.sensitiveReply == nil,
+              request.projectWork == nil, request.handoffDigest == nil else { return nil }
+        if local {
+            guard request.selection == nil, request.editIntent == nil, request.basisVersion == 1,
+                  request.basis?.target.provider.isLocal == true, request.basis?.attachmentDigest == nil
+            else { return nil }
+        } else if request.selection?.reference != nil { return nil }
+        return recentSinceGap
+    }
+
     /// Only final-reply history can use the verified additions. Keep them
     /// out of excerpts, planning choices, source locators and raw messages.
     func replyText(_ message: Message) -> String {
