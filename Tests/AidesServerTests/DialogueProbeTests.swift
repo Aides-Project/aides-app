@@ -161,18 +161,29 @@ struct DialogueProbeTests {
             }
             return input
         }
-        if dialogue.capacity && remaining > 0 {
-            // The model may see the aggregate size of its approved slice.
-            // This local estimate never approves the next request.
-            let now = try units(material(rules,pairs))
-            let all = try units(material(rules,dialogue.pairs))
-            rules = rules.replacing("CURRENT_U",with:String(format:"%9d",now))
-                         .replacing("ALL_UNITS",with:String(format:"%9d",all))
+        func estimated(_ original: String) throws -> ModelContext {
+            guard dialogue.capacity && remaining > 0 else { return material(original,pairs) }
+            let now = try units(material(original,pairs))
+            let all = try units(material(original,dialogue.pairs))
+            var measured = original.replacing("CURRENT_U",with:String(format:"%9d",now))
+                                   .replacing("ALL_UNITS",with:String(format:"%9d",all))
             if dialogue.paged {
-                rules = rules.replacing("SPARE___U",with:String(format:"%9d",max(0,budget.limit-now)))
+                measured = measured.replacing("SPARE___U",with:String(format:"%9d",max(0,budget.limit-now)))
             }
+            return material(measured,pairs)
         }
-        let input = material(rules,pairs)
+        var input = try estimated(rules)
+        if dialogue.paged, remaining > 0, results.last?.positions.isEmpty == true,
+           !budget.accommodates(input) {
+            // A full preceding page can leave less room than a no-data receipt
+            // needs. Shorten only the static search help. Never shrink evidence,
+            // suppress the receipt, reinterpret a request or exceed the limit.
+            let compact = """
+            {"action":"search","terms":["word"],"startAt":1,"maxHits":4,"precedingPairs":0,"followingPairs":0} ANY of 1–12 literal terms, case insensitive in either role. Page up to 1–1024 new hits as space allows. Skip visible windows.
+            {"action":"around","positions":[1],"precedingPairs":1,"followingPairs":1} visible positions only. Both commands allow 0–3 pairs each side.
+            """
+            input = try estimated(rules.replacing(search,with:compact))
+        }
         guard budget.accommodates(input) else { throw Capacity(required:try units(input)) }
         var deps = PlanDependencies(local:false,scopeRevision:pin.scope.revision,
                                     taskID:pin.taskID,attemptID:pin.attemptID)
@@ -775,6 +786,28 @@ struct DialogueProbeTests {
                 #expect(receipt.nextStartAt == hits.count*3)
             }
         }
+    }
+
+    @Test func aFullPageStillAllowsTheNextCapacityReceipt() async throws {
+        let grant = ProbeStory.Grant(version:"synthetic-chat-v5",first:1,last:56,
+                                     lastPairs:nil,fromDay:nil,throughDay:nil)
+        let turns: [[String]] = (1...56).map { i in
+            if i <= 50 && !i.isMultiple(of:2) { return ["Atlas dispatch \(i)","Closed."] }
+            return ["Marker \(i). " + Array(repeating:"foam",count:22).joined(separator:" "),"Recorded."]
+        }
+        let page = #"{"action":"search","terms":["Atlas"],"maxHits":100,"precedingPairs":1,"followingPairs":1}"#
+        let story = ProbeStory(turns:turns,ask:"Was the Atlas order approved?",grant:grant,days:nil,
+                               window:8192,scripts:[page,page,"Missing evidence."],revoke:nil,lookup:true)
+        let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let report = await Self.run(story,in:folder)
+        try #require(report.stage == "complete" && report.frames.count == 3)
+        let second = try #require(report.frames[1].localResult)
+        #expect(second.positions.isEmpty && second.requiredUnits != nil)
+        #expect(report.frames[1].positions == report.frames[2].positions)
+        let data = try Data(contentsOf:folder.appending(path:"02.request.json"))
+        #expect(String(decoding:data,as:UTF8.self).contains("First window needs"))
     }
 }
 #endif
