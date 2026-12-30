@@ -44,8 +44,8 @@ python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared \
 未按段划分的团队请求使用独立的 `team-input.txt`，旧包无法读取普通问题文件来提交这些内容。脚本在首次显示请求前核对主机的 `mode.json`。只有显式选择旧版对照才在对应测试任务中开启临时兼容开关。未确认的请求使用 `reviewRequired=true`，若仍出现模型请求则立即停止验收。
 
 ## 按段选择两份原文的比较范围
+
 普通聊天仅用行首的 `I1:`、`I2:`（或全角冒号）按顺序声明两份原文。各段都要有正文。普通标题如 `Quote A`、`Quote B` 没有分段作用。下面的整题共享负例预期退出码为 2，仅有 `DIAGNOSTIC`，核对 `kind=scopedInputRequired`、`sharedInput=true`、`dispatched=0`。若需分发，另行指定每段接收方。
-用下列合成问题验证整题共享仍受主机的双原文限制。预期退出码为 2，只有 `DIAGNOSTIC`，其中 `kind=scopedInputRequired`、`sharedInput=true`、`dispatched=0`。若继续复验，保留两份原文，另行指定每一段的接收方。脚本不会自动重试或为你选择范围。
 
 ~~~sh
 python3 -B "$F" run --bundle "$B" --sha256 "$H" --team --shared --grants none \
