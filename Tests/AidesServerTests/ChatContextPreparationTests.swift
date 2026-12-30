@@ -262,8 +262,9 @@ extension ChatContextPreparationTests {
         #expect(input.history.isEmpty)
         let restricted = chat.messages[17].id
         state.context.traces[restricted]?.restricted = false
-        let restored = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
-        #expect(restored.history.map(\.text) == (3...8).flatMap { ["U\($0)", "A\($0)"] })
+        let eligible = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        let expectedEligible = (3...8).flatMap { ["U\($0)", "A\($0)"] }
+        #expect(eligible.history.map(\.text) == expectedEligible)
         #expect(input.currentMessage.text == "Current")
         state.contextVisibility = [chat.messages[14].id: 0]
         let hidden = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
