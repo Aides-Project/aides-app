@@ -37,22 +37,13 @@ struct RecallDirections {
         var question = false
         for clause in readClauses {
             guard clause.utf8.count <= 512 else { return nil }
-            let number: String
-            if let range = clause.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|include) only |(?:limit|restrict) the model to )(?:our |the )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
-                number = String(range.1)
-            } else if let range = clause.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly) (?:the |our )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?) (?:with|to) (?:the )?(?:model|assistant)/) {
-                number = String(range.1)
-            } else if let range = clause.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the )?([a-z0-9]+) (?:rounds?|exchanges?|turns?) immediately (?:before|preceding) (?:this question|this message)/) {
-                number = String(range.1)
-            } else if let range = clause.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:只|仅)(?:把|用|看|参考|能读|允许模型读)(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)轮(?:聊天|对话|问答)(?:交给模型|发给模型|给模型看)?/) {
-                number = String(range.1)
-            } else {
+            guard let number = HistoryWindow.exactPairCount(in: clause) else {
                 // Another directive, a condition, or an ambiguous pronoun
                 // cannot be satisfied by choosing a tail. Allow a separate
                 // veto naming only saved facts, and one content question.
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:请)?(?:不要|不许|别|禁止)(?:读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
-                guard !question, clause.contains(/^(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
+                guard !question, clause.contains(/^(?:remind me )?(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
                       !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
                 question = true
                 continue
@@ -265,6 +256,30 @@ struct RecallDirections {
     private struct HistoryWindow {
         let hasCount, restrictsInput, hasDeliveryLimit: Bool
 
+        /// A verified interval can satisfy only a complete tail of pairs.
+        /// Consume the entire instruction, without dropping qualifiers,
+        /// extra sources, omissions or the identity of the recipient.
+        static func exactPairCount(in clause: String) -> String? {
+            let english = clause
+                .replacing(/ (?:in|of) (?:this|our) (?:chat|conversation)$/, with:"")
+                .replacing(/\b(?:rounds? of )?(?:question[ -]and[ -]answer|q\s*&\s*a)(?: pairs?)?$/, with:"exchanges")
+                .replacing(/\b(?:complete|full|whole) (?=turns?\b|rounds?\b|exchanges?\b)/, with:"")
+            if let range = english.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|using|include) (?:only|just) |(?:limit|restrict) the model to |stick to )(?:our |the )?(?:last|latest|final|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
+                return String(range.1)
+            }
+            if let range = english.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly) (?:the |our )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?) (?:with|to) (?:the )?(?:model|assistant)/) {
+                return String(range.1)
+            }
+            if let range = clause.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the )?([a-z0-9]+) (?:rounds?|exchanges?|turns?) immediately (?:before|preceding) (?:this question|this message)/) {
+                return String(range.1)
+            }
+            let chinese = clause.replacing(" ", with:"")
+            if let range = chinese.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:(?:只|仅)(?:把|用|看|参考|能读|允许模型读)|(?:把|将)?(?:参考|查阅|读取)?范围(?:限定|限制)在)(?:我|我们)?(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)(?:轮(?:完整的?)?(?:问答|聊天|对话)|次提问(?:和|及)(?:你)?对应的?(?:回答|答复))(?:交给模型|发给模型|给模型看|里|中)?/) {
+                return String(range.1)
+            }
+            return nil
+        }
+
         init(_ clause: String) {
             // Quantity belongs to a dialogue unit. A number of days,
             // products, sentences or repetitions is not such a unit.
@@ -282,7 +297,7 @@ struct RecallDirections {
             let exclusive = before.contains(/(?:只|仅)(?:能|可|需|许|允许)?(?:把|从|参考|读|看|用|查|依|根据|选|取|限|基于)|限定|限制|限于|最多|不超过|\b(?:only|just|solely|exclusively|exactly|at most|no more than|limit(?:ed|ing)?|restrict(?:ed|ing)?|confine(?:d)?|stick to)\b/)
             let trailing = clause[start...].contains(/(?:为限|以内|以外.*(?:不用|别用|不许))|\b(?:only|alone|at most)\s*$/)
             restrictsInput = exclusive || trailing
-            let exposure = clause.contains(/模型|输入|请求里|接收方|\b(?:model|input|prompt|recipient)\b/)
+            let exposure = clause.contains(/模型|助手|输入|请求里|接收方|\b(?:model|assistant|input|prompt|recipient)\b/)
             let delivery = clause.contains(/\b(?:share|show|give|pass|provide|forward|send|include|supply|feed)\b|(?:给|交给|转给|发给|传给)(?:它|模型|助手)/)
             let access = clause.contains(/(?:参考|查|读|看|使用|依据|交给|转给|展示|对外|传给)|\b(?:consult|show|pass|access|read|use|see|send|available|rely)\b/)
             let bound = clause.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively|just|exactly|at most|no more than)\b|(?:仅限|最多|不超过)/)

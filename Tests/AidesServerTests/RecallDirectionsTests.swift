@@ -295,7 +295,7 @@ struct RecallDirectionsTests {
                           "Show at most the last 2 messages.",
                           "只把最后三轮给模型。"] {
             let rule = RecallDirections(directive)
-            #expect(rule.requiresRange && rule.excludeChat && rule.excludeSaved)
+            #expect(rule.requiresRange && rule.excludeChat && rule.excludeSaved, "counted source=\(directive)")
         }
         for directive in ["Summarize the last three turns in just a sentence.",
                           "Translate “Give the model exactly the last two rounds.”",

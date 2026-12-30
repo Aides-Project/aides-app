@@ -794,6 +794,45 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func countedDialogueRequiresTheExactReviewedPairs() async throws {
+        let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
+        for (ask, count) in [
+            ("只看最近三轮完整问答，邀请函的系带是什么颜色？", 3),
+            ("请把参考范围限定在我最近 2 次提问和你对应的回答里。邀请函配的是什么颜色的系带？", 2),
+            ("Using only the last three complete question-and-answer pairs, what color is the invitation ribbon?", 3),
+            ("Remind me which pattern we're using. Stick to the final two rounds of Q&A in this chat.", 2)
+        ] {
+            let row = Story(id:.label("wholePairs"), turns:pairs, ask:ask, peer:true)
+            let rules = RecallDirections(ask)
+            #expect(rules.requiresRange)
+            #expect(rules.exactTail == count)
+            let start = 7-count
+            for mode in 0...4 {
+                let selected: Range<Int>? = mode == 2 ? (start-1)..<7 : mode == 4 ? start..<7 : nil
+                let quote: Range<Int>? = mode == 3 ? start..<7 : nil
+                let raw = try await replay(row,window:32768,text:false,lookup:mode == 1,
+                                           interval:selected,referenceTurns:quote)
+                let result = try #require(try JSONSerialization.jsonObject(with:raw) as? [String:Any])
+                let sent = result["ok"] as? Bool == true
+                let stage = result["errorStage"] as? String ?? "complete"
+                print("counted-pairs count=\(count) mode=\(mode) stage=\(stage)")
+                if mode == 4 {
+                    #expect(sent)
+                    #expect(result["selectedReferenceOrder"] as? [Int] == Array(2*start..<14))
+                    #expect(result["reviewedOriginalsMatch"] as? Bool == true)
+                    #expect(result["wireHistoryCount"] as? Int == 0 && result["lookups"] as? Int == 0)
+                    #expect(result["executionWireMatches"] as? Bool == true)
+                } else {
+                    #expect(!sent && stage == "admission")
+                    #expect(result["calls"] == nil)
+                    if mode < 2 {
+                        #expect(result["noPendingTask"] as? Bool == true && result["historyUnchanged"] as? Bool == true)
+                    }
+                }
+            }
+        }
+    }
+
     @Test func boundedSharingBlocksUnreviewedSources() async throws {
         let pairs = (1...7).map { ["Sample " + String($0), "Reply " + String($0)] }
         let row = Story(id:.label("bounded"), turns:pairs, ask:"Please share just the last 3 turns with the model. Leave stored project facts out. What ribbon colour did I choose?", peer:true)
