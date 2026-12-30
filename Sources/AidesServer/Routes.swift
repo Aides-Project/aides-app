@@ -179,6 +179,15 @@ func configureRoutes(_ app: Application, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         return try await json(service.startHandoff(id(request), input: decode(HandoffStart.self, request), deviceID: device))
     }
+    api.get("tasks", ":id", "tool-review") { request in
+        let device = try await service.authenticatedDevice(request)
+        return try await json(service.reviewToolAction(task: id(request), device: device, decision: nil))
+    }
+    api.on(.POST, "tasks", ":id", "tool-review", body: .collect(maxSize: "1kb")) { request in
+        let device = try await service.authenticatedDevice(request)
+        let decision = try decode(AgentActionReviews.Decision.self, request)
+        return try await json(service.reviewToolAction(task: id(request), device: device, decision: decision))
+    }
     api.post("tasks", ":id", "cancel") { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.cancelTask(id(request), deviceID: device))

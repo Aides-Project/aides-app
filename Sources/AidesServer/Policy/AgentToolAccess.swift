@@ -15,17 +15,22 @@ extension ServerState {
         guard let grant = pin.selection?.agentTools, grant.offer == agentToolOffer(for: pin.deviceID),
               pin.needsNewApproval != true, pin.followUps?.isEmpty != false,
               context.mail[pin.taskID] == nil, pin.basisVersion == 12,
-              !AgentToolAccess.conflicts(text, grant: grant)
+              AgentToolAccess(text, grant: grant, local: pin.basis?.target.provider.isLocal == true).enabled
         else { throw StorageError("The tool approval has ended. Review the model and tools again.") }
     }
 }
 
-enum AgentToolAccess {
+struct AgentToolAccess: Sendable {
+    private(set) var search = false
+    private(set) var open = false
+    private(set) var terminal = false
+    var enabled: Bool { search || open || terminal }
     static let denied = "Check the host, model and one-message tool permissions. Full terminal access can also use the network."
 
-    static func conflicts(_ text: String, grant: AgentToolGrant) -> Bool {
+    init(_ text: String, grant: AgentToolGrant, local: Bool) {
         // Strictly additive vetoes. A positive phrase cannot grant an action.
-        guard !CloudDeliveryRestriction.applies(to: text) else { return true }
+        let deviceBound = CloudDeliveryRestriction.applies(to: text)
+        guard local || !deviceBound else { return }
         var value = text.precomposedStringWithCompatibilityMapping.lowercased()
         value.unicodeScalars.removeAll { $0.properties.isDefaultIgnorableCodePoint }
         value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -33,11 +38,15 @@ enum AgentToolAccess {
         func excludes(_ target: String) -> Bool {
             value.range(of: denied + #"[^，。！？.!?;；]{0,40}(?:"# + target + ")", options:.regularExpression) != nil
         }
-        if value.contains(/(?:只(?:能|许|用|限|在)?(?:在)?(?:本机|本地|这台)|离线(?:处理|回答|完成|运行)|\b(?:offline only|stay offline|work offline|local only|on-device only)\b)/) ||
-            excludes(#"联网|网络|上网|互联网|外网|出网|\b(?:network|internet|online)\b"#) { return true }
-        if grant.web && excludes(#"网页|网站|搜索|浏览|\b(?:web|search|brows\w*|open urls?)\b"#) { return true }
-        if grant.terminal && excludes(#"终端|运行命令|执行命令|\b(?:shell|terminal|run commands?)\b"#) { return true }
-        return false
+        guard !value.contains(/\b(?:offline only|stay offline|work offline|without internet)\b|离线(?:处理|回答|完成|运行)/),
+              !excludes(#"联网|网络|上网|互联网|外网|出网|\b(?:network|internet|online)\b"#) else { return }
+        terminal = grant.terminal && !excludes(#"终端|运行命令|执行命令|\b(?:shell|terminal|run commands?)\b"#)
+        guard grant.web, !deviceBound else { return }
+        let noWeb = excludes(#"使用网页|访问网页|用网页|\b(?:use the web|web access|web tools)\b"#)
+        search = !noWeb && !excludes(#"搜|检索|\b(?:search\w*|google|look up)\b"#)
+            && !value.contains(/只(?:要|需|许)?打开|\bonly open\b/)
+        open = !noWeb && !excludes(#"打开|访问|浏览|\b(?:brows\w*|visit|open|fetch)\b"#)
+
     }
 }
 
@@ -50,7 +59,7 @@ extension AidesService {
               route.modelID == selection.modelID, input.approveCloud == !route.kind.isLocal,
               input.operation == nil, input.targetDevice == nil, input.attachments?.isEmpty != false,
               input.sensitiveReply == nil, input.cloudPreferenceRevision == nil,
-              !AgentToolAccess.conflicts(input.text, grant: grant),
+              AgentToolAccess(input.text, grant: grant, local: route.kind.isLocal).enabled,
               host.consumeDesktopProof(proof, workspace: grant.offer.workspace, device: device)
         else { throw Abort(.forbidden, reason: AgentToolAccess.denied) }
     }
