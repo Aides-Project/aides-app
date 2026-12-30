@@ -42,7 +42,7 @@ struct LookupFixture {
          file: String = "Standard.md", contents: String = "Offline evidence",
          library: URL = ComponentTests.library, manual: Bool = true, chooseBoth: Bool = false,
          initialState: ServerState = ServerState(), lookup: Bool? = nil,
-         selectedOnly: Bool = false, selectSkill: Bool = false) throws {
+         selectedOnly: Bool = false, selectSkill: Bool = false, messageOnly: Bool = false) throws {
         // Live-store tests seed the fixture from their host before freezing
         // grants. Standalone fixtures also exercise historical snapshots.
         state = initialState
@@ -80,10 +80,9 @@ struct LookupFixture {
 
         var request = ContextRequest(scope: try state.resolve(chat), deviceID: owner.id, taskID: task.id, origin: user.id,
             modelID: model.id, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision)
-        // This is a lookup fixture. Admit resource discovery explicitly.
-        // A named selection by itself never opts into discovery. Set lookup
-        // to false to exercise the ordinary host with no selection at all.
-        let picked = required || selected != nil || chooseBoth || selectedOnly || selectSkill
+        // Ordinary discovery is independent of the legacy lookup flag.
+        // Only explicit isolation should remove the default directory.
+        let picked = required || selected != nil || chooseBoth || selectedOnly || selectSkill || messageOnly
         let discover = lookup ?? !picked
         if discover || picked {
             var selection = TurnSelection(revision: state.contextRevision ?? 0)
@@ -92,6 +91,7 @@ struct LookupFixture {
             selection.lookup = discover
             selection.documents = required ? [missing.id] : (chooseBoth || selectedOnly ? [first.id] : [])
             if selectedOnly { selection.selectedOnly = true }
+            if messageOnly { selection.messageOnly = true }
             if chooseBoth || selectSkill { selection.skill = method.id }
             selection.reference = selected?.id
             request.selection = selection

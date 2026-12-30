@@ -26,15 +26,20 @@ struct LookupScopeTests {
         "Hello"
     ]
 
-    @Test(arguments: questions, [false, true])
-    func onlyAnExplicitGrantOffersDiscovery(_ question: String, _ enabled: Bool) async throws {
+    enum Mode: CaseIterable { case automatic, legacyFlag, messageOnly }
+
+    @Test(arguments: questions, Mode.allCases)
+    func discoveryFollowsTheFrozenPolicy(_ question: String, _ mode: Mode) async throws {
+        let enabled = mode != .messageOnly
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let note = ContextNote(scope: .global, type: .fact, value: "Standard meeting LK67")
-        let f = try LookupFixture(root, question: question, note: note, manual: false, lookup: enabled)
+        let f = try LookupFixture(root, question: question, note: note, manual: false, lookup: mode == .legacyFlag,
+                                  messageOnly: mode == .messageOnly)
+        #expect((f.pin.selection == nil) == (mode == .automatic))
         try f.pin.validateFormat()
         let basis = try #require(f.pin.basis)
-        #expect(basis.lookupScope == (enabled ? .standard : .noDiscovery))
+        #expect(basis.lookupScope == (enabled ? .standard : .messageOnly))
         #expect(basis.namedFile == nil)
         #expect((basis.workspaceRead != nil) == enabled)
         var turn = try await f.session()
@@ -52,7 +57,7 @@ struct LookupScopeTests {
         try answer.dependencies.validate(f.pin, state: f.state, registry: f.registry)
         let latest = fixedState(f.state)
         if !enabled {
-            #expect(f.pin.selection == nil && basis.bindings.isEmpty && basis.documents.isEmpty)
+            #expect(f.pin.selection?.messageOnly == true && basis.bindings.isEmpty && basis.documents.isEmpty)
             #expect(basis.operationGrants == nil && turn.catalog.resources.isEmpty)
             #expect(throws: StorageError.self) { try turn.plan(.lookup, model: f.model) }
             let guessed = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"}]}"#
@@ -95,17 +100,28 @@ struct LookupScopeTests {
         let f = try LookupFixture(root, question:"Use review-spec.", manual:true, lookup:true)
         var turn = try await f.session()
         let basis = try #require(f.pin.basis)
-        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
-        #expect(turn.catalog.skills.isEmpty)
+        let method = try #require(f.state.bindings?.first { $0.kind == .skill && $0.entry == "review-spec" })
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString, method.id.uuidString])
+        #expect(turn.catalog.skills.map(\.binding.id) == [method.id])
         _ = try turn.plan(.lookup, model:f.model)
         #expect(turn.offers.contains { $0.op == "search_resources" })
-        #expect(!turn.offers.contains { $0.op == "load_skill" })
-        for handle in ["s1","review-spec"] {
+        let offer = try #require(turn.offers.first { $0.op == "load_skill" })
+        for handle in ["s999","review-spec"] {
             let load = #"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#
             await #expect(throws: LookupFailure.self) { try await turn.evaluate(load,latest:fixedState(f.state)) }
         }
         #expect(turn.reads == 0 && !turn.items.contains { $0.kind == .skill })
         #expect(f.audit.opened.isEmpty && f.audit.physicalReads.isEmpty)
+        let load = #"{"requests":[{"op":"load_skill","handle":"\#(offer.handle)"}]}"#
+        _ = try await turn.evaluate(load, latest: fixedState(f.state))
+        let result = try turn.plan(.reply, model: f.model)
+        #expect(result.trace.sources.filter { $0.kind == .skill }.map(\.location.id) == [method.id])
+        #expect(turn.reads == 1 && f.audit.opened.isEmpty)
+        var revoked = f.state
+        revoked.bindings?.removeAll { $0.id == method.id }
+        #expect(throws: StorageError.self) {
+            try result.dependencies.validate(f.pin, state: revoked, registry: f.registry)
+        }
     }
 
     @Test(arguments: questions, [false, true])
