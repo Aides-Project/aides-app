@@ -11,7 +11,7 @@ struct LocalLookupMenuTests {
     enum Mode: CaseIterable { case ordinary, lookup, messageOnly }
 
     @Test(arguments: Mode.allCases, ["Just say hello.", "Find the files and ask another assistant."])
-    func theLocalLookupSwitchAloneMakesTheDirectoryAvailable(_ mode: Mode, _ question: String) async throws {
+    func ordinaryLocalTurnsOfferSearchUnlessRestrictedToThisMessage(_ mode: Mode, _ question: String) async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let sender = try await service.pair(code: service.host.createInvite(), name: "Synthetic")
             let model = ModelProfile(name: "Synthetic", kind: .mlx, endpoint: "", model: "local", downloadAvailable: true)
@@ -50,10 +50,14 @@ struct LocalLookupMenuTests {
             let registry = ComponentRegistry(workspace: service.host.directory)
             var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                              model: model, registry: registry, base: base)
-            #expect(turn.needsLookup == (mode == .lookup))
+            let mayDiscover = mode != .messageOnly
+            #expect(pin.basis?.defaultTools == mayDiscover)
+            #expect(turn.needsLookup == mayDiscover)
             let plan = try turn.plan(turn.needsLookup ? .lookup : .reply, model: model)
             let text = try plan.input.reviewableText()
-            #expect(text.contains("search_workspace(query)") == (mode == .lookup))
+            #expect(text.contains("search_workspace(query)") == mayDiscover)
+            #expect(plan.purpose == (mayDiscover ? .lookup : .reply))
+            #expect(plan.trace.sources.allSatisfy { $0.kind != .memory && $0.kind != .reference })
             #expect(!text.contains("Unrequested Z934") && !text.contains("\"spawn\""))
             #expect(plan.input.currentMessage.text == question && state.context.calls.isEmpty)
             let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)

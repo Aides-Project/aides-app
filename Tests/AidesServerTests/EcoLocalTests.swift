@@ -165,8 +165,8 @@ struct EcoLocalTests {
         #expect(replay["data"] == nil)
     }
 
-    @Test(arguments: [false, true])
-    func pairedScriptReview(peerInitiates: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func pairedScriptReview(peerInitiates: Bool, withHint: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let setup = try await install(f, package: "bookmarks", model: true)
@@ -180,19 +180,30 @@ struct EcoLocalTests {
         selection.approved = [setup.source.id]
         let message = NewMessage(text: "Compare my private records", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: selection)
+            toolkitMailAccountID: nil, selection: withHint ? selection : nil)
         _ = try await f.service.message(in: f.chat.id, input: message, deviceID: origin)
         let task = try #require(try await store.claimQueuedReply()).run.id
         let state = await latest()
         let request = try #require(state.context.requests[task])
-        var basis = try #require(request.basis)
+        let basis = try #require(request.basis)
         let installed = try #require(state.installed?[setup.source.component])
-        func choices(_ basis: TaskBasis) throws -> [String] {
-            try ComponentContextRead.available(setup.source, package: installed, state: state, basis: basis, offset: 0).map(\.id)
+        func choices(_ basis: TaskBasis, in snapshot: ServerState) throws -> [String] {
+            try ComponentContextRead.available(setup.source, package: installed, state: snapshot, basis: basis, offset: 0).map(\.id)
         }
-        #expect(try choices(basis) == ["summary"])
-        basis.selectedConnectors = []
-        #expect(try choices(basis).isEmpty)
+        #expect(basis.defaultTools && (request.selection != nil) == withHint)
+        #expect(try choices(basis, in: state) == ["summary"])
+        #expect(state.components.receipts.isEmpty && state.context.mail[task] == nil)
+
+        // An ordinary v3 offer survives removal of the hint. A pin without
+        // that authority still needs an explicitly selected connector.
+        var unselected = basis
+        unselected.selectedConnectors = []
+        #expect(try choices(unselected, in: state) == ["summary"])
+        var previous = unselected
+        previous.ordinaryToolsVersion = nil
+        #expect(try choices(previous, in: state).isEmpty)
+        unselected.selectionPolicy = 2
+        #expect(try choices(unselected, in: state).isEmpty)
         let gateway = OperationGateway(registry: setup.registry)
         let delivery = ComponentDelivery(testRunnerURL: Bundle(for: LocalScriptBundle.self).bundleURL
             .deletingLastPathComponent().appendingPathComponent("AidesComponentRunner"))
@@ -236,6 +247,7 @@ struct EcoLocalTests {
             state.revise()
         }
         let revoked = await latest()
+        #expect(try choices(basis, in: revoked).isEmpty)
         #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
     }
 }
