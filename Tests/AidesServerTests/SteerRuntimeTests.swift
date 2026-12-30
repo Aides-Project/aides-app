@@ -116,9 +116,26 @@ struct SteerRuntimeTests {
         let resumed = try await AidesService(host: service.host)
         let next = try #require(try await resumed.store.claimQueuedReply())
         #expect(next.run.id == id && next.owner.attemptID != parent.owner.attemptID)
-        #expect(await execute(next, service: resumed) == .completed)
+        // The sealed project has one inspection receipt and no discovery
+        // grant. Resuming its empty lookup checkpoint must not require one.
+        let restored = await resumed.store.snapshot()
+        let pin = try #require(restored.context.requests[id])
+        #expect(!pin.explicitLookup(local: true) && pin.steering.entries.map(\.text) == [text])
+        let checkpoint = try await resumed.store.inspect { state, tx in
+            try TaskLedger(tx).resumeCheckpoint(next, in: state)
+        }
+        let evidence = try #require(checkpoint?.evidence)
+        let record = try evidence.checked(for: pin)
+        #expect(record.operations.isEmpty && record.dependencies.isEmpty)
+        let book = try await resumed.store.operationBook(next)
+        #expect(book.completed == 1 && book.current?.reason == "steeredBeforeLaunch")
+        #expect(book.current?.status == .denied && book.current?.goalSequence == nil)
+        let outcome = await execute(next, service: resumed)
         let after = await resumed.store.snapshot()
+        #expect(outcome == .completed, "\(after.runs.first?.error ?? "No task error")")
         #expect(after.runs.count == 1 && after.chatState(for: f.peer).chatFollowUps.first?.status == .applied)
+        let calls = after.context.calls.values.filter { $0.taskID == id }
+        #expect(calls.map(\.purpose) == [.reply] && calls.first?.receivedAt != nil)
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "result.md").path))
         let final = try await resumed.operationDetails(id, device: f.owner)
         #expect(final.plan?.steps.map(\.status) == [.verified, .denied, nil, nil])
