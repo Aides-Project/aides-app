@@ -12,7 +12,32 @@ struct AuthoredBoundaryTests {
         for i in count..<(count + 6) {
             try await chat.reply("中间记录 \(i)", answer: String(repeating: "sample ", count: 740) + String(i))
         }
-        let request = try await chat.submit(question, peer: true)
+        let automatic = try await chat.reply(question, peer: true, answer: "No sources selected.")
+        #expect(automatic.plan.dependencies.lookup.isEmpty && automatic.plan.verifiedIDs.isEmpty)
+        #expect(!automatic.plan.trace.sources.contains { $0.kind == .history || $0.kind == .reference })
+        let unselected = try automatic.plan.input.reviewableText()
+        let autoIDs = Set(automatic.plan.input.history.compactMap(\.sourceMessageID))
+        #expect(autoIDs.isDisjoint(with: originals.map { $0.0 }))
+        for value in excluded { #expect(!unselected.contains(value)) }
+
+        // The paired user selects specific signed originals. A second field
+        // in the same message does not create a second source or a receipt.
+        let initial = await chat.service.store.snapshot()
+        let draft = OptionsRequest(chat.fixture.chat)
+        var picks = [WorkspaceSource]()
+        for (id, fragment) in originals where !picks.contains(where: { $0.id == id }) {
+            let search = WorkspaceSearchRequest(workspace: try #require(initial.workspaceID),
+                                                draft: draft, query: fragment, kind: .message)
+            let page = try await OperationGateway(registry: chat.registry).searchWorkspace(
+                search, caller: .page(device: chat.fixture.peer, draft: draft), in: initial)
+            let source = try #require(page.hits.first { $0.source.id == id }?.source)
+            #expect(source.messageAuthor == .user)
+            picks.append(source)
+        }
+        var choice = TurnSelection(revision: try #require(initial.contextRevision))
+        choice.modelID = chat.fixture.model.id
+        choice.workspaceSources = picks
+        let request = try await chat.submit(question, peer: true, selection: choice)
         let state = await chat.service.store.snapshot()
         let normal = try await chat.plan(request)
         var small = chat.fixture.model
@@ -22,16 +47,22 @@ struct AuthoredBoundaryTests {
         while !budget.accommodates(trimmed.input) { try #require(try trimmed.trimOptional()) }
         for plan in [normal, trimmed] {
             let text = try plan.input.reviewableText()
+            let sources = plan.trace.sources.filter { $0.kind == .reference }
+            #expect(sources.map(\.location.id) == picks.map(\.id))
+            #expect(!plan.trace.sources.contains { $0.kind == .history })
             for (id, fragment) in originals {
-                let item = plan.trace.sources.first { $0.location.id == id && $0.label.contains("user") }
-                #expect(plan.input.blocks.contains { $0.citation == item?.id && $0.text.contains(fragment) },
+                let item = try #require(sources.first { $0.location.id == id && $0.label.hasPrefix("User message") })
+                #expect(plan.input.blocks.contains { $0.citation == item.id && $0.text.contains(fragment) },
                         "Missing user original: \(fragment)")
             }
             for value in excluded { #expect(!text.contains(value)) }
-            #expect(plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
+            // These are the verified source identities, never verified actions.
+            #expect(plan.verifiedIDs == Set(picks.map(\.id)))
+            #expect(plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
+            #expect(!plan.dependencies.deviceOperation && plan.dependencies.serviceReceipt == nil)
             let policy = DispatchPolicy(claim: request, model: chat.fixture.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            if let id = originals.last?.0, plan.trace.sources.contains(where: { $0.location.id == id }) {
+            for id in picks.map(\.id) {
                 var denied = state
                 try denied.editMemory(.init(denied.contextRevision ?? 0, .exclude(id, true)), device: chat.fixture.peer)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(denied) }
@@ -83,7 +114,8 @@ extension AuthoredBoundaryTests {
         let explicit = instruction.hasSuffix("Keep the new size.")
         var required = [(size.claim.origin, "Set the size to A5.")]
         if explicit {
-            required += [(title.claim.origin, "Ink: orange"), (turn.claim.origin, instruction)]
+            required.insert((title.claim.origin, "Ink: orange"), at: 0)
+            required.append((turn.claim.origin, instruction))
         }
         try await verify(chat, after: 4, question: "Continue.", originals: required,
                          excluded: explicit ? ["Restored everything."] : ["Ink: orange", "rollback request"])
