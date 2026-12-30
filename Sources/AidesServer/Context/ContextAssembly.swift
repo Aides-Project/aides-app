@@ -55,6 +55,12 @@ extension TurnSession {
             guard !lookup, !local, !privateTurn else { throw StorageError("Review this conversation range again.") }
             recent.removeAll()
             candidates.removeAll { $0.kind == .history }
+        } else if !lookup, !privateTurn, let count = history.automaticTail(for: request, local: local),
+                  !local || (base.attachments.isEmpty && !dependencies.deviceOperation && !dependencies.mail &&
+                             !usedWorkspace && serviceReceipt == nil && operationObservation == nil) {
+            // A turn withheld by a structural boundary cannot cause older
+            // turns to move into a fresh automatic suffix.
+            recent = Array(recent.suffix(count))
         }
         trace.candidateCount = candidates.count
         if !lookup && !base.attachments.isEmpty {
