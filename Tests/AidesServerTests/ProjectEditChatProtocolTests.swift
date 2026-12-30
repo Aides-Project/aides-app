@@ -56,6 +56,12 @@ struct ProjectEditChatProtocolTests {
             throw error
         }
         try await app.asyncShutdown()
+        let ordinary = await f.service.store.snapshot()
+        let run = try #require(ordinary.runs.last)
+        #expect(run.editSeal == nil && ordinary.context.requests[run.id]?.editIntent == nil)
+        // Headers negotiate a UI, not a write grant. Exercise an *existing*
+        // pre-upgrade record independently of the HTTP submission.
+        if eligible { try await f.restoreSealedEdit(.files(.modify, [name])) }
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let pin = try #require(await f.service.store.snapshot().context.requests[claim.run.id])
         #expect((pin.editIntent != nil) == eligible)

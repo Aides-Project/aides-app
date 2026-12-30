@@ -43,31 +43,27 @@ struct ProjectEditApprovalRaceTests {
         let seen = try await change(f, previous: nil, follow: false, device: f.peer)
         let live = try await change(f, previous: seen, follow: true, device: f.owner)
         for version in [seen, nil, UUID()] {
-            do {
-                try await send(f, message(f, seen: version))
-                Issue.record("A stale project edit entered the queue")
-            } catch let error as Abort {
-                #expect(error.status == .conflict)
-            }
+            try await send(f, message(f, seen: version))
         }
         let state = await f.service.store.snapshot()
-        #expect(state.runs.isEmpty && state.context.requests.isEmpty && state.app.chats.first?.messages.isEmpty == true)
+        #expect(state.runs.count == 3 && state.runs.allSatisfy { $0.editSeal == nil })
+        #expect(state.context.requests.values.allSatisfy { $0.editIntent == nil && $0.editBlock == nil })
         #expect(!FileManager.default.fileExists(atPath: f.folder.appending(path: "next.md").path))
         try await send(f, message(f, seen: seen, text: "Explain how to edit next.md."))
         let old = message(f, seen: nil)
         try await send(f, old, negotiated: false)
         try await send(f, old) // Reconnect cannot upgrade a receipt.
         let ordinary = await f.service.store.snapshot()
-        #expect(ordinary.runs.count == 2 && ordinary.runs.allSatisfy { $0.editSeal == nil })
+        #expect(ordinary.runs.count == 5 && ordinary.runs.allSatisfy { $0.editSeal == nil })
         let fresh = message(f, seen: live)
         try await send(f, fresh)
         let accepted = await f.service.store.snapshot()
         let task = try #require(accepted.runs.last)
-        #expect(accepted.context.requests[task.id]?.editIntent?.setting?.version == live)
+        #expect(accepted.context.requests[task.id]?.editIntent == nil && task.editSeal == nil)
         var changed = fresh
         changed.expectedApproval = seen
         await #expect(throws: Abort.self) { try await send(f, changed) }
-        #expect(await f.service.store.snapshot().runs.count == 3)
+        #expect(await f.service.store.snapshot().runs.count == 6)
     }
 
     @Test func queuedPolicyCannotReviveAfterChangeAndRestore() async throws {
@@ -78,6 +74,7 @@ struct ProjectEditApprovalRaceTests {
         let sent = message(f, seen: seen, text: "创建 next.md")
         try await send(f, sent)
         let store = f.service.store
+        try await f.restoreSealedEdit(.files(.create, ["next.md"]))
         let initial = await store.snapshot()
         let run = try #require(initial.runs.first)
         let intent = try #require(initial.context.requests[run.id]?.editIntent)
