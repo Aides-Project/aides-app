@@ -34,6 +34,7 @@ struct RecallDirections {
         guard requiresRange, !rejectsChat, !currentOnly, !projectFactsOnly,
               excludeSaved, excludePreferences else { return nil }
         var count: Int?
+        var question = false
         for clause in readClauses {
             guard clause.utf8.count <= 512 else { return nil }
             let number: String
@@ -44,9 +45,13 @@ struct RecallDirections {
             } else if let range = clause.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:只|仅)(?:把|用|看|参考|能读|允许模型读)(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)轮(?:聊天|对话|问答)(?:交给模型|发给模型|给模型看)?/) {
                 number = String(range.1)
             } else {
-                // Separate restrictions still have full force. Do not
-                // resolve a second view of earlier chat or an exception.
-                guard !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if)\b/) else { return nil }
+                // Another directive, a condition, or an ambiguous pronoun
+                // cannot be satisfied by choosing a tail. Allow a separate
+                // veto naming only saved facts, and one content question.
+                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)|(?:请)?(?:不要|不许|别|禁止)(?:读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
+                guard !question, clause.contains(/^(?:what|which|who|when|where|how|did|is|was)\b|(?:哪|什么|多少|何时|谁|吗)/),
+                      !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外|别|不|先|只|模型|如果|不要)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if|model|before|after|without|not|no|never|only|exclude|omit|ignore|send|share)\b|\u{fffc}/) else { return nil }
+                question = true
                 continue
             }
             let names = ["one":1,"two":2,"three":3,"four":4,"five":5,"six":6,
@@ -55,7 +60,7 @@ struct RecallDirections {
                   ReviewedInterval.turns.contains(value) else { return nil }
             count = value
         }
-        return count
+        return question ? count : nil
     }
 
     // The negation governs "mind", not the read. Recognize only the
