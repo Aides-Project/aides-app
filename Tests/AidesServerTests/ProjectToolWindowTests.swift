@@ -10,7 +10,7 @@ struct ProjectToolWindowTests {
         defer { f.cleanup() }
         let content = "\u{feff}" + String(repeating: "漢💡", count: 10_000) + "\r\nold text\r\nlast"
         try Data(content.utf8).write(to: f.folder.appending(path: "daily.md"))
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["daily.md"]))
         let offer = try await tool.gateway.projectToolOffer(claim: tool.claim, model: f.model, store: f.service.store)
         let current = await f.service.store.snapshot()
         let intent = try #require(current.context.requests[tool.claim.run.id]?.editIntent)
@@ -91,6 +91,7 @@ extension ProjectToolWindowTests {
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
             }
+            try await f.restoreSealedEdit(.files(.modify, ["daily.md"]))
             claim = try #require(try await store.claimQueuedReply())
             pump = nil
         }
@@ -186,7 +187,7 @@ extension ProjectToolWindowTests {
         let path = f.folder.appending(path: "daily.md")
         let bytes = issue == .size ? Data(repeating: 65, count: ProjectEditBudget.hardFileBytes + 1) : Data([0xff])
         try bytes.write(to: path)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["daily.md"]))
         let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
                                    localModels: f.service.localModels, client: ModelClient())
         let result = await AgentRuntime(tool.claim, gateway: gateway, notifications: ReplyNotifications(),

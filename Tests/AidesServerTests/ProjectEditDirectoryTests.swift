@@ -78,17 +78,16 @@ extension ProjectEditDirectoryTests {
 }
 
 extension ProjectEditDirectoryTests {
-    @Test func onlyExplicitSingleFolderRequestsCanAddMissingAncestors() throws {
-        for prompt in ["请新建目录 reading/weekly", "Create folder reading/weekly.", "Please make a directory reading/weekly"] {
-            let intent = try #require(ProjectEditDirective.requestedDirectory(prompt))
-            #expect(intent.directoryPath == "reading/weekly")
-            #expect(intent.requiresReview)
-            #expect(intent.changes.count == 1)
-        }
-        for prompt in ["Create weekly/report.md", "How to create folder weekly", "Please make a directory ../b",
-                       "请新建目录 a/../b", "请创建目录 a 并创建 b.md", "新建文件 a/b.md", "Create folder a/check.sh"] {
-            #expect(ProjectEditDirective.requestedDirectory(prompt) == nil)
-        }
+    @Test func onlySealedDirectoriesCanAddMissingAncestors() async throws {
+        try await checkOrdinaryProjectRequests([
+            "请新建目录 reading/weekly", "Create folder reading/weekly.", "Please make a directory reading/weekly",
+            "Create weekly/report.md", "How to create folder weekly", "Please make a directory ../b",
+            "请新建目录 a/../b", "请创建目录 a 并创建 b.md", "新建文件 a/b.md", "Create folder a/check.sh"
+        ])
+        let intent = ProjectEditDirective.directory("reading/weekly")
+        #expect(intent.directoryPath == "reading/weekly")
+        #expect(intent.requiresReview)
+        #expect(intent.changes.count == 1)
     }
 }
 
@@ -103,14 +102,14 @@ extension ProjectEditDirectoryTests {
         var listener: Task<Int, any Error>?
         if remote {
             let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
-                                                                       prompt: "Please create folder docs/a/b.")
+                                                                       directive: .directory("docs/a/b"))
             claim = session.claim
             target = f.root.appending(path: "remote").appending(path: f.folder.lastPathComponent)
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
             let peer = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: target)
             listener = Task { try await peer.listen() }
         } else {
-            let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请新建目录 docs/a/b")
+            let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("docs/a/b"))
             target = f.folder
             claim = tool.claim
         }
@@ -176,7 +175,7 @@ extension ProjectEditDirectoryTests {
     @Test func directoryReviewCannotAuthorizeAFileOrSurviveRevocation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create folder docs")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("docs"))
         await #expect(throws: (any Error).self) { try await tool.execute([tool.edit("docs", "text", new: true)]) }
         let slot = try ProjectEditTarget.directoryVacancy(grant: tool.grant, path: "docs")
         let command = ProjectToolEdit(input: .init(kind: .create, name: "docs"), source: slot, destination: nil)
@@ -230,7 +229,7 @@ extension ProjectEditDirectoryTests {
     @Test func busyUnapprovedEditCanReplanAfterExplicitReview() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory briefs/may")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("briefs/may"))
         let store = f.service.store, id = tool.claim.run.id
         let slot = try ProjectEditTarget.directoryVacancy(grant: tool.grant, path: "briefs/may")
         let command = ProjectToolEdit(input: .init(kind: .create, name: "briefs/may"), source: slot, destination: nil)
@@ -255,7 +254,7 @@ extension ProjectEditDirectoryTests {
     func journalRecoveryRequiresAnExactPlacedHierarchy(_ stop: Stop, amended: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory reports/day")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("reports/day"))
         let grant = tool.grant, gateway = tool.gateway, directory = gateway.registry.workspace
         let slot = try ProjectEditTarget.directoryVacancy(grant: grant, path: "reports/day")
         let command = ProjectToolEdit(input: .init(kind: .create, name: "reports/day"), source: slot, destination: nil)
@@ -349,7 +348,7 @@ extension ProjectEditDirectoryTests {
     @Test func blockedPathCannotBecomeAnAuthorizedDirectoryOrMoveDestination() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        _ = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create directory reports")
+        _ = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("reports"))
         for prompt in ["Create directory password.txt/weekly", "Move weekly.txt to password.txt"] {
             let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
@@ -360,7 +359,7 @@ extension ProjectEditDirectoryTests {
             let state = await f.service.store.snapshot()
             let run = try #require(state.runs.last { $0.submissionID == input.requestID })
             let pin = try #require(state.context.requests[run.id])
-            #expect(pin.editIntent == nil && pin.editBlock == .scope)
+            #expect(pin.editIntent == nil && pin.editBlock == nil)
         }
     }
 }
@@ -369,10 +368,10 @@ extension ProjectEditDirectoryTests {
     @Test func projectFolderAndGenericDeviceActionCannotBothClaimARequest() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请新建文件夹 docs")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .directory("docs"))
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[tool.claim.run.id])
-        #expect(pin.deviceTurn?.target == f.owner)
+        #expect(pin.deviceTurn?.target == nil && pin.editIntent?.target == f.owner)
         #expect(pin.deviceTurn?.action == nil)
         #expect(pin.editIntent?.directoryPath == "docs")
         func resolve(enabled: Bool, selected: UUID?) throws -> DeviceTurn {
@@ -381,8 +380,8 @@ extension ProjectEditDirectoryTests {
             }
         }
         let conflict = try resolve(enabled: true, selected: f.peer)
-        #expect(conflict.clarify && conflict.target == nil && conflict.action == nil)
+        #expect(!conflict.clarify && conflict.target == f.peer && conflict.action == nil)
         let legacy = try resolve(enabled: false, selected: f.peer)
-        #expect(!legacy.clarify && legacy.target == f.peer && legacy.action == .folder)
+        #expect(!legacy.clarify && legacy.target == f.peer && legacy.action == nil)
     }
 }

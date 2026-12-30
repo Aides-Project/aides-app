@@ -12,7 +12,7 @@ struct ProjectEditAdversarialTargetTests {
         let file = f.folder.appending(path: name)
         let initial = Data("Sample configuration, version 1".utf8)
         try initial.write(to: file)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit " + name)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, [name]))
         let command = try tool.edit(name, "Sample configuration, version 2")
         await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
         let pending = try await tool.batch()
@@ -46,7 +46,7 @@ struct ProjectEditAdversarialTargetTests {
         }
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let request = try #require(await f.service.store.snapshot().context.requests[claim.run.id])
-        #expect(request.editBlock == .scope && request.editIntent == nil)
+        #expect(request.editBlock == nil && request.editIntent == nil)
         let gateway = OperationGateway(registry: .init(workspace: directory))
         let denied = (try? await gateway.projectToolOffer(claim: claim, model: f.model, store: f.service.store)) == nil
         #expect(denied)

@@ -18,7 +18,7 @@ struct ProjectEditAdversarialRecoveryTests {
         let original = "\u{feff}Heading 1\r\nUnrelated local draft"
         let revised = "\u{feff}Heading 2\r\nUnrelated local draft"
         try Data(original.utf8).write(to: path)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "修改 report.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["report.md"]))
         let plan = try #require(try await tool.execute([tool.edit("report.md", revised)]))
         let first = try await tool.batch()
         let directory = f.service.host.directory

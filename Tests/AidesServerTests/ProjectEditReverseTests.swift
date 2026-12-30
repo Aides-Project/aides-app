@@ -21,7 +21,7 @@ struct ProjectEditReverseTests {
             try #require(lstat(url.path, &info) == 0)
             inodes.append(info.st_ino)
         }
-        let tool = try await Tool(f, prompt: "Edit " + names.joined(separator: " and "))
+        let tool = try await Tool(f, directive: .files(.modify, names))
         let gateway = tool.gateway
         let run = tool.claim.run
         func revision(_ index: Int) throws -> [ProjectToolEdit] {
@@ -96,7 +96,7 @@ struct ProjectEditReverseTests {
     @Test func recallOnlyTheSelectedCreationAndProtectAnIdenticalReplacement() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await Tool(f, prompt: "Create a.md and b.md")
+        let tool = try await Tool(f, directive: .files(.create, ["a.md", "b.md"]))
         let gateway = tool.gateway
         let commands = try ["a.md", "b.md"].map { try tool.edit($0, "hello", new: true) }
         let first = try #require(try await tool.execute(commands))
@@ -132,7 +132,7 @@ struct ProjectEditReverseTests {
     @Test func revalidateReviewedReversalAndApplyOnlyTheStillSelectedFile() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await Tool(f, prompt: "Create a.md and b.md", mode: .ask)
+        let tool = try await Tool(f, directive: .files(.create, ["a.md", "b.md"]), mode: .ask)
         let gateway = tool.gateway
         let commands = try ["a.md", "b.md"].map { try tool.edit($0, "content", new: true) }
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
@@ -185,7 +185,7 @@ extension ProjectEditReverseTests {
         try Data("old\r\n".utf8).write(to: deleted)
         var a = stat(), b = stat()
         try #require(lstat(source.path, &a) == 0 && lstat(deleted.path, &b) == 0)
-        let tool = try await Tool(f, prompt: "Move note.md to archive/note.md. Delete old.md.")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .move, name: "note.md", destination: "archive/note.md"), .init(kind: .delete, name: "old.md")], requiresReview: true))
         let move = ProjectToolEdit(input: .init(kind: .move, name: "note.md", destination: "archive/note.md"),
                                    source: try ProjectEditTarget.read(grant: tool.grant, path: "note.md").target,
                                    destination: try ProjectEditTarget.vacant(grant: tool.grant, path: "archive/note.md"))
@@ -245,7 +245,7 @@ extension ProjectEditReverseTests {
             try #require(lstat(url.path, &info) == 0)
             inodes.append(info.st_ino)
         }
-        let tool = try await Tool(f, prompt: "Edit empty.md and small.md and bom.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["empty.md", "small.md", "bom.md"]))
         let edits = try zip(paths, initial).map { try tool.edit($0.0, $0.1 + additions) }
         let plan = try #require(try await tool.execute(edits))
         let store = f.service.store
@@ -278,7 +278,7 @@ extension ProjectEditReverseTests {
         let initial = scenario == "clear" || scenario == "replace" ? "Original" : ""
         let updated = scenario == "clear" ? "" : "New text"
         try Data(initial.utf8).write(to: path)
-        let tool = try await Tool(f, prompt: "Edit " + name, mode: scenario == "ask" ? .ask : .direct)
+        let tool = try await Tool(f, directive: .files(.modify, [name]), mode: scenario == "ask" ? .ask : .direct)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit(name, updated)]) }
         #expect(try Data(contentsOf: path) == Data(initial.utf8))
         if scenario == "clear" { return }

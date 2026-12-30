@@ -15,7 +15,7 @@ struct ReadingIntegratedRecovery {
         let file = f.folder.appending(path: template.path)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data().write(to: file)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit " + template.path)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, [template.path]))
         let plan = try #require(try await tool.execute([tool.edit(template.path, template.after)]))
         try #require(plan.items.first?.status == .verified)
         let current = try await f.service.store.routedEditResult(plan.run, device: f.owner).summary

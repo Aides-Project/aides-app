@@ -12,7 +12,7 @@ struct ProjectEditAdversarialCancellationTests {
         let before = "Reading week one"
         let after = "Reading week two"
         try Data(before.utf8).write(to: file)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit first.md and create next.md, last.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .init(changes: [.init(kind: .modify, name: "first.md"), .init(kind: .create, name: "next.md"), .init(kind: .create, name: "last.md")]))
         let commands = try [tool.edit("first.md", after), tool.edit("next.md", "2", new: true),
                             tool.edit("last.md", "3", new: true)]
         let stale = try tool.edit("first.md", "Reading week three")
@@ -54,6 +54,7 @@ struct ProjectEditAdversarialCancellationTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         }
+        try await f.restoreSealedEdit(.files(.modify, ["first.md"]))
         let next = try #require(try await f.service.store.claimQueuedReply())
         try #require(next.run.editSeal != nil && next.run.id != tool.claim.run.id)
         let secondID = try ProjectToolEdit.operation(run: next.run.id)

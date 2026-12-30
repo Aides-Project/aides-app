@@ -65,7 +65,7 @@ struct ProjectEditReversibilityTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let path = "new.md"
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "请创建 new.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["new.md"]))
         let state = await f.service.store.snapshot()
         let intent = try #require(state.context.requests[tool.claim.run.id]?.editIntent)
         let grant = tool.grant, selection = UUID()

@@ -9,7 +9,7 @@ struct ProjectEditRedoTests {
     private typealias Tool = ProjectEditToolGatewayTests.Tool
 
     /// Keep one binding and one real chat across consecutive accepted requests.
-    /// Only the model's command and reply are synthetic.
+    /// Exercise the receipt chain across explicitly reconstructed edit authorizations.
     private func apply(_ tool: Tool, _ text: String, first: Bool, new: Bool = false) async throws -> UUID {
         let f = tool.f
         let claim: ClaimedReply
@@ -22,6 +22,7 @@ struct ProjectEditRedoTests {
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
             }
+            try await f.restoreSealedEdit(.files(new ? .create : .modify, ["report.md"]))
             claim = try #require(try await f.service.store.claimQueuedReply())
         }
         let command = try tool.edit("report.md", text, new: new)
@@ -71,7 +72,7 @@ struct ProjectEditRedoTests {
         let versions = ["A", "B", "C"].map { "\u{feff}Title\r\nRevision \($0)\r\nNo trailing line" }
         try Data(versions[0].utf8).write(to: file)
         var objects = [try inode(file)]
-        let tool = try await Tool(f, prompt: "Edit report.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["report.md"]))
         let one = try await apply(tool, versions[1], first: true)
         objects.append(try inode(file))
         let two = try await apply(tool, versions[2], first: false)
@@ -112,7 +113,7 @@ struct ProjectEditRedoTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let file = f.folder.appending(path: "report.md")
-        let tool = try await Tool(f, prompt: "Create report.md")
+        let tool = try await Tool(f, directive: .files(.create, ["report.md"]))
         let old = try await apply(tool, "identical", first: true, new: true)
         try await reverse(f, old, .undo)
         let stale = try await request(f, old, .redo)
@@ -136,7 +137,7 @@ struct ProjectEditRedoTests {
         let file = f.folder.appending(path: "report.md")
         let original = Data("Report revision 1".utf8)
         try original.write(to: file)
-        let tool = try await Tool(f, prompt: "Edit report.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["report.md"]))
         let run = try await apply(tool, "Report revision 2", first: true)
         try await reverse(f, run, .undo)
         let stale = try await request(f, run, .redo)
@@ -168,7 +169,7 @@ extension ProjectEditRedoTests {
         try Data("contents".utf8).write(to: a)
         try Data().write(to: old)
         let initial = try [inode(a), inode(old)]
-        let tool = try await Tool(f, prompt: "Move a.txt to b.txt. Delete old.md.")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .move, name: "a.txt", destination: "b.txt"), .init(kind: .delete, name: "old.md")], requiresReview: true))
         let move = try ProjectToolEdit(input: .init(kind: .move, name: "a.txt", destination: "b.txt"),
             source: ProjectEditTarget.read(grant: tool.grant, path: "a.txt").target,
             destination: ProjectEditTarget.vacant(grant: tool.grant, path: "b.txt"))

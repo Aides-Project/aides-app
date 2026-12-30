@@ -53,7 +53,7 @@ struct ProjectEditResultRouteTests {
     @Test func authorizedPeersGetOnlyScopedMetadataAndRevisionBoundPages() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]))
         let contents = "body-secret\r\nlast"
         _ = try await tool.execute([tool.edit("daily.md", contents, new: true)])
         let run = tool.claim.run.id
@@ -87,7 +87,7 @@ extension ProjectEditResultRouteTests {
     @Test func exactReviewWakesRunAndDuplicateCannotDispatchTwice() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]), mode: .ask)
         let commands = try [tool.edit("daily.md", "checked", new: true)]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
         let path = f.folder.appending(path: "daily.md")
@@ -123,7 +123,7 @@ extension ProjectEditResultRouteTests {
     @Test func reversalNotifiesOtherDevicesAndRequiresCurrentRevision() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]))
         _ = try await tool.execute([tool.edit("daily.md", "checked", new: true)])
         let path = f.folder.appending(path: "daily.md")
         try await routes(f, run: tool.claim.run.id) { client in
@@ -157,7 +157,7 @@ extension ProjectEditResultRouteTests {
     @Test func cancellationKeepsCheckedHistoryAndArchivingMakesItReadOnly() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]))
         _ = try await tool.execute([tool.edit("daily.md", "checked", new: true)])
         let run = tool.claim.run.id
         _ = try await f.service.cancelTask(run, deviceID: f.peer)
@@ -180,7 +180,7 @@ extension ProjectEditResultRouteTests {
     @Test func lostDecisionResponseRestartsOnlyTheAlreadyApprovedAttempt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]), mode: .ask)
         let commands = try [tool.edit("daily.md", "checked", new: true)]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
         let plan = try await tool.batch().plan

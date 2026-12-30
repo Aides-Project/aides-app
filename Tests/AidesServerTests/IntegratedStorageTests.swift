@@ -111,7 +111,7 @@ struct IntegratedStorageTests {
         _ = try await service.homeAction(stop, device: f.owner)
         _ = try await disk(service, id: id, version: 10)
 
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create notes.md", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["notes.md"]), mode: .ask)
         let run = tool.claim.run.id
         let file = f.folder.appending(path: "notes.md")
         let command = try tool.edit("notes.md", "Approved text", new: true)

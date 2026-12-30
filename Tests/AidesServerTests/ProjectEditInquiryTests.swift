@@ -5,18 +5,12 @@ import Testing
 @testable import AidesServer
 
 struct ProjectEditInquiryTests {
-    @Test func onlyStandaloneQuestionsTriggerLocalLookup() {
-        for text in ["刚才改了哪些文件？", "请问，上一轮你修改了哪些文件", "刚才哪些文件被修改了？"] {
-            #expect(ProjectEditInquiry.language(text) == .chinese)
-        }
-        for text in ["Which files did you just change?", "What files were modified in the previous turn?",
-                     "Show me which files have you edited."] {
-            #expect(ProjectEditInquiry.language(text) == .english)
-        }
-        for text in ["Which files should I change?", "刚才改了哪些文件？再修改 README.md",
-                     "Translate 'Which files did you just change?'", "修改哪些文件比较好？"] {
-            #expect(ProjectEditInquiry.language(text) == nil)
-        }
+    @Test func questionsDoNotCreateReceipts() async throws {
+        try await checkOrdinaryProjectRequests(["刚才改了哪些文件？", "请问，上一轮你修改了哪些文件", "刚才哪些文件被修改了？"])
+        try await checkOrdinaryProjectRequests(["Which files did you just change?", "What files were modified in the previous turn?",
+                     "Show me which files have you edited."])
+        try await checkOrdinaryProjectRequests(["Which files should I change?", "刚才改了哪些文件？再修改 README.md",
+                     "Translate 'Which files did you just change?'", "修改哪些文件比较好？"])
     }
 
     static func ask(_ f: OperationFixture, text: String, chat: UUID? = nil) async throws -> Run {
@@ -28,11 +22,7 @@ struct ProjectEditInquiryTests {
         }
         let store = f.service.store
         let claim = try #require(try await store.claimQueuedReply())
-        let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
-                                   localModels: f.service.localModels, client: ModelClient())
-        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                        registry: .init(workspace: f.service.host.directory), useLoop: true).run()
-        try #require(status == .completed)
+        try await f.restoreHistoricalInquiry(claim)
         let state = await store.snapshot()
         let run = try #require(state.runs.last)
         #expect(run.editSeal == nil && run.operationSeal == nil)
@@ -46,7 +36,7 @@ struct ProjectEditInquiryTests {
     @Test func selectedMaterialCannotBeReplacedByAPreviousEditReceipt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create private.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["private.md"]))
         _ = try await tool.execute([tool.edit("private.md", "private test body", new: true)])
         _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
         let store = f.service.store
@@ -63,8 +53,8 @@ struct ProjectEditInquiryTests {
             }
             let claim = try #require(try await store.claimQueuedReply())
             let state = await store.snapshot()
-            #expect(state.context.requests[claim.run.id]?.basis?.recall == .selectedOnly)
-            #expect(state.editInquiryLanguage(claim.run) == nil)
+            #expect(state.context.requests[claim.run.id]?.selection?.selectedOnly == (explicit ? true : nil))
+            #expect(!state.hasRecordedEditInquiry(claim.run))
             let gateway = ModelGateway(host:f.service.host, store:store, chatGPT:f.service.chatGPT,
                 localModels:f.service.localModels, client:ModelClient())
             let status = await AgentRuntime(claim, gateway:gateway, notifications:ReplyNotifications(),
@@ -83,7 +73,7 @@ struct ProjectEditInquiryTests {
     @Test func sameNameNeverSelectsAnotherConversation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create private.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["private.md"]))
         _ = try await tool.execute([tool.edit("private.md", "private text", new: true)])
         _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
         let other = Chat(title: f.chat.title, role: .task, projectID: f.project.id, areaID: f.project.areaID)

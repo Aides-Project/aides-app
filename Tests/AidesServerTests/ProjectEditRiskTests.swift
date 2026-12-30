@@ -81,7 +81,7 @@ struct ProjectEditRiskTests {
         defer { f.cleanup() }
         let names = ["Directory.Build.targets", "Directory.Build.props", "CMakePresets.json", "composer.json",
                      "build.xml", "BUILD.bazel"]
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, names))
         let commands = try names.map { try tool.edit($0, "{}", new: true) }
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
         let waiting = try await tool.batch()

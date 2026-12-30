@@ -11,7 +11,7 @@ struct RemoteProjectEditRunTests {
         let intent: ProjectEditIntent
 
         init(_ f: OperationFixture, mode: ProjectEditMode = .ask, prompt: String = "Edit daily.md",
-             modelID: UUID? = nil) async throws {
+             modelID: UUID? = nil, directive: ProjectEditDirective = .files(.modify, ["daily.md"])) async throws {
             try await f.registerResourceHost()
             let workspace = f.service.host.directory
             gateway = OperationGateway(registry: .init(workspace: workspace))
@@ -32,6 +32,7 @@ struct RemoteProjectEditRunTests {
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
             }
+            try await f.restoreSealedEdit(directive)
             claim = try #require(try await f.service.store.claimQueuedReply())
             let state = await f.service.store.snapshot()
             intent = try #require(state.context.requests[claim.run.id]?.editIntent)
