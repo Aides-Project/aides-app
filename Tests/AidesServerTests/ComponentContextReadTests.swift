@@ -45,13 +45,34 @@ struct ComponentContextReadTests {
         var request = fixture.pin
         request.basis = nil
         request.basisVersion = nil
-        // Even a fresh discovery grant cannot select a table on the user's behalf.
-        var unselected = request
-        try unselected.freeze(work:fixture.work, model:model, in:state)
-        var noPick = state
-        noPick.context.requests[request.taskID] = unselected
-        let (_, discoverable) = try OperationGateway(registry:registry).runCatalog(for:unselected,in:noPick,local:true,checking:nil)
-        #expect(discoverable.operations.isEmpty)
+        // A fresh ordinary turn may offer the enabled list, never the
+        // remote operation, delete, or any row before a model request.
+        for mode in ["ordinary", "lookupOff", "lookupOn", "messageOnly", "disabled"] {
+            var noPick = state
+            if mode == "disabled" {
+                var inactive = binding
+                inactive.enabled = false
+                try noPick.bind(inactive)
+            }
+            var unselected = request
+            if mode == "ordinary" || mode == "disabled" {
+                unselected.selection = nil
+            } else {
+                unselected.selection?.lookup = mode == "lookupOn"
+                if mode == "messageOnly" { unselected.selection?.messageOnly = true }
+            }
+            try unselected.freeze(work: fixture.work, model: model, in: noPick)
+            noPick.context.requests[request.taskID] = unselected
+            let (_, catalog) = try OperationGateway(registry: registry).runCatalog(
+                for: unselected, in: noPick, local: true, checking: nil)
+            if mode == "messageOnly" || mode == "disabled" {
+                #expect(catalog.operations.isEmpty && unselected.basis?.operationGrants == nil)
+            } else {
+                #expect(catalog.operations.map(\.id) == ["list"])
+                #expect(catalog.operations.map(\.binding.id) == [binding.id])
+            }
+            #expect(noPick.agentReceipts(request.taskID).isEmpty)
+        }
         // The selected binding itself grants only the local read in this turn.
         state.components.settings[binding.id] = .object(["dataset":.id(data.id),"name":.string("Local fixture"),
             "operations":.array([.string("list")])])

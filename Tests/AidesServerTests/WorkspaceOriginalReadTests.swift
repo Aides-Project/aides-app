@@ -84,7 +84,7 @@ struct WorkspaceOriginalReadTests {
             "connector/source.json": Data(connector.utf8), "views/panel.json": Data(page.utf8)])
     }
 
-    enum FileChoice: CaseIterable, Sendable { case noAccess, selectedOnly, lookup }
+    enum FileChoice: CaseIterable, Sendable { case ordinary, lookupOff, messageOnly, selectedOnly, lookup }
 
     @Test(arguments: FileChoice.allCases)
     func authenticatedPeerCanPreviewButLocalAgentOnlyLists(_ choice: FileChoice) async throws {
@@ -142,11 +142,13 @@ struct WorkspaceOriginalReadTests {
             try await gateway.readWorkspace(blocked, caller: user, in: initial, host: service.host, store: service.store)
         }
 
-        // Use the same wording and page search in all three workspaces.
-        // Only a fresh choice grants a file or enables search.
+        // Page preview never transfers to the model. An ordinary run
+        // may list metadata only, regardless of the question or checkbox.
         let reviewed = await service.store.snapshot()
         var selection = TurnSelection(revision: try #require(reviewed.contextRevision))
         selection.modelID = fixture.model.id
+        selection.preferenceRevision = reviewed.app.settings.preferenceRevision
+        if choice == .messageOnly { selection.messageOnly = true }
         if choice == .selectedOnly {
             selection.workspaceSources = [source]
             selection.selectedOnly = true
@@ -154,7 +156,8 @@ struct WorkspaceOriginalReadTests {
         selection.lookup = choice == .lookup
         let message = NewMessage(text: "Find Voucher.txt in Expenses", modelID: fixture.model.id,
             approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice == .noAccess ? nil : selection)
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice == .ordinary ? nil : selection,
+            expectedRoute: try #require(ChatModelRoute(fixture.model, in: reviewed.app)), requestID: UUID())
         _ = try await service.message(in: fixture.chat.id, input: message, deviceID: fixture.peer)
         let claim = try #require(try await service.store.claimQueuedReply())
         let state = await service.store.snapshot()
@@ -162,9 +165,10 @@ struct WorkspaceOriginalReadTests {
         try request.validateFormat()
         #expect(request.basis?.operationGrants == nil && request.basis?.documents.isEmpty == true)
         let all = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: ".txt", kind: .file)
+        #expect(state.components.receipts.isEmpty && state.context.fileLocationTickets.isEmpty)
         let agentSource: WorkspaceSource
         switch choice {
-        case .noAccess:
+        case .messageOnly:
             #expect(request.basis?.workspaceRead == nil)
             await #expect(throws: OperationGateway.Denied.self) {
                 try await gateway.searchWorkspace(all, caller: .run(request), in: state,
@@ -191,8 +195,10 @@ struct WorkspaceOriginalReadTests {
             }
             #expect(request.selection?.workspaceSources == [source])
             agentSource = source
-        case .lookup:
-            #expect(request.selection?.lookup == true && request.basis?.workspaceRead?.hasSearchTargets == true)
+        case .ordinary, .lookupOff, .lookup:
+            #expect((request.selection == nil) == (choice == .ordinary))
+            #expect((request.selection?.lookup == true) == (choice == .lookup))
+            #expect(request.basis?.defaultTools == true && request.basis?.workspaceRead?.hasSearchTargets == true)
             agentSource = try await search("Voucher", .run(request), in: state)
         }
         #expect(agentSource == source && agentSource.binding == binding)

@@ -14,8 +14,8 @@ struct AreaReadTests {
         let project: Project
         let chat: Chat
         var state = ServerState()
-        let gateway = OperationGateway(registry: .init(workspace: FileManager.default.temporaryDirectory
-            .appending(path: UUID().uuidString)))
+        let audit = ReadAudit(.init(workspace: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+        var gateway: OperationGateway { OperationGateway(registry: audit.registry) }
 
         init() {
             project = Project(name: "同名项目", areaID: travel.id)
@@ -46,7 +46,7 @@ struct AreaReadTests {
         }
 
         mutating func run(question: String = "查看例会", cloudLookup: Bool? = nil,
-                          localLookup: Bool? = nil) throws -> ContextRequest {
+                          localLookup: Bool? = nil, messageOnly: Bool = false) throws -> ContextRequest {
             let connection = cloudLookup.map { _ in CloudConnection(method: .openAIKey, isEnabled: true) }
             let model = ModelProfile(name: "Synthetic", kind: connection == nil ? .mock : .openAI,
                 endpoint: "", model: "fixture", hasCredential: connection != nil, connectionID: connection?.id)
@@ -66,6 +66,10 @@ struct AreaReadTests {
                 selection.modelID = model.id
                 selection.connectionID = connection?.id
                 selection.lookup = lookup
+                if messageOnly {
+                    selection.messageOnly = true
+                    selection.preferenceRevision = request.preferenceRevision
+                }
                 request.selection = selection
             }
             request.attemptID = UUID()
@@ -75,7 +79,7 @@ struct AreaReadTests {
         }
     }
 
-    @Test(arguments: ["area", "project", "chat", "global", "noLookup", "private", "linked", "medical",
+    @Test(arguments: ["area", "project", "chat", "global", "noLookup", "messageOnly", "private", "linked", "medical",
                       "medicalTopic", "bareWord", "passwordTopic", "assignedValue", "splitCredential",
                       "identity", "candidate", "expired", "later"])
     func cloudDiscoveryOfASingleInScopeFactDoesNotGrantAmbientMemory(_ mode: String) async throws {
@@ -103,9 +107,10 @@ struct AreaReadTests {
         default: break
         }
         f.state.context.notes = [note.id: note]
-        let pin = try f.run(cloudLookup: mode != "noLookup")
+        let isolated = mode == "messageOnly"
+        let pin = try f.run(cloudLookup: mode != "noLookup" && !isolated, messageOnly: isolated)
         // Topics are user text. A credential assignment can still straddle topic and value.
-        let allowed = ["area", "project", "chat", "global", "medical", "medicalTopic",
+        let allowed = ["area", "project", "chat", "global", "noLookup", "medical", "medicalTopic",
                        "bareWord", "passwordTopic"].contains(mode)
         if mode == "identity" { #expect(note.modelContentLevel == .sensitive) }
         if mode == "assignedValue" || mode == "splitCredential" { #expect(note.modelContentLevel == .credential) }
@@ -113,8 +118,10 @@ struct AreaReadTests {
         #expect(catalog.notes.isEmpty)
         #expect(pin.basis?.notes.isEmpty == true)
         #expect((pin.basis?.workspaceRead?.hasSearchTargets == true) == allowed)
-        if mode == "noLookup" {
-            await #expect(throws: (any Error).self) {
+        #expect(!f.audit.recorded.contains { $0.action == "search_workspace" || $0.action == "read_workspace" })
+        if isolated {
+            #expect(pin.basis?.workspaceRead == nil)
+            await #expect(throws: OperationGateway.Denied.self) {
                 try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
             }
             return
@@ -224,19 +231,32 @@ struct AreaReadTests {
     }
 
     @Test(arguments: ["你好", "查看例会"])
-    func localWorkspaceAccessRequiresTheSameTurnSelection(_ question: String) async throws {
+    func localDirectoryIsAvailableWithoutImplicitSearchUnlessIsolated(_ question: String) async throws {
         for lookup in [nil, false, true] as [Bool?] {
             var f = Fixture()
             let pin = try f.run(question: question, localLookup: lookup)
-            if lookup == true {
-                let page = try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
-                #expect(page.total == 3)
-            } else {
-                #expect(pin.basis?.workspaceRead == nil)
-                await #expect(throws: (any Error).self) {
-                    try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+            #expect(pin.basis?.defaultTools == true && pin.basis?.workspaceRead?.hasSearchTargets == true)
+            _ = try f.gateway.runCatalog(for: pin, in: f.state, local: true, checking: nil)
+            #expect(!f.audit.recorded.contains { $0.action == "search_workspace" || $0.action == "read_workspace" })
+            let page = try await f.gateway.searchWorkspace(f.input(), caller: .run(pin), in: f.state)
+            #expect(page.total == 3)
+            #expect(!f.audit.recorded.contains { $0.action == "read_workspace" })
+            let source = try #require(page.hits.first?.source)
+            for policy in [nil, 1, 2] as [Int?] {
+                var stale = pin
+                stale.basis?.selectionPolicy = policy
+                var legacy = f.state
+                legacy.context.requests[pin.taskID] = stale
+                await #expect(throws: StorageError.self) {
+                    try await f.gateway.readWorkspace(source, caller: .run(stale), in: legacy)
                 }
             }
+        }
+        var f = Fixture()
+        let isolated = try f.run(question: question, localLookup: false, messageOnly: true)
+        #expect(isolated.basis?.workspaceRead == nil)
+        await #expect(throws: OperationGateway.Denied.self) {
+            try await f.gateway.searchWorkspace(f.input(), caller: .run(isolated), in: f.state)
         }
     }
 }
