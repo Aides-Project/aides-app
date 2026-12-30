@@ -1,3 +1,4 @@
+import AidesExecution
 import Foundation
 import SQLite3
 import Testing
@@ -21,6 +22,16 @@ private struct FrozenRuns {
                                                 attributes: [.posixPermissions: 0o700])
         let dump = try String(contentsOf: Self.source.appending(path: name + ".sql"), encoding: .utf8)
         try execute(dump)
+    }
+
+    func startHost() async throws -> AidesService {
+        for name in ["Components", "Context"] {
+            try FileManager.default.copyItem(at: Self.source.appending(path: "assets/" + name),
+                                             to: directory.appending(path: name))
+        }
+        let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": directory.path,
+                                                     "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path])
+        return try await AidesService(host: host)
     }
 
     func cleanup() { try? FileManager.default.removeItem(at: root) }
@@ -273,10 +284,6 @@ struct RunMigrationTests {
     @Test func legacyResponsesJournalAndWaitingCheckpointRemainUsable() async throws {
         let db = try FrozenRuns()
         defer { db.cleanup() }
-        let files = FileManager.default
-        for name in ["Components", "Context"] {
-            try files.copyItem(at: FrozenRuns.source.appending(path: "assets/" + name), to: db.directory.appending(path: name))
-        }
         let first: SyncBootstrap = try FrozenRuns.response("baseline")
         let last: SyncBootstrap = try FrozenRuns.response("bootstrap")
         let page: SyncPage = try FrozenRuns.response("changes")
@@ -286,9 +293,7 @@ struct RunMigrationTests {
         let running = try #require(last.progress.first { $0.taskID == draft.id })
         #expect(running.attemptID == draft.ownerAttemptID)
         #expect(running.originMessageID == draft.originMessageID && draft.streamGeneration == 1)
-        let host = try Host(environment: ["AIDES_DATA_DIR": db.directory.path,
-                                          "AIDES_MODEL_CACHE_DIR": db.root.appending(path: "models").path])
-        let service = try await AidesService(host: host)
+        let service = try await db.startHost()
         let state = await service.store.snapshot()
         #expect(state.runs.first { $0.id == draft.id }?.status == .waiting)
         let peer = try #require(last.state.devices.first?.id)
@@ -339,6 +344,101 @@ struct RunMigrationTests {
         #expect(unchanged.context.requests[wait.taskID]?.lookupCount == 2)
         #expect(try db.mainBytes() == main)
         #expect(try db.sideTables() == journal)
+    }
+
+    @Test func prePolicyQueueStopsBeforeDeliveryAndStaysReadableOnReopen() async throws {
+        let db = try FrozenRuns()
+        defer { db.cleanup() }
+        let original: SyncBootstrap = try FrozenRuns.response("bootstrap")
+        let ids = original.state.tasks.map(\.id)
+        try #require(original.state.devices.count == 2)
+        try #require(original.state.tasks.map(\.status) == [.completed, .waiting, .cancelled, .running, .queued, .queued])
+        let service = try await db.startHost()
+        let before = await service.store.snapshot()
+        try #require(before.runs.map(\.id) == ids)
+        #expect(before.runs.map(\.status) == [.completed, .waiting, .cancelled, .waiting, .queued, .queued])
+        try #require(before.app.models.allSatisfy { $0.kind == .mock })
+        let callRows = "SELECT key||hex(payload) FROM context_v1 WHERE key LIKE 'call:%' ORDER BY key"
+        let ledger = try db.rows(callRows)
+        try #require(ledger.count == 5)
+        let attachment = try #require(before.pendingChatAttachments?[ids[4]])
+        let file = try #require(attachment.files.first)
+        try #require(file.text?.contains("LOCAL-FILE-78") == true)
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let registry = ComponentRegistry(workspace: db.directory, onDocumentRead: { _ in
+            Issue.record("A pre-policy task opened a document")
+        })
+        for id in ids.suffix(2) {
+            let claim = try #require(try await service.store.claimQueuedReply())
+            try #require(claim.run.id == id)
+            let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(), registry: registry)
+            #expect(await runtime.run() == .waiting)
+            let stopped = await service.store.snapshot()
+            #expect(stopped.context.requests[id]?.needsNewApproval == true)
+            #expect(Set(stopped.context.calls.keys) == Set(before.context.calls.keys))
+        }
+
+        let reopened = try await AidesService(host: service.host)
+        try #require(try await reopened.store.claimQueuedReply() == nil)
+        let after = await reopened.store.snapshot()
+        #expect(after.runs.map(\.status) == [.completed, .waiting, .cancelled, .waiting, .waiting, .waiting])
+        #expect(try db.rows(callRows) == ledger)
+        #expect(after.app.metrics.requests == before.app.metrics.requests)
+        #expect(after.pendingChatAttachments?[ids[4]]?.files.first?.id == file.id)
+        #expect(after.pendingChatAttachments?[ids[4]]?.files.first?.text == file.text)
+        #expect(after.app.chats.flatMap(\.messages).map(\.id) == original.state.chats.flatMap(\.messages).map(\.id))
+        for device in original.state.devices {
+            let view = try await reopened.bootstrap(deviceID: device.id)
+            let reasons = Dictionary(uniqueKeysWithValues: view.progress.map { ($0.taskID, $0.reason) })
+            #expect(view.progress.count == 4)
+            #expect(reasons[ids[1]] == .deliveryUnknown && reasons[ids[3]] == .deliveryUnknown)
+            #expect(reasons[ids[4]] == .approvalChanged && reasons[ids[5]] == .approvalChanged)
+            for task in view.progress {
+                do {
+                    _ = try await reopened.resumeTask(task.taskID, after: task.sequence, deviceID: device.id)
+                    Issue.record("Reopened pre-policy task was requeued")
+                } catch let error as Abort {
+                    #expect(error.status == .conflict)
+                }
+            }
+            let answers = view.state.chats.flatMap(\.messages).filter { $0.role == .assistant }
+            #expect(answers.map(\.id) == [ids[0]] && answers.first?.text == "模拟回复 · Hello fixture")
+            let delta = try await reopened.changes(after: original.cursor, deviceID: device.id, timeout: .zero)
+            #expect(!delta.reset && !delta.hasMore)
+            #expect(delta.commits.flatMap(\.patches).compactMap(\.message).isEmpty)
+            for bytes in [try JSONEncoder().encode(view), try JSONEncoder().encode(delta)] {
+                #expect(!String(decoding: bytes, as: UTF8.self).contains("LOCAL-FILE-78"))
+            }
+        }
+        #expect(try db.rows(callRows) == ledger)
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+    }
+
+    @Test func retiredToolkitMessageIsRejectedBeforeAndAfterPolicyNegotiation() async throws {
+        let db = try FrozenRuns()
+        defer { db.cleanup() }
+        let service = try await db.startHost()
+        let state = await service.store.snapshot()
+        let peer = try #require(state.app.devices.first?.id)
+        let chat = try #require(state.runs.first?.chatID)
+        let input = try JSONEncoder().encode(["text": "Retired tool", "toolkitResourceID": UUID().uuidString])
+        var legacy = try JSONDecoder().decode(NewMessage.self, from: input)
+        try #require(legacy.inputPolicyVersion == nil && legacy.toolkitResourceID != nil)
+        do {
+            _ = try await service.message(in: chat, input: legacy, deviceID: peer)
+            Issue.record("Accepted an unversioned retired tool request")
+        } catch let error as Abort { #expect(error.status == .conflict) }
+        legacy.inputPolicyVersion = state.chatState(for: peer).inputPolicyVersion
+        try #require(legacy.inputPolicyVersion == AppState.currentInputPolicy)
+        do {
+            _ = try await service.message(in: chat, input: legacy, deviceID: peer)
+            Issue.record("Accepted a current request containing a retired field")
+        } catch let error as Abort {
+            #expect(error.status == .badRequest)
+            #expect(error.reason == "Toolkit resources and window snapshots are no longer supported.")
+        }
+        #expect(await service.store.snapshot().runs.map(\.id) == state.runs.map(\.id))
     }
 
     @Test func currentWaitingCheckpointResumesExactlyOnceAfterRestart() async throws {
