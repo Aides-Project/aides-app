@@ -160,7 +160,8 @@ struct FileReportComparisonTests {
         let registry = ComponentRegistry(workspace:f.service.host.directory,testImports:true)
         let area = try #require(f.chat.areaID)
         let folders = ["Visible","Other"].map { f.root.appending(path:$0) }
-        for folder in folders { try Self.report(folder.lastPathComponent, at:folder) }
+        let contents = ["Selected KZ48", "Other PW93"]
+        for (folder, text) in zip(folders, contents) { try Self.report(text, at:folder) }
         try FileManager.default.copyItem(at:folders[1].appending(path:"Report.pdf"),to:folders[0].appending(path:"Other.pdf"))
         let connectors = try await store.update { state in
             try registry.install(Self.archive(),state:&state)
@@ -183,7 +184,7 @@ struct FileReportComparisonTests {
         func start(_ question:String) async throws -> ContextRequest {
             var choice = TurnSelection(revision:await store.snapshot().contextRevision ?? 0)
             choice.modelID = f.model.id
-            choice.lookup = false // The local picker doesn't expose the cloud lookup toggle.
+            choice.lookup = false // A v3 ordinary request still offers eligible Area metadata.
             choice.approved = [connectors[0].id]
             let input = NewMessage(text:question,modelID:f.model.id,approveCloud:false,
                 cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,
@@ -223,9 +224,33 @@ struct FileReportComparisonTests {
         let snapshot = await store.snapshot()
         try request.validateFormat()
         let basis = try #require(request.basis)
-        #expect(basis.namedFile == nil && basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
+        let document = try #require(snapshot.documents?.first)
+        #expect(basis.defaultTools && basis.namedFile == nil && basis.notes.isEmpty && basis.workspaceRead != nil)
         #expect(basis.selectedConnectors == [selected.id])
-        #expect(basis.operationGrants?.count == 1 && basis.bindings.count == 1)
+        #expect(basis.documents.count == 1 && basis.allows(document))
+        let (_,catalog) = try gateway.runCatalog(for:request,in:snapshot,local:true,checking:nil)
+        #expect(catalog.resources.map(\.document.id) == [document.id] && catalog.skills.isEmpty)
+        let fileReads = catalog.operations.filter { $0.id == "files" || $0.id == "inspect" }
+        #expect(Set(fileReads.map(\.binding.id)) == Set(connectors.map(\.id)))
+        #expect(Set(fileReads.filter(\.explicit).map(\.id)) == ["files","inspect"])
+        for item in fileReads {
+            #expect(basis.permitsAreaTool(item.binding.id))
+            #expect(item.explicit == (item.binding.id == selected.id))
+            #expect(catalog.unambiguous(item) == item.explicit)
+        }
+        // The name in the question and the discoverable library copy are not
+        // read receipts. Neither plan has the PDF bodies before a tool call.
+        let work = try #require(snapshot.runs.first { $0.id == request.taskID })
+        let base = try ChatContextPreparation.prepare(work:work, model:f.model, snapshot:snapshot)
+        var session = try await TurnSession(request, latest:fixedState(snapshot), work:work, model:f.model,
+            registry:registry, base:base, componentStore:store, componentHost:f.service.host)
+        for purpose in [ContextPurpose.lookup, .reply] {
+            let plan = try session.plan(purpose, model:f.model)
+            let sent = try plan.input.reviewableText()
+            #expect(!sent.contains("KZ48") && !sent.contains("PW93") && !sent.contains(f.root.path))
+            #expect(!plan.trace.sources.contains { $0.location.id == document.id })
+        }
+        #expect((await store.snapshot()).agentReceipts(request.taskID).isEmpty)
         let current = try await gateway.invokeAgent(store:store,request:request,binding:selected,
                                                    operation:"files",input:.object([:]),host:f.service.host)
         #expect(current["items"]?.list.compactMap { $0["name"]?.text } == ["Report.pdf"])
@@ -238,11 +263,7 @@ struct FileReportComparisonTests {
         let preview = try await gateway.invokeAgent(store:store,request:request,binding:selected,
             operation:"inspect",input:.object(["handle":handle,"params":.object(["pages":.array([.int(1)])])]),
             host:f.service.host)
-        #expect(preview["result"]?["pages"]?.list.first?["text"] == .string("Visible"))
-        let (_,catalog) = try gateway.runCatalog(for:request,in:snapshot,local:true,checking:nil)
-        #expect(catalog.resources.isEmpty && catalog.skills.isEmpty)
-        #expect(Set(catalog.operations.map(\.binding.id)) == [connectors[0].id])
-        #expect(Set(catalog.operations.map(\.id)) == ["files","inspect"])
+        #expect(preview["result"]?["pages"]?.list.first?["text"] == .string(contents[0]))
         await #expect(throws:(any Error).self) {
             try await gateway.invokeAgent(store:store,request:request,binding:connectors[1],
                                           operation:"files",input:.object([:]),host:f.service.host)
@@ -254,8 +275,11 @@ struct FileReportComparisonTests {
         }
     }
 
-    @Test(arguments:[false,true])
-    func ambiguousUnlessBothDistinctSourcesAreChosen(_ selected:Bool) async throws {
+    enum FolderChoice: Sendable { case ordinary, empty, sameLabelPair }
+
+    @Test(arguments:[FolderChoice.ordinary, .empty, .sameLabelPair])
+    func ambiguousUnlessBothDistinctSourcesAreChosen(_ mode:FolderChoice) async throws {
+        let selected = mode == .sameLabelPair
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let area = try #require(f.chat.areaID)
@@ -276,17 +300,33 @@ struct FileReportComparisonTests {
         choice.approved = selected ? ids : []
         let input = NewMessage(text:"Compare reports",modelID:f.model.id,approveCloud:false,
             cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
-            toolkitMailAccountID:nil,selection:choice)
+            toolkitMailAccountID:nil,selection:mode == .ordinary ? nil : choice)
         _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.peer)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await f.service.store.snapshot()
         let request = try #require(state.context.requests[claim.run.id])
-        let (_,catalog) = try OperationGateway(registry:registry).runCatalog(for:request,in:state,local:true,checking:nil)
-        #expect(catalog.operations.filter { $0.id == "files" }.count == (selected ? 2 : 0))
-        if !selected {
-            #expect(request.basis?.operationGrants == nil && catalog.operations.isEmpty)
+        let gateway = OperationGateway(registry:registry)
+        let (_,catalog) = try gateway.runCatalog(for:request,in:state,local:true,checking:nil)
+        let lists = catalog.operations.filter { $0.id == "files" }
+        #expect(Set(lists.map(\.binding.id)) == Set(ids))
+        #expect(Set(request.basis?.selectedConnectors ?? []) == Set(choice.approved))
+        for item in catalog.operations {
+            #expect(item.explicit == selected)
+            #expect(!catalog.unambiguous(item))
         }
-        for item in catalog.operations { #expect(!catalog.unambiguous(item)) }
+        for item in lists {
+            await #expect(throws:ComponentAdapterError.denied) {
+                try await gateway.invokeAgent(store:f.service.store,request:request,binding:item.binding,
+                                              operation:"files",input:.object([:]),host:f.service.host)
+            }
+        }
+        #expect((await f.service.store.snapshot()).agentReceipts(request.taskID).isEmpty)
+        if !selected {
+            var legacy = request
+            legacy.basis?.selectionPolicy = 2
+            #expect(!legacy.permitsWorkspaceDiscovery)
+            #expect(throws:(any Error).self) { try legacy.validateRecall(of:input.text,state:state) }
+        }
     }
 
     @Test(FormatWorkers(.pdf)) func selectionDoesNotCombineGrantsOrAuthorizeTransfers() async throws {

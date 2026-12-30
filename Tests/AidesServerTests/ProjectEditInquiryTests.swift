@@ -14,16 +14,22 @@ struct ProjectEditInquiryTests {
     }
 
     static func ask(_ f: OperationFixture, text: String, chat: UUID? = nil,
-                    allowLookup: Bool = true) async throws -> Run {
-        // Only a lookup-enabled request can stand in for a readable archived
-        // inquiry. A stored source ID alone is insufficient for readback.
-        var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
+                    messageOnly: Bool = false) async throws -> Run {
+        // Replay the same historical receipt under two explicitly different
+        // source ceilings. An ordinary nil selection is not an exclusion.
+        let draft = await f.service.store.snapshot()
+        let route = try #require(ChatModelRoute(f.model, in: draft.app))
+        var selection = TurnSelection(revision: draft.contextRevision ?? 0)
         selection.modelID = f.model.id
-        selection.lookup = true
+        selection.lookup = !messageOnly
+        if messageOnly {
+            selection.messageOnly = true
+            selection.preferenceRevision = draft.app.settings.preferenceRevision
+        }
         let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                                toolkitResourceID: nil, toolkitMailAccountID: nil,
-                               selection: allowLookup ? selection : nil, requestID: UUID())
+                               selection: selection, expectedRoute: route, requestID: UUID())
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: chat ?? f.chat.id, input: input, deviceID: f.owner)
         }
@@ -34,7 +40,12 @@ struct ProjectEditInquiryTests {
         let run = try #require(state.runs.last)
         #expect(run.editSeal == nil && run.operationSeal == nil)
         #expect(run.editInquiry != nil)
-        #expect(state.context.requests[run.id]?.basis?.blocksDiscovery == !allowLookup)
+        let basis = try #require(state.context.requests[run.id]?.basis)
+        #expect(basis.blocksDiscovery == messageOnly)
+        #expect(state.hasRecordedEditInquiry(run) == !messageOnly)
+        if messageOnly {
+            #expect(!basis.defaultTools && basis.workspaceRead == nil && basis.operationGrants == nil)
+        }
         #expect(state.context.traces[run.id]?.calls == 0)
         #expect(state.context.traces[run.id]?.restricted == true)
         #expect(!state.context.calls.values.contains { $0.taskID == run.id })

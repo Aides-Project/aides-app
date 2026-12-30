@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 import Testing
 import Vapor
@@ -14,7 +15,19 @@ extension ProjectEditInquiryTests {
         _ = try await tool.execute([tool.edit("daily.md", "raw-secret-body", new: true)])
         _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
         let text = "Which files did you just change?"
-        let restricted = try await Self.ask(f, text: text, allowLookup: false)
+        // The same words in an ordinary v3 turn do not mint a receipt.
+        let ordinary = try await ChatProjection.$projectEditEnabled.withValue(true) {
+            try await ContinuityConversation(fixture: f).reply(text)
+        }
+        let ordinaryID = ordinary.claim.run.id
+        let state = await store.snapshot()
+        let pin = try #require(state.context.requests[ordinaryID])
+        #expect(pin.selection == nil && pin.permitsWorkspaceDiscovery)
+        let completed = try #require(state.runs.first { $0.id == ordinaryID })
+        #expect(completed.status == .completed && completed.editInquiry == nil)
+        let sent = try ordinary.plan.input.reviewableText()
+        #expect(!sent.contains("raw-secret-body"))
+        let restricted = try await Self.ask(f, text: text, messageOnly: true)
         let query = try await Self.ask(f, text: text)
         let source = try #require(query.projectEditHistory)
         #expect(restricted.projectEditHistory == source)
@@ -42,6 +55,7 @@ extension ProjectEditInquiryTests {
         }
         do {
             #expect(try await get(source).status == .notFound)
+            #expect(try await get(ordinaryID).status == .notFound)
             #expect(try await get(restricted.id).status == .notFound)
             #expect(try await get(query.id, negotiate: false).status == .upgradeRequired)
             let response = try await get(query.id)
