@@ -9,6 +9,7 @@ struct ChatSubmissionApproval: Equatable {
     let draft: ApprovalMode?
     // Per-send client constraint. Never encoded as a server permission.
     var thisMacOnly = false
+    var changeChoice: UUID? = nil
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
     var shared: ChatSharedSubagentGrant? = nil
@@ -109,7 +110,14 @@ final class Workspace {
         if turnSelections[draft]?.preferredName != nil { turnSelections[draft] = nil }
     }
 
+    // On disconnect or replacement discard the private draft but keep
+    // the marker. Only removal or an exact receipt releases this hold.
+    var changeDraftIDs = [UUID: UUID]()
+    var changeDrafts = [UUID: ChatAreaChangeDraft]()
+
     func clearSources(in draft: UUID) {
+        changeDraftIDs[draft] = nil
+        changeDrafts[draft] = nil
         nameDrafts.remove(draft)
         turnSelections[draft] = nil
     }
@@ -120,6 +128,9 @@ final class Workspace {
 
     var turnSelections: [UUID: TurnSelection] = [:] {
         didSet {
+            for (draft, choice) in changeDrafts where !choice.baseline.matches(turnSelections[draft]) {
+                changeDrafts[draft] = nil
+            }
             for (draft, selection) in turnSelections where selection.preferredName != nil {
                 nameDrafts.insert(draft)
             }
@@ -135,6 +146,9 @@ final class Workspace {
     }
     var chatRoutesSeen: [UUID: ChatModelRoute] = [:] {
         didSet {
+            for draft in changeDrafts.keys where oldValue[draft] != chatRoutesSeen[draft] {
+                changeDrafts[draft] = nil
+            }
             for draft in nameDrafts where oldValue[draft] != chatRoutesSeen[draft] {
                 invalidateName(in: draft)
             }
@@ -1292,7 +1306,8 @@ final class Workspace {
 
     func submissionApproval(for chat: Chat) -> ChatSubmissionApproval {
         let current = state.chats.first { $0.id == chat.id } ?? chat
-        return .init(version: current.approval?.version, draft: draftApprovals[chat.id])
+        return .init(version: current.approval?.version, draft: draftApprovals[chat.id],
+                     changeChoice: changeDraftIDs[chat.id])
     }
 
     private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool,
@@ -1357,7 +1372,7 @@ final class Workspace {
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
                                shared: ChatSharedSubagentGrant?, agentTools: ChatAgentToolApproval?,
-                               thisMacOnly: Bool) async throws {
+                               changeChoice: UUID?, thisMacOnly: Bool) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1458,17 +1473,27 @@ final class Workspace {
             throw ServerError.response(status: 409, message: ChatAgentToolReview.changed)
         }
         // A readback or options refresh above may have yielded to another window.
-        guard input.selection?.handoffChatID == nil, turnSelections[source]?.handoffChatID == nil,
-              turnSelections[id]?.handoffChatID == nil else {
-            throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
+        if let change = try checkChange(in: id, from: source, choice: changeChoice,
+                                        selection: input.selection, route: input.expectedRoute) {
+            guard let selection = input.selection, input.operation == nil, input.targetDevice == nil,
+                  input.attachments == nil, input.sensitiveReply == nil, input.cloudPreferenceRevision == nil
+            else { throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest) }
+            let options: ContextOptions = try await session.post(["context", "options"], body: OptionsRequest(chat))
+            try requireCurrentSession(session)
+            try Task.checkCancellation()
+            guard currentChange(in: id)?.id == change.id, change.target.accepts(selection, in: options),
+                  state.chats.first(where: { $0.id == id })?.approval?.version == input.expectedApproval else {
+                throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
+            }
         }
-        let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil
+        let needsReceipt = comparison != nil || whole != nil || shared != nil || agentTools != nil || changeChoice != nil
         pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
             source: input.selection == nil ? nil : source)
         do {
             let action: ChatRoutes.Action
-            if agentTools != nil {
+            if changeChoice != nil { action = .areaChange }
+            else if agentTools != nil {
                 if input.selection?.chatBrowse != nil { action = .browse }
                 else if input.selection?.agentTools?.terminalVersion == 2 { action = .agentTerminal }
                 else { action = .agentTools }
@@ -1486,7 +1511,7 @@ final class Workspace {
             }
             pendingSends[id] = nil
         } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
-            (status != 408 || (comparison == nil && shared == nil && agentTools == nil)) {
+            (status != 408 || (comparison == nil && shared == nil && agentTools == nil && changeChoice == nil)) {
             pendingSends[id] = nil
             if status == 400, input.expectedRoute.kind.isLocal,
                message == "Review the exact turns to use, or use only this message." {
@@ -1499,6 +1524,9 @@ final class Workspace {
                 throw ServerError.response(status: status, message: ccText(
                     "Draft kept. Check the selected chats, reading limits and receiving model. To share a single message, paste its text and choose “This message only”.",
                     "草稿已保留。请核对所选聊天、读取范围和接收模型。若只允许读取一条消息，请粘贴该条原文并选择「仅本条消息」。"))
+            }
+            if changeChoice != nil, status == 404 || status == 405 {
+                throw ServerError.response(status: status, message: WorkspaceLookup.unavailableRequest)
             }
             if agentTools != nil, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: ChatAgentToolReview.unsupported)
@@ -1637,7 +1665,7 @@ final class Workspace {
             guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
-                  !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                  !nameDrafts.contains(id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
             try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             guard ModelContent.classify(message) == .ordinary else {
@@ -1664,7 +1692,7 @@ final class Workspace {
                     return
                 }
                 guard target.current(in: self),
-                      !nameDrafts.contains(id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
+                      !nameDrafts.contains(id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                       pendingFollowUps[id]?.id == retryID else { throw changed }
                 attempt = previous
             } else {
@@ -1727,8 +1755,14 @@ final class Workspace {
             let thisMacOnly = approval?.thisMacOnly == true
             try checkProcessing(route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
-            guard staged?.handoffChatID == nil, turnSelections[chatID]?.handoffChatID == nil,
-                  approval?.whole?.choice.handoffChatID == nil else {
+            if try checkChange(in: chatID, from: source, choice: approval?.changeChoice,
+                               selection: staged, route: route) != nil {
+                guard !message.trimmed.isEmpty, attachments.isEmpty, approval?.draft == nil,
+                      approval?.whole == nil, approval?.shared == nil, approval?.comparison == nil,
+                      approval?.agentTools == nil else {
+                    throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
+                }
+            } else if approval?.whole?.choice.requestsChange == true {
                 throw ServerError.response(status: 409, message: WorkspaceLookup.unavailableRequest)
             }
             let comparison = approval?.comparison
@@ -1832,7 +1866,8 @@ final class Workspace {
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                ), comparison: comparison, whole: whole, shared: shared, agentTools: agentTools, thisMacOnly: thisMacOnly
+                ), comparison: comparison, whole: whole, shared: shared, agentTools: agentTools,
+                changeChoice: approval?.changeChoice, thisMacOnly: thisMacOnly
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
             if !kept.isEmpty {
@@ -1846,7 +1881,9 @@ final class Workspace {
             }
             files.targets[source] = nil
             projectSelections[source] = nil
-            if baseline.matches(turnSelections[source]) { clearSources(in: source) }
+            if baseline.matches(turnSelections[source]), changeDraftIDs[source] == approval?.changeChoice {
+                clearSources(in: source)
+            }
             if source != chatID { chatRoutesSeen[source] = nil }
             sent = true
         }

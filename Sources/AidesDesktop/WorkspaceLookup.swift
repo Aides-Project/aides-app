@@ -13,9 +13,9 @@ enum WorkspaceLookup {
 
     static func accepts(_ selection: TurnSelection, in options: ContextOptions,
                         workspace: UUID?, local: Bool) -> Bool {
-        // A legacy destination is not a reference grant. The search
-        // capability does not offer a way to create an owner-area task.
-        guard selection.handoffChatID == nil else { return false }
+        if selection.requestsChange {
+            guard options.areaChangeVersion == 1, selection.changeSource != nil else { return false }
+        }
         guard let sources = selection.workspaceSources else { return selection.reviewedInterval == nil }
         let validSize: Bool
         if let range = selection.reviewedInterval {
@@ -68,7 +68,12 @@ enum WorkspaceLookup {
     }
 
     static func available(_ selection: TurnSelection, from area: UUID?, in state: AppState) -> Bool {
-        guard selection.handoffChatID == nil else { return false }
+        if selection.requestsChange {
+            guard let source = selection.changeSource, isCrossAreaResource(source, from: area),
+                  owns(source, in: state) else { return false }
+            guard let id = selection.handoffChatID else { return true }
+            return destinations(for: source, from: area, in: state).contains { $0.id == id }
+        }
         if let interval = selection.reviewedInterval {
             guard selection.validIntervalPicks, interval.route.available(in: state),
                   let current = state.chats.first(where: { $0.id == interval.chat }),
@@ -96,7 +101,7 @@ enum WorkspaceLookup {
     /// or empty destination can select this path on behalf of a change.
     static func reference(_ source: WorkspaceSource, to selection: TurnSelection,
                           from area: UUID?, in state: AppState) -> TurnSelection? {
-        guard selection.handoffChatID == nil, !selection.stagesHostTools, selection.reviewedInterval == nil,
+        guard !selection.requestsChange, !selection.stagesHostTools, selection.reviewedInterval == nil,
               source.intervalOnly == nil, wellFormed(source) else { return nil }
         var copy = selection
         if let prior = selection.workspaceSources {
@@ -124,7 +129,8 @@ extension TurnSelection {
     /// A legacy handoff always bound a single workspace source. Keep
     /// unrelated choices, never re-purpose the handoff's source as a pick.
     mutating func removeLegacyHandoff() {
-        guard handoffChatID != nil else { return }
+        guard requestsChange else { return }
+        areaChange = nil
         handoffChatID = nil
         workspaceSources = nil
         reviewedInterval = nil
@@ -132,7 +138,7 @@ extension TurnSelection {
 
     mutating func removeWorkspaceSource(_ source: WorkspaceSource) {
         guard workspaceSources?.contains(source) == true else { return }
-        if handoffChatID != nil { return removeLegacyHandoff() }
+        if requestsChange { return removeLegacyHandoff() }
         if reviewedInterval != nil {
             reviewedInterval = nil
             workspaceSources = nil

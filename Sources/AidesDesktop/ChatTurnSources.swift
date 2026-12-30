@@ -174,7 +174,7 @@ extension TurnSelection {
     }
 
     mutating func useOnlyMaterial(_ on: Bool) {
-        guard handoffChatID == nil else { return }
+        guard !requestsChange else { return }
         selectedOnly = on ? true : nil
         guard on else { return }
         messageOnly = nil
@@ -233,7 +233,7 @@ extension TurnSelection {
 
     var hasChoices: Bool {
         stagesHostTools || limitedToMessage || selectedOnly == true || hasReportChoices || workspaceSources != nil ||
-            handoffChatID != nil || !approved.isEmpty || !documents.isEmpty ||
+            requestsChange || !approved.isEmpty || !documents.isEmpty ||
             skill != nil || reference != nil || record != nil || lookup || approvePreference == true
     }
 }
@@ -328,10 +328,14 @@ struct ChatTurnBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let selection {
-                if let destination = selection.handoffChatID {
-                    unavailableRequest(selection, destination: destination)
-                } else if valid, let items = sources.options?.items {
+            if workspace.hasChange(in: chat.id) {
+                if !scoped, target != nil, selection?.areaChange != nil, sources.failure == nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    ChatAreaChangeBar(workspace: workspace, chat: chat, target: target, options: scoped ? sources.options : nil)
+                }
+            } else if let selection {
+                if valid, let items = sources.options?.items {
                     chips(selection, items: items)
                     if sharedConfirmed && selection.subagents == true {
                         Text(ccText("Full-message sharing is allowed for this turn. You can change it in Sources.",
@@ -457,28 +461,6 @@ struct ChatTurnBar: View {
                 }
             }
         }
-    }
-
-    private func unavailableRequest(_ selection: TurnSelection, destination: UUID) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let source = selection.workspaceSources?.first, source.workspace == workspace.currentWorkspaceID {
-                let chats = WorkspaceLookup.destinations(for: source, from: target?.area, in: workspace.state)
-                if let chat = chats.first(where: { $0.id == destination }) {
-                    Text(verbatim: WorkspaceLookup.destinationTitle(chat, in: chats))
-                }
-            }
-            Text(verbatim: WorkspaceLookup.unavailableRequest)
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(DesktopWarning())
-            Button(ccText("Remove change request", "移除更改请求")) {
-                guard var current = workspace.turnSelections[chat.id],
-                      ChatReviewBaseline(selection).matches(current) else { return }
-                current.removeLegacyHandoff()
-                workspace.turnSelections[chat.id] = current.hasChoices ? current : nil
-            }
-            .accessibilityIdentifier("workspace-remove-change-request")
-        }
-        .desktopUIFont(.callout)
     }
 
     private func invalidSourceMessage(_ selection: TurnSelection) -> String {
@@ -657,7 +639,7 @@ struct ChatTurnBar: View {
     }
 
     private func choose(_ item: TurnOption) {
-        guard !workspace.nameDrafts.contains(chat.id) && selection?.stagesHostTools != true && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
+        guard !workspace.hasChange(in: chat.id), !workspace.nameDrafts.contains(chat.id) && selection?.stagesHostTools != true && selection?.messageOnly != true, scoped, let target, let options = sources.options, valid,
               ChatSession(workspace) == target.session, target.revision == workspace.state.revision,
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
         if let consent = selection?.canvasSummary, item.id != consent.documentID {

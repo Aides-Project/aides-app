@@ -64,6 +64,10 @@ extension Workspace {
     /// A project check and composer attachments live outside TurnSelection.
     /// Check both against the live draft, including changes from another window.
     func selectedMaterialIssue(_ selection: TurnSelection?, in draft: UUID, attached: Bool) -> String? {
+        if hasChange(in: draft), !canUseMessageOnly(in: draft, attached: attached) {
+            return ccText("Remove attachments, device targets and project checks to request a change.",
+                          "请求跨领域更改前，请移除附件、设备目标和项目检查。")
+        }
         if selection?.stagesHostTools == true, !canUseMessageOnly(in: draft, attached: attached) || draftApprovals[draft] != nil {
             return ChatAgentToolReview.incompatible
         }

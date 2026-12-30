@@ -563,6 +563,7 @@ struct ChatContextPicker: View {
                 let revision = workspace.state.revision
                 opened = target
                 guard live else { return }
+                guard !workspace.hasChange(in: chat.id) else { error = WorkspaceLookup.unavailableRequest; return }
                 let previous = workspace.turnSelections[chat.id]
                 if options == nil { baseline = ChatReviewBaseline(previous) }
                 let payload: ContextOptions
@@ -596,10 +597,6 @@ struct ChatContextPicker: View {
                 }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
-                    if old.handoffChatID != nil {
-                        error = WorkspaceLookup.unavailableRequest
-                        return
-                    }
                     if let grant = old.chatBrowse, browseOffer(payload) != grant.offer {
                         error = ChatAgentToolReview.changed
                         return
