@@ -128,6 +128,34 @@ struct OfficialInstallTests {
         #expect(!fork.isRetiredInstallation && fork.acceptsNewBindings)
     }
 
+    @MainActor @Test func oldHostGetsNoNewGrantsFromStaleEditors() async throws {
+        let retired = item.updating("repositoryID", .number(1499018457))
+        let catalog = JSON.object(["revision": .number(9), "installations": .array([retired]),
+            "activationVersion": .number(1), "featureSwitchVersion": .number(1), "areaEnabled": .bool(true),
+            "memberships": .bool(true), "workspaceID": .string(workspace.uuidString)])
+        var actions = [String]()
+        let client = ComponentClient(area: UUID()) { fields in
+            let action = JSON.object(fields).text("action")
+            actions.append(action)
+            return action == "catalog" ? catalog : .object([:])
+        }
+        await client.refresh()
+        #expect(client.supportsActivation)
+        #expect(!client.permitsActivation(retired, intent: .object([:])))
+        let fields: [String: JSON] = ["installation": .string(retired.fieldID)]
+        for action in ["join", "activationPreview", "activate", "bind", "install"] {
+            let payload = action == "bind" ? ["binding": JSON.object(fields)] : fields
+            do {
+                _ = try await client.request(action, payload)
+                Issue.record("Unexpected grant requested")
+            } catch ServerError.response(409, _) {}
+        }
+        for action in ["activationReceipt", "page", "remove", "leave", "uninstall"] {
+            _ = try await client.request(action, fields)
+        }
+        #expect(actions == ["catalog", "activationReceipt", "page", "remove", "leave", "uninstall"])
+    }
+
     @Test func requestDependsOnPairedServerSelectionAndNumericSource() throws {
         let fork = item.updating("official",.bool(false)).updating("ownerID", .number(456))
         #expect(OfficialInstallRequest.installed(fork) == nil)

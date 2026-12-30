@@ -1,4 +1,5 @@
 import AidesCore
+import CryptoKit
 import Foundation
 import Testing
 import Vapor
@@ -64,12 +65,14 @@ struct ComponentRetirementTests {
         let registry = ComponentRegistry(workspace: root)
         let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
         {"schemaVersion":1,"id":"terminal","name":"Terminal","version":"1.3.0",
-         "connectors":[{"id":"folder","name":"Folder","entry":"folder.json"}]}
+         "connectors":[{"id":"folder","name":"Folder","entry":"folder.json"}],
+         "views":[{"id":"inspect","name":"Inspect","entry":"inspect.json","requires":["connector:folder"]}]}
         """#.utf8))
         let origin = ComponentOrigin(repository: "Aides-Project/comp-terminal", ownerID: 368857922,
                                      repositoryID: terminalID, version: manifest.version, digest: digest)
         let package = InstalledComponent(manifest: manifest, source: digest, hashes: [:], installation: UUID(),
-            github: origin, digest: digest, definitions: ["folder.json": .object(["operations": .array([])])])
+            github: origin, digest: digest, definitions: ["folder.json": .object(["operations": .array([])]),
+                                                        "inspect.json": .object([:])])
         let key = package.storageKey
         let area = Area(name: "First", icon: .book, sortOrder: 0)
         let other = Area(name: "Second", icon: .book, sortOrder: 1)
@@ -83,13 +86,20 @@ struct ComponentRetirementTests {
         var legacy = ComponentBinding(area: area.id, component: key, kind: .connector, entry: "folder")
         legacy.version = 1
         legacy.generation = UUID()
-        state.bindings = [legacy]
+        var page = ComponentBinding(area: area.id, component: key, kind: .view, entry: "inspect")
+        page.version = 1
+        page.generation = UUID()
+        state.bindings = [legacy, page]
         state.migrateComponentMembership()
         let settings = CJ.object(["operations": .array([.string("location")])])
         state.components.settings[legacy.id] = settings
+        state.components.settings[page.id] = .object(["connector": .id(legacy.id), "connectorVersion": .int(1)])
         let receipt = UUID()
-        let done = CJ.object(["binding": .id(legacy.id), "status": .string("completed")])
-        state.components.receipts[receipt] = done
+        let record = CJ.object(["binding": .id(legacy.id), "version": .int(1), "status": .string("unknown"),
+            "device": .id(device.id), "area": .id(area.id), "page": .id(page.id), "pageVersion": .int(1),
+            "operation": .string("location"), "timestamp": .int(Int(Date.now.timeIntervalSince1970)),
+            "pageGeneration": .id(try #require(page.generation)), "generation": .id(try #require(legacy.generation))])
+        state.components.receipts[receipt] = record
         let generation = try #require(package.generation)
         func membership(_ action: String, _ area: Area) -> CJ {
             .object(["action": .string(action), "workspaceID": .id(workspace), "area": .id(area.id),
@@ -103,10 +113,12 @@ struct ComponentRetirementTests {
         } catch let error as Abort { #expect(error.status == .forbidden) }
         #expect(try state.activeBinding(legacy.id).generation == legacy.generation)
         #expect(state.components.settings[legacy.id] == settings)
-        #expect(state.components.receipts[receipt] == done)
+        #expect(state.components.receipts[receipt] == record)
+        let receipts = try state.projectedReceipts(area: area.id, device: device.id)
+        #expect(receipts["items"]?.list.first?["id"] == .id(receipt))
         let catalog = try state.componentCatalog(.object([:]))
         let row = try #require(catalog["installations"]?.list.first)
-        #expect(row.isRetiredRepository && row["bindingCount"] == .int(1))
+        #expect(row.isRetiredRepository && row["bindingCount"] == .int(2))
 
         // A same-named fork and a development import have separate trust identities.
         var fork = state
@@ -124,7 +136,7 @@ struct ComponentRetirementTests {
             "enabled": .bool(false), "operations": .array([.string("entries")])])
         try state.saveBinding(disable, registry: registry, device: device.id)
         #expect(state.components.settings[legacy.id] == settings)
-        var stopped = try #require(state.bindings?.first)
+        var stopped = try #require(state.bindings?.first(where: { $0.id == legacy.id }))
         #expect(!stopped.enabled)
         stopped.enabled = true
         #expect(throws: (any Error).self) { try state.bind(stopped) }

@@ -230,6 +230,18 @@ final class ComponentClient {
         guard action != "areaEnabled", action != "componentEnabled" else {
             throw ServerError.response(status: 409, message: Self.hostUpdateHint)
         }
+        // Old paired hosts can still accept a stale setup or installation.
+        // Do not fence page use, receipt recovery, removal, or uninstall.
+        if ["install", "join", "activationPreview", "activate", "bind"].contains(action) {
+            let target = action == "bind" ? fields["binding"]?["installation"] : fields["installation"]
+            if action == "install", let entry = fields["catalogEntry"], entry.isRetiredRepository {
+                throw ServerError.response(status: 409, message: entry.retirementNotice)
+            }
+            if let target, let package = installations.first(where: { $0["id"] == target && $0.isRetiredInstallation }),
+               !(action == "bind" && fields["binding"]?["id"] != nil && fields["binding"]?["enabled"] == .bool(false)) {
+                throw ServerError.response(status: 409, message: package.retirementNotice)
+            }
+        }
         let start = epoch
         try Task.checkCancellation()
         var payload = fields

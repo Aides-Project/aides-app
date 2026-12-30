@@ -37,7 +37,8 @@ extension ComponentClient {
     // review. Its repair planner may silently change unrelated grants. Never
     // send a scoped edit to it, even for an installation without bindings.
     func permitsActivation(_ item: ComponentJSON, intent: ComponentJSON, preview: ComponentJSON? = nil) -> Bool {
-        guard supportsActivation, canUseComponents(for: item), let keys = intent.objectValue?.keys else { return false }
+        guard supportsActivation, !item.isRetiredInstallation, canUseComponents(for: item),
+              let keys = intent.objectValue?.keys else { return false }
         if supportsFeatureSwitches {
             return preview == nil || preview?["featureSwitchVersion"] == .number(1)
         }
