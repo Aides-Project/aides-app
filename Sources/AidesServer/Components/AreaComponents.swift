@@ -127,6 +127,7 @@ extension ServerState {
         switch request["action"]?.stringValue {
         case "join":
             guard !joined else { return [] }
+            guard package.github?.retired != true else { throw Abort(.forbidden) }
             try registry.verifyContents(package)
             if let required = package.manifest.minAidesVersion, try !PackageContract.supports(required) {
                 throw Abort(.conflict)

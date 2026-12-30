@@ -121,7 +121,7 @@ struct ResourceChoice: Sendable {
         let installation = try input.identifier("installation").uuidString
         let entry = try input.field("entry")
         try state.requireMember(installation, in: area)
-        guard let package = state.installed?[installation], let generation = package.generation,
+        guard let package = state.installed?[installation], package.github?.retired != true, let generation = package.generation,
               let connectorEntry = package.manifest.connectors?.first(where: { $0.id == entry }),
               let definition = package.definitions?[connectorEntry.entry],
               let operations = definition["operations"]?.arrayValue else { throw Abort(.forbidden) }

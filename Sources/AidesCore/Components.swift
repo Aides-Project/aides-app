@@ -1,6 +1,21 @@
 import CryptoKit
 import Foundation
 
+/// Release policy for authenticated registry entries and pinned installations.
+/// A manifest name (even the same short ID) is not a repository identity.
+package enum ComponentRetirement {
+    package static func applies(ownerID: Int?, repositoryID: Int?) -> Bool {
+        // Aides-Project/comp-terminal. Existing grants never become shell access.
+        ownerID == 368857922 && repositoryID == 1499018457
+    }
+}
+
+extension ComponentJSON {
+    package var isRetiredRepository: Bool {
+        ComponentRetirement.applies(ownerID: self["ownerID"]?.intValue, repositoryID: self["repositoryID"]?.intValue)
+    }
+}
+
 public enum EntryKind: String, Codable, Sendable { case connector, skill, view, widget }
 
 public struct ComponentEntry: Codable, Identifiable, Sendable {

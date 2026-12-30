@@ -400,6 +400,14 @@ extension ServerState {
                   choice.invocation.origin == device else { throw Abort(.forbidden) }
             b = choice.proposal
         }
+        // Older clients can still turn off an existing grant. Never consume a
+        // replacement folder ticket or rewrite the stored scope on this path.
+        if package.github?.retired == true {
+            guard raw["id"]?.uuid == b.id, raw["enabled"] == .bool(false) else { throw Abort(.forbidden) }
+            b.enabled = false
+            try bind(b)
+            return b.id
+        }
         b.enabled = raw["enabled"]?.boolValue ?? true
         b.manual = raw["manual"]?.boolValue ?? false
         b.eligible = raw["eligible"]?.boolValue ?? false

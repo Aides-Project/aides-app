@@ -42,6 +42,7 @@ struct ComponentOrigin: Codable, Sendable {
     let version: String
     let digest: String
     var official: Bool { ownerID == OfficialCatalog.ownerID }
+    var retired: Bool { ComponentRetirement.applies(ownerID: ownerID, repositoryID: repositoryID) }
 }
 
 struct ComponentRegistry: Sendable {
@@ -70,6 +71,9 @@ struct ComponentRegistry: Sendable {
                  replacing: UUID? = nil, origin: ComponentOrigin? = nil, automatic: Bool = false,
                  advertised: CJ? = nil) throws -> InstalledComponent {
         try grant.check(self, in: state)
+        guard origin?.retired != true,
+              replacing.flatMap({ state.installed?[$0.uuidString]?.github })?.retired != true
+        else { throw Abort(.forbidden) }
         let (manifest, definitions) = try PackageContract(files: package.files).validate()
         // The catalog does not carry profiles. Recompute the exact requirements
         // from the verified archive before publishing any generation, including
@@ -165,6 +169,10 @@ extension ServerState {
         var all = bindings ?? []
         let existing = all.first { $0.id == proposal.id || (proposal.kind == .skill && $0.area == proposal.area && $0.component == proposal.component &&
             $0.kind == proposal.kind && $0.entry == proposal.entry) }
+        if package.github?.retired == true {
+            guard let existing, existing.enabled, !proposal.enabled, existing.manual == proposal.manual,
+                  existing.eligible == proposal.eligible, existing.projects == proposal.projects else { throw Abort(.forbidden) }
+        }
         if let old = existing {
             guard old.area == proposal.area, old.component == proposal.component, old.id == proposal.id,
                   old.kind == proposal.kind, old.entry == proposal.entry, old.version == proposal.version else { throw Abort(.conflict) }
