@@ -23,6 +23,7 @@ struct AgentToolReplayTests {
         var responseScripts: Bool? = nil
         var expectedCommand: String? = nil
         var expectedInput: String? = nil
+        var terminalVersion: Int? = nil
     }
 
     private enum TerminalMismatch: String, Encodable, Sendable {
@@ -248,10 +249,12 @@ struct AgentToolReplayTests {
         private var interrupt: (@Sendable (Int) async throws -> Void)?
         let event: Event?
         let responseScripts: Bool
+        let frameLimit: Int
         init(_ io: ProbeExchange, story: Story) {
             self.io = io
             event = story.event
             responseScripts = story.responseScripts == true
+            frameLimit = story.terminal && story.terminalVersion == 2 ? 25 : 7
         }
 
         func onProposal(_ callback: (@Sendable (Int) async throws -> Void)?) {
@@ -260,7 +263,7 @@ struct AgentToolReplayTests {
 
         func next(_ body: Data) async throws -> ProbeExchange.Proposal {
             let step = frames.count
-            guard step < 7 else { throw Invalid.transport }
+            guard step < frameLimit else { throw Invalid.transport }
             frames.append(LocalImport.digest(body))
             if let scripts = io.scripts, !scripts.indices.contains(step) { throw Invalid.script }
             let proposal = try await ProbeExchange.exchange(data: body, request: io.file(step, "request"),
@@ -456,7 +459,7 @@ struct AgentToolReplayTests {
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
         let enabled = story.web || story.terminal
-        if enabled { selection.agentTools = .init(offer: offer, web: story.web, terminal: story.terminal) }
+        if enabled { selection.agentTools = .init(offer: offer, web: story.web, terminal: story.terminal, terminalVersion: story.terminalVersion) }
         var input = NewMessage(text: story.ask, modelID: route.modelID, approveCloud: !profile.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: enabled ? selection : nil, expectedRoute: route,
@@ -467,7 +470,7 @@ struct AgentToolReplayTests {
         }
         report.stage = "admission"
         do {
-            _ = try await service.message(in: chat, input: input, deviceID: owner, agentToolRoute: enabled)
+            _ = try await service.message(in: chat, input: input, deviceID: owner, agentToolRoute: enabled, terminalVersion: story.terminalVersion)
         } catch let error as Abort {
             report.rejection = Int(error.status.code)
             report.tasks = await service.store.snapshot().runs.count
@@ -838,6 +841,28 @@ struct AgentToolReplayTests {
                 #expect(bodies[5].contains(marker))
             }
             #expect(bodies[5].contains("omittedUTF8") == (window == 16384))
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription])
+    func approvedTerminalHasRoomForACompleteSession(_ route: Route) async throws {
+        let start = #"{"action":"terminal_start","command":"read colour"}"#
+        let read = #"{"action":"terminal_read","session":"T1","waitSeconds":5}"#
+        let stop = #"{"action":"terminal_stop","session":"T1"}"#
+        let story = Story(route: route, ask: "Use the terminal to inspect the sample.", web: false, terminal: true,
+            scripts: [start] + Array(repeating: read, count: 22) + [stop, "Done."], terminalVersion: 2)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 25)
+            #expect(result.actions.count == 24 && result.actions.first == "terminal_start")
+            #expect(result.actions.last == "terminal_stop" && result.received == 25)
+            #expect(bodies[2].contains("remainingSteps") && bodies[2].contains("elapsedMilliseconds"))
+            #expect(bodies[2].contains("newOutputBytes") && bodies[2].contains("awaitingInput"))
+            if route == .api {
+                let last = try Self.wire(bodies[24])
+                #expect(last["tools"] == nil || last["tools"]?.arrayValue?.isEmpty == true)
+            } else {
+                #expect(bodies[24].contains("Final answer now"))
+            }
         }
     }
 

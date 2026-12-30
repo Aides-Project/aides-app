@@ -57,13 +57,15 @@ def load_case(path, *, expected_command=None, expected_input=None):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
     if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event",
-                                                    "pageWindow", "responseScripts", "expectedCommand", "expectedInput"}
+                                                    "pageWindow", "responseScripts", "expectedCommand", "expectedInput", "terminalVersion"}
             or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny", "refusal", "mixedRefusal"))
             or case.get("route") not in ("local", "api", "subscription")
             or type(case.get("web")) is not bool or type(case.get("terminal")) is not bool
             or not isinstance(case.get("ask"), str) or not case["ask"].strip()
             or len(case["ask"].encode()) > 20_000):
         raise SystemExit("Expected a synthetic question, route, web and terminal flags.")
+    if "terminalVersion" in case and (not case["terminal"] or type(case["terminalVersion"]) is not int or case["terminalVersion"] != 2):
+        raise SystemExit("Version 2 requires explicit terminal permission.")
     if case.get("event") in ("approve", "deny") and not (case["web"] and case["terminal"]):
         raise SystemExit("A cross-tool review needs both synthetic grants.")
     if "pageWindow" in case:
@@ -74,9 +76,9 @@ def load_case(path, *, expected_command=None, expected_input=None):
         raise SystemExit("Provider refusal controls require a simulated cloud route.")
     if "scripts" in case:
         scripts = case["scripts"]
-        if (not isinstance(scripts, list) or not 1 <= len(scripts) <= 7
+        if (not isinstance(scripts, list) or not 1 <= len(scripts) <= (25 if case.get("terminalVersion") == 2 else 7)
                 or not all(isinstance(t, str) and t.strip() and len(t.encode()) <= 32768 for t in scripts)):
-            raise SystemExit("Provide one to seven raw assistant strings, or omit scripts to pause.")
+            raise SystemExit("Provide one raw string per frame within the approved budget, or omit scripts to pause.")
     if "responseScripts" in case:
         if (case["responseScripts"] is not True or "scripts" not in case or case["route"] == "local"
                 or case.get("event") in ("refusal", "mixedRefusal")):
@@ -161,7 +163,7 @@ def main():
     reply = modes.add_parser("respond", help="Submit assistant text or a Responses payload bound to a paused request.")
     reply.set_defaults(action=handoff)
     reply.add_argument("--out", required=True, type=Path)
-    reply.add_argument("--step", required=True, choices=list("0123456"))
+    reply.add_argument("--step", required=True, choices=[str(n) for n in range(25)])
     reply.add_argument("--request-sha256", required=True)
     source = reply.add_mutually_exclusive_group(required=True)
     source.add_argument("--text-file", type=Path)
