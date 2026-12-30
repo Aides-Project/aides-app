@@ -785,10 +785,13 @@ final class Workspace {
         draftApprovals.removeAll()
         projectSelections.removeAll()
         retireSelections(keepingMessageOnly: sameHost)
-        // A still-visible composer won't fire its route-change observer if
-        // the model and credentials are identical across the restart.
-        chatRoutesSeen = chatRoutesSeen.filter {
-            turnSelections[$0.key] != nil && $0.value.available(in: initial.state)
+        // The still-mounted editor won't present an unchanged model again.
+        // Keep what was actually shown, including a stale route so that a
+        // different recipient requires re-selection. No source grant survives.
+        if !sameHost || currentWorkspaceID == nil || deviceID == nil {
+            chatRoutesSeen = chatRoutesSeen.filter {
+                turnSelections[$0.key] != nil && $0.value.available(in: initial.state)
+            }
         }
         newInvite = nil
         drafts = ReplyDrafts()

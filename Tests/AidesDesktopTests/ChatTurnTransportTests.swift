@@ -140,7 +140,7 @@ extension MessageLocationTests {
             try #require(workspace.turnSelections[id] == nil && workspace.hasRetiredSources(in: id))
             let current = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
             try #require(current.route == target.route)
-            workspace.chatRoutesSeen[id] = current.route
+            #expect(workspace.chatRoutesSeen[id] == current.route)
             let text = "Use the private copy."
             if following {
                 let live = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,
