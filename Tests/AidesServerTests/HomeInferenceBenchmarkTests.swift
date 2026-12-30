@@ -71,6 +71,12 @@ struct HomeInferenceBenchmarkTests {
         """.utf8))
         #expect(cases.map(\.policy) == ["fixed", "fixed", "fixed", "queuedCorrection", "reply"])
         #expect(cases.last?.includeReply != true)
+        // The obsolete drafting flag has no effect on a regular reply.
+        let legacy = try HomeInferenceBenchmark.cases(Data("""
+        {"id":"legacy","evidence":[],"mode":"reply","question":"Revise","drafting":true,\
+         "history":[{"question":"a","answer":"b"},{"question":"c","answer":"d"}]}
+        """.utf8))
+        #expect(legacy.first?.history?.map(\.answer) == ["b", "d"])
         for fields in [
             #""window":65535"#,
             #""window":8192,"includeReply":true"#,
@@ -78,7 +84,7 @@ struct HomeInferenceBenchmarkTests {
             #""window":16384,"mode":"queuedCorrection","question":"Why?""#,
             #""window":32768,"mode":"reply","question":"Why?","requiredEvidence":[1]"#,
             #""mode":"reply","question":" ""#,
-            #""mode":"reply","question":"Revise","drafting":true,"history":[{"question":"a","answer":"b"},{"question":"c","answer":"d"}]"#,
+            #""mode":"reply","question":"Revise","history":[{"question":"a","answer":"b"},{"question":"c","answer":""}]"#,
             #""mode":"queuedCorrection""#
         ] {
             let json = #"{"id":"pair","evidence":["A","B"],\#(fields)}"#
