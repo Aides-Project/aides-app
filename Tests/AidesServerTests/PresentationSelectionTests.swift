@@ -115,7 +115,7 @@ struct PresentationSelectionTests {
 
 extension PresentationSelectionTests {
     enum Route: CaseIterable, Sendable {
-        case local, cloud, plainReply, ordinary, localOrdinary, missingValues, localMissingValues
+        case local, cloud, plainReply, ordinary, localOrdinary, missingValues, localMissingValues, exampleChart
 
         var localModel: Bool { self == .local || self == .localOrdinary || self == .localMissingValues }
 
@@ -158,6 +158,7 @@ extension PresentationSelectionTests {
         case .ordinary, .localOrdinary: "Hello!"
         case .missingValues: "Plot the trend of these numbers"
         case .localMissingValues: "给我画三个数的趋势"
+        case .exampleChart: "Plot these two values: 14, 8."
         default: "展示一个 LaTeX 公式，求解 x + 1 = 3"
         }
         let message = NewMessage(text: question, modelID: model.id, approveCloud: !model.kind.isLocal,
@@ -172,6 +173,12 @@ extension PresentationSelectionTests {
             let prefix = try #require(header)
             if route == .local || route == .cloud {
                 return String(prefix) + "\n" + #"{"summary":"Provider reply","blocks":[{"kind":"math","text":"x=2"}]}"#
+            }
+            if route == .exampleChart {
+                return String(prefix) + "\n" + #"""
+                {"summary":"Provider reply","blocks":[{"kind":"chart","fallback":"Example",
+                 "payload":{"kind":"bar","title":"Example","sample":true,"points":[{"label":"A","y":14},{"label":"B","y":8}]}}]}
+                """#
             }
             return "Provider reply"
         }
@@ -219,8 +226,14 @@ extension PresentationSelectionTests {
         #expect(reply.text == "Provider reply")
         if route == .local || route == .cloud {
             #expect(reply.presentation?.blocks.map(\.kind) == ["math"])
+        } else if route == .exampleChart {
+            let ref = try #require(reply.presentation?.blocks.first?.artifact)
+            let record = try #require(result.artifacts.values.first { $0.ref == ref })
+            #expect(record.source == .generated && record.format == .chart)
+            let chart = try ChatChart.decode(ArtifactFiles(directory: host.directory).read(record))
+            #expect(chart.sample && chart.points.map(\.y) == [14, 8])
         } else {
-            #expect(reply.presentation == nil)
+            #expect(reply.presentation == nil && result.artifacts.isEmpty)
         }
         let duplicate = AgentRuntime(claim, gateway: gateway, notifications: notifications, registry: registry)
         #expect(await duplicate.run() == .cancelled)
