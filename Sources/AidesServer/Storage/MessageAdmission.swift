@@ -26,7 +26,7 @@ extension ServerState {
     mutating func enqueueMessage(_ message: Message, input: NewMessage, replyID: UUID, deviceID: UUID,
                                  scope: ResolvedScope, model: ModelProfile, hostInfo: DeviceDescription,
                                  projectWork: ProjectAuthority? = nil, submissionDigest: String? = nil,
-                                 handoff: AreaHandoffRecord? = nil, editWorkspace: URL? = nil,
+                                 handoff: AreaHandoffRecord? = nil,
                                  homeResearch: HomeResearchGrant? = nil, agentToolRoute: Bool = false,
                                  browseRoute: Bool = false) throws {
         guard browseRoute == (input.selection?.chatBrowse != nil),
@@ -86,7 +86,7 @@ extension ServerState {
                 guard selection.scopedComparisonOnly, input.requestID != nil,
                       input.cloudPreferenceRevision == nil, input.expectedApproval == nil,
                       delivery.permitsInline(message.text, local: model.kind.isLocal)
-                else { throw Abort(.badRequest, reason: TurnOmission.audienceNotice) }
+                else { throw Abort(.badRequest, reason: SharedSubagentGrant.pairNotice) }
             }
             if selection.subagents == true {
                 guard let route = input.expectedRoute, route == ChatModelRoute(model, in: app),
@@ -134,15 +134,6 @@ extension ServerState {
         if let locale = input.componentLocale, locale.utf8.count <= 80,
            locale.wholeMatch(of:/[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*/) != nil {
             request.componentLocale = locale
-        }
-        if let editWorkspace, handoff == nil, !messageOnly, input.selection?.selectedOnly != true,
-           RecallPolicy(message.text) != .selectedOnly, LookupScope(message.text).canDiscover {
-            try request.admitProjectEdit(input, message: message, run: reply, chat: app.chats[index],
-                                         state: self, workspace: editWorkspace)
-            reply.editSeal = try request.editIntent.map { try TaskBasis.fingerprint($0) }
-            if let block = request.editBlock, [.authorization, .target, .scope].contains(block) {
-                reply.projectEditAccessNeeded = true
-            }
         }
         runs.append(reply)
         var board = devices ?? DeviceBoard()

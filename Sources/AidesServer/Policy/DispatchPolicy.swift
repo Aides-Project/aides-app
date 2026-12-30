@@ -24,7 +24,6 @@ struct DispatchPolicy: Sendable {
     // pin and a web/terminal approval cannot opt into this experiment.
     var checkSyntheticWalk: (@Sendable (ServerState) throws -> Void)?
     #endif
-    var refinement: LocalRefinement?
     var lookupDeadline: ContinuousClock.Instant?
     var clock = LookupClock()
     var subagent: SubagentDispatch?
@@ -47,42 +46,6 @@ struct DispatchPolicy: Sendable {
 
     var status: WorkStatus {
         plan.purpose == .title || plan.purpose == .extraction ? .completed : .running
-    }
-
-    private func inputAudience(_ pin: ContextRequest) -> TurnOmission.Audience {
-        let scope = pin.inputAudience
-        guard scope == .directAnswer else { return scope }
-        return plan.purpose == .reply && subagent == nil && comparison == nil &&
-            plan.sideQuestionID == nil && plan.dependencies.projectTool == nil ? .directAnswer : .ordinary
-    }
-
-    // validateRecall rechecks the frozen adjacent pair against the live
-    // snapshot. Also verify what survived fitting. Only the original, whole
-    // local pair may enter this reply, never an excerpt or a different role.
-    private func matchesAdjacentReply(_ pin: ContextRequest, in chat: Chat) -> Bool {
-        guard pin.basis?.adjacentReplyDigest != nil, model.kind.isLocal, !claim.run.approvedCloud,
-              plan.purpose == .reply, plan.sideQuestionID == nil, comparison == nil, subagent == nil,
-              plan.input.history.count == 2, plan.trace.sources.isEmpty,
-              plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
-              let end = chat.messages.firstIndex(where: { $0.id == pin.origin }), end >= 2 else { return false }
-        // An ordinary message carries a required sender block. This scope
-        // has no target or device actions, so only the frozen sender facts
-        // can appear here. Progress, offers and lookup results are not history.
-        if let turn = pin.deviceTurn {
-            guard let digest = pin.basis?.deviceDigest, (try? TaskBasis.fingerprint(turn)) == digest,
-                  turn.target == nil, turn.action == nil, !turn.clarify,
-                  plan.input.blocks.count == 1, let block = plan.input.blocks.first,
-                  block.kind == .progress, block.citation == DeviceTurn.citation,
-                  block.label == "Device scope", block.offers == nil,
-                  block.text.utf8.elementsEqual(turn.modelFacts(available: false).utf8) else { return false }
-        } else {
-            guard pin.basis?.deviceDigest == nil, plan.input.blocks.isEmpty else { return false }
-        }
-        let pair = plan.input.history
-        guard pair[0].role == .user, pair[1].role == .assistant else { return false }
-        return zip(pair, chat.messages[(end-2)..<end]).allSatisfy { item, original in
-            item.sourceMessageID == original.id && item.text.utf8.elementsEqual(original.text.utf8)
-        }
     }
 
     func validate(_ state: ServerState, verifyFiles: Bool = true, committingBrowseReply: UUID? = nil) throws {
@@ -146,56 +109,26 @@ struct DispatchPolicy: Sendable {
                 // A plan may use fewer sources than admitted, never more.
                 if let limits = pin.basis?.sourceLimits {
                     let kinds = Set(plan.trace.sources.map(\.kind))
-                    let exactReply = pin.basis?.adjacentReplyDigest != nil && plan.purpose == .reply
                     let noHistory = plan.input.history.isEmpty && !kinds.contains(.history)
                     guard limits.chat || (plan.input.excerpts.isEmpty &&
-                            (exactReply ? matchesAdjacentReply(pin, in: chat) : noHistory)),
+                            noHistory),
                           limits.facts || !kinds.contains(.memory),
                           limits.instructions || (plan.input.preference == nil &&
                             !kinds.contains(.instruction)) else {
                         throw StorageError("Review the requested sources before continuing.")
                     }
                 }
-                // Steering amends an existing task. Its frames always carry
-                // the original question, so an update that requires its own
-                // text alone cannot safely continue this attempt.
-                let updates = pin.steering.entries.map { RecallDirections($0.text) }
-                if updates.contains(where: { $0.currentOnly || $0.excludePreferences }) {
-                    throw StorageError("Send this follow-up as a separate message without earlier sources.")
-                }
-                if plan.input.preference != nil && RecallDirections(original.text).excludePreferences {
-                    throw StorageError("Review the reply preference before sending.")
-                }
             }
-            if !model.kind.isLocal, let pin = state.context.requests[claim.run.id],
-               let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
-               let index = chat.messages.firstIndex(where: { $0.id == pin.origin }),
-               let issue = browsing
-                    ? ChatBrowseAccess.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index])
-                    : TurnOmission.cloudIssue(chat.messages[index].text, prior: chat.messages[..<index],
-                                                   messageOnly: pin.basis?.lookupScope == .messageOnly,
-                                                   audience: inputAudience(pin),
-                                                   reviewedMessageOnly: pin.selection?.limitedToMessage == true) {
-                throw StorageError(issue)
-            }
-            // A local team still has separate recipients. A steered
-            // cloud turn was checked above only for its original question.
             if let delivery = state.context.requests[claim.run.id]?.selection?.delivery {
                 guard !claim.isHomeResearch, plan.inlineComparison != nil,
                       let original = state.app.chats.first(where: { $0.id == claim.chatID })?
                         .messages.first(where: claim.run.matches),
                       delivery.permitsInline(original.text, local: model.kind.isLocal) else {
-                    throw StorageError(TurnOmission.audienceNotice)
+                    throw StorageError(SharedSubagentGrant.pairNotice)
                 }
                 try validateInlineComparison(in: state)
             } else if plan.inlineComparison != nil {
                 throw ObsoleteAttempt()
-            } else if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
-               model.kind.isLocal ? pin.basis?.subagentVersion != nil : !plan.input.userUpdates.isEmpty {
-                guard let original = state.app.chats.first(where: { $0.id == claim.chatID })?
-                    .messages.first(where: claim.run.matches),
-                    !ModelInputAudience.isRestricted(original.text, updates: plan.input.userUpdates)
-                else { throw StorageError(TurnOmission.audienceNotice) }
             }
             if !claim.isHomeResearch, let pin = state.context.requests[claim.run.id],
                pin.basis?.subagentVersion != nil, pin.selection?.delivery == nil {
@@ -231,8 +164,7 @@ struct DispatchPolicy: Sendable {
                             steering.entries.allSatisfy {
                                 $0.cloudModel == TaskBasis.Model(model) &&
                                     $0.cloudPreferenceRevision == state.app.settings.preferenceRevision &&
-                                    CloudBoundary.classify($0.text) == .ordinary &&
-                                    TurnOmission.cloudIssue($0.text, prior: [], audience: .ordinary) == nil
+                                    CloudBoundary.classify($0.text) == .ordinary
                             }
                     guard approved else { throw StorageError("Review these updates and the receiving model again.") }
                 }
@@ -372,19 +304,14 @@ struct DispatchPolicy: Sendable {
                 else { throw invalid }
             }
             if plan.purpose == .lookup {
-                guard let pin, model.kind.isLocal || pin.selection?.lookup == true ||
+                guard let pin, pin.explicitLookup(local: model.kind.isLocal) ||
                     (claim.isHomeResearch && comparison != nil && subagent != nil && pin.permitsResearchSubagents)
                 else { throw invalid }
             }
         case .title:
             guard let first = ChatTitleGeneration.source(for: claim, in: state),
                   input.currentMessage.text == String(first.text.prefix(2000)) else { throw invalid }
-        case .extraction:
-            guard let pass = refinement, let current = LocalRefinement(claim.run.id, state: state),
-                  current.pin.attemptID == claim.owner.attemptID, current.turn.revision == pass.turn.revision,
-                  TaskBasis.Model(current.profile) == TaskBasis.Model(pass.profile),
-                  current.text == pass.text, input.currentMessage.text == pass.text else { throw invalid }
-        case .review, .summary:
+        case .extraction, .review, .summary:
             // Review can only be derived from a validated cloud plan below.
             throw invalid
         }

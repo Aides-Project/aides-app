@@ -277,25 +277,9 @@ extension ServerState: WorkspaceRowDelta {
     func validateRequest(_ work: Run, model: ModelProfile) throws {
         try work.checkAuthority(context.requests[work.id])
         guard let request = context.requests[work.id] else {
-            // Historic replies can still replay recent messages and local
-            // excerpts. They have no frozen source limits or signed range.
-            // Check the accepted original both before assembly and when a
-            // previously prepared frame is presented for dispatch.
-            guard work.weeklySave == nil else { return }
-            guard let chat = app.chats.first(where: { $0.id == work.chatID }) else {
-                throw StorageError("The original chat message is unavailable.")
-            }
-            let accepted = try work.acceptedInput(in: chat, request: nil)
-            let text = accepted.message.text
-            let limits = RecallDirections(text)
-            if !model.kind.isLocal,
-               let issue = TurnOmission.cloudIssue(text, prior: chat.messages[..<accepted.index],
-                                                   audience: .directAnswer) {
-                throw StorageError(issue)
-            }
-            guard !limits.excludesRecall, !limits.excludePreferences,
-                  !RecallPolicy(text).excludesHistory, TurnOmission(text) == nil else {
-                throw StorageError("Review which messages to include and send a new request.")
+            // Unfinished pre-pin work has no demonstrable source boundary.
+            guard work.weeklySave != nil || work.status.isTerminal else {
+                throw StorageError("Review the message and its sources before sending it again.")
             }
             return
         }

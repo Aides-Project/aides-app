@@ -36,18 +36,13 @@ enum ChatContextPreparation {
         }
 
         let includePreference = snapshot.context.requests[work.id]?.basis?.isolated != true &&
-            !RecallDirections(accepted.message.text).excludePreferences &&
+            snapshot.context.requests[work.id]?.basis?.sourceLimits?.instructions != false &&
             (model.kind.isLocal || work.cloudPreferenceRevision != nil)
         let preference = includePreference && !settings.preference.isEmpty
             ? ModelPreference(text: String(settings.preference.prefix(2_000)), revision: settings.preferenceRevision)
             : nil
         let history = ChatHistory(snapshot, chat: chat, before: cutoff, work: work, local: model.kind.isLocal)
         let selectedHistory = snapshot.context.requests[work.id]?.sensitiveReply == nil ? history.recent : []
-        // Pinned turns assemble short references in TurnSession. Legacy queued
-        // work keeps the original excerpt interface but receives no new sources.
-        let excerpts: [ChatHistoryExcerpt] = snapshot.context.requests[work.id] == nil ? history.search(accepted.message.text).map {
-            ChatHistoryExcerpt(chatID: chat.id, messageID: $0.id, text: String($0.text.prefix(350)))
-        } : []
 
         if let attachmentState, let basis = snapshot.context.requests[work.id]?.basis,
            basis.attachmentDigest != (try attachmentState.pendingChatAttachments?[work.id].map { try TaskBasis.fingerprint($0) }) {
@@ -82,7 +77,7 @@ enum ChatContextPreparation {
                 }
             },
             currentMessage: ModelMessage(role: .user, text: accepted.message.text, sourceMessageID: origin),
-            excerpts: excerpts,
+            excerpts: [],
             attachments: attachments
         ).fittingRequestLimit()
     }

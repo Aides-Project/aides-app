@@ -190,8 +190,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             guard prior.taskID == run.id, prior.origin == user.id,
                   prior.scope.workspaceID == scope.workspaceID, prior.scope.path == scope.path else { return nil }
         }
-        let cloud = run.approvedCloud && prior?.basis?.approvedCloud == true && prior?.connectionID != nil &&
-            HistoryClassification.mayReuseUserInput(user.text)
+        let cloud = run.approvedCloud && prior?.basis?.approvedCloud == true && prior?.connectionID != nil
         if let access {
             if let request = access.request {
                 guard end <= request.cutoff else { return nil }

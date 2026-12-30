@@ -159,8 +159,7 @@ struct PlanDependencies: Sendable {
             if !decisionGroup.isEmpty { trace.omissions.append(Self.olderChatNotice) }
         }
         let inheritedRestriction = !inherited.isDisjoint(with: messages)
-        let oneTurn = (!local && ModelInputAudience.isRestricted(input.currentMessage.text)) ||
-            explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
+        let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
             mandatory.contains { if case .workspace = $0 { return true }; return false }
         // Coarse role facts are reconstructed for each message, never replayed as a source.
         let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
@@ -273,7 +272,7 @@ struct PlanDependencies: Sendable {
             }
         let access = try TurnAccess(request, state: state, registry: registry, local: local,
                                     validating: needed, validatingRecent: direct ? Set(history.keys) : nil)
-        if !local, !decisionGroup.isEmpty, access.history?.recalledGroup != decisionGroup {
+        if !decisionGroup.isEmpty {
             throw StorageError("The earlier conversation changed. Review the sources and try again.")
         }
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
@@ -330,18 +329,11 @@ struct TurnAccess {
               let chat = state.app.chats.first(where: { $0.id == work.chatID }) else {
             throw StorageError("The operation does not belong to this chat or model.")
         }
-        if request.basis?.lookupScope == nil, let original = chat.messages.first(where: { $0.id == request.origin }),
-           LookupScope(original.text) != .standard {
-            throw StorageError("The lookup scope changed. Review the request and send it again.")
-        }
-        if request.basis?.scopedRecall != true, let original = chat.messages.first(where: { $0.id == request.origin }),
-           request.basis?.recall == nil ? RecallPolicy(original.text).excludesHistory : RecallPolicy(original.text) == .selectedOnly {
-            // An attempt frozen before per-turn exclusions may already
-            // contain verified evidence. Do not resume that wider grant.
+        guard request.basis?.selectionPolicy == 1 else {
             throw StorageError("The source selection changed. Review the request and send it again.")
         }
         self.local = local
-        lookupAllowed = request.basis?.blocksDiscovery != true && (local || request.selection?.lookup == true)
+        lookupAllowed = request.basis?.blocksDiscovery != true && request.explicitLookup(local: local)
         selectedSkill = request.selection?.skill
         record = try RecordEvidence.shared.read(request,state:state,local:local)
         fullDocuments = Set(request.selection?.documents ?? [])

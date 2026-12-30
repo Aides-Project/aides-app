@@ -434,7 +434,6 @@ struct AidesService: Sendable {
             try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
                                      scope: scope, model: model, hostInfo: host.deviceDescription,
                                      projectWork: projectWork, submissionDigest: digest,
-                                     editWorkspace: ChatProjection.projectEditEnabled ? host.directory : nil,
                                      agentToolRoute: agentToolRoute, browseRoute: browseRoute)
             state.revise()
             return state.chatState(for: deviceID)

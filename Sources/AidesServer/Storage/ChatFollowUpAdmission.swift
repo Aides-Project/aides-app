@@ -179,32 +179,11 @@ private extension ServerState {
                   basis.method == input.expectedRoute.method else {
                 throw Abort(.forbidden, reason: "Review this message and the receiving model again.")
             }
-            // Queue admission uses the new turn's actual prior range below.
-            // An in-flight update cannot withdraw a previously sent range.
-            if input.mode == .steer {
-                if let issue = TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) {
-                    throw Abort(.badRequest, reason: issue)
-                }
-            }
             do { try CloudBoundary.validate(text) }
             catch { throw FollowUpError.unsupported }
         }
         if input.mode == .steer {
-            // A new ceiling needs a fresh review of the immediately
-            // preceding messages. Steering cannot replace the frozen
-            // interval or recall material already delivered.
-            guard !RecallDirections(text).requiresRange else {
-                throw Abort(.badRequest, reason: model.kind.isLocal
-                    ? ContextRequest.localRangeNotice : TurnOmission.boundedRangeNotice)
-            }
-            // No note may acquire a broader audience by arriving in
-            // pieces, even across devices or after earlier dispatches.
-            if !model.kind.isLocal || basis.subagentVersion != nil {
-                guard let original = app.chats[chat].messages.first(where: runs[index].matches),
-                      !ModelInputAudience.isRestricted(original.text, updates: pin.steering.entries.map(\.text) + [text])
-                else { throw Abort(.badRequest, reason: TurnOmission.audienceNotice) }
-            }
-            guard input.expectedApproval == nil, editInquiryLanguage(runs[index]) == nil, handoff(forTargetTask: task) == nil
+            guard input.expectedApproval == nil, runs[index].editInquiry == nil, handoff(forTargetTask: task) == nil
             else { throw FollowUpError.unsupported }
             // A local method can use its existing on-host resources. A network
             // connector or a private copy needs a separate send review.
@@ -238,17 +217,10 @@ private extension ServerState {
                 computerObservation:nil, attachments:nil, toolkitResourceID:nil, toolkitMailAccountID:nil,
                 expectedRoute:input.expectedRoute, expectedApproval:input.expectedApproval, requestID:input.requestID)
             let scope = try resolve(app.chats[chat])
-            // Without edit negotiation there is no review UI. Do not turn a
-            // project edit into a plain reply or a generic device operation.
-            if scope.projectID != nil, !ChatProjection.projectEditEnabled,
-               ProjectEditDirective.parse(text) != nil {
-                throw Abort(.upgradeRequired, reason: "Update Aides before queuing project edits.")
-            }
             let board = devices
             app.chats[chat].messages.append(message)
             try enqueueMessage(message, input:selection, replyID:reply, deviceID:device, scope:scope, model:model,
-                               hostInfo:host.deviceDescription, submissionDigest:digest,
-                               editWorkspace:ChatProjection.projectEditEnabled ? host.directory : nil)
+                               hostInfo:host.deviceDescription, submissionDigest:digest)
             // Do not replace the active turn's device display or target.
             devices = board
             context.requests[reply]?.queuedAfter = task
