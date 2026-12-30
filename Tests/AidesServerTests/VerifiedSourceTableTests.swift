@@ -42,11 +42,17 @@ extension VerifiedSourceTableTests {
             .appending(path: "Fixtures/ReadingBaseline/week.csv")
         let csv = try String(contentsOf: input, encoding: .utf8)
         var fixture = try await MixedReplySourceTests.Fixture(root, question: "写一份阅读周报，附上逐日明细。", csv: csv)
-        let reply = try fixture.complete("This text cannot provide verified rows.")
+        let offer = try #require(fixture.plan.presentationOffer)
+        let key = try #require(fixture.plan.trace.sources.first { $0.location.id == fixture.source.first.id }?.id)
+        let reply = try fixture.complete(offer.header + "\n" + #"""
+        {"summary":"This text cannot provide verified rows.","blocks":[
+          {"kind":"table","source":"\#(key)","fallback":"Unverified rows"}]}
+        """#)
         let scope = fixture.request.scope
         let second = PairedDevice(name: "Reader")
         fixture.state.app.devices.append(second)
         let block = try #require(reply.presentation?.blocks.first { $0.kind == "table" })
+        #expect(block.payload?["key"] == .string(key) && !block.fallback.contains("Unverified"))
         let reference = try #require(block.artifact)
         func request(_ purpose: ArtifactPurpose) -> ArtifactAccess {
             ArtifactAccess(workspaceID: scope.workspaceID, areaID: scope.areaID, chatID: scope.chatID,
