@@ -74,7 +74,8 @@ struct ChatBrowseReplayTests {
         try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) { #","context_window":\#(window)"# }
     }
 
-    private static func run(_ scenario: Scenario, window: Int = 32768, question: String = "Which shade did I choose for the mural?") async throws -> Replay {
+    private static func run(_ scenario: Scenario, window: Int = 32768, sameChat: Bool = false,
+                            question: String = "Which shade did I choose for the mural?") async throws -> Replay {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -99,8 +100,11 @@ struct ChatBrowseReplayTests {
         let model = try #require(app.chatModels.first { $0.kind == .openAI })
         let route = try #require(ChatModelRoute(model, in: app))
 
-        let source = UUID(), other = UUID(), target = UUID()
-        for (id, title) in [(source, "MuralDiary"), (other, "HiddenDiary"), (target, "Inquiry")] {
+        let source = UUID(), other = UUID()
+        let target = sameChat ? source : UUID()
+        var chats = [(source, "MuralDiary"), (other, "HiddenDiary")]
+        if !sameChat { chats.append((target, "Inquiry")) }
+        for (id, title) in chats {
             _ = try await original.createChat(.init(title: title, role: .task, projectID: nil,
                                                      areaID: nil, id: id), deviceID: owner)
         }
@@ -362,8 +366,9 @@ struct ChatBrowseReplayTests {
         #expect(("Part1" + String(repeating: "花", count: 6450) + "End1").hasPrefix(first + rest))
     }
 
-    @Test func grantedIntervalIsReadOnlyAfterListing() async throws {
-        let result = try await Self.run(.browse)
+    @Test(arguments: [false, true])
+    func grantedIntervalIsReadOnlyAfterListing(_ sameChat: Bool) async throws {
+        let result = try await Self.run(.browse, sameChat: sameChat)
         try #require(result.status == .completed && result.frames.count == 3, "\(result.error ?? "No completion")")
         let wire = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "browse") }
         let tools = try #require(wire[0]["tools"]?.arrayValue)

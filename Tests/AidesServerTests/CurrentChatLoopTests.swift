@@ -10,7 +10,7 @@ import Testing
 /// subscription. The first and last pairs are valid history but not selected.
 struct CurrentChatLoopTests {
     enum Scenario: CaseIterable, Sendable {
-        case open, answer, limit, revokeDuringLookup, revokeDuringReply
+        case open, answer, limit, revokeDuringLookup, revokeDuringReply, differentChat
     }
 
     @Test(arguments: Scenario.allCases)
@@ -38,6 +38,12 @@ struct CurrentChatLoopTests {
                      ["印样改成 VK61。", "已记录 VK61。"], ["Outside MC90", "Outside ND88"]]
         try await SubscriptionHistoryReplayTests.seed(turns, in: service, chat: id, owner: owner,
                                                       route: route, model: model)
+        let target: UUID
+        if scenario == .differentChat {
+            target = UUID()
+            _ = try await service.createChat(.init(title: "New question", role: .task, projectID: nil,
+                                                   areaID: nil, id: target), deviceID: owner)
+        } else { target = id }
         let state = await service.store.snapshot()
         let chat = try #require(state.app.chats.first { $0.id == id })
         let approved = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[2].id,
@@ -53,17 +59,20 @@ struct CurrentChatLoopTests {
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
         input.agentToolProof = try host.createDesktopProof(workspace: workspace, device: owner)
-        _ = try await service.message(in: id, input: input, deviceID: owner, browseRoute: true)
+        _ = try await service.message(in: target, input: input, deviceID: owner, browseRoute: true)
         let claim = try #require(try await service.store.claimQueuedReply())
 
         let commands: [String]
         switch scenario {
+        case .differentChat:
+            commands = [#"{"action":"catalog"}"#, #"{"action":"read","chat":"C1","at":"C1.1","limit":16,"bytes":4096}"#]
         case .open: commands = [#"{"action":"browse"}"#, #"{"action":"open","positions":[2,1]}"#]
         case .answer: commands = [#"{"action":"answer"}"#]
         case .limit: commands = Array(repeating: #"{"action":"search","terms":["absent"]}"#, count: LookupLimits.callsPerRun)
         case .revokeDuringLookup, .revokeDuringReply: commands = [#"{"action":"all"}"#]
         }
-        let answer = scenario == .answer || scenario == .limit ? "Insufficient evidence." : "VK61 [R3]"
+        let answer = scenario == .answer || scenario == .limit ? "Insufficient evidence." :
+            (scenario == .differentChat ? "VK61." : "VK61 [R3]")
         let bodies = Mutex<[String]>([])
         let client = ModelClient(exchange: { _ in throw ProbeFailure.payload }, exchangeLines: { request, receive in
             let data = try #require(request.httpBody)
@@ -102,9 +111,12 @@ struct CurrentChatLoopTests {
         }
         let task = claim.run.id
         let records = end.context.calls.values.filter { $0.taskID == task }
-        #expect(records.count == sent.count && end.consumedLookups(for: task) == commands.count)
+        #expect(records.count == sent.count)
+        if scenario == .differentChat {
+            #expect(records.allSatisfy { $0.purpose == .reply })
+        } else { #expect(end.consumedLookups(for: task) == commands.count) }
         #expect(records.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 27 && $0.outputTokens == 4 })
-        let message = end.app.chats.first { $0.id == id }?.messages.first { $0.id == task }
+        let message = end.app.chats.first { $0.id == target }?.messages.first { $0.id == task }
         if scenario == .revokeDuringLookup || scenario == .revokeDuringReply {
             #expect(status != .completed && message == nil)
             return
@@ -112,7 +124,12 @@ struct CurrentChatLoopTests {
         #expect(status == .completed && message?.text == answer)
         let trace = try #require(end.context.traces[task])
         #expect(trace.restricted && trace.approved && trace.calls == sent.count && trace.inputTokens == 27 * sent.count)
-        if scenario == .open {
+        if scenario == .differentChat {
+            #expect(!sent[0].contains("Prints") && sent[1].contains("Prints"))
+            #expect(!sent[1].contains("PQ83") && !sent[1].contains("VK61"))
+            #expect(sent[2].contains("PQ83") && sent[2].contains("VK61"))
+            #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
+        } else if scenario == .open {
             #expect(sent[1].contains("Navigation only") && sent[1].contains("PQ83"))
             #expect(!sent[2].contains("Navigation only") && sent[2].contains("VK61") && sent[2].contains("PQ83"))
             #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
