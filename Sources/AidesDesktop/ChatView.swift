@@ -20,6 +20,7 @@ struct ChatView: View {
     @ViewState private var localGuard = ComparisonDraftGuard()
     @ViewState private var wholeReview: ChatWholeReview?
     @ViewState private var sharedReview: ChatSharedSubagentReview?
+    @ViewState private var toolReview: ChatAgentToolReview?
     @ViewState private var inlineChoice = ChatInlineSubagentChoice()
     private var protection: Binding<ComparisonDraftGuard> { comparisonGuard ?? $localGuard }
     @ViewState private var localOriginals = [ComparisonOriginal]()
@@ -72,6 +73,8 @@ struct ChatView: View {
     private var messageOnly: Bool {
         workspace.nameDrafts.contains(chat.id) || workspace.turnSelections[chat.id]?.messageOnly == true
     }
+
+    private var toolSelected: Bool { workspace.turnSelections[chat.id]?.agentTools != nil }
 
     private var materialIssue: String? {
         workspace.selectedMaterialIssue(workspace.turnSelections[chat.id], in: chat.id, attached: !draftAttachments.isEmpty)
@@ -234,6 +237,19 @@ struct ChatView: View {
                 }
             }
         }
+        .sheet(item: $toolReview, onDismiss: editor.restore) { review in
+            ChatAgentToolReviewSheet(review: review, current: canAllowTools(review)) { approved in
+                guard toolReview?.id == review.id else { return }
+                toolReview = nil
+                guard approved else { return }
+                guard canAllowTools(review) else { workspace.error = ChatAgentToolReview.changed; return }
+                var approval = review.approval
+                approval.agentTools = ChatAgentToolApproval(review)
+                submitDraft(approval)
+            }
+            .id(review.id)
+            .environment(\.desktopTypography, typography)
+        }
         .sheet(item: $comparisonReview, onDismiss: editor.restore) { review in
             ChatComparisonReviewSheet(review: review, current: canApprove(review)) { grant in
                 guard comparisonReview?.id == review.id else { return }
@@ -288,7 +304,9 @@ struct ChatView: View {
             if let selectedModel, request.target.sameReview(as: turnTarget), chat.archivedAt == nil {
                 ChatContextPicker(workspace: workspace, chat: chat, model: selectedModel, target: request.target,
                                   reference: request.reference, requested: request.review, consume: editor.consume,
-                                  attached: !draftAttachments.isEmpty, previewChecks: previewChecks,
+                                  attached: !draftAttachments.isEmpty,
+                                  showAgentTools: homeEdit == nil && pendingReply == nil && !protection.wrappedValue.active,
+                                  previewChecks: previewChecks,
                                   confirmChecks: { displayed, current in
                                       guard contextRequest?.id == request.id else { return }
                                       inlineChoice.confirm(displayed, current: current)
@@ -304,6 +322,7 @@ struct ChatView: View {
             ChatSettingsSheet(workspace: workspace, request: request)
         }
         .modifier(ChatComponentHost(workspace: workspace, chat: chat))
+        .modifier(AgentActionReview(workspace: workspace, chatID: chat.id))
     }
 
     private var chatHeader: some View {
@@ -675,7 +694,7 @@ struct ChatView: View {
                 text: composerText, placeholder: target == nil ? L10n.text("Message Aides ...") : available.placeholder,
                 fontSize: typography.contentSize, send: { submit(mode) },
                 sendAlternate: { submit(mode.other) }, focus: editor,
-                sources: homeEdit == nil && active == nil && turnTarget != nil && !messageOnly ? sources : nil,
+                sources: homeEdit == nil && active == nil && turnTarget != nil && !messageOnly && !toolSelected ? sources : nil,
                 presentSelection: { editor.save(); textRequest = $0 }
             )
                 .sheet(item: $textRequest, onDismiss: editor.restore) { SelectionSheet(request: $0) }
@@ -909,6 +928,8 @@ struct ChatView: View {
             message = L10n.text("Waiting for delivery confirmation…")
         } else if ChatSession(workspace) == nil {
             message = L10n.text("Reconnect to send a follow-up.")
+        } else if let notice = activeTask?.agentToolNotice {
+            message = notice
         } else if !workspace.state.supportsChatFollowUps || workspace.currentWorkspaceID == nil {
             message = L10n.text("Update the host to send follow-ups, or wait for this task to finish.")
         } else if !plainTextOnly {
@@ -979,7 +1000,7 @@ struct ChatView: View {
         .buttonStyle(ChatToolbarButtonStyle())
         .help(ccText("Attachments and devices", "附件与设备"))
         .accessibilityLabel(ccText("Attachments and devices", "附件与设备"))
-        .disabled(workspace.isWorking || isPickingFiles || messageOnly)
+        .disabled(workspace.isWorking || isPickingFiles || messageOnly || toolSelected)
         .background { WorkspaceWindowAnchor(owner: attachmentOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-attachments")
         .onChange(of: workspace.connectionRevision) { showsFilesMenu = false }
@@ -1037,7 +1058,7 @@ struct ChatView: View {
     }
 
     private var canPickFiles: Bool {
-        !messageOnly && chat.archivedAt == nil && turnTarget != nil && selectedModel?.supportsLocalFiles == true
+        !messageOnly && !toolSelected && chat.archivedAt == nil && turnTarget != nil && selectedModel?.supportsLocalFiles == true
     }
 
     private var attachmentWarning: String? {
@@ -1169,6 +1190,16 @@ struct ChatView: View {
         }
     }
 
+    private func canAllowTools(_ review: ChatAgentToolReview) -> Bool {
+        guard canSendDraft, !protection.wrappedValue.active, chat.archivedAt == nil,
+              review.target == turnTarget, review.approval == workspace.submissionApproval(for: chat),
+              review.original.utf8.elementsEqual(draft.utf8),
+              review.baseline.matches(workspace.turnSelections[chat.id]),
+              let options = sources.options, review.target.verifiedAgentTools(in: workspace, options: options) == review.tools.offer,
+              workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else { return false }
+        return true
+    }
+
     private func canApprove(_ review: ChatComparisonReview) -> Bool {
         canSendDraft && chat.archivedAt == nil && review.target.sameReview(as: turnTarget) &&
             review.approval == workspace.submissionApproval(for: chat) &&
@@ -1222,12 +1253,24 @@ struct ChatView: View {
     }
 
     private func sendDraft(_ approval: ChatSubmissionApproval) {
-        guard canSendDraft, comparisonReview == nil, wholeReview == nil, sharedReview == nil,
+        guard canSendDraft, comparisonReview == nil, wholeReview == nil, sharedReview == nil, toolReview == nil,
               let selectedModel else { return }
         var choice = inlineChoice
         inlineChoice.clear()
         if let issue = workspace.processingIssue(draft, provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
             workspace.error = issue
+            return
+        }
+        if toolSelected {
+            guard editor.field?.hasMarkedText() != true else { return }
+            guard !protection.wrappedValue.active, let target = turnTarget, let options = sources.options,
+                  let review = ChatAgentToolReview(original: draft, approval: approval, target: target,
+                      workspace: workspace, options: options, attached: !draftAttachments.isEmpty) else {
+                workspace.error = ChatAgentToolReview.incompatible
+                return
+            }
+            editor.save()
+            toolReview = review
             return
         }
         let checks = workspace.turnSelections[chat.id]?.subagents == true ? ChatCheckReview(draft) : nil

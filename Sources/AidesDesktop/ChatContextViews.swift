@@ -44,6 +44,7 @@ struct ChatContextPicker: View {
     var attached = false
     var origin: String? = nil
     var sourceIsCurrent: () -> Bool = { true }
+    var showAgentTools = false
     var previewChecks: (@MainActor (TurnSelection, ContextOptions) -> ChatSharedSubagentReview?)? = nil
     var confirmChecks: (@MainActor (ChatSharedSubagentReview, ChatSharedSubagentReview?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -84,10 +85,24 @@ struct ChatContextPicker: View {
         return selection.hasChoices ? L10n.text("Use once") : L10n.text("Done")
     }
 
+    private var toolChoiceCompatible: Bool {
+        selection.permitsAgentTools &&
+            workspace.canUseMessageOnly(in: chat.id, attached: attached) && workspace.draftApprovals[chat.id] == nil
+    }
+
+    private func toolOffer(_ options: ContextOptions) -> AgentToolOffer? {
+        guard showAgentTools, origin == nil, reference == nil, requested == nil,
+              !choosingInterval, chat.role == .task, !workspace.hasRetiredName(in: chat.id) else { return nil }
+        return target.verifiedAgentTools(in: workspace, options: options)
+    }
+
     private var canUse: Bool {
         guard live, !choosingInterval, !workspace.isWorking, let options,
               selection.reviewedInterval == nil || !attached,
               checkedRevision == workspace.state.revision else { return false }
+        if let grant = selection.agentTools {
+            guard toolChoiceCompatible, toolOffer(options) == grant.offer else { return false }
+        }
         return !workspace.hasRetiredName(in: chat.id) && selection.preferredName == nil &&
             (!selection.limitedToMessage || workspace.canUseMessageOnly(in: chat.id, attached: attached)) &&
             workspace.selectedMaterialIssue(selection, in: chat.id, attached: attached) == nil &&
@@ -314,7 +329,8 @@ struct ChatContextPicker: View {
         VStack(alignment: .leading, spacing: 10) {
             DesktopSectionHeader(L10n.text("Context for next message"))
             if let options, live, checkedRevision == workspace.state.revision {
-                if !options.items.isEmpty && !selection.limitedToMessage && !choosingInterval && selection.reviewedInterval == nil { searchBar }
+                if selection.agentTools == nil && !options.items.isEmpty && !selection.limitedToMessage &&
+                    !choosingInterval && selection.reviewedInterval == nil { searchBar }
                 Form {
                     Section {
                         if let origin { Text(verbatim: origin).desktopUIFont(.body, weight: .semibold) }
@@ -336,21 +352,25 @@ struct ChatContextPicker: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if selection.reviewedInterval != nil || choosingInterval ||
+                    if let offer = toolOffer(options) {
+                        ChatAgentToolSection(offer: offer, host: workspace.deviceName,
+                                             compatible: toolChoiceCompatible, selection: $selection)
+                    }
+                    if selection.agentTools == nil && (selection.reviewedInterval != nil || choosingInterval ||
                        (model.kind == .chatGPT && options.supportsReviewedInterval == true &&
                         !attached && origin == nil && reference == nil && !workspace.nameDrafts.contains(chat.id) &&
                         ChatHistoryReview.mayReviewInterval(selection) &&
-                        chat.messages.count >= 2 * (options.supportsShortInterval == true ? 1 : ReviewedInterval.legacyMinimum)) {
+                        chat.messages.count >= 2 * (options.supportsShortInterval == true ? 1 : ReviewedInterval.legacyMinimum))) {
                         ConversationRangePicker(workspace: workspace, chat: chat, target: target,
                             revision: options.revision, recipient: workspace.state.billingLabel(for: model),
                             allowsShort: options.supportsShortInterval == true,
                             allowsStart: options.supportsConfirmedStart == true, selection: $selection, choosing: $choosingInterval)
                     }
-                    if !choosingInterval && selection.reviewedInterval == nil &&
+                    if selection.agentTools == nil && !choosingInterval && selection.reviewedInterval == nil &&
                         origin == nil && selection.preferredName == nil && !workspace.nameDrafts.contains(chat.id) {
                         messageOnlySection(options)
                     }
-                    if !choosingInterval && selection.reviewedInterval == nil &&
+                    if selection.agentTools == nil && !choosingInterval && selection.reviewedInterval == nil &&
                         !selection.limitedToMessage && !workspace.nameDrafts.contains(chat.id) {
                         if selection.selectedOnly == true || selection.hasSelectedMaterial(attachments:attached) {
                             selectedMaterialSection(options)
@@ -558,6 +578,10 @@ struct ChatContextPicker: View {
                 }
                 selection = target.initialSelection(payload.revision)
                 if let old = previous {
+                    if let grant = old.agentTools, toolOffer(payload) != grant.offer {
+                        error = ChatAgentToolReview.changed
+                        return
+                    }
                     if old.subagents == true, !target.supportsSubagents(in: payload) {
                         error = ChatSubagentConsent.unavailable
                         return

@@ -95,7 +95,7 @@ struct ChatTurnTarget: Equatable {
         // message or audience projection in the source editor.
         guard selection.preferredName == nil, selection.isEditableSubagentSelection else { return false }
         if let tools = selection.agentTools {
-            guard selection.permitsAgentTools, options.agentTools == tools.offer,
+            guard selection.permitsAgentTools, tools.web || tools.terminal, options.agentTools == tools.offer,
                   tools.offer.version == 1, tools.offer.workspace == workspaceID,
                   tools.offer.host == session.device else { return false }
         }
@@ -463,6 +463,10 @@ struct ChatTurnBar: View {
     private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                if let grant = selection.agentTools {
+                    Button(grant.desktopLabel) { review(nil) }
+                        .accessibilityIdentifier("chat-agent-tool-review")
+                }
                 if selection.messageOnly == true {
                     Button(L10n.text("This message only")) { review(nil) }
                         .accessibilityIdentifier("chat-message-only-review")

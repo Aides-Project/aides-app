@@ -1,0 +1,149 @@
+import AidesCore
+import SwiftUI
+
+private enum ToolNotice {
+    static var web: String { ccText("Web search and browsing", "网页搜索与浏览") }
+    static var terminal: String { ccText("Full terminal access", "完整终端权限") }
+
+    static func search(_ offer: AgentToolOffer) -> String {
+        ccText("\(offer.searchProvider) receives search terms. Sites receive the HTTPS addresses requested, including any query parameters.",
+               "\(offer.searchProvider) 会收到搜索词。网站会收到所访问的 HTTPS 网址和其中的查询参数。")
+    }
+
+    static var shell: String {
+        ccText("The model can run commands with this account’s full permissions, read sensitive files, change or delete data, and access the internet even when web browsing is off.",
+               "模型可使用此账户的完整权限运行命令、读取敏感文件、修改或删除数据。即使关闭网页浏览，终端仍可联网。")
+    }
+
+    static var both: String {
+        ccText("After visiting the web, each terminal command or input needs your approval. After using the terminal, each web request needs your approval.",
+               "访问网页或搜索后，每条终端命令或输入都要再经你确认。使用终端后，每次网页请求也要单独确认。")
+    }
+
+    static func results(terminal: Bool, cloud: Bool) -> String {
+        let scope = terminal
+            ? ccText("The model receives this message and tool results, including command output.",
+                     "模型会收到本条消息和工具结果，包括命令输出。")
+            : ccText("The model receives this message, search results and page text.",
+                     "模型会收到本条消息、搜索结果和网页正文。")
+        return cloud ? scope + ccText(" Extra model requests may use your allowance or incur charges.",
+                                      "额外的模型请求可能占用额度或产生费用。") : scope
+    }
+
+    static var stop: String {
+        ccText("Stop the reply to end tool access. This cannot undo changes or recall data already sent.",
+               "停止回复即可终止本次工具权限。已执行的更改和已发送的数据无法撤回。")
+    }
+
+    static func label(web: Bool, terminal: Bool) -> String {
+        web && terminal ? ccText("Web and full terminal access", "网页与完整终端权限") : (terminal ? self.terminal : self.web)
+    }
+}
+
+extension AgentToolGrant {
+    var desktopLabel: String { ToolNotice.label(web: web, terminal: terminal) }
+}
+
+/// This form only stages the choice. It cannot issue a proof or submit a message.
+struct ChatAgentToolSection: View {
+    let offer: AgentToolOffer
+    let host: String
+    let compatible: Bool
+    @Binding var selection: TurnSelection
+
+    private var web: Bool { selection.agentTools?.web == true }
+    private var terminal: Bool { selection.agentTools?.terminal == true }
+
+    var body: some View {
+        Section {
+            SettingsDetail(ccText("This Mac", "这台 Mac"), value: host + " · " + offer.account)
+            Toggle(ToolNotice.web, isOn: Binding(
+                get: { web }, set: { selection.chooseAgentTools(offer, web: $0, terminal: terminal) }
+            ))
+            .disabled(!compatible && !web)
+            .accessibilityIdentifier("chat-agent-web")
+            Text(verbatim: ToolNotice.search(offer))
+                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(ToolNotice.terminal, isOn: Binding(
+                get: { terminal }, set: { selection.chooseAgentTools(offer, web: web, terminal: $0) }
+            ))
+            .disabled(!compatible && !terminal)
+            .accessibilityIdentifier("chat-agent-terminal")
+            Text(verbatim: ToolNotice.shell)
+                .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
+                .fixedSize(horizontal: false, vertical: true)
+            if !compatible {
+                Text(verbatim: ChatAgentToolReview.incompatible)
+                    .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
+            } else if web || terminal {
+                Text(verbatim: ccText("You'll review these permissions when you send. They expire after this reply.",
+                                      "发送时还需确认。本次回复结束后，授权即失效。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            DesktopSectionHeader(ccText("Tools for this message", "本条消息可用的工具"))
+        }
+    }
+}
+
+struct ChatAgentToolReviewSheet: View {
+    let review: ChatAgentToolReview
+    let current: Bool
+    let decide: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: ccText("Allow for this message", "本次允许") + " · " + review.tools.desktopLabel)
+                .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: ccText("This Mac", "这台 Mac") + " · " + review.host + " · " + review.tools.offer.account)
+                Text(verbatim: review.recipient)
+                Text(verbatim: ToolNotice.results(terminal: review.tools.terminal, cloud: !review.target.route.kind.isLocal))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if review.tools.web {
+                    Text(verbatim: ToolNotice.search(review.tools.offer)).desktopUIFont(.callout)
+                }
+                if review.tools.terminal {
+                    Text(verbatim: ToolNotice.shell).desktopUIFont(.callout, weight: .medium)
+                        .foregroundStyle(DesktopWarning())
+                }
+                if review.tools.web && review.tools.terminal {
+                    Text(verbatim: ToolNotice.both).desktopUIFont(.callout)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: ccText("Message", "本条消息")).desktopUIFont(.callout, weight: .semibold)
+            ScrollView {
+                Text(verbatim: review.original.trimmed).desktopContentFont()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat-agent-tool-message")
+            }
+            .frame(minHeight: 64).padding(8)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            Text(verbatim: current ? ToolNotice.stop : ChatAgentToolReview.changed)
+                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                .fixedSize(horizontal: false, vertical: true)
+            SettingsActions(alignment: .trailing) {
+                Button(ccText("Back to edit", "返回编辑")) { decide(false) }
+                    .keyboardShortcut(.cancelAction).buttonStyle(.desktopFlat)
+                    .accessibilityIdentifier("chat-agent-tool-cancel")
+                Button(ccText("Allow once and send", "仅本次允许并发送")) { if current { decide(true) } }
+                    .disabled(!current)
+                    .buttonStyle(.desktopFlatProminent)
+                    .accessibilityIdentifier("chat-agent-tool-confirm")
+            }
+        }
+        .desktopUIFont(.body)
+        .padding(16).managementSheetSize().privacySensitive()
+    }
+}
+
+extension RunSummary {
+    var agentToolNotice: String? {
+        guard agentWeb == true || agentTerminal == true else { return nil }
+        return ToolNotice.label(web: agentWeb == true, terminal: agentTerminal == true) + " · " + ToolNotice.stop
+    }
+}

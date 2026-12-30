@@ -5,7 +5,12 @@ extension ChatTurnTarget {
     /// A remotely paired Mac can be on loopback (e.g. a tunnel). Check both
     /// the pairing mode and the authenticated lease, including the local user.
     @MainActor func verifiedAgentTools(in workspace: Workspace, options: ContextOptions) -> AgentToolOffer? {
-        guard let offer = options.agentTools, offer.version == 1, !workspace.isPreview,
+        guard let offer = options.agentTools, verifiesAgentToolOffer(offer, in: workspace) else { return nil }
+        return offer
+    }
+
+    @MainActor func verifiesAgentToolOffer(_ offer: AgentToolOffer, in workspace: Workspace) -> Bool {
+        guard offer.version == 1, !workspace.isPreview,
               workspace.isLocalMode, session == ChatSession(workspace),
               let client = try? workspace.authenticated(), client.endpoint.isLoopback,
               client.credential?.deviceID == offer.host, offer.host == session.device,
@@ -14,8 +19,8 @@ extension ChatTurnTarget {
               route.available(in: workspace.state), route.kind.isLocal
                 ? route.kind == .mlx && route.connectionID == nil && route.credentialRevision == nil
                 : route.method?.kind == route.kind && route.connectionID != nil && route.credentialRevision != nil
-        else { return nil }
-        return offer
+        else { return false }
+        return true
     }
 }
 
