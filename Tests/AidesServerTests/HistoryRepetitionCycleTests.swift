@@ -109,6 +109,24 @@ extension HistoryRepetitionCycleTests {
         let budget = ContextBudget(model: model, purpose: .reply)
         #expect(budget.accommodates(input))
         #expect(try input.inputBytes() == trace.estimatedBytes)
+        // The stub accepts without measuring an MLX template. Independently
+        // exercise the actual retry removal order for smaller legacy windows.
+        for size in [4096, 8192] {
+            var small = model
+            small.contextLength = size
+            let limit = ContextBudget(model: small, purpose: .reply)
+            var compact = input
+            while !limit.accommodates(compact) {
+                compact = try #require(compact.discardingOldestOptionalContent())
+            }
+            #expect(compact.currentMessage.text == question)
+            #expect(compact.history.count.isMultiple(of: 2))
+            let suffix = input.history.suffix(compact.history.count)
+            #expect(compact.history.map(\.sourceMessageID) == suffix.map(\.sourceMessageID))
+            #expect(compact.history.map(\.role) == suffix.map(\.role))
+            #expect(compact.history.map(\.text) == suffix.map(\.text))
+            #expect(!compact.blocks.contains { $0.kind == .history })
+        }
         let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
         #expect(inputs.count == 1 && trace.calls == 1 && calls.count == 1)
         #expect(calls.allSatisfy { $0.purpose == .reply && $0.receivedAt != nil })
@@ -120,7 +138,7 @@ extension HistoryRepetitionCycleTests {
         return ObservedTurn(user: claim.origin, reply: claim.run.id, revision: revision, input: input, trace: trace)
     }
 
-    @Test(arguments: [4096, 8192])
+    @Test(arguments: [16_384, 32_768])
     func liveRebuildsKeepUserEvidenceAndQuestionRoles(_ window: Int) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

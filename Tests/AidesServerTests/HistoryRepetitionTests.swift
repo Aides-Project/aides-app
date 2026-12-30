@@ -299,7 +299,7 @@ extension HistoryRepetitionTests {
         }
     }
 
-    @Test func aStatusPollNeedsASubstantiveReportFromTheSameDevice() async throws {
+    @Test func repeatedPollsKeepEachReceiptFromBothDevices() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -307,11 +307,11 @@ extension HistoryRepetitionTests {
         let report = "Still waiting for a signal."
         let first = try await chat.reply(poll, answer: "OK.")
         let second = try await chat.reply(poll, answer: "OK.")
-        try await chat.reply(poll, answer: report)
+        let third = try await chat.reply(poll, answer: report)
         let last = try await chat.reply(poll, answer: report)
         let remote = try await chat.reply(poll, peer: true, answer: report)
         let result = try await chat.reply("What is the signal status?")
-        let expected = [first, second, last, remote].flatMap { [$0.claim.origin, $0.claim.run.id] }
+        let expected = [first, second, third, last, remote].flatMap { [$0.claim.origin, $0.claim.run.id] }
         #expect(result.plan.input.history.compactMap(\.sourceMessageID) == expected)
     }
 
