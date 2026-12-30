@@ -39,12 +39,18 @@ struct SubagentReadScopeTests {
         let ordinary = mode == .ordinary
         let isolated = mode == .messageOnly
         let solo = mode != .team
-        // Stop explicitly on the ordinary menu. The same two names supply
-        // no authority to a team without grants or a message-only request.
-        let check = ColumnChecks(ordinary ? [:] : [.notes:"body",.tasks:"status"],grants:[],solo:solo)
+        // Stop on the ordinary menu, probe both names for a team with
+        // no grants, and require no menu at all for message-only.
+        let check = ColumnChecks(mode == .team ? [.notes:"body",.tasks:"status"] : [:], grants: [], solo: solo)
         let result = try await SubagentFixture.observe("Check Notes and Tasks.", grants:"none",solo:solo,
             clock:.init(),noLookup:isolated,messageOnly:isolated) { data, _ in
-            .text(try await check.receive(data))
+            if isolated {
+                var request = URLRequest(url: URL(fileURLWithPath: "/"))
+                request.httpBody = data
+                let frame = try Flagship.Frame(request)
+                try #require(frame.offers.isEmpty && frame.blocks.allSatisfy { $0.kind != .reference })
+            }
+            return .text(try await check.receive(data))
         }
         let scope = try #require(result.listScope)
         #expect(scope.defaultTools == ordinary && scope.messageOnly == isolated)
