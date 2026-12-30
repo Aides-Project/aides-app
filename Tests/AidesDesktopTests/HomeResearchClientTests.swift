@@ -65,16 +65,17 @@ private final class ResearchPeer {
         reader.draft = "Private Home draft D7"
     }
 
-    func enableComparison() {
+    func enableComparison(first: String = "Café pier: tide 3 m", localOnly: Bool = false) {
         state.researchComparison = true
-        for (index, text) in ["Café pier: tide 3 m", "Port tide 1 m", "Outer buoy tide 5 m"].enumerated() {
+        for (index, text) in [first, "Port tide 1 m", "Outer buoy tide 5 m"].enumerated() {
             var origin = Chat(title: "Survey \(index)", role: .task)
             let message = Message(text, role: .user)
             origin.messages = [message, Message("Received.", role: .assistant)]
             workspace.state.chats.append(origin)
             var source = WorkspaceSource(workspace: state.workspaceID, area: nil, chat: origin.id,
                                          kind: .message, id: message.id, version: index + 1,
-                                         position: MessageRole.user.rawValue, fingerprint: "synthetic", localOnly: false)
+                                         position: MessageRole.user.rawValue, fingerprint: "synthetic",
+                                         localOnly: index == 0 && localOnly)
             source.signature = "test-\(index)"
             materials.append(.init(source: source, title: origin.title, text: text))
         }
@@ -513,42 +514,77 @@ struct HomeResearchClientTests {
         #expect(peer.comparisonInputs.count == 1 && peer.comparisonReceipts.isEmpty)
     }
 
-    @Test(arguments: ["legacy", "direct", "team"], ["补充只给第一位助手看。标记是白桦。",
-                                                   "This note is for the first reviewer only. Birch."])
-    func restrictedQuestionsStayOnDeviceUntilEdited(_ mode: String, _ note: String) async throws {
+    @Test(arguments: ["standalone", "direct", "team"], [
+        "补充只给第一位助手看。", "This note is for the first reviewer only.",
+        "只在本地模型处理下列信息，不要请求云模型。", "Do not use subtasks.", "Compare the two tides."
+    ])
+    func previewFollowsTheSelectedRouteAndRecipients(_ mode: String, _ note: String) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
         peer.enableComparison()
-        if mode != "legacy" { peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion }
+        peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
-        try await peer.choosePair()
+        if mode == "standalone" { peer.fill() }
+        else { try await peer.choosePair() }
         let pair = draft.selection(in: workspace)
         draft.question = peer.question + "\n" + note
-        draft.setSubagents(mode == "team", in: workspace)
-        await draft.prepare(in: workspace)
-        let warning = try #require(draft.failure)
-        #expect(draft.audienceConflict && !draft.localDeliveryConflict && !draft.delegationConflict)
-        #expect(!warning.contains("Birch") && !warning.contains("白桦"))
-        #expect(draft.review == nil && draft.selection(in: workspace) == pair)
-        if mode != "legacy" {
-            draft.setSubagents(mode != "team", in: workspace)
-            #expect(draft.failure != nil && draft.failure != warning)
+        if mode == "team" {
+            draft.setSubagents(true, in: workspace)
+            var scope = try #require(draft.comparisonDraft)
+            try #require(scope.slots == [peer.question, note])
+            #expect(scope.choices.allSatisfy { $0 == nil })
+            await draft.prepare(in: workspace)
+            #expect(draft.review == nil && peer.subagentInputs.isEmpty)
+            scope.choices = [.checksAndMain, .secondAndMain]
+            draft.updateComparisonDraft(scope, id: draft.sharingID, in: workspace)
         }
-        draft.setSubagents(false, in: workspace)
+        #expect(!draft.audienceConflict && !draft.localDeliveryConflict && !draft.delegationConflict)
         await draft.prepare(in: workspace)
-        #expect(draft.audienceConflict && !draft.canPrepare(in: workspace))
-        #expect(peer.previews.isEmpty && peer.comparisonInputs.isEmpty && peer.subagentInputs.isEmpty)
-        #expect(draft.selection(in: workspace) == pair)
-        draft.question = peer.question
-        if draft.needsSharingChoice { draft.setSubagents(false, in: workspace) }
-        #expect(!draft.audienceConflict && draft.failure == nil && draft.canPrepare(in: workspace))
-        await draft.prepare(in: workspace)
-        #expect(draft.review?.materials == pair && peer.comparisonInputs.count == 1)
         let review = try #require(draft.review)
+        #expect(review.proposal.modelID == peer.model.id && draft.canConfirm(review, in: workspace))
+        #expect(peer.previews.count + peer.comparisonInputs.count + peer.subagentInputs.count == 1)
+        if mode == "team" {
+            #expect(review.materials == pair && peer.subagentInputs == [review.proposal])
+            let delivery = try #require(review.proposal.delivery)
+            #expect(!delivery.question(for: .planning).contains(note))
+            #expect(!delivery.question(for: .first).contains(note))
+            #expect(delivery.question(for: .second).contains(note))
+            #expect(delivery.question(for: .answer).contains(note))
+        } else {
+            #expect(review.proposal.question == draft.question && review.proposal.delivery == nil)
+            if mode == "standalone" {
+                #expect(review.materials == nil && peer.previews == [review.proposal])
+            } else {
+                #expect(review.materials == pair && peer.comparisonInputs == [review.proposal])
+            }
+        }
         draft.question = note
         await draft.confirm(review, in: workspace)
-        #expect(peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+        #expect(peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func sourceLocalOnlyComesFromTheVerifiedSource(_ localOnly: Bool) async throws {
+        let peer = try ResearchPeer()
+        let draft = peer.draft, workspace = peer.workspace
+        defer { workspace.home.disconnect() }
+        peer.enableComparison(first: "Only use a local model for this request.", localOnly: localOnly)
+        try await peer.start()
+        peer.fill()
+        draft.setComparing(true, in: workspace)
+        draft.query = "tide"
+        await draft.search(in: workspace)
+        for material in peer.materials.prefix(2) { draft.toggle(material, in: workspace) }
+        await draft.prepare(in: workspace)
+        if localOnly {
+            #expect(draft.candidates(in: workspace).isEmpty && draft.selection(in: workspace).isEmpty)
+            #expect(draft.review == nil && peer.comparisonInputs.isEmpty)
+        } else {
+            #expect(draft.review?.materials == Array(peer.materials.prefix(2)))
+            #expect(peer.comparisonInputs.count == 1)
+        }
+        #expect(peer.previews.isEmpty && peer.subagentInputs.isEmpty && peer.comparisonReceipts.isEmpty)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -594,7 +630,7 @@ struct HomeResearchClientTests {
     }
 
     @Test(arguments: [false, true])
-    func aLocalOnlyQuestionCannotBeSentByUncheckingSubtasks(_ enabled: Bool) async throws {
+    func aHostLocalOnlyRefusalCannotBeClearedByUncheckingSubtasks(_ enabled: Bool) async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
@@ -603,15 +639,15 @@ struct HomeResearchClientTests {
         peer.previewIssue = .response(status: 400, message: "Select a local model to process this message.")
         try await peer.start()
         try await peer.choosePair()
-        draft.question = "只在本地模型处理下列信息，不要请求云模型。"
-        draft.setSubagents(enabled, in: workspace)
+        if enabled { try peer.allowChecks() }
         await draft.prepare(in: workspace)
         if enabled {
             draft.setSubagents(false, in: workspace)
             await draft.prepare(in: workspace)
         }
         #expect(draft.failure != nil && draft.review == nil && !draft.delegationConflict)
-        #expect(peer.subagentInputs.isEmpty && peer.comparisonInputs.isEmpty)
+        #expect(peer.subagentInputs.count == (enabled ? 1 : 0))
+        #expect(peer.comparisonInputs.count == (enabled ? 0 : 1))
         #expect(draft.localDeliveryConflict && !draft.canPrepare(in: workspace))
         #expect(draft.selection(in: workspace).count == 2)
         draft.question = "Compare the totals. Do not place an order."
@@ -950,7 +986,7 @@ struct HomeResearchClientTests {
         #expect(peer.subagentInputs.count == attempts + 1 && peer.subagentReceipts.isEmpty)
     }
 
-    @Test func scopedComparisonCannotDropAVetoOrReplaceTheOriginalDraft() async throws {
+    @Test func scopedComparisonCannotReplaceTheOriginalDraft() async throws {
         let peer = try ResearchPeer()
         let draft = peer.draft, workspace = peer.workspace
         defer { workspace.home.disconnect() }
@@ -958,13 +994,6 @@ struct HomeResearchClientTests {
         peer.state.researchSubagentVersion = ComparisonDelivery.reviewVersion
         try await peer.start()
         try await peer.choosePair()
-        draft.question = peer.question + "\nDo not use subtasks."
-        draft.setSubagents(true, in: workspace)
-        var blocked = try #require(draft.comparisonDraft)
-        try #require(blocked.block == .delegation)
-        blocked.withholdAll()
-        draft.updateComparisonDraft(blocked, id: draft.sharingID, in: workspace)
-        #expect(!draft.canPrepare(in: workspace))
         draft.question = peer.question + "\nCheck café hours."
         draft.setSubagents(true, in: workspace)
         let fresh = try #require(draft.comparisonDraft)
@@ -1318,7 +1347,7 @@ private extension ResearchPeer {
         draft.question = supplementalQuestion
         draft.setSubagents(true, in: workspace)
         let scope = try #require(draft.comparisonDraft)
-        try #require(scope.requiresWithholding && scope.block == nil && scope.slots.count == 3)
+        try #require(scope.slots.count == 3)
         try #require(scope.choices.allSatisfy { $0 == nil })
         try #require(scope.delivery == nil && !draft.canPrepare(in: workspace))
         return scope
@@ -1358,18 +1387,14 @@ extension HomeResearchClientTests {
         let initialID = draft.sharingID
         await draft.prepare(in: workspace)
         scope.separateChecks = separate
-        // Simulate obsolete picker callbacks, including one which withholds
-        // the restriction but attempts to submit the following paragraph.
-        let blocked: [ComparisonDelivery.Audience?] = [nil, .main, .checksAndMain, .firstAndMain, .secondAndMain]
+        // A missing choice cannot inherit permission from another part.
         for index in scope.slots.indices {
-            for choice in blocked {
-                scope.withholdAll()
-                scope.choices[index] = choice
-                #expect(scope.delivery == nil)
-                draft.updateComparisonDraft(scope, id: initialID, in: workspace)
-                #expect(!draft.canPrepare(in: workspace))
-                await draft.prepare(in: workspace)
-            }
+            scope.withholdAll()
+            scope.choices[index] = nil
+            #expect(scope.delivery == nil)
+            draft.updateComparisonDraft(scope, id: initialID, in: workspace)
+            #expect(!draft.canPrepare(in: workspace))
+            await draft.prepare(in: workspace)
         }
         try #require(peer.subagentInputs.isEmpty && peer.subagentReceipts.isEmpty)
         scope.withholdAll()
@@ -1426,8 +1451,7 @@ extension HomeResearchClientTests {
             draft.setSubagents(false, in: workspace)
             #expect(!draft.canPrepare(in: workspace))
             await draft.prepare(in: workspace)
-            draft.setSubagents(false, in: workspace)
-            await draft.prepare(in: workspace)
+            #expect(draft.needsSharingChoice && peer.comparisonInputs.isEmpty)
         case "reorder":
             for index in [0, 1] {
                 draft.toggle(pair[index], in: workspace)

@@ -350,6 +350,10 @@ struct HomeResearchScreensTests {
             return visible ? materials : []
         }, comparePreview: { input in
             try #require(visible && input.chatID == target.id)
+            if let refusal = previewProbe.legacyRefusal {
+                try #require(input.subagents == .v2 && input.delivery != nil)
+                throw refusal
+            }
             if input.subagents != nil {
                 let delivery = try #require(input.delivery)
                 #expect(delivery.question(for: .answer) == input.question)
@@ -589,7 +593,11 @@ struct HomeResearchScreensTests {
                 draft.question = english ? "Only use a local model for this request." : "只在本地模型处理下列信息，不要请求云模型。"
                 try await press("subagents")
                 try await waitFor { draft.subagents == .v2 }
+                try await shareAll()
+                previewProbe.legacyRefusal = .response(status: 400, message: "Select a local model to process this message.")
+                try await press("preview")
                 try await waitFor { draft.localDeliveryConflict && !draft.busy }
+                previewProbe.legacyRefusal = nil
                 try await save("local", "subagents")
                 try await press("subagents")
                 try await waitFor { draft.subagents == nil && draft.localDeliveryConflict }
@@ -599,7 +607,11 @@ struct HomeResearchScreensTests {
                                                           : "补充只给第一位助手看。标记是白桦。")
                 try await press("subagents")
                 try await waitFor { draft.subagents == .v2 }
+                try await shareAll()
+                previewProbe.legacyRefusal = .response(status: 422, message: "Remove restricted notes before comparing these messages.")
+                try await press("preview")
                 try await waitFor { draft.audienceConflict && !draft.busy }
+                previewProbe.legacyRefusal = nil
                 try await save("privateTeam", "comparison-warning")
                 #expect(!control("home-research-preview", in: sheet, enabled: true))
                 try await press("subagents")
@@ -793,6 +805,7 @@ struct HomeResearchScreensTests {
     }
 
     @MainActor private final class PreviewProbe {
+        var legacyRefusal: ServerError?
         var clarify = false
         var additional = false
         var acceptedQuestion: String?
