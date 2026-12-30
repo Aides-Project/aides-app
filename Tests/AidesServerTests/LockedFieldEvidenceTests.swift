@@ -64,11 +64,43 @@ struct LockedFieldEvidenceTests {
             question = english ? "What are the final room, host, time and fruit for board game night?"
                                : "诗歌小聚最终定下的地点、主持人、时间和点心分别是什么？"
         }
-        let claim = try await chat.submit(question, peer: true)
+        // The question itself must never promote a past message. Ordinary
+        // recent dialogue still carries its original roles when available.
+        let plain = try await chat.reply(question, peer: true, answer: "OK.").plan
+        let ids = Set(entries.map(\.id))
+        #expect(plain.trace.calls == 1 && plain.verifiedIDs.isEmpty && plain.dependencies.lookup.isEmpty)
+        #expect(!plain.trace.sources.contains { $0.kind == .history || $0.location.workspaceSource != nil })
+        let prior = plain.input.history.filter { message in entries.contains { $0.id == message.sourceMessageID } }
+        #expect(prior.compactMap(\.sourceMessageID) == (rolled ? [] : entries.map(\.id)))
+        for (message, entry) in zip(prior, entries) {
+            #expect(message.role == (entry.key == .suggestion ? .assistant : .user))
+            #expect(message.text.utf8.elementsEqual(entry.text.utf8))
+        }
+
+        // Select the same evidence for both questions. A peer can pick the
+        // originals backwards without making an alternative a user decision.
+        let snapshot = await chat.service.store.snapshot()
+        let workspace = try #require(snapshot.workspaceID)
+        let thread = try #require(snapshot.app.chats.first { $0.id == f.chat.id })
+        let draft = OptionsRequest(thread)
+        let gateway = OperationGateway(registry: chat.registry)
+        func locate(_ id: UUID) async throws -> WorkspaceSource {
+            let message = try #require(thread.messages.first { $0.id == id })
+            let search = WorkspaceSearchRequest(workspace: workspace, draft: draft, query: message.text, kind: .message)
+            let page = try await gateway.searchWorkspace(search, caller: .page(device: f.peer, draft: draft), in: snapshot)
+            return try #require(page.hits.first { $0.source.chat == thread.id && $0.source.id == id }?.source)
+        }
+        var picks = [WorkspaceSource]()
+        for entry in entries { picks.append(try await locate(entry.id)) }
+        let unselected = try await locate(first.claim.run.id)
+        var choice = TurnSelection(revision: snapshot.contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.workspaceSources = Array(picks.reversed())
+        let claim = try await chat.submit(question, peer: true, selection: choice)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
+        await #expect(throws: (any Error).self) { try await gateway.readWorkspace(unselected, caller: .run(pin), in: state) }
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        let ids = Set(entries.map(\.id))
         let recent = Set(base.history.compactMap(\.sourceMessageID))
         try #require(rolled ? ids.isDisjoint(with: recent) : ids.isSubset(of: recent))
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
@@ -77,68 +109,72 @@ struct LockedFieldEvidenceTests {
         var small = f.model
         small.contextLength = 4096
         let budget = ContextBudget(model: small, purpose: .reply)
-        let compact = try session.plan(.reply, model: small)
-        var retry = normal
         try #require(!budget.accommodates(normal.input))
-        while !budget.accommodates(retry.input) { try #require(try retry.trimOptional()) }
-        #expect(budget.accommodates(compact.input))
-
-        let required: [Source] = switch request {
-        case .current: [.original, .edit]
-        case .quoteAssistant: [.suggestion]
-        case .adopted, .withdrawn: entries.map(\.key)
+        // A local template may require further trims after either first fit.
+        func fit(_ input: ContextPlan) throws -> ContextPlan {
+            var plan = input
+            while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+            return plan
         }
+        let compact = try fit(session.plan(.reply, model: small))
+        let retry = try fit(normal)
+        #expect(budget.accommodates(compact.input) && budget.accommodates(retry.input))
+
         for (stage, plan) in [("normal", normal), ("4096", compact), ("refit", retry)] {
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
-            #expect(plan.trace.calls == 1 && plan.verifiedIDs.isEmpty && plan.dependencies.lookup.isEmpty)
-            var delivered = [Source]()
-            // Earlier blocks precede native messages. Match by actual source
-            // ID and role. An answer echoing a field is not the user's choice.
-            for block in plan.input.blocks where block.kind == .history {
-                let cite = try #require(plan.trace.sources.first { $0.id == block.citation && $0.kind == .history })
-                guard let entry = entries.first(where: { $0.id == cite.location.id }) else { continue }
-                #expect(cite.location.version > 0 && cite.label == block.label)
-                if entry.key == .suggestion {
-                    #expect(block.label.contains("assistant") && block.label.contains("unverified"))
-                    #expect(!block.label.contains("adoption") && !block.label.contains("requested version"))
-                } else {
-                    #expect(block.label.contains("user"))
-                }
-                if block.text == entry.text { delivered.append(entry.key) }
+            #expect(plan.trace.calls == 1 && plan.verifiedIDs == ids && plan.dependencies.lookup.isEmpty)
+            #expect(plan.trace.restricted && plan.trace.localHistory == nil)
+            #expect(plan.input.applicationInstructions.contains("Quoting a proposal does not adopt it."))
+            #expect(plan.input.applicationInstructions.contains("An assistant reply alone cannot establish a user decision"))
+            let refs = plan.trace.sources.filter { $0.kind == .reference }
+            let blocks = plan.input.blocks.filter { $0.kind == .reference }
+            try #require(refs.compactMap(\.location.workspaceSource) == picks, "\(stage) \(request)")
+            try #require(blocks.map(\.citation) == refs.map(\.id) && blocks.count == entries.count)
+            for (index, entry) in entries.enumerated() {
+                let source = picks[index], block = blocks[index]
+                let assistant = entry.key == .suggestion
+                #expect(plan.dependencies.mandatory.contains(.workspace(source)))
+                #expect(source.id == entry.id && source.version > 0)
+                #expect(source.position == (assistant ? "assistant" : "user"))
+                let author = assistant ? "Assistant reply" : "User message"
+                #expect(block.label == "\(author) · original order \(index + 1)/\(entries.count) · full text · read-only")
+                #expect(refs[index].label == block.label)
+                #expect(block.text.utf8.elementsEqual(entry.text.utf8))
             }
             for message in plan.input.history {
                 guard let entry = entries.first(where: { $0.id == message.sourceMessageID }) else { continue }
                 #expect(message.role == (entry.key == .suggestion ? .assistant : .user))
-                if message.text == entry.text { delivered.append(entry.key) }
+                #expect(message.text.utf8.elementsEqual(entry.text.utf8))
             }
-            let observed = delivered.filter(required.contains)
-            #expect(observed == required, "\(stage) \(request) english=\(english) rolled=\(rolled), delivered \(delivered)")
             if request == .current || request == .quoteAssistant {
                 #expect(!plan.trace.sources.contains { $0.label.contains("adoption") })
             }
-            // The user's exclusion of the edit also excludes its assistant reply.
-            let origins = Set(entries.filter { delivered.contains($0.key) }.map {
-                $0.key == .suggestion ? second.claim.origin : $0.id
-            })
-            for id in origins {
+            for entry in entries where entry.key != .suggestion {
                 var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.owner)
+                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(entry.id, true)), device: f.owner)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
             }
         }
 
-        if rolled {
-            try await chat.complete(claim, retry, answer: "OK.")
-            let saved = await chat.service.store.snapshot()
-            for source in retry.trace.sources where source.kind == .history {
-                guard let entry = entries.first(where: { $0.id == source.location.id }) else { continue }
-                guard case let .text(original) = try saved.citation(claim.run.id, key: source.id) else {
-                    Issue.record("Expected a reopenable original for \(entry.key)")
-                    continue
-                }
-                #expect(original == entry.text)
+        try await chat.complete(claim, retry, answer: "OK.")
+        let saved = await chat.service.store.snapshot()
+        let trace = try gateway.trace(claim.run.id, device: f.peer, in: saved)
+        let refs = trace.sources.filter { $0.kind == .reference }
+        try #require(refs.compactMap(\.location.workspaceSource) == picks)
+        for (ref, entry) in zip(refs, entries) {
+            guard case let .workspace(source, original) = try gateway.resolveCitation(claim.run.id, key: ref.id,
+                                                                                    device: f.peer, in: saved) else {
+                Issue.record("Expected a reopenable original for \(entry.key)")
+                continue
             }
+            let text = try await gateway.readWorkspace(source, caller: .page(device: f.peer, draft: original), in: saved)
+            #expect(source.id == entry.id && text.utf8.elementsEqual(entry.text.utf8))
+            // Excluding a user turn invalidates the paired assistant reply too.
+            var revoked = saved
+            let origin = entry.key == .suggestion ? second.claim.origin : entry.id
+            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(origin, true)), device: f.owner)
+            #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: ref.id) }
         }
     }
 }
