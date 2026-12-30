@@ -26,7 +26,8 @@ struct CloudProjectionBoundaryTests {
 
     private func send(_ question: String, from f: OperationFixture, to route: ChatModelRoute,
                       approved: [UUID] = [], method: UUID? = nil, lookup: Bool = false,
-                      revoke: UUID? = nil, destination: Chat? = nil) async throws -> [String] {
+                      revoke: UUID? = nil, destination: Chat? = nil,
+                      withdrawNote: UUID? = nil) async throws -> [String] {
         let service = f.service
         let start = await service.store.snapshot()
         var selection = TurnSelection(revision: try #require(start.contextRevision))
@@ -47,6 +48,11 @@ struct CloudProjectionBoundaryTests {
                 let index = try #require(state.bindings?.firstIndex { $0.id == revoke })
                 state.bindings?[index].eligible = false
                 state.revise()
+            }
+        }
+        if let withdrawNote {
+            try await service.store.update { state in
+                try state.editMemory(.init(state.contextRevision ?? 0, .forget(withdrawNote)), device: f.owner)
             }
         }
         let claim = try #require(try await service.store.claimQueuedReply())
@@ -89,7 +95,7 @@ struct CloudProjectionBoundaryTests {
         let finish = await service.store.snapshot()
         let calls = finish.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
         #expect(calls.count == sent.count && calls.allSatisfy { $0.receivedAt != nil })
-        #expect(status == (revoke == nil ? .completed : .waiting))
+        #expect(status == (revoke == nil && withdrawNote == nil ? .completed : .waiting))
         return sent
     }
 
@@ -290,5 +296,94 @@ extension CloudProjectionBoundaryTests {
         #expect(end.app.chats[0].title == expected)
         #expect(count.withLock { $0 } == (mode == "isolated" ? 1 : 2))
         #expect(end.context.calls.values.filter { $0.receivedAt != nil }.count == count.withLock { $0 })
+    }
+}
+
+extension CloudProjectionBoundaryTests {
+    @Test(arguments: [NoteType.fact, .decision])
+    func aCheckedNoteIsSuppliedOnceWithoutLookup(_ kind: NoteType) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let route = try await switchToCloud(f)
+        let store = f.service.store
+        let (id, rule) = try await store.update { state -> (UUID, UUID) in
+            let scope = ContextScope.project(f.project.id)
+            let chosen = ContextNote(scope: scope, type: kind, topic: "Frame", value: "Frame is Juniper HX28.")
+            let other = ContextNote(scope: scope, topic: "Glass", value: "Unselected Satin JW64.")
+            let defaultRule = ContextNote(scope: scope, type: .instruction, value: "Prefer style JF19.")
+            for var note in [chosen, other, defaultRule] {
+                note.eligible = true
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            }
+            return (chosen.id, defaultRule.id)
+        }
+        let first = try await send("Draft an invitation.", from: f, to: route, approved: [id])
+        try #require(first.count == 1)
+        #expect(first[0].components(separatedBy: "Frame is Juniper HX28.").count == 2)
+        #expect(!first[0].contains("JW64") && !first[0].contains("JF19") && !first[0].contains("search_memory"))
+        let snapshot = await store.snapshot()
+        let task = try #require(snapshot.runs.first { $0.chatID == f.chat.id && $0.status == .completed }?.id)
+        let trace = try #require(snapshot.context.traces[task])
+        let source = try #require(trace.sources.first { $0.kind == .memory })
+        #expect(source.location.id == id && source.location.version == 1)
+        guard case let .text(original) = try snapshot.citation(task, key: source.id) else {
+            Issue.record("Missing the exact saved value"); return
+        }
+        #expect(original == "Frame is Juniper HX28.")
+
+        let next = try await send("继续，找一下记忆中的 Frame 和 Glass。", from: f, to: route, approved: [rule])
+        try #require(next.count == 1)
+        #expect(next[0].contains("JF19") && !next[0].contains("HX28") && !next[0].contains("JW64"))
+        try await store.update { state in
+            var note = try #require(state.context.notes[id])
+            note.value = "Frame is Birch QT81."
+            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+        }
+        let changed = await store.snapshot()
+        #expect(throws: (any Error).self) { try changed.citation(task, key: source.id) }
+        let fresh = try await send("Continue.", from: f, to: route, approved: [id, rule])
+        try #require(fresh.count == 1)
+        #expect(fresh[0].contains("QT81") && fresh[0].contains("JF19"))
+        #expect(!fresh[0].contains("HX28") && !fresh[0].contains("JW64"))
+        let before = await store.snapshot()
+        let updated = try #require(before.context.traces.first {
+            $0.value.sources.contains { $0.location.id == id && $0.location.version == 2 }
+        })
+        let key = try #require(updated.value.sources.first { $0.location.id == id }?.id)
+        let revoked = try await send("Revise.", from: f, to: route, approved: [id], withdrawNote: id)
+        #expect(revoked.isEmpty)
+        let reopened = try await AidesService(host: f.service.host)
+        let after = await reopened.store.snapshot()
+        #expect(throws: (any Error).self) { try after.citation(updated.key, key: key) }
+    }
+}
+
+extension CloudProjectionBoundaryTests {
+    @Test func selectedMemoriesAreNotOptionalSearchHits() throws {
+        let scope = ResolvedScope(workspaceID: UUID(), areaID: nil, projectID: nil, chatID: UUID(), revision: 2)
+        let notes = (0..<17).map { index in
+            var note = ContextNote(scope: .chat(scope.chatID), topic: "Frame \(index)",
+                value: String(repeating: "paper ", count: 100) + "\(index)")
+            note.version = 1
+            note.eligible = true
+            return note
+        }
+        let ids = Set(notes.map(\.id))
+        let source = NoteSource(notes: notes, query: nil, cutoff: 2, excluded: [], selected: ids)
+        let items = try source.items(in: scope, purpose: .reply, budget: 0)
+        #expect(Set(items.map { $0.source.id }) == ids)
+        #expect(items.allSatisfy { $0.required && !$0.localOnly })
+        #expect(try source.items(in: scope, purpose: .lookup, budget: 4096).isEmpty)
+        let missing = NoteSource(notes: Array(notes.dropLast()), query: nil, cutoff: 2, excluded: [], selected: ids)
+        #expect(throws: StorageError.self) { try missing.items(in: scope, purpose: .reply, budget: 4096) }
+
+        let input = ModelContext(applicationInstructions: "Host", currentMessage: .init(role: .user, text: "Draft."))
+        let blocks = items.enumerated().map { index, item in
+            ContextBlock(item.kind, citation: "R\(index + 1)", label: item.label, text: item.text)
+        }
+        var model = ModelProfile(name: "Synthetic", kind: .openAI, endpoint: "", model: "fixture", hasCredential: true)
+        model.contextLength = 4096
+        let budget = ContextBudget(model: model, purpose: .reply)
+        #expect(throws: ModelExecutionError.inputLimit) { try budget.fit(input, blocks: blocks, scores: [:]) }
     }
 }
