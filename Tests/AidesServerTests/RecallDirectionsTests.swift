@@ -389,6 +389,10 @@ struct RecallDirectionsTests {
     @Test func inputBoundsAreIndependentOfTheAnswerForm() {
         for (limit, count) in [
             ("只用最近两轮问答。", 2),
+            ("聊天记录只看最近三轮完整问答，项目记忆照常用。", 3),
+            ("聊天记录最多往前看三轮问答。", 3),
+            ("别翻项目记忆，聊天也只参考最近两轮完整问答。", 2),
+            ("For this answer, stick to the last exchange alone. ", 1),
             ("聊天记录只给你最后一组完整的一问一答。", 1),
             ("仅使用我最近两次发言以及对应回复。", 2),
             ("参考范围是最末两次一问一答。", 2),
@@ -410,6 +414,9 @@ struct RecallDirectionsTests {
             "只能查用户这边的消息。", "只允许用助手的原话。", "我最后的两次提问可以看。",
             "Your last two replies are all you can use.", "Do not read my messages.",
             "只读我写的消息。", "聊天记录里只看我最近发的三条。", "聊天记录只看昨晚的问答。",
+            "聊天记录只看最近三轮完整问答，但除去我说价格的那轮。",
+            "聊天记录只能看我上周的两轮问答。", "别翻项目记忆，聊天也只参考最近两轮用户发言。",
+            "For this answer, stick to the last exchange alone. Wait until I approve.",
             "只用最近两轮问答。但不要读助手答复。", "只看最近两轮问答。仅昨晚的。",
             "除了紧挨着这条消息的两组一问一答，其他都可以看。",
             "Only read messages by the user.", "Look only at what I wrote in my messages.", "Read only my own messages.", "Use only yesterday's chat history.",

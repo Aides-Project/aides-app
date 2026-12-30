@@ -66,7 +66,8 @@ struct RecallDirections {
             // interval. Accept only a whole, unqualified two-sided unit.
             if clause.wholeMatch(of: /(?:with )?(?:counting each question and (?:its|the|your) (?:answer|reply) as one (?:exchange|round|turn)|each (?:exchange|turn|round) (?:counting as|means) (?:my|a) question and (?:your|its|an) (?:answer|reply))/) != nil { continue }
             guard let number = windows[clause]?.pairCount else {
-                if clause == "please" || clause == "请" { continue }
+                if clause == "please" || clause == "请" ||
+                    clause.wholeMatch(of: /for this (?:answer|reply|response|turn|request)/) != nil { continue }
                 if clause.wholeMatch(of: /(?:and )?nothing else|不(?:参考|用|看)其他(?:内容|材料|来源)/) != nil {
                     guard count != nil else { return nil }
                     continue
@@ -86,10 +87,10 @@ struct RecallDirections {
                 // consent clause is compatible with a narrower selection.
                 if consultHistory, clause.wholeMatch(of: /(?:(?:you|the model) (?:may|can) (?:read|consult|see|use) (?:the |our )?(?:previous conversation|chat history|earlier chat)|(?:允许|可以|可)(?:模型)?(?:参考|查阅|查看|读取?|使用)(?:我们)?(?:之前的|以前的|过去的)?(?:对话|聊天记录))/) != nil { continue }
                 if clause.wholeMatch(of: /(?:please )?leave (?:the |my |our |all )?(?:stored |saved |confirmed )?project (?:memory|memories|facts) out/) != nil { continue }
-                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)(?: this (?:time|turn|round))?|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
+                if clause.wholeMatch(of: /(?:please )?(?:(?:do not|don['’]t|never) (?:send|read|check|consult|use|include|pass(?: along)?)|(?:omit|exclude|leave out)(?: anything earlier and)?)(?: (?:any|all|the|our|my))? (?:saved )?project (?:memories|memory|facts)(?: this (?:time|turn|round))?|(?:这(?:一)?[轮次回]|本次|本轮)?(?:请)?(?:不要|不许|别|禁止)(?:查|查看|读|读取|翻|翻看|用|使用|发送|带上)(?:已保存的)?项目(?:记忆|事实)/) != nil { continue }
                 // An independent permission cannot add facts to a
                 // transcript-only grant or enlarge the selected interval.
-                if clause.wholeMatch(of: /(?:项目记忆|project memor(?:y|ies))\s*(?:也|仍|照常)?(?:可以|可)(?:使用|用|读|查看)/) != nil { continue }
+                if clause.wholeMatch(of: /(?:项目记忆|project memor(?:y|ies))\s*(?:也|仍)?(?:可以|可|照常)(?:使用|用|读|查看)/) != nil { continue }
                 if clause.wholeMatch(of: /前面的(?:先)?(?:放|搁)(?:在|到)?一边/) != nil,
                    readClauses.indices.contains(index+1), windows[readClauses[index+1]]?.pairCount != nil { continue }
                 if clause.wholeMatch(of: denyRest) != nil, index > 0, readClauses[index-1].hasPrefix("除了") { continue }
@@ -452,7 +453,7 @@ struct RecallDirections {
                   let count = operand.amount else { return nil }
             let before = String(clause[..<operand.range.lowerBound]).trimmingCharacters(in:.whitespaces)
             let after = String(clause[operand.range.upperBound...]).trimmingCharacters(in:.whitespaces)
-            let tail = after.isEmpty || after.wholeMatch(of: /(?:and )?nothing else/) != nil || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
+            let tail = after.isEmpty || after.wholeMatch(of: /(?:and )?nothing else|alone|only/) != nil || after.wholeMatch(of: /(?:in|of) (?:this|our) (?:chat|conversation)/) != nil
             switch operand.direction {
             case .other: return nil
             case .unspecified:
@@ -495,14 +496,18 @@ struct RecallDirections {
             if tail, before.wholeMatch(of: /(?:only|just|at most)(?: the| our)?/) != nil { return count }
             if before.wholeMatch(of: /(?:please )?(?:share|show|send|give|pass|provide|forward) (?:only|just|exactly)(?: the| our)?/) != nil,
                after.wholeMatch(of: /(?:with|to) (?:the )?(?:model|assistant)/) != nil { return count }
+            // A topicalized transcript only qualifies an immediately
+            // following ceiling. Retain every condition, negation,
+            // participant and time expression on either side of it.
             let prefix = before.replacing(" ",with:"")
-            if after.isEmpty, prefix.wholeMatch(of: /(?:聊天记录|对话记录)?(?:只|仅)(?:用|使用|给你|让你看|给模型)(?:离现在)?|(?:参考|读取|查阅)范围(?:是|为)/) != nil { return count }
+                .replacing(/^(?:聊天|对话)(?:记录)?(?:也)?(?=只|仅|最多|至多)/,with:"")
+            if after.isEmpty, prefix.wholeMatch(of: /(?:只|仅)(?:用|使用|给你|让你看|给模型)(?:离现在)?|(?:参考|读取|查阅)范围(?:是|为)/) != nil { return count }
             if after.isEmpty, prefix == "除了", clause[operand.range].hasPrefix("紧挨着") { return count }
             if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:就|仅|只)?(?:从|在|根据|依据)(?:刚才|之前)?/) != nil,
                after.wholeMatch(of: /(?:里|中)(?:找|查找|看|查)|(?:来)?(?:答|回答)/) != nil { return count }
             if prefix.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:我)?(?:(?:只|仅)(?:准|许|能|可|允许)?(?:把|使用|用|查看|看|参考|读取?|(?:让|给)?模型(?:读|看|参考))|(?:把|将)?(?:参考|查阅|读取)?范围(?:(?:限定|限制)在|限于))(?:我|我们)?/) != nil,
                ["","交给模型","发给模型","给模型看","里","中"].contains(after) { return count }
-            if clause[operand.range].hasPrefix("往回") {
+            if clause[operand.range].contains(/^(?:往回|往前|向前)/) {
                 if ["","请"].contains(prefix), ["就好","即可","就够了","为限"].contains(after) { return count }
                 if after.isEmpty, prefix.wholeMatch(of: /(?:请)?(?:只|仅|最多|至多)/) != nil { return count }
             }
