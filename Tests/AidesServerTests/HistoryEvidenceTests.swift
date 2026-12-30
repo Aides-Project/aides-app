@@ -8,7 +8,7 @@ struct HistoryEvidenceTests {
     /// Only the structured lookup setting enables history search. All strings
     /// below come from an explicit proposal, never from the current utterance.
     private func search(_ chat: ContinuityConversation, _ question: String,
-                        queries: [String]) async throws -> (ClaimedReply, ContextPlan) {
+                        queries: [String]) async throws -> (ClaimedReply, ContextPlan, ContextPlan) {
         let model = chat.fixture.model
         var selection = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
         selection.modelID = model.id
@@ -19,12 +19,43 @@ struct HistoryEvidenceTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
                                             registry: chat.registry, base: base)
+        var noSearch = session
+        let untouched = try noSearch.plan(.reply, model: model)
+        #expect(!untouched.trace.sources.contains { $0.kind == .history })
         let prompt = try session.plan(.lookup, model: model)
         #expect(try prompt.input.reviewableText().contains("search_history"))
         let requests = queries.map { ["op": "search_history", "query": $0] }
         let data = try JSONEncoder().encode(["requests": requests])
         _ = try await session.evaluate(String(decoding: data, as: UTF8.self), latest: fixedState(state))
-        return (claim, try session.plan(.reply, model: model))
+        let initial = try session.plan(.reply, model: model)
+        let originals = initial.trace.sources.filter { $0.kind == .history }
+        try #require(!originals.isEmpty)
+        // Refit a single verified lookup. A compact template may trim optional
+        // excerpts, but must neither invent a hit nor keep its citation behind.
+        func fit(_ window: Int) throws -> ContextPlan {
+            var profile = model
+            profile.contextLength = window
+            let budget = ContextBudget(model: profile, purpose: .reply)
+            var plan = initial
+            while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+            let kept = plan.trace.sources.filter { $0.kind == .history }
+            let blocks = plan.input.blocks.filter { $0.kind == .history }
+            #expect(kept.map(\.id) == blocks.map(\.citation))
+            #expect(blocks.allSatisfy { initial.input.blocks.contains($0) })
+            #expect(kept.allSatisfy { hit in originals.contains { $0.id == hit.id && $0.location == hit.location } })
+            if window >= 16_384 {
+                #expect(kept.map(\.location) == originals.map(\.location))
+            } else if kept.count < originals.count {
+                #expect(plan.trace.omissions.contains("Optional context trimmed to fit."))
+            }
+            #expect(plan.trace.restricted && plan.input.history.count.isMultiple(of: 2))
+            #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))
+            try DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry).validate(state)
+            return plan
+        }
+        _ = try fit(4096)
+        _ = try fit(8192)
+        return (claim, try fit(32_768), try fit(16_384))
     }
 
     private func shift(_ chat: ContinuityConversation, _ offset: Int) async throws {
@@ -45,12 +76,7 @@ struct HistoryEvidenceTests {
         let source = paragraphs.joined(separator: "\n")
         let seed = try await chat.reply(source, answer: "Seen.")
         try await shift(chat, 0)
-        let (claim, base) = try await search(chat, "LH-341 返程温度是多少？", queries: ["LH-341"])
-        var plan = base
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let (claim, base, plan) = try await search(chat, "LH-341 返程温度是多少？", queries: ["LH-341"])
         for candidate in [base, plan] {
             let delivered = try candidate.input.reviewableText()
             #expect(delivered.contains(sentence), "position \(position)")
@@ -70,10 +96,15 @@ struct HistoryEvidenceTests {
         #expect(throws: ApprovalExpired.self) { try fitted.validate(changed) }
         #expect(plan.input.history.count.isMultiple(of: 2))
         try await chat.complete(claim, plan)
-        let final = await chat.service.store.snapshot()
-        if let key = plan.trace.sources.first?.id, case let .text(value) = try final.citation(claim.run.id, key: key) {
-            #expect(value == state.app.chats[0].messages.first(where: { $0.id == seed.claim.origin })?.text)
+        let final = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        let key = try #require(plan.trace.sources.first { $0.location.id == seed.claim.origin }?.id)
+        guard case .text(let value) = try final.citation(claim.run.id, key: key) else {
+            Issue.record("Lost the original message after reopening"); return
         }
+        #expect(value == source)
+        var revoked = final
+        try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(seed.claim.origin, true)), device: f.owner)
+        #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: key) }
         let follow = try await chat.reply("继续")
         #expect(!follow.plan.input.history.contains { $0.sourceMessageID == claim.run.id })
     }
@@ -153,12 +184,7 @@ extension HistoryEvidenceTests {
         let b = try await chat.reply("刚接到电话，寄存处挪到北侧 B21。", answer: "了解")
         let c = try await chat.reply("最后通知，南门寄存处改用 C67。", answer: "收到")
         try await shift(chat, 10)
-        let (claim, base) = try await search(chat, "南门寄存处最终那次之前一版是哪区？", queries: ["寄存处"])
-        var plan = base
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        let (claim, _, plan) = try await search(chat, "南门寄存处最终那次之前一版是哪区？", queries: ["寄存处"])
         let ids = [a.claim.origin, b.claim.origin, c.claim.origin]
         #expect(Set(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)) == Set(ids))
         let text = try plan.input.reviewableText()
@@ -180,13 +206,8 @@ extension HistoryEvidenceTests {
         for n in 0..<13 {
             try await chat.reply("中间记录 \(n)", answer: String(repeating: "sample ", count: 740) + String(n))
         }
-        let (claim, base) = try await search(chat, "展览最后定的哪一个？没有记录就说不知道。",
+        let (claim, _, plan) = try await search(chat, "展览最后定的哪一个？没有记录就说不知道。",
                                               queries: ["展览方案", "G22", "中间那版"])
-        var plan = base
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let ids = [menu.claim.origin, menu.claim.run.id, select.claim.origin]
         #expect(Set(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id)) == Set(ids))
         let text = try plan.input.reviewableText()
@@ -441,17 +462,12 @@ extension HistoryEvidenceTests {
             try await chat.reply("中间记录 \(i)", answer: String(repeating: "sample ", count: 740) + String(i))
         }
         let ask = "南岸航标应该用哪个？只给代号，没有充分依据就给 NONE。"
-        let (claim, base) = try await search(chat, ask, queries: ["南岸航标"])
+        let (claim, base, fitted) = try await search(chat, ask, queries: ["南岸航标"])
         let state = await chat.service.store.snapshot()
         let prior = try #require(state.context.requests[seed.claim.run.id])
         #expect(prior.deviceTurn?.action == nil)
         #expect(!seed.plan.trace.restricted)
 
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        var fitted = base
-        while !budget.accommodates(fitted.input) { try #require(try fitted.trimOptional()) }
         for plan in [base, fitted] {
             let text = try plan.input.reviewableText()
             #expect(text.contains(rule))
@@ -474,14 +490,9 @@ extension HistoryEvidenceTests {
         let seed = try await chat.reply(body, answer: "收到")
         #expect(seed.plan.trace.localHistory == nil)
         try await shift(chat, 10)
-        let (question, base) = try await search(chat, "南岸露台应该用哪个？", queries: ["南岸露台"])
-        var plan = base
+        let (question, base, plan) = try await search(chat, "南岸露台应该用哪个？", queries: ["南岸露台"])
         let state = await chat.service.store.snapshot()
-        #expect(try plan.input.reviewableText().contains(exception))
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
-        while !budget.accommodates(plan.input) { try #require(try plan.trimOptional()) }
+        #expect(try base.input.reviewableText().contains(exception))
         #expect(try plan.input.reviewableText().contains(exception))
         #expect(plan.trace.sources.contains { $0.location.id == seed.claim.origin })
         let policy = DispatchPolicy(claim: question, model: f.model, plan: plan, registry: chat.registry)
@@ -501,13 +512,9 @@ extension HistoryEvidenceTests {
         let one = try await chat.reply("Suggest a pair of codes for the north ferry?", answer: left)
         let two = try await chat.reply("Suggest a pair of codes for the south ferry?", answer: "F2G or J7W.")
         try await shift(chat, 0)
-        let (claim, base) = try await search(chat,
+        let (claim, base, plan) = try await search(chat,
             "Of the codes suggested for the north and south ferry, which came last for the north ferry?",
             queries: ["ferry", "K4A", "J7W"])
-        var small = f.model
-        small.contextLength = 4096
-        var plan = base
-        while !ContextBudget(model: small, purpose: .reply).accommodates(plan.input) { try #require(try plan.trimOptional()) }
         let ids = [one.claim.origin, one.claim.run.id, two.claim.origin, two.claim.run.id]
         for projection in [base, plan] {
             let history = projection.trace.sources.filter { $0.kind == .history }
