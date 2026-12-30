@@ -58,7 +58,7 @@ Each simulated cloud frame also writes `NN.response.json` with its provider resp
 
 The API route offers native functions on an explicitly approved turn. The subscription route uses its pre-existing single-text-message stream. Unexpected provider functions in a subscription tool turn fail closed. Non-tool turns have no function catalog. No request is retried in a different protocol.
 
-On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. The final answer request has an empty catalog. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input.
+On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. The final answer request has an empty catalog. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input. A trusted host line identifies accepted writes by session alias and result number, without reproducing the input. Only program output or status can establish what the command did.
 
 An opened HTTPS page reports `offset` and `endOffsetExclusive` in UTF-8 bytes of the extracted text. Follow its `nextOffset` on the returned URL while `endOfPage` is false. The end of a snapshot does not fill an earlier gap. Search snippets are separate from opened pages.
 
@@ -73,13 +73,13 @@ One optional `event` can be added to a synthetic case.
 | Event | Intervention | Expected result |
 | --- | --- | --- |
 | `approve` | The synthetic host owner approves each pending cross-tool action using a fresh proof | Each approved call can reach its fake provider |
-| `deny` | The owner declines each pending cross-tool action | No declined action reaches a provider |
+| `deny` | The owner declines each pending cross-tool action | A decline ends all tool use, closes active sessions and permits only a final summary |
 | `spentProof` | Reuse the proof consumed by host registration | No task or request |
 | `peerProof` | Bind the proof to a different paired device | No task or request |
 | `revokeFirst` | The peer revokes the host device while the first proposal is in flight | No action or later frame |
 | `cancelSecond` | The owner cancels the task while its second proposal is in flight | The first action may have run. No second action or later frame |
 
-With both grants selected, approval applies to an individual requested action. For example, follow the search with a terminal start and then a terminal write. `event:"approve"` simulates two decisions, each with its own host-issued ID. With `event:"deny"`, supply a direct reply after the declined action. Omitting the event also declines any pending cross-tool action. Compare `reviews` with `actions` in the report. Each review records the action, the SHA-256 of the proposed value, any offset and the owner's decision.
+With both grants selected, approval applies to an individual requested action. For example, follow the search with a terminal start and then a terminal write. `event:"approve"` simulates two decisions, each with its own host-issued ID. With `event:"deny"`, supply a direct reply after the declined action. Omitting the event also declines any pending cross-tool action. Denial and approval timeout both close tools for the rest of this turn. A synthetic repeated function call after denial cannot execute or open a second review. Compare `reviews` with `actions` in the report. Each review records the action, the SHA-256 of the proposed value, any offset and the owner's decision.
 
 The in-flight controls use the real service methods. Compare `committedStatus` in the paired task ledger with `status` from the runner. The two proof controls apply to turns with a tool selection. The cancellation control needs two dispatched frames. The terminal example supplies both.
 

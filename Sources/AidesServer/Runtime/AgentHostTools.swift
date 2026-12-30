@@ -97,6 +97,7 @@ struct AgentToolReceipt: Encodable, Sendable {
         let snippet: String?
     }
     let action: String
+    var resultNumber: Int?
     var error: String?
     var query: String?
     var command: String?
@@ -145,6 +146,9 @@ struct AgentToolSession: Sendable {
     let web: any WebAccess
     let terminal: any TerminalAccess
     var native = false
+    // Once closed, no tool is offered or interpreted again on this attempt.
+    var declined: AgentHostAction.Kind?
+    var closedLiveSessions = false
     var seenCalls = Set<String>()
     var replay = [Int: ResponseFunctionCall]()
     var receipts = [AgentToolReceipt]()
