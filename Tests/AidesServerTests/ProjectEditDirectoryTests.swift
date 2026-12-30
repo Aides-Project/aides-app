@@ -259,8 +259,10 @@ extension ProjectEditDirectoryTests {
         let slot = try ProjectEditTarget.directoryVacancy(grant: grant, path: "reports/day")
         let command = ProjectToolEdit(input: .init(kind: .create, name: "reports/day"), source: slot, destination: nil)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([command]) }
-        let waiting = try await f.sendFollowUp(to: tool.claim, mode: .steer, "到哪一步了？")
-        #expect(waiting.answer?.contains("等待批准") == true)
+        let id = tool.claim.run.id
+        let waiting = try await f.service.taskProgress(id, after: 0, deviceID: f.peer)
+        #expect(waiting.summary?.phase == .waiting)
+        #expect(try await tool.batch().selected == nil)
         let leaf = f.folder.appending(path: "reports/day")
         try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
             var batch = try #require(try journal.batches().first)
@@ -268,9 +270,9 @@ extension ProjectEditDirectoryTests {
                                       sequence: 1, selected: batch.plan.items.map(\.id)), device: f.owner)
             try journal.saveBatch(&batch)
         }
-        let approved = try await f.sendFollowUp(to: tool.claim, mode: .steer, "What is the status?")
-        #expect(approved.answer?.contains("approved") == true)
-        #expect(approved.answer?.contains("File changes") == true)
+        let approved = try await f.service.taskProgress(id, after: 0, deviceID: f.owner)
+        #expect(approved.summary?.phase == .waiting)
+        #expect(try await tool.batch().selected?.isEmpty == false)
         #expect(!fm.fileExists(atPath: leaf.path))
         try ProjectEditJournal.access(directory: directory, workspace: grant.workspace, create: false) { journal in
             var batch = try #require(try journal.batches().first)
@@ -288,11 +290,12 @@ extension ProjectEditDirectoryTests {
         // The write may already be visible. A status question must not settle
         // the in-flight receipt, resume the run or ask for a second approval.
         let dispatched = try await tool.batch()
-        let zh = try await f.sendFollowUp(to: tool.claim, mode: .steer, "进度如何？", by: f.owner)
-        let en = try await f.sendFollowUp(to: tool.claim, mode: .steer, "How far along are we?")
-        #expect(zh.answer?.contains("尚未核验") == true && zh.answer?.contains("文件改动") == true)
-        #expect(en.answer?.contains("not yet verified") == true && en.answer?.contains("File changes") == true)
-        #expect(en.answer?.contains("reports/day") == false && zh.answer?.contains("等待批准") == false)
+        for reader in [f.owner, f.peer] {
+            let page = try await f.service.taskProgress(id, after: 0, deviceID: reader)
+            #expect(page.summary?.phase == .waiting)
+            #expect(!String(decoding: try AppJSON.encoder().encode(page), as: UTF8.self).contains("reports/day"))
+        }
+        #expect(dispatched.plan.items.first?.status == .dispatched)
         #expect(try await tool.batch() == dispatched)
         let state = await f.service.store.snapshot()
         #expect(state.runs.last?.status == .waiting)
@@ -333,13 +336,14 @@ extension ProjectEditDirectoryTests {
             #expect(fm.fileExists(atPath: leaf.path) == (stop != .beforePlacement))
         }
         let reconciled = try await tool.batch()
-        let final = try await f.sendFollowUp(to: tool.claim, mode: .steer, "现在进度怎么样？")
-        let expected = switch stop {
-        case .beforePlacement: "失败"
-        case .placed: "已核验"
-        case .substituted: "无法确认"
+        let final = try await f.service.taskProgress(id, after: 0, deviceID: f.peer)
+        #expect(final.summary?.phase == .waiting)
+        let expected: ProjectEditStatus = switch stop {
+        case .beforePlacement: .failed
+        case .placed: .verified
+        case .substituted: .unknown
         }
-        #expect(final.answer?.contains(expected) == true && final.answer?.contains("文件改动") == true)
+        #expect(reconciled.plan.items.first?.status == expected)
         #expect(try await tool.batch() == reconciled)
     }
 }

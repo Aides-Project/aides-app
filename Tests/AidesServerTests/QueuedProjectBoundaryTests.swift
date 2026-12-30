@@ -11,7 +11,7 @@ import struct Vapor.Abort
 /// approvals and local check in OperationFixture's disposable project.
 struct QueuedProjectBoundaryTests {
     private let filename = "handover.md"
-    private let answer = "LM86\nCheck passed. Report created and verified."
+    private let answer = "PK27\nCheck passed. Report created and verified."
 
     private func run(_ claim: ClaimedReply, on service: AidesService,
                      expecting status: WorkStatus, reply: String = "Fixture.") async throws -> [ModelContext] {
@@ -124,9 +124,8 @@ struct QueuedProjectBoundaryTests {
         let task = parent.run.id
         _ = try await run(parent, on: f.service, expecting: .waiting)
         let queued = try await f.sendFollowUp(to: parent, mode: .queue, "请在原任务交付后再核对摘要。", by: sender)
-        let first = "把发布标签改成 BD42，其他要求不变。"
-        let second = "Correction: use the release label LM86. Keep the two-line format."
-        try await f.sendFollowUp(to: parent, mode: .steer, first)
+        // Queueing a separate question preserves the original approval.
+        // Superseding it with a .steer is covered by ProjectLabelDispatchTests.
         func approve(_ action: ProjectAction) async throws -> OperationDecision {
             let page = try await f.service.operationDetails(task, device: f.peer)
             let step = try #require(page.entries.last)
@@ -140,7 +139,6 @@ struct QueuedProjectBoundaryTests {
         let check = try #require(try await store.claimQueuedReply())
         try #require(check.run.id == task)
         _ = try await run(check, on: f.service, expecting: .waiting)
-        try await f.sendFollowUp(to: check, mode: .steer, second, by: f.owner)
         let pending = try await views(f.service, task: task, device: f.owner, owner: f.owner, pending: true)
         let paired = try await views(f.service, task: task, device: f.peer, owner: f.owner, pending: true)
         let preview = try #require(pending.entries.last?.changes)
@@ -150,7 +148,7 @@ struct QueuedProjectBoundaryTests {
         try #require(final.run.id == task)
         let main = try await run(final, on: f.service, expecting: .completed, reply: answer)
         let sent = try #require(main.last)
-        #expect(sent.userUpdates == [first, second])
+        #expect(sent.userUpdates.isEmpty)
         #expect(sent.blocks.contains { $0.kind == .progress && $0.text.contains(filename) })
         let target = f.folder.appending(path: filename)
         let report = try Data(contentsOf: target)
