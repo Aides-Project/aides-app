@@ -41,6 +41,14 @@ enum ProjectEditRiskPolicy {
         #"(?:^|\.)(?:p8|pkcs8|ppk|jks|keystore|kdbx|pem|p12|pfx|keychain-db)(?:$|\.)"#
     ].joined(separator: "|"))
 
+    // File protection applies to credential stores as well as actual values.
+    // A file's base name does not declare a structured record field.
+    private static let credentialFiles: Set<String> = [
+        "password", "passwd", "passcode", "secret", "clientsecret", "token", "accesstoken", "refreshtoken",
+        "idtoken", "apikey", "privatekey", "otp", "verificationcode", "authorization", "cookie", "setcookie",
+        "credential", "credentials", "headers", "密码", "私钥", "验证码", "令牌", "密钥"
+    ]
+
     static func target(_ path: String) -> ProjectEditRisk {
         guard let checked = try? ProjectRelativePath(path) else { return .blocked }
         var risk = ProjectEditRisk.ordinary
@@ -48,7 +56,8 @@ enum ProjectEditRiskPolicy {
             let name = part.precomposedStringWithCompatibilityMapping.lowercased()
             let stem = (name as NSString).deletingPathExtension
             guard credentialName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil,
-                  ModelContent.classify(name, field: stem) == .ordinary else { return .blocked }
+                  !credentialFiles.contains(stem.filter { $0.isLetter || $0.isNumber }),
+                  ModelContent.classify(name) == .ordinary else { return .blocked }
             if ["hooks", "launchagents", "launchdaemons", "buildsrc"].contains(name) { risk = .review }
         }
         let name = checked.leaf.precomposedStringWithCompatibilityMapping.lowercased()

@@ -77,10 +77,18 @@ import Testing
         var note = ContextNote(scope: .global, topic: "passportNumber", value: "12345")
         note.eligible = true
         #expect(note.modelContentLevel == .sensitive)
-        note.topic = "refresh_token"
+        for topic in ["password", "诊断", "refresh_token", "meeting"] {
+            note.topic = topic
+            note.value = "Release notes"
+            #expect(note.modelContentLevel == .ordinary)
+        }
+        note.topic = "refresh_token:"
         #expect(note.modelContentLevel == .credential)
-        note.topic = "meeting"
-        #expect(note.modelContentLevel == .ordinary)
+        #expect(ServerState.safeNote("Password:"))
+        #expect(!ServerState.safeNote("Password: a"))
+        note.topic = "Care"
+        note.value = "证件号：TESTQXZ999"
+        #expect(note.modelContentLevel == .sensitive)
     }
 
     @Test func projectsNestedRecordsBeforeCapturingAnExcerpt() throws {

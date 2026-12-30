@@ -219,7 +219,7 @@ struct MemoryWorkspaceAreaReadTests {
         var f = Fixture()
         var ordinary = ContextNote(scope: .area(f.area.id), value: "例会安排")
         ordinary.eligible = true
-        var medical = ContextNote(scope: .global, value: "例会病历明细")
+        var medical = ContextNote(scope: .global, topic: "诊断", value: "例会病历明细")
         medical.eligible = true
         var sensitive = ContextNote(scope: .global, value: "例会病历明细 护照号：A1234567")
         sensitive.eligible = true

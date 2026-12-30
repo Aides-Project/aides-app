@@ -67,11 +67,11 @@ struct ProjectEditRiskTests {
                      "auth/CLIENT.SECRETS.test.json", "clientSecrets.json", "client-ｓｅｃｒｅｔｓ.json",
                      "server-credentials.json", "serviceAccountKey.json", "keys/Api-Keys.prod.json",
                      "access-token.dev.json", "private_key.pem.backup", "AuthKey_Test.p8", "signing.jks",
-                     "hooks/client-secrets.json", "client-secrets/report.md"] {
+                     "hooks/client-secrets.json", "client-secrets/report.md", "cookie.txt", "密钥.dat", "Set-Cookie.ini"] {
             #expect(ProjectEditRiskPolicy.target(path) == .blocked, "\(path)")
             #expect(ProjectEditRiskPolicy.risk([summary, item(nil, "{}", name: path)]) == .blocked, "\(path)")
         }
-        for path in ["src/Tokenizer.swift", "docs/secretary.md", "reading/weekly.py", "tests/test_weekly.py"] {
+        for path in ["src/Tokenizer.swift", "docs/secretary.md", "诊断.md", "diagnosis.md", "reading/weekly.py", "tests/test_weekly.py"] {
             #expect(ProjectEditRiskPolicy.target(path) == .ordinary, "\(path)")
         }
     }

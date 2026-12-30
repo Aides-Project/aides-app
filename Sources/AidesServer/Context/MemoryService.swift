@@ -173,7 +173,7 @@ extension ServerState {
 
     static func safeNote(_ text: String) -> Bool {
         (try? CloudBoundary.validate(text, local: true)) != nil &&
-        text.range(of: #"(?i)(password|secret|token|api[_ -]?key|密码|密钥)\s*[:=：]|bearer\s+\S+|[A-Za-z0-9_\-]{40,}"#,
+        text.range(of: #"[A-Za-z0-9_\-]{40,}"#,
                    options: .regularExpression) == nil
     }
 
@@ -247,7 +247,11 @@ extension ContextNote {
     }
 
     var modelContentLevel: CloudBoundary.Level {
-        CloudBoundary.classify(value, field: topic, inherited: CloudBoundary.classify(topic))
+        // A topic is another user-authored string, never a schema key.
+        // Preserve the component checks and a value split across the boundary.
+        let fields = CloudBoundary.classify(value, inherited: CloudBoundary.classify(topic))
+        guard fields != .credential, !topic.isEmpty else { return fields }
+        return CloudBoundary.classify(topic + "\n" + value, inherited: fields)
     }
 
     func availableForRead(through revision: Int) -> Bool {

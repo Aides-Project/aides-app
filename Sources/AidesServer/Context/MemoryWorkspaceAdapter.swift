@@ -152,8 +152,8 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                     state.includesOriginal(source, through: state.app.revision)) else { return nil }
         }
         let title = note.topic.isEmpty ? "Saved fact" : note.topic
-        let level = CloudBoundary.classify(note.value, field: note.topic,
-            inherited: CloudBoundary.classify(title, inherited: note.eligible && note.source == nil ? .ordinary : .localOnly))
+        let visibility: CloudBoundary.Level = note.eligible && note.source == nil ? .ordinary : .localOnly
+        let level = max(visibility, note.modelContentLevel)
         guard level != .credential else { return nil }
         let source = WorkspaceSource(workspace: workspace, area: owner.area, project: owner.project, chat: owner.chat,
             kind: .memory, id: note.id, version: note.version, fingerprint: try noteStamp(note, owner),

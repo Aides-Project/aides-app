@@ -93,7 +93,7 @@ struct SubmittedTextDeliveryTests {
                 toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection, expectedRoute: route, requestID: UUID())
         }
 
-        // A free-text label does not override a real field classification.
+        // An actual identity value stays protected regardless of its topic.
         // Credentials remain forbidden even on the mock local route.
         var old = message(term, approved: cloud)
         old.inputPolicyVersion = 1
@@ -101,7 +101,7 @@ struct SubmittedTextDeliveryTests {
         if cloud {
             rejected += [message(term, approved: false), message(term + " SSN: 000-00-0000", approved: true)]
             let blocked = try await service.store.update { current -> TurnSelection in
-                var note = ContextNote(scope: .chat(chat), topic: "passport", value: "WithheldMeadow51")
+                var note = ContextNote(scope: .chat(chat), topic: "diagnosis", value: "WithheldMeadow51 证件号：TESTQXZ999")
                 note.eligible = true
                 try current.editMemory(.init(current.memorySettings.revision, .save(note)), device: owner)
                 let saved = try #require(current.context.notes[note.id])
