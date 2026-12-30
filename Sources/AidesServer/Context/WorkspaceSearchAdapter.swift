@@ -157,6 +157,21 @@ struct WorkspaceReadBasis: Codable, Sendable {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
+    /// No note catalog, chat-wide grant, or capability to search. A
+    /// shorter or wider selection cannot reuse these signed originals.
+    init(interval selection: TurnSelection, revision: Int) throws {
+        guard selection.validIntervalPicks, let sources = selection.workspaceSources else {
+            throw OperationGateway.Denied()
+        }
+        var selected = ["cutoff": String(revision)]
+        for source in sources {
+            guard source.kind == .message, !source.localOnly, !source.signature.isEmpty,
+                  source.version <= revision else { throw OperationGateway.Denied() }
+            selected[MemoryWorkspaceAdapter.selectedKey(source)] = try TaskBasis.fingerprint(source)
+        }
+        grants = [Self.name(MemoryWorkspaceAdapter()): selected]
+    }
+
     /// Only the two reviewed locators. In particular there is no chat-wide
     /// grant, note catalog, or capability to discover another message.
     init(research sources: [WorkspaceSource], revision: Int) throws {

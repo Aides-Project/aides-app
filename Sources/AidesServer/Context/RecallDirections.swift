@@ -6,7 +6,8 @@ import Foundation
 /// is eligible. In particular, a write prohibition grants no read access.
 struct RecallDirections {
     private(set) var currentOnly = false
-    private(set) var excludeChat = false
+    private var rejectsChat = false
+    var excludeChat: Bool { rejectsChat || requiresRange }
     private(set) var excludeSaved = false
     private(set) var prohibitSave = false
     private(set) var consultHistory = false
@@ -24,6 +25,37 @@ struct RecallDirections {
     var requestsIndependentSource: Bool {
         !currentOnly && excludeChat != excludeSaved &&
             (excludeChat ? consultFacts : consultHistory)
+    }
+
+    /// A request for a count is a ceiling, never a source grant. Only
+    /// complete pairs have an unambiguous unit. Bare "messages", prior
+    /// subjects and extra qualifiers cannot establish a conversation tail.
+    var exactTail: Int? {
+        guard requiresRange, !rejectsChat, !currentOnly, !projectFactsOnly,
+              excludeSaved, excludePreferences else { return nil }
+        var count: Int?
+        for clause in readClauses {
+            guard clause.utf8.count <= 512 else { return nil }
+            let number: String
+            if let range = clause.wholeMatch(of: /(?:please )?(?:(?:give|show|send) the model only |(?:let the model (?:see|use|read)|use|include) only |(?:limit|restrict) the model to )(?:our |the )?(?:last|latest|most recent) ([a-z0-9]+) (?:rounds?|exchanges?|turns?)/) {
+                number = String(range.1)
+            } else if let range = clause.wholeMatch(of: /(?:please )?(?:limit|restrict) the model to (?:the )?([a-z0-9]+) (?:rounds?|exchanges?|turns?) immediately (?:before|preceding) (?:this question|this message)/) {
+                number = String(range.1)
+            } else if let range = clause.wholeMatch(of: /(?:请)?(?:这次|本次)?(?:只|仅)(?:把|用|看|参考|能读|允许模型读)(?:刚才的?|最近的?|最后的?)([一二两三四五六七八九十0-9]+)轮(?:聊天|对话|问答)(?:交给模型|发给模型|给模型看)?/) {
+                number = String(range.1)
+            } else {
+                // Separate restrictions still have full force. Do not
+                // resolve a second view of earlier chat or an exception.
+                guard !clause.contains(/(?:问答|聊天|对话|消息|历史|上文|前文|轮|除了|否则|除外|例外)|\b(?:chat|conversation|messages?|turns?|exchanges?|rounds?|transcript|except|unless|instead|if)\b/) else { return nil }
+                continue
+            }
+            let names = ["one":1,"two":2,"three":3,"four":4,"five":5,"six":6,
+                         "一":1,"二":2,"两":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10]
+            guard count == nil, let value = Int(number) ?? names[number],
+                  ReviewedInterval.turns.contains(value) else { return nil }
+            count = value
+        }
+        return count
     }
 
     // The negation governs "mind", not the read. Recognize only the
@@ -100,17 +132,17 @@ struct RecallDirections {
             if Self.negatesObjection(direct) { continue }
             let boundary = InputBoundary(direct)
             if boundary.newInput { currentOnly = true }
-            if boundary.emptyChat { excludeChat = true }
+            if boundary.emptyChat { rejectsChat = true }
             let input = Self.modelOperand(direct, addressedModel: addressedModel)
             if input == .uncertainRecipient {
-                excludeChat = true
+                rejectsChat = true
                 excludeSaved = true
                 excludePreferences = true
             }
             if boundary.projectBackground || input == .project {
                 projectFactsOnly = true
                 consultFacts = true
-                excludeChat = true
+                rejectsChat = true
                 excludePreferences = true
             }
             if input == .chat {
@@ -146,7 +178,6 @@ struct RecallDirections {
             let sole = direct.contains(/(?:只|仅)(?:把|从|能用|能看|可用|用|允许)|\b(?:only|solely|exclusively)\b/)
             if boundary.limitedExchanges || (subset && sole && (access || exposure) && !refusal) {
                 requiresRange = true
-                excludeChat = true
                 excludeSaved = true
                 excludePreferences = true
             }
@@ -164,7 +195,7 @@ struct RecallDirections {
                 direct.contains(/(?:只|仅)(?:从|用|参考|看|查阅)(?:我们|已经|已|确认|过|的|保存)*项目记忆|\b(?:(?:consult|use|read) only|only (?:consult|use|read)) (?:the |our |my )?(?:confirmed |saved )*project memor(?:y|ies)\b/) {
                 projectFactsOnly = true
                 consultFacts = true
-                excludeChat = true
+                rejectsChat = true
                 excludePreferences = true
             }
 
@@ -187,7 +218,7 @@ struct RecallDirections {
             // A scoped veto (a specific turn or topic) must continue
             // through TurnOmission, not silently discard unrelated turns.
             if chat && !direct.contains(/(?:里|中)(?:有关|关于|提到|提及)|(?:里|中)?(?:所述|提[到及])的(?!全部|任何|所有)|\b(?:about|regarding|containing)\b/) {
-                excludeChat = true
+                rejectsChat = true
             }
             if saved {
                 excludeSaved = true
@@ -335,6 +366,27 @@ extension TaskBasis {
 }
 
 extension ContextRequest {
+    /// A reviewed interval replaces all automatic sources. The ordered
+    /// locators, not the count or the presence of a chat, grant access.
+    /// Verify the exact suffix before this user message on every reopen.
+    func reviewedTail(_ rules: RecallDirections, state: ServerState) throws -> WorkspaceReadBasis? {
+        guard let count = rules.exactTail, let selection, selection.validIntervalPicks,
+              let range = selection.reviewedInterval, let sources = selection.workspaceSources,
+              range.chat == scope.chatID, sources.count == 2 * count,
+              homeResearch == nil, queuedAfter == nil, steering.sequence == 0,
+              let chat = state.app.chats.first(where: { $0.id == range.chat }),
+              let start = range.start(in: chat),
+              let end = chat.messages.firstIndex(where: { $0.id == origin }),
+              start + sources.count == end,
+              try MemoryWorkspaceAdapter().reviewedSources(range, device:deviceID, state:state) == sources
+        else { return nil }
+        for source in sources where source.messageAuthor == .assistant {
+            guard let trace = state.context.traces[source.id], !trace.restricted,
+                  trace.localMemory == nil, trace.sources.allSatisfy({ $0.kind != .memory }) else { return nil }
+        }
+        return try WorkspaceReadBasis(interval: selection, revision: cutoff)
+    }
+
     func permitsMemoryCapture(_ original: String) -> Bool {
         let rules = RecallDirections(original)
         guard basis?.sourceLimits?.suggestions != false, !rules.prohibitSave, !rules.excludesRecall else { return false }
@@ -354,6 +406,17 @@ extension ContextRequest {
         }
         guard limit.excludesRecall else { return }
         let changed = StorageError("Review the message and its sources again before sending.")
+        if limit.requiresRange, selection?.reviewedInterval != nil {
+            guard let bound = try reviewedTail(limit, state:state), let basis, basis.approvedCloud,
+                  basis.lookupScope == .noDiscovery, basis.recall == .excluded,
+                  basis.sourceLimits == RecallSources(limit, recall:.excluded, isolated:false),
+                  basis.reference == nil, basis.notes.isEmpty, basis.bindings.isEmpty, basis.packages.isEmpty,
+                  basis.attachmentDigest == nil, basis.documents.isEmpty, basis.operationGrants?.isEmpty != false,
+                  let frozen = basis.workspaceRead,
+                  try TaskBasis.fingerprint(frozen) == TaskBasis.fingerprint(bound)
+            else { throw changed }
+            return
+        }
         guard let basis, basis.recall?.excludesHistory == true,
               basis.reference == nil,
               basis.workspaceRead?.frozen(for: MemoryWorkspaceAdapter()) == nil,
