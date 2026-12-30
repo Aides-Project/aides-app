@@ -118,11 +118,13 @@ actor ChatReader {
                     next: Int? = nil) -> ChatReading {
             var candidate = reading
             candidate.preview = [:]
+            candidate.previewWidth = nil
             candidate.receipts.append(.init(account: stamp, result: result,
                 positions: positions, hits: hits, nextStartAt: next))
             return candidate
         }
-        guard let action = try? ChatReadCommand.parse(call.output.text) else { return record(.invalid) }
+        guard let action = try? ChatReadCommand.parse(call.output.text, compact: window.usesCompactDirectory)
+        else { return record(.invalid) }
         if action == .answer { return record(.answer) }
         let directory: Bool
         if case .browse = action {
@@ -158,7 +160,8 @@ actor ChatReader {
         }
         let available = pages
         guard let picks = try? action.select(count: window.pairs.count, breaks: gaps, listed: reading.listed,
-                                            opened: Set(reading.originals.keys), matches: { position, terms in
+                                            opened: Set(reading.originals.keys), compact: window.usesCompactDirectory,
+                                            matches: { position, terms in
             guard let text = available[position] else { return false }
             return terms.contains { term in
                 text.user.range(of: term, options: [.literal, .caseInsensitive]) != nil ||
@@ -168,11 +171,12 @@ actor ChatReader {
         guard !picks.groups.isEmpty else { return record(.empty) }
         let needed = Set(picks.groups.joined()).filter { pages[$0] == nil }.sorted()
         pages.merge(try await load(needed)) { prior, _ in prior }
-        func candidate(_ count: Int) throws -> ChatReading {
+        func candidate(_ count: Int, width: Int? = nil) throws -> ChatReading {
             let positions = Set(picks.groups.prefix(count).joined()).sorted()
             let hits = search ? Array(picks.starts.prefix(count)) : []
             let next = count < picks.groups.count ? picks.starts[count-1] + 1 : picks.nextStartAt
             var value = record(directory ? .directory : .originals, positions: positions, hits: hits, next: next)
+            value.previewWidth = width
             for n in positions {
                 if directory {
                     value.preview[n] = pages[n]
@@ -187,6 +191,10 @@ actor ChatReader {
         }
         // Shrink only a paged operation, at complete hit boundaries. A
         // requested range or an all-read either fits in full or stays out.
+        if directory && window.usesCompactDirectory {
+            let page = try ChatDirectory.fit(count: picks.groups.count) { try candidate($0, width: $1) }
+            return page ?? record(.tooLarge)
+        }
         do { return try candidate(picks.groups.count) }
         catch Failure.tooLarge {
             guard directory || search else { return record(.tooLarge) }

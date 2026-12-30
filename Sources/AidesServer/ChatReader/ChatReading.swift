@@ -22,6 +22,7 @@ struct ChatReading: Sendable {
     typealias Window = ChatReadAccess.Window
     var originals = [Int: Text]()
     var preview = [Int: Text]()
+    var previewWidth: Int?
     var listed = Set<Int>()
     var receipts = [ChatReadReceipt]()
 
@@ -40,6 +41,11 @@ struct ChatReading: Sendable {
     }
 
     private func directory(_ window: Window) throws -> ContextBlock {
+        if let width = previewWidth, window.usesCompactDirectory {
+            let positions = preview.keys.sorted()
+            let gaps = Set(positions.filter { window.pairs[$0-1].gapBefore })
+            return try ChatDirectory.directory(positions: positions, width: width, gaps: gaps, texts: preview)
+        }
         struct Row: Encodable {
             let position: Int
             let afterGap: Bool
@@ -63,11 +69,15 @@ struct ChatReading: Sendable {
         """
         if window.hasGaps { instructions += "\nThere are gaps. Never infer continuity across missing turns." }
         if planning {
-            instructions += """
+            if window.usesCompactDirectory {
+                instructions += "\n" + ChatDirectory.instructions
+            } else {
+                instructions += """
 
-            If visible evidence suffices, choose answer now. For missing decisions, amounts or revisions, consider surveying from position 1 before keyword search; request enough directory rows for the scope (up to 64). Open the relevant pairs together. Later changes can switch languages or omit the original terms. Read all when that is useful and fits. A directory is navigation, not evidence.
-            """ + "\n"
-            instructions += ChatReadCommand.instructions
+                If visible evidence suffices, choose answer now. For missing decisions, amounts or revisions, consider surveying from position 1 before keyword search; request enough directory rows for the scope (up to 64). Open the relevant pairs together. Later changes can switch languages or omit the original terms. Read all when that is useful and fits. A directory is navigation, not evidence.
+                """ + "\n"
+                instructions += ChatReadCommand.instructions
+            }
             let remaining = LookupLimits.callsPerRun - receipts.count
             instructions += "\n\(remaining) lookup calls left including this one."
             if remaining == 1 { instructions += " No browse now. Request originals or answer." }

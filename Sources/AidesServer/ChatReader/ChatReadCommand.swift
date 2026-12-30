@@ -29,8 +29,8 @@ enum ChatReadCommand: Sendable, Equatable {
 
     struct Invalid: Error {}
 
-    static func parse(_ text: String) throws -> Self {
-        try parse(SubagentProtocol.object(text, unsignedIntegersOnly: true))
+    static func parse(_ text: String, compact: Bool = false) throws -> Self {
+        try parse(SubagentProtocol.object(text, unsignedIntegersOnly: true), compact: compact)
     }
 
     /// Transport-neutral adapter only. The provider must still bind the
@@ -45,7 +45,7 @@ enum ChatReadCommand: Sendable, Equatable {
         return try parse(fields)
     }
 
-    private static func parse(_ input: [String:CJ]) throws -> Self {
+    private static func parse(_ input: [String:CJ], compact: Bool = false) throws -> Self {
         var fields = input
         func number(_ name: String, fallback: Int? = nil) throws -> Int {
             guard let value = fields.removeValue(forKey: name) else {
@@ -69,7 +69,7 @@ enum ChatReadCommand: Sendable, Equatable {
         case "all": command = .all
         case "range": command = try .range(start: number("start"), end: number("end"))
         case "browse":
-            command = try .browse(startAt: number("startAt", fallback: 1), maxItems: number("maxItems", fallback: 24))
+            command = try .browse(startAt: number("startAt", fallback: 1), maxItems: number("maxItems", fallback: compact ? ChatBrowseGrant.maxTurns : 24))
         case "open": command = try .open(positions: positions())
         case "around":
             command = try .around(positions: positions(), precedingPairs: number("precedingPairs"),
@@ -84,15 +84,15 @@ enum ChatReadCommand: Sendable, Equatable {
         default: throw Invalid()
         }
         guard fields.isEmpty else { throw Invalid() }
-        try command.validate(count: 1024)
+        try command.validate(count: ChatBrowseGrant.maxTurns, compact: compact)
         return command
     }
 
     /// Enforce the same numeric bounds for parsed and directly constructed commands.
-    private func validate(count: Int) throws {
-        guard (1...1024).contains(count) else { throw Invalid() }
-        func valid(_ positions: [Int]) -> Bool {
-            (1...8).contains(positions.count) && Set(positions).count == positions.count &&
+    private func validate(count: Int, compact: Bool) throws {
+        guard (1...ChatBrowseGrant.maxTurns).contains(count) else { throw Invalid() }
+        func valid(_ positions: [Int], limit: Int = 8) -> Bool {
+            (1...limit).contains(positions.count) && Set(positions).count == positions.count &&
                 positions.allSatisfy { (1...count).contains($0) }
         }
         switch self {
@@ -100,9 +100,9 @@ enum ChatReadCommand: Sendable, Equatable {
         case let .range(start, end):
             guard start >= 1, end >= start, end <= count else { throw Invalid() }
         case let .browse(start, size):
-            guard (1...count).contains(start), (1...64).contains(size) else { throw Invalid() }
+            guard (1...count).contains(start), (1...(compact ? ChatBrowseGrant.maxTurns : 64)).contains(size) else { throw Invalid() }
         case let .open(positions):
-            guard valid(positions) else { throw Invalid() }
+            guard valid(positions, limit: compact ? 64 : 8) else { throw Invalid() }
         case let .around(positions, before, after):
             guard valid(positions), (0...3).contains(before), (0...3).contains(after), before + after > 0
             else { throw Invalid() }
@@ -116,8 +116,8 @@ enum ChatReadCommand: Sendable, Equatable {
     }
 
     func select(count: Int, breaks: Set<Int>, listed: Set<Int>, opened: Set<Int>,
-                matches: (Int, [String]) -> Bool) throws -> Selection {
-        try validate(count: count)
+                compact: Bool = false, matches: (Int, [String]) -> Bool) throws -> Selection {
+        try validate(count: count, compact: compact)
         try Task.checkCancellation()
         // A break is immediately before its position. Never connect neighbors across one.
         func window(_ center: Int, _ before: Int, _ after: Int) -> [Int] {
