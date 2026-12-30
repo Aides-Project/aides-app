@@ -1,0 +1,51 @@
+import AidesCore
+import Foundation
+import Testing
+@testable import AidesDesktop
+
+struct AgentActionReviewTests {
+    private func prompt(_ action: String, value: String = "sample", session: String? = nil,
+                        offset: Int? = nil) -> AgentActionPrompt {
+        let offer = AgentToolOffer(host: UUID(), account: "fixture", searchProvider: "test", workspace: UUID())
+        return AgentActionPrompt(task: UUID(), action: action, value: value, offset: offset,
+                                 session: session, offer: offer, modelID: UUID())
+    }
+
+    @Test func onlyKnownActionsWithTheirOwnArguments() {
+        #expect(prompt("search_web").reviewableAction)
+        #expect(prompt("open_url", offset: 512).reviewableAction)
+        #expect(prompt("terminal_start").reviewableAction)
+        #expect(prompt("terminal_write", value: "\r", session: "T12").reviewableAction)
+        #expect(!prompt("terminal_write").reviewableAction)
+        #expect(!prompt("terminal_write", session: "T1\nT2").reviewableAction)
+        #expect(!prompt("terminal_start", session: "T2").reviewableAction)
+        #expect(!prompt("search_web", offset: 1).reviewableAction)
+        #expect(!prompt("open_url", offset: -1).reviewableAction)
+        #expect(!prompt("unknown").reviewableAction)
+    }
+
+    @Test func escapedCopyKeepsLiteralBackslashesAndHiddenInputDistinct() {
+        let original = "头\\n\n\t \r\u{1B}\u{200B}\u{202E}尾"
+        let shown = prompt("terminal_write", value: original, session: "T1")
+        #expect(shown.visibleActionValue == #"头\\n\n\t\u{20}\r\u{1B}\u{200B}\u{202E}尾"#)
+        #expect(shown.value.utf8.elementsEqual(original.utf8))
+    }
+
+    @Test func reviewRequiresExactIDSessionBytesRecipientAndTask() throws {
+        let shown = prompt("terminal_write", value: "é\n", session: "T1")
+        let data = try JSONEncoder().encode(shown)
+        let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let changes = ["session": "T2", "value": "e\u{301}\n", "id": UUID().uuidString,
+                       "task": UUID().uuidString, "modelID": UUID().uuidString]
+        #expect(shown.matchesReview(shown))
+        #expect(!shown.matchesReview(nil))
+        for (key, value) in changes {
+            var changed = fields
+            changed[key] = value
+            let encoded = try JSONSerialization.data(withJSONObject: changed)
+            let other = try JSONDecoder().decode(AgentActionPrompt.self, from: encoded)
+            if key == "value" { #expect(shown.value == other.value) }
+            #expect(!shown.matchesReview(other))
+        }
+    }
+}
