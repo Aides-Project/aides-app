@@ -232,7 +232,7 @@ extension TurnSession {
                 request.selection == nil && request.projectWork == nil && request.basis != nil &&
                 request.editIntent == nil && request.editBlock == nil && request.handoffDigest == nil &&
                 request.sensitiveReply == nil && !dependencies.deviceOperation
-            plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas)
+            plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas, locale: request.componentLocale)
         }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.
