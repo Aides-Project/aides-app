@@ -31,7 +31,7 @@ struct ServiceModelUse: Sendable {
     private static func validate(_ pinned: DataPurposeGrant, current: DataPurposeGrant,
                                  basis: TaskBasis, binding: ComponentBinding) throws {
         let local = basis.target.provider.isLocal
-        guard basis.selectedConnectors?.contains(binding.id) == true,
+        guard basis.permitsTool(binding.id),
               local || binding.eligible else { throw ComponentAdapterError.denied }
         _ = try DataPurposePolicy.modelPurposes(basis)
         try CloudBoundary.validateModelUse(pinned, current: current, local: local,

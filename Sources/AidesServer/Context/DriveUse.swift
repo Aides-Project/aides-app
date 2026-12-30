@@ -45,8 +45,10 @@ enum DriveUse {
             op["connection"] == .string(expected) && (!automatic || (caller == "view" && ["browse","details"].contains(name)))
     }
 
-    static func permits(_ op: CJ, account: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
-        guard explicit, let account, let principal = try? HostAccount.decode(account), !principal.expired,
+    static func permits(_ op: CJ, account: CJ?, basis: TaskBasis?, explicit: Bool,
+                        binding: UUID? = nil) -> Bool {
+        let allowed = explicit || binding.map { basis?.permitsAreaTool($0) == true } == true
+        guard allowed, let account, let principal = try? HostAccount.decode(account), !principal.expired,
               principal.method == "oauth", principal.origin == "https://drivemcp.googleapis.com",
               principal.endpoint == nil, !principal.privateNetwork, principal.entry == agent,
               principal.declaration == agent, op["connection"] == .string(agent),
@@ -77,7 +79,7 @@ enum DriveUse {
         }
         guard use == .localModel, request.selector == nil,
               let basis = request.mailBasis, permits(request.operation,account:row,basis:basis,
-                  explicit:basis.selectedConnectors?.contains(request.binding.id) == true)
+                  explicit:basis.selectedConnectors?.contains(request.binding.id) == true, binding:request.binding.id)
         else { throw ComponentAdapterError.denied }
     }
 

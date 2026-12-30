@@ -35,7 +35,7 @@ enum GoogleDriveAgentService: ServiceAdapter {
         guard binding.entry == purpose.rawValue, binding.manual, !binding.eligible,
               account.entry == binding.entry, purpose.permits(account.scopes),
               let basis = request.mailBasis, basis.agentVersion == 1, [.mlx,.mock].contains(basis.target.provider),
-              basis.selectedConnectors?.contains(binding.id) == true, basis.reviewer == nil,
+              basis.permitsTool(binding.id), basis.reviewer == nil,
               basis.method == nil, basis.target.connection == nil,
               let task = state.components.receipts[request.id]?["task"]?.uuid,
               var refs = state.context.mail[task]?.drive else { throw ComponentAdapterError.denied }

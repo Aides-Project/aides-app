@@ -270,7 +270,7 @@ extension ComponentInvocation {
         let selection: Set<DataPurpose>
         switch source {
         case .agent(let request):
-            guard let basis = request.basis, basis.selectedConnectors?.contains(binding.id) == true,
+            guard let basis = request.basis, basis.permitsTool(binding.id),
                   basis.target.provider.isLocal || binding.eligible, Self.needsApproval(operation, payload: payload),
                   basis.operationGrants?[binding.id.uuidString] == (try state.agentGrant(binding, settings))
             else { throw ComponentAdapterError.denied }

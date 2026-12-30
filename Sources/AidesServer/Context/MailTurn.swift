@@ -91,7 +91,7 @@ struct MailTurn: Sendable {
         if log {
             return state.devices?.host != nil && (try? state.requirePairedDevice(pin.deviceID)) != nil &&
                 basis.target.provider.isLocal &&
-                basis.selectedConnectors?.contains(binding.id) == true && settings["connection"] == nil &&
+                basis.permitsTool(binding.id) && settings["connection"] == nil &&
                 settings["operations"]?.strings.contains("extract") == true &&
                 package.definition(binding)?["operations"]?.list.contains {
                     $0["id"] == .string("extract") && $0["execution"].map(LogHost.extract) == true

@@ -141,7 +141,7 @@ struct WebDAVClient: Sendable {
         }
         if request.caller == "agent" {
             guard let basis = request.mailBasis, basis.agentVersion == 1,
-                  basis.selectedConnectors?.contains(request.binding.id) == true,
+                  basis.permitsTool(request.binding.id),
                   let local = request.localModel, local == basis.target.provider.isLocal,
                   account.scopes.isSuperset(of: ["dav.agent", local ? "dav.local" : "dav.cloud"]),
                   local || (basis.approvedCloud && basis.target.connection != nil && basis.method != nil &&

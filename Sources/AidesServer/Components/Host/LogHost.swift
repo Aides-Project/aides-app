@@ -39,7 +39,7 @@ enum LogHost {
         case ("logs.extract","read","agent"):
             let state = await request.store.snapshot()
             guard state.components.receipts[request.id]?["status"] == .string("dispatching"),
-                  request.mailBasis?.selectedConnectors?.contains(request.binding.id) == true,
+                  request.mailBasis?.permitsTool(request.binding.id) == true,
                   request.localModel == true else { throw ComponentAdapterError.denied }
             return try source.excerpt(request.input)
         default: throw ComponentAdapterError.denied
@@ -48,7 +48,7 @@ enum LogHost {
 
     static func review(_ request: HostRequest) async throws -> String {
         guard request.caller == "agent", request.localModel == true, let basis = request.mailBasis,
-              basis.selectedConnectors?.contains(request.binding.id) == true else { throw ComponentAdapterError.denied }
+              basis.permitsTool(request.binding.id) else { throw ComponentAdapterError.denied }
         let scope = try await HostFiles.scope(request)
         let source = try reader(request, scope: scope)
         let row = try source.excerpt(request.input)

@@ -41,7 +41,7 @@ private struct RSSReader: Sendable {
         else { throw ComponentAdapterError.denied }
         if r.caller == "agent" {
             guard let basis = r.mailBasis, basis.agentVersion == 1,
-                  basis.selectedConnectors?.contains(r.binding.id) == true,
+                  basis.permitsTool(r.binding.id),
                   r.localModel == basis.target.provider.isLocal,
                   basis.target.provider.isLocal || (r.binding.eligible && basis.approvedCloud &&
                     basis.method != nil && basis.target.connection != nil)

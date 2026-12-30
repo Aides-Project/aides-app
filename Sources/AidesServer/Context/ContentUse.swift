@@ -44,26 +44,28 @@ enum ContentUse {
         return basis.target.provider == .mlx
     }
 
-    static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool) -> Bool {
+    static func permits(_ op: CJ, account row: CJ?, basis: TaskBasis?, explicit: Bool,
+                        binding: UUID? = nil) -> Bool {
+        let allowed = explicit || binding.map { basis?.permitsAreaTool($0) == true } == true
         guard let execution = op["execution"] else { return false }
         if DataPurposePolicy.managed(execution) {
-            guard explicit, !isolated(execution, account: row), HostContract.permits(op, "agent") else { return false }
+            guard allowed, !isolated(execution, account: row), HostContract.permits(op, "agent") else { return false }
             // The chooser also checks the installed operation's live grant.
             // A nil basis is for discovery only, never permission to dispatch.
             guard let basis else { return true }
             return (try? DataPurposePolicy.modelPurposes(basis)) != nil
         }
         if DriveUse.matches(execution,account:row) {
-            return DriveUse.permits(op,account:row,basis:basis,explicit:explicit)
+            return DriveUse.permits(op,account:row,basis:basis,explicit:explicit,binding:binding)
         }
         if LogHost.handles(execution) {
-            guard explicit, row == nil, LogHost.extract(execution), op["id"] == .string("extract"),
+            guard allowed, row == nil, LogHost.extract(execution), op["id"] == .string("extract"),
                   op["effects"] == .array([.string("read")]) else { return false }
             guard let basis else { return true }
             return basis.agentVersion == 1 && basis.target.provider.isLocal
         }
         guard mail(execution, account: row) else { return true }
-        guard explicit, execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
+        guard allowed, execution["adapter"] == .string("host"), execution["capability"] == .string("service"),
               let profile = execution["profile"]?["id"]?.stringValue, profile != "gmail",
               ["fastmail","outlook","gmailagent","icloud","imap"].contains(profile),
               let row, let account = try? HostAccount.decode(row), !account.expired,
@@ -116,7 +118,7 @@ enum ContentUse {
         guard let basis = request.mailBasis, request.localModel == basis.target.provider.isLocal,
               request.profile == account.declaration,
               permits(request.operation, account: row, basis: basis,
-                      explicit: basis.selectedConnectors?.contains(request.binding.id) == true) else {
+                      explicit: basis.selectedConnectors?.contains(request.binding.id) == true, binding:request.binding.id) else {
             throw ComponentAdapterError.denied
         }
         if request.operation["id"] == .string("find") {
