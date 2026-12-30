@@ -277,16 +277,6 @@ extension ServerState {
 
     mutating func completeReply(_ claim: ClaimedReply, model: ModelProfile, result: CallResult,
                                 trace: ContextTrace, history: [ModelMessage] = [], prepared: PreparedReply? = nil) throws {
-        try commitReply(claim, model: model, trace: trace, completion: .model(result, prepared), history: history)
-    }
-
-    private enum ReplyCompletion {
-        case model(CallResult, PreparedReply?)
-        case clarification(String)
-    }
-
-    private mutating func commitReply(_ claim: ClaimedReply, model: ModelProfile, trace: ContextTrace,
-                                      completion: ReplyCompletion, history: [ModelMessage] = []) throws {
         try Task.checkCancellation()
         try claim.validate(in: self, model: model)
         let index = try claim.index(in: self)
@@ -311,33 +301,26 @@ extension ServerState {
         }
         var text: String
         let presentation: MessagePresentation?
-        switch completion {
-        case .model(let result, let prepared):
-            guard prepared?.matches(claim, result) != false,
-                  context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
-                  receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
-            if claim.isHomeResearch {
-                let report = PresentationProposal.parse(result.output.text, offer: nil)
-                guard prepared == nil, history.isEmpty, report.isPlainAnswer,
-                      !report.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw ModelExecutionError.unexpectedResponse
-                }
-                text = report.text
-                guard context.requests[id]?.homeResearch?.replyCallID == result.id else { throw ObsoleteAttempt() }
-                context.requests[id]?.homeResearch?.answerDigest = LocalImport.digest(Data(text.utf8))
-                presentation = nil
-            } else {
-                text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
-                    PresentationProposal.parse(result.output.text, offer: nil).text
-                let cards = prepareChatCards(task: id, trace: trace)
-                presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
+        guard prepared?.matches(claim, result) != false,
+              context.calls[result.id]?.purpose == .reply, context.calls[result.id]?.modelID == model.id,
+              receive(result, for: claim.owner) else { throw ObsoleteAttempt() }
+        if claim.isHomeResearch {
+            let report = PresentationProposal.parse(result.output.text, offer: nil)
+            guard prepared == nil, history.isEmpty, report.isPlainAnswer,
+                  !report.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ModelExecutionError.unexpectedResponse
             }
-            saved.inputTokens += result.output.inputTokens ?? 0
-        case .clarification(let question):
-            guard !claim.isHomeResearch else { throw ObsoleteAttempt() }
-            text = question
+            text = report.text
+            guard context.requests[id]?.homeResearch?.replyCallID == result.id else { throw ObsoleteAttempt() }
+            context.requests[id]?.homeResearch?.answerDigest = LocalImport.digest(Data(text.utf8))
             presentation = nil
+        } else {
+            text = prepared?.validatedText(claim: claim, trace: trace, state: self) ??
+                PresentationProposal.parse(result.output.text, offer: nil).text
+            let cards = prepareChatCards(task: id, trace: trace)
+            presentation = adoptPresentation(prepared, claim: claim, trace: trace, text: text, cards: cards)
         }
+        saved.inputTokens += result.output.inputTokens ?? 0
         if saved.tracksReplyCopies && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
             recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text,
                          history: history, trace: &saved)

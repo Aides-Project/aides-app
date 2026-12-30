@@ -75,7 +75,7 @@ extension DispatchPolicy {
     func validatePreferredName(_ request: ContextRequest, in state: ServerState) throws {
         let name = try state.selectedName(request, model: model)
         let input = plan.input
-        guard plan.purpose == .reply, plan.sideQuestionID == nil, refinement == nil,
+        guard plan.purpose == .reply, plan.sideQuestionID == nil,
               plan.presentationOffer == nil, input.localOnly, plan.trace.restricted,
               plan.trace.preferredNameRevision == request.selection?.preferredName?.revision,
               input.applicationInstructions == ServerState.nameInstructions,

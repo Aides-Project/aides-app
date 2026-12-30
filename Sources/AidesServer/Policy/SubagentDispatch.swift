@@ -35,7 +35,7 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
         }
         guard pin.steering.sequence == 0, pin.pendingQuestion == nil else { throw SteeringChanged() }
         guard valid, SubagentGrant.available, pin.permitsSubagents,
-              state.context.mail[task] == nil, policy.lookupDeadline != nil, policy.refinement == nil,
+              state.context.mail[task] == nil, policy.lookupDeadline != nil,
               plan.purpose == .lookup, plan.sideQuestionID == nil, plan.canvasInput == nil,
               !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.projectTool == nil,
               plan.dependencies.scopeRevision == pin.scope.revision, input.localOnly == policy.model.kind.isLocal,

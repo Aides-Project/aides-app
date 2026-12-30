@@ -114,7 +114,7 @@ extension DispatchPolicy {
                   try TaskBasis.fingerprint(plan.input.blocks) == TaskBasis.fingerprint(expected.blocks)
             else { throw StorageError("Only the reviewed research question can be sent.") }
         }
-        guard plan.sideQuestionID == nil, refinement == nil,
+        guard plan.sideQuestionID == nil,
               plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.attachments.isEmpty,
               plan.input.preference == nil, plan.input.userUpdates.isEmpty,
               plan.trace.restricted, plan.trace.approved, plan.trace.sources.isEmpty,
