@@ -39,7 +39,6 @@ struct TurnCatalog: Sendable {
     let resources: [Resource]
     let notes: [ContextNote]
     let excludedRequirements: Bool
-    let hints: Set<UUID>
     private let areaSkills: Set<UUID>
 
     func canLoad(_ method: Skill) -> Bool {
@@ -50,8 +49,6 @@ struct TurnCatalog: Sendable {
          selection: TurnSelection? = nil, local: Bool = true, browsing: Bool = false,
          basis: TaskBasis? = nil, requireSelections: Bool = true, checking: Filter? = nil) throws {
         self.scope = scope
-        let preferred = basis?.defaultTools == true ? Set(selection?.toolHints ?? []) : []
-        hints = preferred
         let allowed = Set(selection?.approved ?? [])
         var filter = checking
         if requireSelections { filter?.include(selection) }
@@ -96,10 +93,7 @@ struct TurnCatalog: Sendable {
         var methods = [Skill]()
         var documents = [Resource]()
         var ordinarySkills = Set<UUID>()
-        for binding in bindings.sorted(by: {
-            let first = preferred.contains($0.id), second = preferred.contains($1.id)
-            return first != second ? first : $0.id.uuidString < $1.id.uuidString
-        }) {
+        for binding in bindings.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             guard let package = state.installed?[binding.component],
                   let (_, entry) = package.manifest.entries.first(where: { $0.0 == binding.kind && $0.1.id == binding.entry }) else { continue }
             if binding.kind == .connector {

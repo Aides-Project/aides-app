@@ -112,10 +112,6 @@ public struct TurnSelection: Codable, Sendable {
     public var approved: [UUID] = []
     package var chatBrowse: ChatBrowseGrant?
     package var agentTools: AgentToolGrant?
-    /// Optional ordering hints for ordinary turns. Neither a grant nor a filter.
-    package var toolHints: [UUID]?
-    package var preferWeb: Bool?
-    package var preferTerminal: Bool?
     public var lookup = false
     /// A separate, one-turn grant for additional read-only requests to this
     /// same model. Lookup consent alone never opts a cloud recipient in.
@@ -149,7 +145,7 @@ extension TurnSelection {
     package var limitedToMessage: Bool { messageOnly == true || preferredName != nil }
 
     private var noOtherSources: Bool {
-        toolHints?.isEmpty != false && preferWeb != true && preferTerminal != true && chatBrowse == nil && delivery == nil && sharedSubagentInput == nil && !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
+        chatBrowse == nil && delivery == nil && sharedSubagentInput == nil && !lookup && subagents != true && approved.isEmpty && documents.isEmpty && selectedOnly != true &&
             approvePreference != true && skill == nil && reference == nil && workspaceSources == nil && reviewedInterval == nil &&
             areaChange == nil && handoffChatID == nil && record == nil && approveRecord != true && canvasSummary == nil &&
             canvasRevision == nil && reportCanvas == nil && analysisConnector == nil && analysisDocuments == nil

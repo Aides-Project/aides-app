@@ -291,8 +291,7 @@ extension TurnCatalog {
             return all || score > 0 ? (score, item) : nil
         }.sorted { a, b in
             if a.0 != b.0 { return a.0 > b.0 }
-            let first = hints.contains(a.1.binding.id), second = hints.contains(b.1.binding.id)
-            if first != second { return first }
+            if a.1.explicit != b.1.explicit { return a.1.explicit }
             if a.1.title != b.1.title { return a.1.title < b.1.title }
             if a.1.id != b.1.id { return a.1.id < b.1.id }
             return a.1.binding.id.uuidString < b.1.binding.id.uuidString
