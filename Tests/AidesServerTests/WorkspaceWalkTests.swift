@@ -122,9 +122,16 @@ struct WorkspaceWalkTests {
         Latest receipt reports covered positions and gaps among listed chats. A partial message is a gap. \
         directoryComplete and allVisibleRead apply only to approved entries.
         """
-        var input = ModelContext(applicationInstructions: rules, history: [],
+        // Every frame must retain the host-issued paired-device scope checked by DispatchPolicy.
+        let guidance = rules + (pin.deviceTurn == nil ? "" : "\n" + DeviceTurn.instructions)
+        var blocks = walk.blocks
+        if let device = pin.deviceTurn {
+            blocks.insert(ContextBlock(.progress, citation: DeviceTurn.citation, label: "Device scope",
+                                       text: device.modelFacts(available: false)), at: 0)
+        }
+        var input = ModelContext(applicationInstructions: guidance, history: [],
             currentMessage: .init(role: .user, text: question, sourceMessageID: pin.origin))
-        input = input.including(walk.blocks, localOnly: false, removalOrder: [])
+        input = input.including(blocks, localOnly: false, removalOrder: [])
         guard ContextBudget(model: model, purpose: .reply).accommodates(input) else { throw ProbeFailure.limit }
         var deps = PlanDependencies(local: false, scopeRevision: pin.scope.revision,
                                     taskID: pin.taskID, attemptID: pin.attemptID)
@@ -350,6 +357,7 @@ extension WorkspaceWalkTests {
             let (report, requests) = try await capture(story)
             #expect(report.answer == scripts.last, "Stopped at \(report.stage) \(report.stopped ?? "")")
             guard requests.count == 3 else { continue }
+            #expect(requests.allSatisfy { $0.components(separatedBy: "Initiator D1 (").count == 2 })
             #expect(!requests[0].contains("TwinTitle") && !requests[0].contains("SummerShow"))
             #expect(requests[1].contains("TwinTitle") && !requests[1].contains("AmberMark"))
             #expect(requests[2].contains("AmberMark") && !requests[2].contains("BriefUserMark"))
