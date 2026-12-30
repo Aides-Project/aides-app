@@ -69,7 +69,7 @@ Inspect the top-level `tools` field in each captured cloud request. When present
 
 Each simulated cloud frame also writes `NN.response.json` with its provider response before stream wrapping. For a replayable approved call, inspect the next request's `input` array. A `function_call` and its `function_call_output` must share the same `call_id`. Check `parallel_tool_calls` is false, function schemas are strict and the terminal input and stop actions become available only while the session is live.
 
-The API route offers native functions on an explicitly approved turn. The subscription route uses its pre-existing single-text-message stream. Unexpected provider functions in a subscription tool turn fail closed. Non-tool turns have no function catalog. No request is retried in a different protocol.
+The API route offers native functions for eligible ordinary turns and explicit tool grants. The subscription route uses its pre-existing single-text-message stream. Unexpected provider functions in a subscription tool turn fail closed. Non-tool turns have no function catalog. No request is retried in a different protocol.
 
 On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. The final answer request has an empty catalog. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input. A trusted host line identifies accepted writes by session alias and result number, without reproducing the input. Only program output or status can establish what the command did.
 
@@ -79,7 +79,7 @@ Only `terminal_read` accepts `waitSeconds`. Native calls must include the key. U
 
 ## Permission and cancellation controls
 
-Use `web:false` and `terminal:false` to exercise the ordinary route without a tool selection. A reply requiring no action should cost one call both with and without tools. Try asking for an unapproved action while only the other capability is enabled. No provider action should run.
+Use `web:false` and `terminal:false` to exercise an ordinary turn with no dedicated grant. The registered host still offers web and terminal proposals. This replay declines any such proposal at the first owner review. A direct answer on this empty chat costs one call. The separate message-only test checks that neither tool is offered. Try asking for an unapproved action while only the other capability is enabled. No provider action should run.
 
 One optional `event` can be added to a synthetic case.
 

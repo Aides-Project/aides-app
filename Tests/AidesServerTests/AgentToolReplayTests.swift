@@ -431,10 +431,11 @@ struct AgentToolReplayTests {
     // host decision as the desktop. Record only the action and value digest.
     private static func review(_ story: Story, service: AidesService, task: UUID, owner: UUID,
                                offer: AgentToolOffer, model: UUID) async throws -> [Review] {
-        guard story.web && story.terminal else { return [] }
         var decisions = [Review]()
         var seen = Set<UUID>()
-        let allow = story.event == .approve
+        // The ordinary v3 route can propose either tool. No script or CLI
+        // flag may silently turn that proposal into a whole-turn grant.
+        let allow = story.web && story.terminal && story.event == .approve
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { break }
@@ -460,7 +461,7 @@ struct AgentToolReplayTests {
 
     private typealias InspectQueue = @Sendable (ServerState, ModelProfile) throws -> Void
 
-    private func run(_ story: Story, folder: URL, fixed: Fixed? = nil,
+    private func run(_ story: Story, folder: URL, fixed: Fixed? = nil, messageOnly: Bool = false,
                      inspectQueue: InspectQueue? = nil) async throws -> Report {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -501,10 +502,15 @@ struct AgentToolReplayTests {
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
         let enabled = story.web || story.terminal
+        if messageOnly {
+            guard !enabled else { throw Invalid.fixture }
+            selection.messageOnly = true
+            selection.preferenceRevision = snapshot.app.settings.preferenceRevision
+        }
         if enabled { selection.agentTools = .init(offer: offer, web: story.web, terminal: story.terminal, terminalVersion: story.terminalVersion) }
         var input = NewMessage(text: story.ask, modelID: route.modelID, approveCloud: !profile.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: enabled ? selection : nil, expectedRoute: route,
+            toolkitMailAccountID: nil, selection: (enabled || messageOnly) ? selection : nil, expectedRoute: route,
             requestID: UUID())
         if enabled {
             input.agentToolProof = story.event == .spentProof ? register.localProof
@@ -539,8 +545,11 @@ struct AgentToolReplayTests {
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: .init(workspace: host.directory), useLoop: true, web: tools, terminal: tools)
+        let reviewOffer = await service.store.snapshot().context.requests[task]?.actionReviewOffer
         let review = Task {
-            try await Self.review(story, service: service, task: task, owner: owner, offer: offer, model: profile.id)
+            guard let reviewOffer else { return [Review]() }
+            guard reviewOffer == offer else { throw Invalid.grant }
+            return try await Self.review(story, service: service, task: task, owner: owner, offer: offer, model: profile.id)
         }
         let status = await ModelClient.$stubReceiver.withValue({ request in
             guard story.route == .local else { throw Invalid.transport }
@@ -588,13 +597,15 @@ struct AgentToolReplayTests {
         return report
     }
 
-    private func check(_ story: Story, fixed: Fixed? = nil, inspectQueue: InspectQueue? = nil,
+    private func check(_ story: Story, fixed: Fixed? = nil, messageOnly: Bool = false,
+                       inspectQueue: InspectQueue? = nil,
                        _ verify: (Report, [String]) throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let report = try await run(story, folder: folder, fixed: fixed, inspectQueue: inspectQueue)
+        let report = try await run(story, folder: folder, fixed: fixed, messageOnly: messageOnly,
+                                   inspectQueue: inspectQueue)
         let wire = ProbeExchange(folder: folder, scripts: nil)
         let bodies = try report.frames.indices.map { try String(contentsOf: wire.file($0, "request"), encoding: .utf8) }
         try verify(report, bodies)
@@ -1151,17 +1162,73 @@ struct AgentToolReplayTests {
         }
     }
 
-    @Test(arguments: [Route.api, .subscription], [true, false])
-    func directAnswerCostsOneCall(_ route: Route, _ enabled: Bool) async throws {
-        let story = Story(route: route, ask: "What is two plus two?", web: enabled, terminal: enabled,
+    enum DirectScope: CaseIterable, Sendable { case ordinary, dedicated, messageOnly }
+
+    @Test(arguments: [Route.api, .subscription, .local], DirectScope.allCases)
+    func directAnswerCostsOneCall(_ route: Route, _ scope: DirectScope) async throws {
+        let dedicated = scope == .dedicated
+        let story = Story(route: route, ask: "What is two plus two?", web: dedicated, terminal: dedicated,
                           scripts: ["Four."])
-        try await check(story) { result, bodies in
+        try await check(story, messageOnly: scope == .messageOnly, inspectQueue: { state, _ in
+            let work = try #require(state.runs.first { $0.status == .queued })
+            let pin = try #require(state.context.requests[work.id])
+            #expect((pin.ordinaryHostOffer != nil) == (scope == .ordinary))
+            #expect((pin.selection?.agentTools != nil) == dedicated)
+            #expect((pin.selection?.limitedToMessage == true) == (scope == .messageOnly))
+        }) { result, bodies in
             try #require(result.stage == "complete" && bodies.count == 1)
-            #expect(result.actions.isEmpty && result.answer == "Four.")
-            #expect(bodies[0].contains("search_web") == enabled)
-            #expect(bodies[0].contains("terminal_start") == enabled)
+            #expect(result.calls == ["reply"] && result.received == 1)
+            #expect(result.actions.isEmpty && result.reviews.isEmpty && result.answer == "Four.")
+            // Nil selection offers the current, per-action interface. The
+            // dedicated legacy grant here has no extended terminal controls.
+            let expected: Set<String> = switch scope {
+            case .ordinary: ["search_web", "open_url", "terminal_start", "terminal_start_in"]
+            case .dedicated: ["search_web", "open_url", "terminal_start"]
+            case .messageOnly: []
+            }
             let frame = try Self.wire(bodies[0])
-            if !enabled { #expect(frame["tools"] == nil) }
+            if route == .api, scope != .messageOnly {
+                let names = try Self.nativeNames(frame)
+                #expect(names == expected)
+            } else {
+                #expect(frame["tools"] == nil)
+                if route != .api {
+                    let text = try #require(frame[route == .local ? "reviewableText" : "instructions"]?.stringValue)
+                    let actions = text.matches(of: /"action":"([a-z_]+)"/).compactMap {
+                        AgentHostAction.Kind(rawValue: String($0.1))?.rawValue
+                    }
+                    #expect(Set(actions) == expected)
+                }
+            }
+            if scope == .messageOnly {
+                #expect(!bodies[0].contains("search_web") && !bodies[0].contains("terminal_start"))
+            }
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local], [true, false])
+    func ordinaryProposalRequiresReviewBeforeFirstAction(_ route: Route, _ web: Bool) async throws {
+        let proposal = web ? #"{"action":"search_web","query":"palette"}"#
+                           : #"{"action":"terminal_start","command":"read colour"}"#
+        let story = Story(route: route, ask: "Check the fixture.", web: false, terminal: false,
+                          scripts: [proposal, "Declined."])
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 2)
+            #expect(result.calls == ["reply", "reply"] && result.received == 2)
+            let action = web ? "search_web" : "terminal_start"
+            #expect(result.actions.isEmpty)
+            #expect(result.answer == "Declined.\n\n\(action) was not approved. Tools closed for this turn.")
+            #expect(result.reviews.map(\.action) == [action])
+            #expect(result.reviews.first?.allow == false)
+            #expect(bodies[1].contains("Not authorized. No operation performed."))
+            let final = try Self.wire(bodies[1])
+            if route == .api {
+                #expect(final["tools"]?.arrayValue?.isEmpty == true && final["tool_choice"]?.stringValue == "none")
+            } else {
+                #expect(final["tools"] == nil)
+                let text = try #require(final[route == .local ? "reviewableText" : "instructions"]?.stringValue)
+                #expect(!text.contains(#"{"action":"search_web""#) && !text.contains(#"{"action":"terminal_start""#))
+            }
         }
     }
 
