@@ -33,7 +33,7 @@ struct RemoteProjectEditChatTests {
         let unrelated = folder.appending(path: "reading/other.md")
         try Data("NOT-A-TARGET".utf8).write(to: unrelated)
         let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
-            prompt: #require(prompts[language]), modelID: model.id)
+            prompt: #require(prompts[language]), modelID: model.id, directive: .readingBaseline)
         try #require(session.intent.needsDiscovery)
         let target = try await RemoteProjectEditRelayRunTests.Device(f, session, folder: folder)
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },

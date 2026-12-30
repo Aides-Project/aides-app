@@ -10,7 +10,7 @@ struct ProjectEditToolGatewayTests {
         let grant: ProjectEditGrant
         let claim: ClaimedReply
 
-        init(_ f: OperationFixture, prompt: String, mode: ProjectEditMode = .direct) async throws {
+        init(_ f: OperationFixture, directive: ProjectEditDirective, mode: ProjectEditMode = .direct) async throws {
             self.f = f
             try await f.registerResourceHost()
             let workspace = f.service.host.directory
@@ -25,12 +25,13 @@ struct ProjectEditToolGatewayTests {
                 return try Policy().editGrant(project: f.project.id, device: f.peer, state: state, workspace: workspace)
             }
             let seen = await f.service.store.snapshot().app.chats.first { $0.id == f.chat.id }?.approval?.version
-            let input = NewMessage(text: prompt, modelID: f.model.id, approveCloud: false,
+            let input = NewMessage(text: "Existing sealed operation", modelID: f.model.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
                 toolkitMailAccountID: nil, expectedApproval: seen, requestID: UUID())
             _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
                 try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
             }
+            try await f.restoreSealedEdit(directive)
             claim = try #require(try await f.service.store.claimQueuedReply())
             #expect(claim.run.editSeal != nil)
         }
@@ -70,7 +71,7 @@ struct ProjectEditToolGatewayTests {
         let before = "\u{feff}intro\r\nvalue: 1\r\nno newline"
         let after = "\u{feff}intro\r\nvalue: 2\r\nno newline"
         try Data(before.utf8).write(to: original)
-        let tool = try await Tool(f, prompt: "修改 report/daily.txt 并创建 report/new.md")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .modify, name: "report/daily.txt"), .init(kind: .create, name: "report/new.md")]))
         #expect(try await tool.execute(nil) == nil)
         let commands = try [tool.edit("report/daily.txt", after), tool.edit("report/new.md", "一周阅读手记", new: true)]
         let altered = try [tool.edit("report/daily.txt", after), tool.edit("report/new.md", "different", new: true)]
@@ -93,7 +94,7 @@ struct ProjectEditToolGatewayTests {
     @Test func largeProposalWaitsForExactPeerDecisionAndResumesFromReceipt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await Tool(f, prompt: "Create large.txt and tiny.txt")
+        let tool = try await Tool(f, directive: .files(.create, ["large.txt", "tiny.txt"]))
         let large = String(repeating: "x", count: ProjectEditBudget.directFileBytes + 1)
         let commands = try [tool.edit("large.txt", large, new: true), tool.edit("tiny.txt", "small", new: true)]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
@@ -123,7 +124,7 @@ struct ProjectEditToolGatewayTests {
         defer { f.cleanup() }
         let target = f.folder.appending(path: "daily.md")
         try Data("a".utf8).write(to: target)
-        let tool = try await Tool(f, prompt: "Edit daily.md", mode: .ask)
+        let tool = try await Tool(f, directive: .files(.modify, ["daily.md"]), mode: .ask)
         let command = try tool.edit("daily.md", "a")
         let initial = try #require(try await tool.execute([command]))
         #expect(initial.items.isEmpty)
@@ -138,7 +139,7 @@ struct ProjectEditToolGatewayTests {
         defer { f.cleanup() }
         let target = f.folder.appending(path: "daily.md")
         try Data("text".utf8).write(to: target)
-        let tool = try await Tool(f, prompt: "Edit daily.md", mode: .ask)
+        let tool = try await Tool(f, directive: .files(.modify, ["daily.md"]), mode: .ask)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit("daily.md", "text plus")]) }
         let plan = try await tool.batch().plan
         let yes = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: plan.items.map(\.id))
@@ -156,7 +157,7 @@ struct ProjectEditToolGatewayTests {
         let before = Data("print(1)".utf8)
         try before.write(to: path)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
-        let tool = try await Tool(f, prompt: "Edit report.py")
+        let tool = try await Tool(f, directive: .files(.modify, ["report.py"]))
         await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit("report.py", "print(2)")]) }
         let plan = try await tool.batch().plan
         let no = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: [])
@@ -174,7 +175,7 @@ struct ProjectEditToolGatewayTests {
     @Test func oldApprovalDoesNotReviveAfterDowngradeAndRestoration() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let tool = try await Tool(f, prompt: "Create notes.md", mode: .ask)
+        let tool = try await Tool(f, directive: .files(.create, ["notes.md"]), mode: .ask)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([tool.edit("notes.md", "example", new: true)]) }
         let plan = try await tool.batch().plan
         let yes = ProjectEditDecision(id: plan.id, fingerprint: plan.fingerprint, sequence: 1, selected: plan.items.map(\.id))

@@ -31,7 +31,7 @@ extension ProjectEditOriginalTests {
         let original = Data("\u{feff}original\r\nno newline".utf8)
         let manual = Data("third party".utf8)
         try original.write(to: path)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Modify daily.txt", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["daily.txt"]), mode: .ask)
         let commands = try [tool.edit("daily.txt", "changed")]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
         let grant = tool.grant
@@ -126,7 +126,7 @@ extension ProjectEditOriginalTests {
         let before = Data("original".utf8)
         let manual = Data("newer manual edit".utf8)
         try before.write(to: file)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit daily.txt", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["daily.txt"]), mode: .ask)
         let state = await f.service.store.snapshot()
         let intent = try #require(state.context.requests[tool.claim.run.id]?.editIntent)
         let grant = tool.grant

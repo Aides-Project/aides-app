@@ -30,7 +30,7 @@ struct ProjectEditAdversarialBatchTests {
         defer { f.cleanup() }
         let sizes = boundary.sizes
         let names = sizes.indices.map { "chapter\($0).md" }
-        let tool = try await Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let tool = try await Tool(f, directive: .files(.create, names))
         let commands = try zip(names, sizes).map { name, size in
             try tool.edit(name, String(repeating: "x", count: size), new: true)
         }
@@ -83,7 +83,7 @@ struct ProjectEditAdversarialBatchTests {
         let sensitive = plain + "password: fixture-only\n"
         let original = Data((inOriginal ? sensitive : plain).utf8)
         try original.write(to: path)
-        let tool = try await Tool(f, prompt: "Create summary.md and edit sample.md")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .create, name: "summary.md"), .init(kind: .modify, name: "sample.md")]))
         if inOriginal {
             let offered = try? await tool.gateway.projectToolOffer(claim: tool.claim, model: f.model, store: f.service.store)
             let denied = offered == nil
@@ -110,7 +110,7 @@ struct ProjectEditAdversarialBatchTests {
             try original.write(to: path)
         }
         try makeTree()
-        let tool = try await Tool(f, prompt: "Create summary.md and edit reading/templates/report.md", mode: .ask)
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .create, name: "summary.md"), .init(kind: .modify, name: "reading/templates/report.md")]), mode: .ask)
         let commands = try [tool.edit("summary.md", "title", new: true),
                             tool.edit("reading/" + file, "weekly highlights 2")]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }

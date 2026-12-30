@@ -16,7 +16,7 @@ struct ProjectEditExplicitApprovalTests {
         let added = f.folder.appending(path: "next.md")
         let original = Data("Reading: 20 minutes\n".utf8)
         try original.write(to: existing)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "修改 daily.md 并创建 next.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .init(changes: [.init(kind: .modify, name: "daily.md"), .init(kind: .create, name: "next.md")]))
         let edits = try [tool.edit("daily.md", "Reading: 25 minutes\n"), tool.edit("next.md", "Reading", new: true)]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(edits) }
         let waiting = try await tool.batch()
@@ -62,7 +62,7 @@ struct ProjectEditExplicitApprovalTests {
         }
         let saved = try #require(changed.chats.first?.approval)
         #expect(saved.mode == .ask && saved.followsProjectAccess == true && saved.version != version)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create next.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["next.md"]))
         let edit = try tool.edit("next.md", "Reading", new: true)
         let result = try #require(try await tool.execute([edit]))
         #expect(result.items.map(\.status) == [.verified])

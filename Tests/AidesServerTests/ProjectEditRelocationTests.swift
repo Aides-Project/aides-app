@@ -58,7 +58,7 @@ struct ProjectEditRelocationTests {
             try #require(setxattr(file.path, "dev.aides.relocation", &marker, 1, 0, XATTR_NOFOLLOW) == 0)
         }
 
-        let tool = try await Tool(f, prompt: "Move notes/day.md to archive/day.md. Delete old.md. Delete keep.md.")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .move, name: "notes/day.md", destination: "archive/day.md"), .init(kind: .delete, name: "old.md"), .init(kind: .delete, name: "keep.md")], requiresReview: true))
         let move = try command(tool, from: "notes/day.md", to: "archive/day.md")
         let delete = try command(tool, from: "old.md")
         let keep = try command(tool, from: "keep.md")
@@ -110,7 +110,7 @@ struct ProjectEditRelocationTests {
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         try Data("before".utf8).write(to: source)
         try Data().write(to: old)
-        let tool = try await Tool(f, prompt: "移动 note.md 到 archive/note.md。删除 old.md。")
+        let tool = try await Tool(f, directive: .init(changes: [.init(kind: .move, name: "note.md", destination: "archive/note.md"), .init(kind: .delete, name: "old.md")], requiresReview: true))
         let commands = try [command(tool, from: "note.md", to: "archive/note.md"), command(tool, from: "old.md")]
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
         let batch = try await tool.batch()
@@ -153,7 +153,7 @@ extension ProjectEditRelocationTests {
         let original = f.folder.appending(path: "from.md")
         let bytes = Data("pre-existing changes\r\n".utf8)
         try bytes.write(to: original)
-        let tool = try await Tool(f, prompt: deletion ? "Delete from.md" : "Move from.md to to.md")
+        let tool = try await Tool(f, directive: deletion ? .files(.delete, ["from.md"]) : .init(changes: [.init(kind: .move, name: "from.md", destination: "to.md")], requiresReview: true))
         let proposed = try command(tool, from: "from.md", to: deletion ? nil : "to.md")
         await #expect(throws: ApprovalWait.self) { try await tool.execute([proposed]) }
         let state = await f.service.store.snapshot()

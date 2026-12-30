@@ -11,7 +11,7 @@ struct ProjectEditStepGatewayTests {
         defer { f.cleanup() }
         let name = "daily.md", file = f.folder.appending(path: name)
         try Data("Day 1. Untouched".utf8).write(to: file)
-        let tool = try await Tool(f, prompt: "Edit daily.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["daily.md"]))
         let run = tool.claim.run.id
         func send(_ step: Int, _ command: ProjectToolEdit, id: UUID? = nil) async throws -> ProjectEditPlan? {
             try await tool.gateway.runProjectEdits(claim: tool.claim, model: f.model, store: f.service.store,
@@ -42,7 +42,7 @@ struct ProjectEditStepGatewayTests {
         defer { f.cleanup() }
         let file = f.folder.appending(path: "daily.md")
         try Data("ABCDEFGHIJKL".utf8).write(to: file)
-        let tool = try await Tool(f, prompt: "Edit daily.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["daily.md"]))
         let run = tool.claim.run.id
         _ = try #require(try await tool.execute([tool.edit("daily.md", "EFGHIJKL")]))
         let id = try ProjectToolEdit.operation(run: run, step: 1)
@@ -64,7 +64,7 @@ struct ProjectEditStepGatewayTests {
         let name = "daily.md", file = f.folder.appending(path: name)
         let padding = String(repeating: "x", count: ProjectEditBudget.directFileBytes - 1)
         try Data((padding + "A").utf8).write(to: file)
-        let tool = try await Tool(f, prompt: "Edit daily.md")
+        let tool = try await Tool(f, directive: .files(.modify, ["daily.md"]))
         let run = tool.claim.run.id
         func submit(_ step: Int, _ command: ProjectToolEdit) async throws -> ProjectEditPlan? {
             try await tool.gateway.runProjectEdits(claim: tool.claim, model: f.model, store: f.service.store,

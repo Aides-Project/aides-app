@@ -34,7 +34,7 @@ struct ProjectEditAdmissionTests {
         defer { f.cleanup() }
         let text = "Please edit docs/A.md."
         let missing = try await send(text, f)
-        #expect(missing.editIntent == nil && missing.editBlock == .authorization)
+        #expect(missing.editIntent == nil && missing.editBlock == nil)
         try await bind(f)
         let old = UUID()
         let legacy = try await send(text, f, supported: false, submission: old)
@@ -48,15 +48,15 @@ struct ProjectEditAdmissionTests {
         let summaries = snapshot.runs.map { $0.summary() }
         let data = try AppJSON.encoder().encode(summaries)
         let display = try AppJSON.decoder().decode([RunSummary].self, from: data)
-        #expect(display.filter { $0.projectEditAccessNeeded == true }.map(\.id) == [missing.taskID])
+        #expect(display.filter { $0.projectEditAccessNeeded == true }.isEmpty)
         for question in ["建议文件修改：修改 A.md", "Explain how to edit A.md.", "先不要修改 A.md", "刚才改了什么"] {
             let pin = try await send(question, f)
             #expect(pin.editIntent == nil && pin.editBlock == nil)
         }
         let outside = try await send("Update private/A.md", f)
-        #expect(outside.editIntent == nil && outside.editBlock == .scope)
+        #expect(outside.editIntent == nil && outside.editBlock == nil)
         let wrong = try await send(text, f, target: f.peer)
-        #expect(wrong.editIntent == nil && wrong.editBlock == .target)
+        #expect(wrong.editIntent == nil && wrong.editBlock == nil)
     }
 
     @Test func pairedEditBindsSourceAttemptAndGrantThroughReload() async throws {
@@ -65,6 +65,7 @@ struct ProjectEditAdmissionTests {
         try await bind(f)
         let workspace = f.service.host.directory
         let submitted = try await send("只修改 docs/A.md，B.md 只读", f)
+        try await f.restoreSealedEdit(.files(.modify, ["docs/A.md"]), task: submitted.taskID)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         // PrivateRows deliberately omits request data from the main JSON
         // snapshot. Reopen the actual SQLite store with its context rows.
@@ -109,7 +110,7 @@ struct ProjectEditAdmissionTests {
         }
     }
 
-    @Test func followupRequiresAdjacentUserProposalNotAPathFromTheReply() async throws {
+    @Test func neitherUserNorModelPreviewAuthorizesFollowup() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         try await bind(f)
@@ -123,16 +124,10 @@ struct ProjectEditAdmissionTests {
             try state.completeReply(claim, model: f.model, result: answer, trace: .init())
         }
         let first = try await send("Now apply those changes to the current version of A.swift.", f, device: f.owner)
-        let admitted = try #require(first.editIntent)
-        #expect(admitted.paths == ["A.swift"])
-        let state = await f.service.store.snapshot()
-        let context = try admitted.proposalContext(state: state)
-        #expect(context == "Preview an edit to A.swift.")
-        var changed = state
-        changed.context.requests[preview.taskID]?.editPreviewRevision = UUID()
-        #expect(throws: (any Error).self) { try admitted.proposalContext(state: changed) }
+        #expect(first.editIntent == nil && first.editBlock == nil)
+        #expect(preview.editPreviewRevision == nil)
         let second = try await send("Now apply those changes to the current version of B.swift.", f, device: f.owner)
-        #expect(second.editIntent == nil && second.editBlock == .followup)
+        #expect(second.editIntent == nil && second.editBlock == nil)
     }
 
     @Test func readOnlyDoesNotInheritCheckOrReportAuthority() async throws {
@@ -140,6 +135,6 @@ struct ProjectEditAdmissionTests {
         defer { f.cleanup() }
         try await bind(f, mode: .readOnly)
         let request = try await send("Create notes.md", f)
-        #expect(request.editIntent == nil && request.editBlock == .authorization)
+        #expect(request.editIntent == nil && request.editBlock == nil)
     }
 }

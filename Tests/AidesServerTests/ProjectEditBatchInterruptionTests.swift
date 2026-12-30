@@ -11,7 +11,7 @@ struct ProjectEditBatchInterruptionTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let names = (0..<16).map { "chapter\($0).md" }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, names))
         let text = String(repeating: "x", count: 16_384)
         let commands = try names.map { try tool.edit($0, text, new: true) }
         let running = Task { try await tool.execute(commands) }
@@ -58,7 +58,7 @@ struct ProjectEditBatchInterruptionTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let names = (0..<16).map { "chapter\($0).md" }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "),
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, names),
                                                             mode: .ask)
         let commands = try names.map { try tool.edit($0, String(repeating: "x", count: 16_384), new: true) }
         await #expect(throws: ApprovalWait.self) { try await tool.execute(commands) }
@@ -102,7 +102,7 @@ struct ProjectEditBatchInterruptionTests {
         defer { f.cleanup() }
         let third = try await f.service.pair(code: f.service.host.createInvite(), name: "Third")
         let names = (0..<12).map { "chapter\($0).md" }
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create " + names.joined(separator: ", "))
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, names))
         let commands = try names.map { try tool.edit($0, String(repeating: "x", count: 16_384), new: true) }
         _ = try await tool.execute(commands)
         let run = tool.claim.run.id
@@ -187,7 +187,7 @@ extension ProjectEditBatchInterruptionTests {
         defer { f.cleanup() }
         let names = ["one.md", "two.md", "three.md"]
         let session = try await RemoteProjectEditRunTests.Session(f, mode: .direct,
-                                                                prompt: "Edit one.md, two.md and three.md")
+                                                                directive: .files(.modify, ["one.md", "two.md", "three.md"]))
         let run = session.claim.run.id
         let store = f.service.store
         let folder = f.root.appending(path: "other/Project")

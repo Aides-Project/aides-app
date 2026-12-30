@@ -73,6 +73,7 @@ struct RemoteProjectEditRelayTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: f.chat.id, input: input, deviceID: third.deviceID)
         }
+        try await f.restoreSealedEdit(.files(.modify, ["docs/A.md"]))
         let claim = try #require(try await store.claimQueuedReply())
         let state = await store.snapshot()
         let request = try #require(state.context.requests[claim.run.id])

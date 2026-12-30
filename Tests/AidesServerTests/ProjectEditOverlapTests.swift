@@ -24,7 +24,7 @@ struct ProjectEditOverlapTests {
         try fm.createDirectory(at: docs, withIntermediateDirectories: false)
         let file = docs.appending(path: "report.md")
         try Data("Report first draft".utf8).write(to: file)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit docs/report.md", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["docs/report.md"]), mode: .ask)
         let workspace = f.service.host.directory
         let directory = root.remote ? f.root.appending(path: tool.grant.workspace.uuidString)
             .appending(path: tool.grant.grantor.uuidString) : workspace
@@ -89,6 +89,7 @@ struct ProjectEditOverlapTests {
         _ = try await ChatProjection.$projectEditEnabled.withValue(true) {
             try await f.service.message(in: chat.id, input: input, deviceID: f.owner)
         }
+        try await f.restoreSealedEdit(.files(.modify, [name]))
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let source = try ProjectEditTarget.read(grant: grant, path: name).target
         let next = ProjectToolEdit(input: .init(kind: .modify, name: name, text: "Report later draft two"),
@@ -161,7 +162,7 @@ extension ProjectEditOverlapTests {
         let (gateway, state, run) = try await f.editContext()
         let input = ProjectEditInput(kind: .move, name: "before.md", destination: "report.md")
         var legacy = try f.editPlan([input], gateway: gateway, state: state, run: run)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create report.md", mode: .ask)
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["report.md"]), mode: .ask)
         let edit = try tool.edit("report.md", "New report", new: true)
         await #expect(throws: ApprovalWait.self) { try await tool.execute([edit]) }
         let directory = f.service.host.directory
@@ -218,7 +219,7 @@ extension ProjectEditOverlapTests {
         let (gateway, legacyState, legacyRun) = try await f.editContext()
         let other = f.folder.appending(path: "other.md")
         try Data(original.utf8).write(to: other)
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Edit report.md and other.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.modify, ["report.md", "other.md"]))
         let edits = try [tool.edit("report.md", next), tool.edit("other.md", next)]
         let plan = try #require(try await tool.execute(edits))
         let store = f.service.store

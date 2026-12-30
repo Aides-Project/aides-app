@@ -68,8 +68,8 @@ struct RemoteEditDiskTests {
         let directory: URL
         let selection = UUID()
 
-        init(_ fixture: OperationFixture, prompt: String, mode: ProjectEditMode = .direct) async throws {
-            let tool = try await ProjectEditToolGatewayTests.Tool(fixture, prompt: prompt, mode: mode)
+        init(_ fixture: OperationFixture, directive: ProjectEditDirective, mode: ProjectEditMode = .direct) async throws {
+            let tool = try await ProjectEditToolGatewayTests.Tool(fixture, directive: directive, mode: mode)
             grant = tool.grant
             let state = await fixture.service.store.snapshot()
             intent = try #require(state.context.requests[tool.claim.run.id]?.editIntent)
@@ -115,7 +115,7 @@ struct RemoteEditDiskTests {
         let before = "\u{feff}intro\r\nvalue: 1\r\nno newline"
         let after = "\u{feff}intro\r\nvalue: 2\r\nno newline"
         try Data(before.utf8).write(to: original)
-        let s = try await Session(f, prompt: "修改 report/daily.txt 并创建 report/new.md")
+        let s = try await Session(f, directive: .init(changes: [.init(kind: .modify, name: "report/daily.txt"), .init(kind: .create, name: "report/new.md")]))
         let edits = try await [s.edit("report/daily.txt", text: after, new: false),
                                s.edit("report/new.md", text: "一周阅读手记")]
         let prepared: RemoteDiskPlan = try await s.query(.prepare(s.intent, edits))
@@ -151,7 +151,7 @@ struct RemoteEditDiskTests {
         defer { f.cleanup() }
         let file = f.folder.appending(path: "daily.md")
         try Data("text".utf8).write(to: file)
-        let s = try await Session(f, prompt: "Edit daily.md")
+        let s = try await Session(f, directive: .files(.modify, ["daily.md"]))
         let read = RemoteDiskCommand.read(s.intent, "daily.md", false)
         #expect(throws: (any Error).self) {
             try RemoteEditDisk(s.request(read, localAccess: .init(mode: .ask, recursive: true))).perform()
@@ -174,7 +174,7 @@ struct RemoteEditDiskTests {
     func wrongPermitAndReviewEscalationCannotWrite(_ mode: ProjectEditMode) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let s = try await Session(f, prompt: "Create daily.md", mode: mode)
+        let s = try await Session(f, directive: .files(.create, ["daily.md"]), mode: mode)
         let edit = try await s.edit("daily.md", text: "one")
         let prepared: RemoteDiskPlan = try await s.query(.prepare(s.intent, [edit]))
         let fingerprint = try #require(prepared.plan?.fingerprint)

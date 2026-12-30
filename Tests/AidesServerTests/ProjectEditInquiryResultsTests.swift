@@ -10,7 +10,7 @@ extension ProjectEditInquiryTests {
         defer { f.cleanup() }
         let workspace = f.service.host.directory
         let store = f.service.store
-        let tool = try await ProjectEditToolGatewayTests.Tool(f, prompt: "Create daily.md")
+        let tool = try await ProjectEditToolGatewayTests.Tool(f, directive: .files(.create, ["daily.md"]))
         _ = try await tool.execute([tool.edit("daily.md", "raw-secret-body", new: true)])
         _ = try await f.service.cancelTask(tool.claim.run.id, deviceID: f.owner)
         let query = try await Self.ask(f, text: "Which files did you just change?")
