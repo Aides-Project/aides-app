@@ -139,17 +139,21 @@ struct FileReportComparisonReviewTests {
         #expect(turn.catalog.operations.filter { $0.fileExecution?["profile"]?["id"] == .string("pinned") }.count == 2)
     }
 
-    @Test(arguments: ["host", "peer", "conflicting"])
+    @Test(arguments: ["host", "peer", "peerWithHostMention", "hostWithPeerMention"])
     func remoteTargetAndRevocationRemainAuthoritative(_ scenario: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let target = scenario == "host" ? f.owner : f.peer
-        let prompt = scenario == "conflicting" ? "Compare reports on the host" : "Compare reports"
+        let target = scenario.hasPrefix("host") ? f.owner : f.peer
+        let prompt = switch scenario {
+        case "peerWithHostMention": "Compare reports on the host"
+        case "hostWithPeerMention": "Compare reports on the paired Mac"
+        default: "Compare reports"
+        }
         let turn = try await Turn(f, labels: ["East", "West"], approved: [0, 1], target: target, text: prompt)
-        #expect(turn.request.deviceTurn?.clarify == (scenario == "conflicting"))
-        #expect(turn.request.deviceTurn?.target == (scenario == "conflicting" ? nil : target))
+        #expect(turn.request.deviceTurn?.clarify == false)
+        #expect(turn.request.deviceTurn?.target == target)
         for index in turn.bindings.indices {
-            if scenario == "host" {
+            if target == f.owner {
                 let listed = try await turn.list(index)
                 #expect(listed["items"]?.list.first?["name"] == .string("Report.pdf"))
             } else {

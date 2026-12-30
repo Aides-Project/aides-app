@@ -7,8 +7,6 @@ import Synchronization
 import Testing
 @testable import AidesServer
 
-private final class ReportBundle {}
-
 /// Both documents have the same name. The model receives only the projected
 /// directory and temporary per-binding aliases, never the staged file grants.
 struct FileReportComparisonTests {
@@ -68,7 +66,7 @@ struct FileReportComparisonTests {
         return connector
     }
 
-    @Test func comparesOnlyTwoExplicitLocalReports() async throws {
+    @Test(FormatWorkers(.pdf)) func comparesOnlyTwoExplicitLocalReports() async throws {
         let fixture = try await OperationFixture()
         defer { fixture.cleanup() }
         let service = fixture.service, store = service.store
@@ -109,10 +107,11 @@ struct FileReportComparisonTests {
                 #expect(request.context.localOnly && request.provider == .mlx)
                 #expect(!text.contains(fixture.root.path) && !text.contains(values[2]))
                 let lines = text.components(separatedBy:"\n")
+                let offers = request.context.blocks.flatMap { $0.offers ?? [] }
                 func handle(_ title:String) throws -> String {
-                    let row = try #require(lines.first { $0.contains(title) })
-                    let span = try #require(row.range(of:"^o[0-9]+-[0-9A-Fa-f]{8}",options:.regularExpression))
-                    return String(row[span])
+                    let offer = try #require(offers.first { $0.name.hasPrefix(title + " [") })
+                    try #require(offer.op == "read_operation")
+                    return offer.handle
                 }
                 var requests = [CJ]()
                 switch call {
@@ -130,7 +129,7 @@ struct FileReportComparisonTests {
                             args = ["handle":try #require(item["handle"]),"params":.object(["pages":.array([.int(1)])])]
                             operation = try handle(label + " · Read selected PDF pages")
                         }
-                        requests.append(.object(["op":.string("invoke_operation"),"handle":.string(operation),"input":.object(args)]))
+                        requests.append(.object(["op":.string("read_operation"),"handle":.string(operation),"input":.object(args)]))
                     }
                 default:
                     for value in values.prefix(2) { #expect(text.contains(value)) }
@@ -144,10 +143,7 @@ struct FileReportComparisonTests {
                 return ModelOutput(text:String(decoding:bytes,as:UTF8.self),inputTokens:10,outputTokens:1)
             })
         let gateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,localModels:library.library,client:client)
-        let bin = Bundle(for:ReportBundle.self).bundleURL.deletingLastPathComponent()
-        let status = await FormatHost.$testDirectory.withValue(bin) {
-            await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry).run()
-        }
+        let status = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),registry:registry).run()
         let latest = await store.snapshot()
         #expect(status == .completed)
         #expect(calls.withLock { $0 } == 4)
@@ -157,7 +153,7 @@ struct FileReportComparisonTests {
         #expect(latest.agentReceipts(claim.run.id).allSatisfy { $0.1["preview"] == nil })
     }
 
-    @Test func literalFileUsesOnlyTheSelectedFolder() async throws {
+    @Test(FormatWorkers(.pdf)) func literalFileUsesOnlyTheSelectedFolder() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -197,30 +193,52 @@ struct FileReportComparisonTests {
             let state = await store.snapshot()
             return try #require(state.context.requests[claim.run.id])
         }
-        // A still-live capability from an unrestricted list of the same
-        // folder must not authorize a sibling in the next, narrower task.
-        let prior = try await start("List selected files.")
+        // Mentioning a filename cannot change the signed folder selection.
+        let question = "Read Report.pdf page 1."
+        let prior = try await start(question)
+        #expect(prior.basis?.namedFile == nil)
         let listed = try await gateway.invokeAgent(store:store,request:prior,binding:connectors[0],
                                                   operation:"files",input:.object([:]),host:f.service.host)
         let old = try #require(listed["items"]?.list.first { $0["name"] == .string("Other.pdf") }?["handle"])
         _ = try await f.service.cancelTask(prior.taskID,deviceID:f.owner)
-        let request = try await start("Read Report.pdf page 1.")
+
+        // Choose the individual file on the host. Rebinding the same connector
+        // must invalidate its previous folder handles, including a live sibling.
+        let original = connectors[0]
+        let file = folders[0].appending(path:"Report.pdf")
+        let grant = try ComponentFileGrant(pin: ComponentFilePin.choose(file, directory: false), actions:["read"],
+            resource:"source", installation:original.component, area:area, entry:original.entry, binding:original.id)
+        let ticket = UUID()
+        try JSONEncoder().encode(grant).write(to:registry.data.appending(path:ticket.uuidString + ".file-grant"))
+        let selected = try await store.update { state in
+            try state.saveBinding(.object(["installation":.string(original.component),"area":.id(area),
+                "id":.id(original.id),"version":.int(original.version),"kind":.string("connector"),
+                "entry":.string(original.entry),"name":.string("Visible"),"resources":.array([.string("source")]),
+                "fileTokens":.object(["source":.id(ticket)]),"operations":.array([.string("files"),.string("inspect")])]),
+                registry:registry)
+            return try #require(state.bindings?.first { $0.id == original.id })
+        }
+        try #require(selected.version > original.version)
+        let request = try await start(question)
         let snapshot = await store.snapshot()
         try request.validateFormat()
         let basis = try #require(request.basis)
-        #expect(basis.isolated && basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
-        #expect(basis.selectedConnectors == [connectors[0].id])
-        let current = try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
+        #expect(basis.namedFile == nil && basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
+        #expect(basis.selectedConnectors == [selected.id])
+        #expect(basis.operationGrants?.count == 1 && basis.bindings.count == 1)
+        let current = try await gateway.invokeAgent(store:store,request:request,binding:selected,
                                                    operation:"files",input:.object([:]),host:f.service.host)
         #expect(current["items"]?.list.compactMap { $0["name"]?.text } == ["Report.pdf"])
-        let bin = Bundle(for:ReportBundle.self).bundleURL.deletingLastPathComponent()
         let input:CJ = .object(["handle":old,"params":.object(["pages":.array([.int(1)])])])
         await #expect(throws:(any Error).self) {
-            try await FormatHost.$testDirectory.withValue(bin) {
-                try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
-                                              operation:"inspect",input:input,host:f.service.host)
-            }
+            try await gateway.invokeAgent(store:store,request:request,binding:selected,
+                                          operation:"inspect",input:input,host:f.service.host)
         }
+        let handle = try #require(current["items"]?.list.first?["handle"])
+        let preview = try await gateway.invokeAgent(store:store,request:request,binding:selected,
+            operation:"inspect",input:.object(["handle":handle,"params":.object(["pages":.array([.int(1)])])]),
+            host:f.service.host)
+        #expect(preview["result"]?["pages"]?.list.first?["text"] == .string("Visible"))
         let (_,catalog) = try gateway.runCatalog(for:request,in:snapshot,local:true,checking:nil)
         #expect(catalog.resources.isEmpty && catalog.skills.isEmpty)
         #expect(Set(catalog.operations.map(\.binding.id)) == [connectors[0].id])
@@ -231,7 +249,7 @@ struct FileReportComparisonTests {
         }
         try await store.update { $0.detach([connectors[0].id]) }
         await #expect(throws:(any Error).self) {
-            try await gateway.invokeAgent(store:store,request:request,binding:connectors[0],
+            try await gateway.invokeAgent(store:store,request:request,binding:selected,
                                           operation:"files",input:.object([:]),host:f.service.host)
         }
     }
@@ -264,11 +282,14 @@ struct FileReportComparisonTests {
         let state = await f.service.store.snapshot()
         let request = try #require(state.context.requests[claim.run.id])
         let (_,catalog) = try OperationGateway(registry:registry).runCatalog(for:request,in:state,local:true,checking:nil)
-        #expect(catalog.operations.filter { $0.id == "files" }.count == 2)
+        #expect(catalog.operations.filter { $0.id == "files" }.count == (selected ? 2 : 0))
+        if !selected {
+            #expect(request.basis?.operationGrants == nil && catalog.operations.isEmpty)
+        }
         for item in catalog.operations { #expect(!catalog.unambiguous(item)) }
     }
 
-    @Test func selectionDoesNotCombineGrantsOrAuthorizeTransfers() async throws {
+    @Test(FormatWorkers(.pdf)) func selectionDoesNotCombineGrantsOrAuthorizeTransfers() async throws {
         let fixture = try await OperationFixture()
         defer { fixture.cleanup() }
         let service = fixture.service, store = service.store
@@ -305,12 +326,9 @@ struct FileReportComparisonTests {
             #expect(changes.count == 6)
         }
         for item in changes { #expect(!catalog.unambiguous(item)) }
-        let bin = Bundle(for:ReportBundle.self).bundleURL.deletingLastPathComponent()
         @Sendable func call(_ index:Int,_ operation:String,_ input:CJ = .object([:])) async throws -> CJ {
-            try await FormatHost.$testDirectory.withValue(bin) {
-                try await gateway.invokeAgent(store:store,request:request,binding:connectors[index],
-                    operation:operation,input:input,host:service.host)
-            }
+            try await gateway.invokeAgent(store:store,request:request,binding:connectors[index],
+                operation:operation,input:input,host:service.host)
         }
         let east = try #require(try await call(0,"files")["items"]?.list.first?["handle"])
         let west = try #require(try await call(1,"files")["items"]?.list.first?["handle"])
