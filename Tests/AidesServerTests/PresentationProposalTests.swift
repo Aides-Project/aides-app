@@ -44,7 +44,8 @@ struct PresentationProposalTests {
         }
         let teaching = "~~~json\n" + envelope(data) + "\n~~~"
         #expect(PresentationProposal.parse(teaching, offer: offer).blocks.isEmpty)
-        #expect(PresentationProposal.parse("R1 和 R12 与 R2", offer: offer).text == " 和 R12 与 ")
+        let reserved = PresentationProposal.parse("R1 和 R12 与 R2", offer: offer)
+        #expect(!reserved.isPlainAnswer && reserved.blocks.isEmpty)
         let bare = #"{"summary":"no header","blocks":[{"kind":"canvas","payload":{"script":"alert(1)"}}]}"#
         #expect(!PresentationProposal.parse(bare, offer: offer).text.contains("alert(1)"))
     }
