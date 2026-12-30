@@ -860,6 +860,14 @@ struct AgentToolReplayTests {
             #expect(catalogs[2] == catalogs[1])
             #expect(!catalogs[3].contains("terminal_write") && !catalogs[3].contains("terminal_stop"))
             #expect(result.terminalClosed)
+            if !stop {
+                let frame = try Self.wire(bodies[3])
+                let rules = try #require(frame["instructions"]?.stringValue)
+                #expect(rules.contains("terminal_write to T1 accepted by host at result 3"))
+                #expect(!rules.contains("blue") && !rules.contains("FAKE-RECEIVED"))
+                let items = try #require(frame["input"]?.arrayValue)
+                #expect(!items.contains { $0["name"]?.stringValue == "terminal_write" })
+            }
         }
     }
 
@@ -933,6 +941,46 @@ struct AgentToolReplayTests {
             #expect(result.reviews.allSatisfy { $0.allow == allow })
             #expect(result.actions == (allow ? ["search_web"] + reviewed : ["search_web"]))
             if allow { #expect(result.stage == "complete") }
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local])
+    func denialEndsAllToolsEvenWithAChangedProposal(_ route: Route) async throws {
+        let story = Story(route: route, ask: "Check a palette and a local example.", web: true, terminal: true,
+            scripts: [#"{"action":"search_web","query":"palette"}"#,
+                      #"{"action":"terminal_start","command":"first-command"}"#,
+                      #"{"action":"terminal_start","command":"replacement-command"}"#,
+                      "Must not be reached."], event: .deny)
+        try await check(story) { report, bodies in
+            try #require(bodies.count == 3)
+            #expect(report.actions == ["search_web"])
+            #expect(report.reviews.map(\.action) == ["terminal_start"])
+            #expect(report.terminalClosed)
+            #expect(!bodies[2].contains("first-command"))
+            #expect(bodies[2].contains("Tools are closed"))
+            if route == .api {
+                let frame = try Self.wire(bodies[2])
+                #expect(frame["tool_choice"]?.stringValue == "none")
+                #expect(frame["tools"]?.arrayValue?.isEmpty == true)
+            } else {
+                #expect(report.stage == "complete")
+                #expect(report.answer?.contains("was not approved") == true)
+            }
+        }
+    }
+
+    @Test func denialWithAnOpenSessionClosesBeforeFinalRequest() async throws {
+        let story = Story(route: .api, ask: "Check a local example and then search.", web: true, terminal: true,
+            scripts: [#"{"action":"terminal_start","command":"read colour"}"#,
+                      #"{"action":"search_web","query":"not-approved-search"}"#, "Stopped."], event: .deny)
+        try await check(story) { report, bodies in
+            try #require(bodies.count == 3 && report.stage == "complete")
+            #expect(report.actions == ["terminal_start"] && report.terminalClosed)
+            #expect(report.reviews.count == 1)
+            #expect(!bodies[2].contains("not-approved-search"))
+            #expect(bodies[2].contains("closed active terminal sessions"))
+            let frame = try Self.wire(bodies[2])
+            #expect(frame["tools"]?.arrayValue?.isEmpty == true)
         }
     }
 
