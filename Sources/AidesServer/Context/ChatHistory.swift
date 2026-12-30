@@ -343,8 +343,11 @@ struct ChatHistory {
         localPairs = pairs
         sourcePairs = localRequest == nil ? [] : turns[start...].suffix(128)
         recent = turns.suffix(count).flatMap { $0 }
-        // Explicit reads never use the final reply's task-only exception.
-        earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(count).filter { pair in
+        // A gap can leave eligible originals in the nominal recent window
+        // but outside the automatic suffix. Only a signed search may find
+        // those originals. Keep the original eligibility and pair checks.
+        let visiblePairs = request?.selection?.lookup == true ? (recentSinceGap.map { $0 / 2 } ?? count) : count
+        earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(visiblePairs).filter { pair in
             guard let answer = pair.last, !pair.contains(where: { state.context.forgotten[$0.id] != nil }) else { return false }
             return pairs[answer.id]?.derived != true
         }.flatMap { $0 } : []
