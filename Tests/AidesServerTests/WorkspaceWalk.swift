@@ -38,9 +38,10 @@ struct WalkStory: Codable, Sendable {
               !grant.chats.isEmpty, Set(grant.chats).isSubset(of:keys), Set(grant.chats).count == grant.chats.count,
               chats.reduce(0,{ $0 + $1.turns.count }) <= 1024,
               [8192,32768,65536,131072].contains(window ?? 32768),
+              scripts.map({ (1...LookupLimits.callsPerRun+1).contains($0.count) }) ?? true,
               changesValid else { throw ProbeFailure.input }
         for chat in chats {
-            guard !chat.turns.isEmpty, [nil,"local","disabled","archived","forgotten","restricted"].contains(chat.restriction),
+            guard !chat.turns.isEmpty, chat.project == nil || chat.area != nil, [nil,"local","disabled","archived","forgotten","restricted"].contains(chat.restriction),
                   [chat.key,chat.area,chat.project,chat.title].compactMap({$0}).allSatisfy({
                       (1...120).contains($0.utf8.count) && !$0.contains(where:\.isNewline)
                   }),
@@ -159,13 +160,13 @@ struct WalkSession: Sendable {
     }
     struct Continuation: Sendable {
         let owner: String
-        let first, byte, limit: Int
+        let first, byte, limit, bytes: Int
         let token: String
     }
     struct Command: Decodable {
         let action: String
         let area, chat, at, owner: String?
-        let limit, after: Int?
+        let limit, after, bytes: Int?
         init(_ text:String) throws {
             let keys = Set(try SubagentProtocol.object(text,unsignedIntegersOnly:true).keys)
             self = try JSONDecoder().decode(Self.self,from:Data(text.utf8))
@@ -176,6 +177,10 @@ struct WalkSession: Sendable {
             case "read": expected.formUnion(["chat","at"])
             case "next": expected.formUnion(["owner","after"])
             default: throw ProbeFailure.proposal
+            }
+            if let bytes {
+                guard action == "read", (4...20000).contains(bytes) else { throw ProbeFailure.proposal }
+                expected.insert("bytes")
             }
             if let limit {
                 guard action != "next", (1...(action == "read" ? 8 : 40)).contains(limit) else { throw ProbeFailure.proposal }
@@ -196,43 +201,43 @@ struct WalkSession: Sendable {
 
     init(snapshot: WalkSnapshot) { self.snapshot = snapshot }
 
-    private func token(_ owner:String, first:Int, byte:Int, limit:Int, step:Int,
+    private func token(_ owner:String, first:Int, byte:Int, limit:Int, bytes:Int, step:Int,
                        state:ServerState) throws -> String {
-        let digest = try TaskBasis.fingerprint([snapshot.binding,owner,String(first),String(byte),String(limit),String(step)])
+        let digest = try TaskBasis.fingerprint([snapshot.binding,owner,String(first),String(byte),String(limit),String(bytes),String(step)])
         return try WorkspaceSourceAuth(state).cursor(offset:first,digest:digest)
     }
 
     mutating func apply(_ text:String, pin:ContextRequest, state:ServerState,
                         gateway:OperationGateway, store:StateStore<ServerState>) async throws {
-        let cmd = try Command(text)
+        guard let cmd = try? Command(text), pin.taskID == snapshot.task else { throw ProbeFailure.proposal }
         let owner: String
-        let first, byte, limit: Int
+        let first, byte, limit, bytes: Int
         let step = results.count + 1
         guard step <= LookupLimits.callsPerRun else { throw ProbeFailure.limit }
         switch cmd.action {
         case "next":
             guard let index = cmd.after, let cursor = continued.removeValue(forKey:index),
                   cursor.owner == cmd.owner,
-                  cursor.token == (try token(cursor.owner,first:cursor.first,byte:cursor.byte,limit:cursor.limit,step:index,state:state))
+                  cursor.token == (try token(cursor.owner,first:cursor.first,byte:cursor.byte,limit:cursor.limit,bytes:cursor.bytes,step:index,state:state))
             else { throw ProbeFailure.proposal }
-            (owner,first,byte,limit) = (cursor.owner,cursor.first,cursor.byte,cursor.limit)
+            (owner,first,byte,limit,bytes) = (cursor.owner,cursor.first,cursor.byte,cursor.limit,cursor.bytes)
         case "read":
             guard let chat = cmd.chat, listed.contains(chat), let at = cmd.at,
                   let n = Int(at.dropFirst(chat.count+1)), n >= 1, at == "\(chat).\(n)"
             else { throw ProbeFailure.proposal }
-            (owner,first,byte,limit) = (chat,n-1,0,cmd.limit ?? 4)
+            (owner,first,byte,limit,bytes) = (chat,n-1,0,cmd.limit ?? 4,cmd.bytes ?? 4096)
         case "chats":
             guard let area = cmd.area, areas.contains(area) else { throw ProbeFailure.proposal }
-            (owner,first,byte,limit) = (area,0,0,cmd.limit ?? 20)
+            (owner,first,byte,limit,bytes) = (area,0,0,cmd.limit ?? 20,0)
         default:
-            (owner,first,byte,limit) = (cmd.action,0,0,cmd.limit ?? 20)
+            (owner,first,byte,limit,bytes) = (cmd.action,0,0,cmd.limit ?? 20,0)
         }
         var result = Result(step:step,owner:owner)
         var next: (Int,Int)?
         if owner.hasPrefix("C") {
             guard let chat = snapshot.entries.first(where: { $0.handle == owner }),
                   chat.sources.indices.contains(first) else { throw ProbeFailure.proposal }
-            var remaining = 4096
+            var remaining = bytes
             for i in first..<min(first+limit,chat.sources.count) {
                 let source = chat.sources[i]
                 let position = "\(owner).\(i+1)"
@@ -248,6 +253,7 @@ struct WalkSession: Sendable {
                     break
                 }
                 let role = i.isMultiple(of:2) ? "user" : "assistant"
+                guard source.position == role else { throw ProbeFailure.changed }
                 let partial = end < bytes.count
                 result.parts.append(.init(position:position,role:role,startByte:start,endByte:end,more:partial))
                 // Never report the first fragment of a long message as complete.
@@ -283,8 +289,8 @@ struct WalkSession: Sendable {
         }
         if let (offset,start) = next {
             result.next = true
-            continued[step] = try Continuation(owner:owner,first:offset,byte:start,limit:limit,
-                token:token(owner,first:offset,byte:start,limit:limit,step:step,state:state))
+            continued[step] = try Continuation(owner:owner,first:offset,byte:start,limit:limit,bytes:bytes,
+                token:token(owner,first:offset,byte:start,limit:limit,bytes:bytes,step:step,state:state))
         }
         for chat in snapshot.entries where listed.contains(chat.handle) {
             let indexes = Array(1...chat.sources.count)
