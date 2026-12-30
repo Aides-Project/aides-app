@@ -20,7 +20,7 @@ struct BudgetDispatchTests {
     }
 
     enum Case: CaseIterable, Sendable {
-        case english, chinese, full, almost, late, expired, truncated
+        case english, chinese, full, almost, late, expired, firstLate, truncated
         var direct: Bool { self == .english || self == .chinese }
     }
 
@@ -93,10 +93,23 @@ struct BudgetDispatchTests {
                 if request.maxOutputTokens == ContextPurpose.lookup.outputLimit {
                     let n = calls.withLock { $0 += 1; return $0 }
                     try #require((1...3).contains(n))
+                    if n == 1 {
+                        let offers = request.context.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "search_resources" }
+                        #expect(Set(offers.map(\.name)) == ["Amber.md", "Birch.md", "Cedar.md"])
+                        #expect(!request.context.blocks.contains { $0.text.contains("Obsidian") })
+                        #expect(audit.physicalReads.isEmpty && audit.opened.isEmpty)
+                    }
+                    // A normal model can see the directory and decline all
+                    // reads. Never send three search proposals for this case.
+                    if scenario.direct {
+                        return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
+                    }
                     if scenario == .truncated, n == 3 {
                         throw StoppedLocalDraft(inputTokens: 17, outputTokens: 3, reachedLimit: true)
                     }
-                    if scenario == .late, n == 3 { expired.withLock { $0 = true } }
+                    if scenario == .firstLate || (scenario == .late && n == 3) {
+                        expired.withLock { $0 = true }
+                    }
                     let text = #"{"requests":[{"op":"search_resources","handle":"r\#(n)","query":"Obsidian"}]}"#
                     return ModelOutput(text: text, inputTokens: 17, outputTokens: 3)
                 }
@@ -129,13 +142,25 @@ struct BudgetDispatchTests {
         #expect(state.app.metrics.inputTokens == 13 + 17 * planned)
         #expect(trace.inputTokens == state.app.metrics.inputTokens)
         #expect(state.app.metrics.outputTokens == 2 + 3 * planned)
-        let expected = scenario.direct ? 0 : scenario == .expired ? 1 : [.late, .truncated].contains(scenario) ? 2 : 3
-        #expect(planned == (scenario.direct ? 0 : scenario == .expired ? 2 : 3))
-        #expect(audit.opened.count == (scenario == .expired ? 2 : expected))
-        #expect(selected.count == expected && used.count == expected)
-        #expect(Set(selected) == Set(audit.opened.prefix(expected)))
-        #expect(Set(selected).isSubset(of: Set(ids)))
-        if scenario == .expired || scenario == .late { #expect(!trace.omissions.isEmpty) }
+        // Planning, physical reads and values reaching the answer are
+        // separate. Even an ignored late result consumes its dispatch.
+        let expected: (plans: Int, opened: Int, delivered: Int) = switch scenario {
+        case .english, .chinese, .firstLate: (1, 0, 0)
+        case .expired: (2, 2, 1)
+        case .late, .truncated: (3, 2, 2)
+        case .full, .almost: (3, 3, 3)
+        }
+        #expect(planned == expected.plans)
+        #expect(audit.opened.count == expected.opened)
+        #expect(selected.count == expected.delivered && used.count == expected.delivered)
+        #expect(Set(selected) == Set(audit.opened.prefix(expected.delivered)))
+        #expect(Set(audit.opened).isSubset(of: Set(ids)))
+        if expected.opened == 0 {
+            #expect(audit.physicalReads.isEmpty)
+            #expect(state.app.chats.first { $0.id == f.chat.id }?.messages.last?.text ==
+                    (scenario == .english ? "5" : scenario == .chinese ? "10" : "Checked."))
+        }
+        if [.firstLate, .expired, .late].contains(scenario) { #expect(!trace.omissions.isEmpty) }
     }
 }
 
