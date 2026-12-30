@@ -68,7 +68,9 @@ struct HomeResearchSheet: View {
 
     private var current: Bool { draft.current(in: workspace) }
     private var picking: Bool {
-        draft.page == .compose && draft.pending == nil && draft.review == nil && draft.comparing && choosing
+        // Observe the local navigation state even on the first editor render,
+        // before comparison is enabled in the observable draft.
+        choosing && draft.page == .compose && draft.pending == nil && draft.review == nil && draft.comparing
     }
     private var showCheckChoice: Bool {
         draft.page == .compose && draft.pending == nil && draft.review == nil &&
