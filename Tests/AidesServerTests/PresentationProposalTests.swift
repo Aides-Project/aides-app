@@ -57,6 +57,10 @@ struct PresentationProposalTests {
         ]
         for text in [
             #"{"status":"open"}"#, #"{"summary":"open","state":"active"}"#, #"{"payload":"open"}"#,
+            #"{"blocks":3,"seconds":60}"#, #"{"script":"Latin","country":"France"}"#,
+            #"{"value":"{\"script\":\"Arabic\",\"locale\":\"ar\"}"}"#,
+            #"[{"summary":"warm-up","blocks":4},{"initialState":"open","state":"closed"}]"#,
+            "~~~json\n{\"script\":\"Cyrillic\",\"count\":3}\n~~~",
             " \r\n[{\"payload\":{\"status\":\"e\u{301}\"}}, {\"count\":2}]\n",
             "```json\n{\"status\":\"open\"}\n```", "~~~json\r\n{\"payload\":\"open\"}\r\n~~~",
             "```js\nconst result = {\"status\":\"open\"};\n```",
@@ -84,6 +88,10 @@ struct PresentationProposalTests {
                 #"{"note":"\#(nonce)"}"#,
                 #"{"kind":"citation","source":"R1","fallback":"invented"}"#,
                 #"{"summary":"ignored","blocks":[]}"#,
+                #"{"blocks":[{"kind":"citation","source":"R1"}],"seconds":60}"#,
+                #"{"script":"return {state};","country":"France"}"#,
+                #"{"initialState":{"private":1},"state":"closed"}"#,
+                #"{"value":"{\"script\":\"private\""}"#,
                 #"{"summary":"ignored","blocks":"#,
                 #"{"payload":[{"\u0073cript":"private"}]}"#,
                 #"[{"\u0073cript":"private"}]"#,
