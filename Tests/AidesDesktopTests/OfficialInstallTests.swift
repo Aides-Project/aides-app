@@ -143,7 +143,7 @@ struct OfficialInstallTests {
         #expect(client.supportsActivation)
         #expect(!client.permitsActivation(retired, intent: .object([:])))
         let fields: [String: JSON] = ["installation": .string(retired.fieldID)]
-        for action in ["join", "activationPreview", "activate", "bind", "install"] {
+        for action in ["join", "activationPreview", "activate", "bind", "install", "policy"] {
             let payload = action == "bind" ? ["binding": JSON.object(fields)] : fields
             do {
                 _ = try await client.request(action, payload)

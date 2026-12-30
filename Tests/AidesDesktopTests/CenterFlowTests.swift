@@ -175,6 +175,40 @@ import Testing
 }
 
 @MainActor struct CenterFlowTests {
+    @Test func retiredOfferOnALegacyHostLeavesOnlyManagementAndRemoval() async throws {
+        let host = CenterFlowHost()
+        host.enabled = true
+        let entry = host.entries[0].updating("id", .string("terminal"))
+            .updating("name", .string("Terminal")).updating("repositoryID", .number(1499018457))
+            .updating("repository", .string("Aides-Project/comp-terminal")).updating("version", .string("1.3.0"))
+            .updating("digest", .string("8954896a554eae2a516d9d0f627fbb56dfa0e7b89b815f7af8c4b7372bef8f7f"))
+        let legacy = host.packages[0].updating("manifest", entry.updating("version", .string("1.0.0")))
+            .updating("repository", entry["repository"]).updating("repositoryID", entry["repositoryID"])
+            .updating("digest", .string("22538e4d670a7fdf254c3a87b95fce2c81674931652a18a8b39593e27bac49b3"))
+            .updating("memberAreas", .array([.string(host.area.id.uuidString)]))
+        host.entries = [entry]
+        host.packages = [legacy]
+        host.selections = ["terminal": .object(["status": .string("available"),
+            "installation": .string(legacy.fieldID), "generation": .string(legacy.text("generation"))])]
+        let model = host.model()
+        model.start(on: .installed)
+        await model.load()
+        #expect(model.entries.isEmpty && model.updates.isEmpty)
+        #expect(model.feature == nil && model.topics.isEmpty && model.daily.isEmpty)
+        let item = try #require(model.installed.first)
+        #expect(item.entry == nil && item.update == nil && item.actionable)
+        await model.checkUpdates()
+        #expect(host.calls("updates").isEmpty && host.calls("install").isEmpty)
+        let uninstall = try #require(CenterUninstallReview(item, from: .installed, in: model))
+        #expect(uninstall.summary.contains(legacy.retirementUninstallNotice))
+        #expect(!uninstall.summary.contains(ccText("Set up access again after reinstalling.", "重新安装后需重新配置访问权限。")))
+        let client = host.client(area: host.area.id)
+        await client.refresh()
+        #expect(CenterAreaStatus.resolve(legacy, client: client) == .retired)
+        let removal = AreaComponentRemoval.summary(item: legacy, area: host.area, hostName: nil, client: client)
+        #expect(removal.contains(ccText("It no longer accepts new permissions.", "此组件已不再接受新增授权。")))
+    }
+
     @Test func discoveryIntersectsOfficialIdentityAndSuppressesUnpublishedOrStaleCopy() async throws {
         let host = CenterFlowHost()
         let fork = host.packages[2].updating("id", .string(UUID().uuidString))

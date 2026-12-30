@@ -6,8 +6,14 @@ import Vapor
 @testable import AidesServer
 
 struct ComponentRetirementTests {
-    private let digest = String(repeating: "a", count: 64)
     private let terminalID = 1499018457
+
+    // Frozen release metadata from the v1 and v2 signed catalogs. Test files
+    // below are independent synthetic contents, never a published archive.
+    private func releasedDigest(_ version: String) -> String {
+        version == "1.0.0" ? "22538e4d670a7fdf254c3a87b95fce2c81674931652a18a8b39593e27bac49b3" :
+            "8954896a554eae2a516d9d0f627fbb56dfa0e7b89b815f7af8c4b7372bef8f7f"
+    }
 
     private func entry(version: String) -> CJ {
         .object([
@@ -15,7 +21,7 @@ struct ComponentRetirementTests {
             "ownerID": .int(368857922), "repositoryID": .int(terminalID),
             "repository": .string("Aides-Project/comp-terminal"), "category": .string("developer"),
             "minAidesVersion": .string("0.8.0"), "description": .string("Fixed commands"),
-            "size": .int(10), "filename": .string("terminal-" + version + ".zip"), "digest": .string(digest),
+            "size": .int(10), "filename": .string("terminal-" + version + ".zip"), "digest": .string(releasedDigest(version)),
             "commit": .string(String(repeating: "c", count: 40)),
             "entries": .array([.object(["kind": .string("connector"), "id": .string("folder")])]),
             "capabilities": .array([])
@@ -60,7 +66,61 @@ struct ComponentRetirementTests {
         #expect(state.installed?.isEmpty != false)
     }
 
+    @Test(arguments: ["1.0.0", "1.3.0"])
+    func storedOfficialOriginSkipsUpdatesButRetainsTheGrantOnRestart(_ version: String) async throws {
+        let f = try await ComponentUpdateTests.Fixture()
+        defer { f.dispose() }
+        let registry = f.gateway.registry, area = f.area.id
+        let origin = ComponentOrigin(repository: "Aides-Project/comp-terminal", ownerID: 368857922,
+                                     repositoryID: terminalID, version: version, digest: releasedDigest(version))
+        let manifest = #"""
+        {"schemaVersion":1,"id":"terminal","name":"Terminal","version":"\#(version)","minAidesVersion":"0.5.0",
+         "connectors":[{"id":"folder","name":"Folder","entry":"connector/folder.json"}]}
+        """#
+        let connector = #"""
+        {"operations":[{"id":"location","name":"Location","effects":["read","execute"],"availability":["view"],
+        "input":{"type":"object"},"output":{"type":"object"},"execution":{"adapter":"cli","program":"/bin/pwd","arguments":["-P"]}}]}
+        """#
+        let record = try await f.service.store.update { state in
+            // Seed the old state directly in the disposable database. The current
+            // installation path must never accept a fresh grant from this origin.
+            let files = ["component.json": Data(manifest.utf8), "connector/folder.json": Data(connector.utf8)]
+            try registry.install(LocalImport(source: "test", files: files), state: &state)
+            let local = try #require(state.installed?.values.first)
+            let key = local.storageKey
+            state.components.areaMembers = [area: [key]]
+            let grant = ComponentBinding(area: area, component: key, kind: .connector, entry: "folder")
+            try state.bind(grant)
+            state.components.settings[grant.id] = .object(["operations": .array([.string("location")])])
+            let frozen = InstalledComponent(manifest: local.manifest, source: origin.digest, hashes: local.hashes,
+                generation: local.generation, installation: local.installation, github: origin,
+                digest: origin.digest, definitions: local.definitions, updatePolicy: "auto")
+            state.installed?[key] = frozen
+            return frozen
+        }
+        let before = await f.service.store.snapshot()
+        let grant = try #require(before.bindings?.first)
+        await #expect(throws: (any Error).self) {
+            try await f.perform("policy", ["installation": .string(record.storageKey), "updatePolicy": .string("manual")])
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        for mode in [ComponentUpdateCoordinator.Trigger.cached, .explicit, .periodic, .online] {
+            let updates = try await reopened.componentUpdates.scan(mode, service: reopened,
+                gateway: f.gateway, distribution: f.distribution)
+            #expect(updates.isEmpty)
+        }
+        #expect(await f.remote.requests.isEmpty)
+        let current = await reopened.store.snapshot()
+        let old = try #require(current.installed?[record.storageKey])
+        #expect(old.github?.retired == true && old.digest == origin.digest && old.effectiveUpdatePolicy == "auto")
+        #expect(old.generation == record.generation)
+        try registry.verifyContents(old)
+        #expect(try current.activeBinding(grant.id).generation == grant.generation)
+        #expect(current.components.settings[grant.id] == before.components.settings[grant.id])
+    }
+
     @Test func frozenInstallationKeepsExistingGrantsButCannotAddOrReactivateThem() throws {
+        let digest = releasedDigest("1.3.0")
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let registry = ComponentRegistry(workspace: root)
         let manifest = try JSONDecoder().decode(ComponentManifest.self, from: Data(#"""
