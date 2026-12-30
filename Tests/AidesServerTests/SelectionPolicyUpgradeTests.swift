@@ -68,6 +68,31 @@ struct SelectionPolicyUpgradeTests {
             if mode == .tools {
                 input.agentToolProof = try host.createDesktopProof(workspace: workspace, device: owner)
             }
+            try #require(state.chatState(for: owner).inputPolicyVersion == AppState.currentInputPolicy)
+            var previous = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
+            previous.removeValue(forKey: "inputPolicyVersion")
+            let oldBytes = try JSONSerialization.data(withJSONObject: previous)
+            let oldRequest = try JSONDecoder().decode(NewMessage.self, from: oldBytes)
+            try #require(oldRequest.inputPolicyVersion == nil)
+            await #expect(throws: Abort.self) {
+                _ = try await service.message(in: chat.id, input: oldRequest, deviceID: owner,
+                                              agentToolRoute: mode == .tools, terminalVersion: choice.agentTools?.terminalVersion)
+            }
+            if mode == .tools {
+                let current = try #require(choice.agentTools?.offer)
+                var offered = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
+                offered["version"] = 1
+                let previous = try JSONDecoder().decode(AgentToolOffer.self, from: JSONSerialization.data(withJSONObject: offered))
+                var reused = input
+                reused.selection?.agentTools = AgentToolGrant(offer: previous, web: true, terminal: true, terminalVersion: 2)
+                await #expect(throws: Abort.self) {
+                    _ = try await service.message(in: chat.id, input: reused, deviceID: owner,
+                                                  agentToolRoute: true, terminalVersion: 2)
+                }
+            }
+            let before = await service.store.snapshot()
+            try #require(before.runs.isEmpty && before.context.calls.isEmpty)
+            // Both failures must precede consumption of the one-shot local proof.
             _ = try await service.message(in: chat.id, input: input, deviceID: owner, agentToolRoute: mode == .tools,
                                           terminalVersion: choice.agentTools?.terminalVersion)
             let queued = await service.store.snapshot()
