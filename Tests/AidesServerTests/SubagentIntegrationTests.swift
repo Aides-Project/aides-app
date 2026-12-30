@@ -120,14 +120,16 @@ struct SubagentIntegrationTests {
             #expect(frame.offers.isEmpty)
             #expect(frame.blocks.allSatisfy { $0.kind == .reference || $0.kind == .progress })
             #expect(frame.blocks.filter { $0.kind == .reference }.count == 1)
+            let page = try #require(frame.pages.count == 1 ? frame.pages.first : nil)
+            let titles = page.items.compactMap { $0["title"]?.text }
+            #expect(page.ids.isEmpty && page.items.allSatisfy { $0.objectValue?.count == 1 })
+            #expect(page.total == 3 && page.partial)
+            let task = titles == ["Kite", "Cedar"]
+            #expect(task || titles == ["Kite", "Lake"])
             if mode == .projected {
-                #expect(frame.titleReferences == [["Kite", "Cedar"]])
-                #expect(frame.pages.isEmpty)
+                #expect(task)
                 return #"{"report":"Task titles checked","quotes":["Cedar"]}"#
             }
-            let page = try #require(frame.pages.count == 1 ? frame.pages.first : nil)
-            let task = page.ids == ["T17", "T42"]
-            #expect(task || page.ids == ["N17", "N42"])
             #expect(!text.contains(task ? "Lake" : "Cedar"))
             #expect(!text.contains(task ? "NoteFinding" : "TaskFinding"))
             #expect(!text.contains(task ? "Check note records" : "Check task records"))
@@ -200,8 +202,9 @@ struct SubagentIntegrationTests {
             if instructions.contains("Next step only.") { return #"{"action":"answer"}"# }
             if mode == .stale || mode == .unauthorized { return "Need a valid selection." }
             if mode == .projected {
-                #expect(frame.titleReferences == [["Kite", "Cedar"]])
-                return frame.titleReferences.flatMap { $0 }.joined(separator: ", ")
+                let titles = frame.pages.flatMap(\.items).compactMap { $0["title"]?.text }
+                #expect(titles == ["Kite", "Cedar"])
+                return titles.joined(separator: ", ")
             }
             if mode == .overlap || mode == .follow {
                 #expect(text.contains(mode == .follow ? "RevisedFinding" : "TaskFinding"))
@@ -228,13 +231,9 @@ struct SubagentIntegrationTests {
         let result = try await SubagentFixture.run(question, grants: grants, solo: scenario == .solo,
             clock: receiver.clock, setup: { await receiver.prepare($0, $1) }) { try await receiver.respond($0) }
         let planned = await receiver.planned
-        if scenario == .unauthorized && !singleAuthorizedList {
-            // A comparison naming both tables cannot be offered as a single-table job.
-            #expect(!planned)
-            #expect(result.calls.allSatisfy { $0.purpose != .lookup })
-        } else {
-            #expect(planned)
-        }
+        // The same one-list grant yields the same menu for both wordings.
+        // The proposed second handle must fail before either read.
+        #expect(planned)
         if [.peerStop, .parentStop, .revoke].contains(scenario) { #expect(await receiver.acted) }
         #expect(result.calls.filter { $0.subagent != nil }.count <= SubagentDispatch.callsPerRun)
         #expect(result.calls.filter { $0.purpose == .lookup && $0.subagent == nil }.count <= LookupLimits.callsPerRun)
@@ -332,8 +331,7 @@ struct SubagentIntegrationTests {
     }
 
     @Test func oneIssuedHandleCannotAuthorizeAnExtraSibling() async throws {
-        // Force the receiver to exercise the mixed batch as well as the
-        // upstream refusal. The single requested table has a valid handle.
+        // A single list has a valid handle even if the question is shorter.
         let result = try await exercise(.unauthorized, singleAuthorizedList: true)
         #expect(result.calls.contains { $0.purpose == .lookup })
         #expect(result.calls.allSatisfy { $0.subagent == nil })
@@ -442,8 +440,9 @@ struct SubagentIntegrationTests {
     }
 
     @Test func noConnectorIsRequiredForIndependentReasoning() async throws {
-        let prompt = "Check two claims independently. North used 21 of 30 units. South used 20 of 24 units. Compare the rates and show the arithmetic."
-        let result = try await SubagentFixture.historicalRun(prompt, grants: "none") { body in
+        let pair = try ReviewedPair.make("Check two claims independently. Compare the rates and show the arithmetic.",
+                                         "North used 21 of 30 units.", "South used 20 of 24 units.")
+        let result = try await SubagentFixture.runPair(pair) { body in
             let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             let instructions = try #require(fields["instructions"] as? String)
             var request = URLRequest(url: URL(fileURLWithPath: "/"))
@@ -452,8 +451,7 @@ struct SubagentIntegrationTests {
             #expect(frame.reads.isEmpty && frame.blocks.allSatisfy { $0.kind != .reference })
             let content = frame.blocks.map(\.text).joined()
             if instructions.contains("Read-only subagent") {
-                let north = content.contains("Compute north rate")
-                #expect(north != content.contains("Compute south rate"))
+                let north = instructions.contains("original I1")
                 let posted = String(decoding: body, as: UTF8.self)
                 #expect(posted.contains(north ? "21 of 30" : "20 of 24"))
                 #expect(!posted.contains(north ? "20 of 24" : "21 of 30"))
@@ -462,7 +460,7 @@ struct SubagentIntegrationTests {
             }
             if instructions.contains("Subagent coordinator") { return #"{"action":"wait"}"# }
             if instructions.contains("\"spawn\"") {
-                return #"{"spawn":[{"goal":"Compute north rate","source":"I1"},{"goal":"Compute south rate","source":"I2"}]}"#
+                return ReviewedPair.plan
             }
             #expect(content.contains("North rate 70%") && content.contains("South rate 83.3%"))
             return "South 20/24 exceeds north 21/30."
@@ -487,24 +485,33 @@ struct SubagentIntegrationTests {
 
     @Test(arguments: ["Translate “Good morning” into French.",
                       "请把「今天下午三点开会，会议室在二楼，记得带电脑和充电器。」翻译成英语。"])
-    func quotedTransformationUsesNoChecks(_ question: String) async throws {
-        await #expect(throws: SubagentFixture.AdmissionFailure.grantRejected) {
-            try await SubagentFixture.run(question) { _ in
-                Issue.record("Incompatible manual grant reached dispatch")
-                return "Unexpected"
-            }
-        }
-        let result = try await SubagentFixture.run(question, grants: "none", solo: true) { _ in "Translation" }
+    func directSelectionAndReviewAreSeparateFromQuotedInstructions(_ question: String) async throws {
+        let result = try await SubagentFixture.observe(question, grants: "none", solo: true,
+                                                        clock: .init(), noLookup: true) { _, _ in .text("Translation") }
         #expect(result.calls.map(\.purpose) == [.reply])
         #expect(result.status == .completed && result.receipts.isEmpty)
+        try await plannerChoosesSolo(question)
+    }
+
+    private func plannerChoosesSolo(_ question: String) async throws {
+        let result = try await SubagentFixture.run(question, grants: "none") { body in
+            let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            let rules = try #require(fields["instructions"] as? String)
+            if rules.contains("Next step only.") {
+                #expect(rules.contains("\"spawn\""))
+                return #"{"action":"answer"}"#
+            }
+            #expect(!rules.contains("Read-only subagent"))
+            return "Hi!"
+        }
+        #expect(result.status == .completed && result.answer == "Hi!")
+        #expect(result.calls.map(\.purpose) == [.lookup, .reply])
+        #expect(result.receipts.isEmpty && result.events.allSatisfy { $0.subagents == nil })
     }
 
     @Test(arguments: ["Hello", "What is 12 + 8?", "计算 13 × 81"])
-    func greetingOrArithmeticIsOneDirectReplyEvenWithConsent(_ question: String) async throws {
-        let result = try await SubagentFixture.run(question) { _ in "Hi!" }
-        #expect(result.status == .completed && result.answer == "Hi!")
-        #expect(result.calls.map(\.purpose) == [.reply])
-        #expect(result.receipts.isEmpty && result.events.allSatisfy { $0.subagents == nil })
+    func approvedTeamCanChooseNotToDelegate(_ question: String) async throws {
+        try await plannerChoosesSolo(question)
     }
 }
 #endif

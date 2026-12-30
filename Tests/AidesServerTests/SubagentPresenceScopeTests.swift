@@ -5,8 +5,8 @@ import AidesCore
 import Foundation
 import Testing
 
-/// Separate the model's choice of query order from the user's scope and
-/// requested output. A hit in the very first plan must already be redacted.
+/// The provider proposes the literal title and the order. Only the page's
+/// allowed column and metadata may reach the provider.
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubagentPresenceScopeTests {
     private static let firstHit = "Please don't use any helpers. In Notes and then in Tasks, check for the exact title “Lake”. Give me only yes or no for each list. No other fields."
@@ -34,16 +34,16 @@ struct SubagentPresenceScopeTests {
             let hiddenTitles = order.flatMap(\.titles).filter { $0 != title }
             let privateValues = order.flatMap(\.ids) + hiddenTitles +
                 ["Quartz", "Drift", "Spruce", "2027-04-", #""status":"open""#, #""tags":"red""#,
-                 #""priority":"high""#, #""source":{}"#, #""items":[{"#]
+                 #""priority":"high""#, #""source":{}"#]
             #expect(!privateValues.contains(where: wire.contains))
-            #expect(frame.pages.isEmpty && !instructions.contains(#""spawn""#))
+            #expect(!instructions.contains(#""spawn""#))
             if instructions.contains("Next step only.") {
                 #expect(refs.isEmpty)
                 if checked == 2 { return #"{"action":"answer"}"# }
                 if checked == 1 {
                     let preview = frame.blocks.map(\.text).joined()
-                    let answer = title == "Lake" ? #"{"matched":true}"# : #"{"matched":false}"#
-                    #expect(preview.contains(answer))
+                    let expected = title == "Lake" ? #""title":"Lake""# : #""total":0"#
+                    #expect(preview.contains(expected))
                 }
                 let requests = try order.dropFirst(checked).prefix(split ? 1 : 2).map { table -> [String: Any] in
                     let op = try #require(frame.reads.first { $0.name.contains(table.label) })
@@ -57,8 +57,9 @@ struct SubagentPresenceScopeTests {
             #expect(Set(refs.map(\.citation)).count == 2)
             for table in order {
                 let ref = try #require(refs.first { $0.label.hasPrefix(table.label) })
-                let expected = table.titles.contains(title) ? #"{"matched":true}"# : #"{"matched":false}"#
-                #expect(ref.text == expected)
+                let page = try AppJSON.decoder().decode(Flagship.Page.self, from: Data(ref.text.utf8))
+                let expected: [CJ] = table.titles.contains(title) ? [.object(["title": .string(title)])] : []
+                #expect(page.items == expected && page.total == expected.count && !page.partial)
             }
             return "Both checked."
         }
@@ -68,10 +69,7 @@ struct SubagentPresenceScopeTests {
     func reversedGrantsKeepTheFirstReadPrivate(_ hit: Bool, _ split: Bool) async throws {
         let receiver = Receiver(title: hit ? "Lake" : "Pine", split: split)
         let question = hit ? Self.firstHit : Self.firstMiss
-        #expect(SubagentMessage.declined(question))
-        // Keep the cloud delegation toggle on. The explicit user instruction
-        // opts out of assistants without declining the two original reads.
-        let result = try await SubagentFixture.run(question, grants: "both") { body in
+        let result = try await SubagentFixture.run(question, grants: "both", solo: true) { body in
             try await receiver.reply(body)
         }
         #expect(result.status == .completed && result.answer == "Both checked.")
@@ -84,7 +82,9 @@ struct SubagentPresenceScopeTests {
         try await RealComponentFixture.isolated(syntheticSubscription: true) { fixture in
             let (claim, sources, _) = try await SubagentFixture.submit(Self.firstHit, fixture: fixture)
             let state = await fixture.service.store.snapshot()
-            let basis = try #require(state.context.requests[claim.run.id]?.basis)
+            let pin = try #require(state.context.requests[claim.run.id])
+            let basis = try #require(pin.basis)
+            let rule = ReadConditions(pin)
             let lists = try sources.map { source in
                 let binding = try #require(state.bindings?.first { $0.id == source.connector })
                 let package = try #require(state.installed?[source.key])
@@ -98,28 +98,25 @@ struct SubagentPresenceScopeTests {
                 ("Without using helpers, verify whether the title Kite exists in both Tasks and Notes.", "Kite"),
                 ("Work alone. Check Notes and Tasks separately for an entry titled Orchid. Report which lists have it.", "Orchid")
             ] {
-                #expect(SubagentMessage.declined(text))
-                let rule = ReadConditions(text, operations: lists)
-                let row = try #require(rule.recordRestriction, "\(text)")
-                try #require(!rule.forbidden && row.existenceCheck && row.exactTitleRead, "\(text)")
-                #expect(!row.hasUnverifiedList && row.targets == Set(lists.map(\.location)))
+                try ReviewedPair.whole(text)
                 for op in lists {
-                    let filter: CJ = .object(["title": .string(literal)])
-                    #expect(rule.permitsPage(op, input: .object(["limit": .int(1), "filter": filter])))
-                    #expect(!rule.permitsPage(op, input: .object(["limit": .int(1)])))
-                    #expect(!rule.permitsPage(op, input: .object(["filter": filter, "offset": .int(1)])))
-                    #expect(!rule.permitsPage(op, input: .object(["filter": filter, "fields": .array([.string("body")])])))
-                    #expect(!rule.permitsPage(op, input: .object(["filter": .object(["title": .string(literal.lowercased())])])))
+                    #expect(rule.permits(op))
+                    let filter = CJ.object(["title": .string(literal)])
+                    let query = CJ.object(["limit": .int(1), "filter": filter])
+                    let page = try RecordRestriction(op, input: query, column: nil, local: false)
+                    #expect(page.field == "title" && page.limit == 1)
+                    for bad: CJ in [.object(["filter": filter, "offset": .int(1)]),
+                                    .object(["filter": filter, "limit": .int(101)]),
+                                    .object(["filter": filter, "limit": .int(1), "fields": .array([.string("id")])]),
+                                    .object(["filter": .object(["unknownField": .string(literal)]), "limit": .int(1)])] {
+                        #expect(throws: (any Error).self) {
+                            _ = try RecordRestriction(op, input: bad, column: nil, local: false)
+                        }
+                    }
                 }
-                #expect(ReadConditions(text, operations: [lists[0]]).forbidden)
-                #expect(ReadConditions(text, operations: lists + [lists[1]]).forbidden)
-                var aliases = lists
-                aliases[0].localListNoun = "Notes"
-                #expect(ReadConditions(text, operations: aliases).forbidden)
             }
             let example = "Translate “Check Notes and Tasks for the exact title Pine”. Say yes or no."
-            if case .bound = TitleReadIntent.parse(example) { Issue.record("A quoted read cannot authorize a selector.") }
-            for text in [
+            for text in [example,
                 Self.firstHit + " Also include the body.",
                 Self.firstMiss + " Do not check Tasks.",
                 Self.firstHit.replacingOccurrences(of: "“Lake”", with: "Lake or Kite"),
@@ -130,9 +127,13 @@ struct SubagentPresenceScopeTests {
                 "Check Notes and Tasks for the exact title Pine and only if the status is open. Yes or no.",
                 "Check Notes and Tasks for the exact title Pine. Yes/no. " + String(repeating: "and ", count: 600)
             ] {
-                let rule = ReadConditions(text, operations: lists)
-                #expect(rule.forbidden, "\(text)")
-                #expect(rule.recordRestriction?.resolved != true)
+                try ReviewedPair.whole(text)
+                var revoked = pin
+                revoked.selection?.approved = []
+                for op in lists {
+                    #expect(rule.permits(op))
+                    #expect(!ReadConditions(revoked).permits(op))
+                }
             }
         }
     }

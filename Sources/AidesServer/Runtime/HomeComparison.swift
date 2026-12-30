@@ -72,7 +72,7 @@ struct HomeComparison: Sendable {
     func assigned(_ job: SubagentJob) throws -> Check {
         let p = job.progress
         guard checks.indices.contains(p.ordinal - 1), p.source == .document, !p.local, p.round == 1,
-              !job.mayReadNext, !job.requestedPage, job.previous == nil, job.verification == nil,
+              !job.mayReadNext, !job.requestedPage, job.previous == nil,
               job.messageSource == nil, job.locations.isEmpty else { throw ObsoleteAttempt() }
         let check = checks[p.ordinal - 1]
         guard check.source == p.sourceOrdinal, job.goal == check.focus.instruction else { throw ObsoleteAttempt() }

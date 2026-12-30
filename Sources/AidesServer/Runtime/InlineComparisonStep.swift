@@ -221,7 +221,7 @@ enum InlineComparisonStep: Sendable {
             let source = "I\(row.ordinal)"
             guard job.material == .message, job.messageSource == source, job.previous == nil,
                   job.goal.utf8.elementsEqual(SubagentProtocol.sectionCheck.utf8),
-                  !job.mayReadNext, !job.requestedPage, job.locations.isEmpty, job.verification == nil,
+                  !job.mayReadNext, !job.requestedPage, job.locations.isEmpty,
                   (row.stage == .completed) == (job.result != nil) else { throw ObsoleteAttempt() }
             if let report = job.result {
                 let input = try Self.childInput(row.ordinal, delivery: delivery, origin: origin, model: model)

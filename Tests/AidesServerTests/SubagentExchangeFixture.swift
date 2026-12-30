@@ -39,23 +39,6 @@ enum SubagentFixture {
         }
     }
 
-    static func historicalRun(_ question: String, grants: String, solo: Bool = false,
-                              provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
-        try await historicalObserve(question, grants: grants, solo: solo, clock: .init()) { body, _ in
-            .text(try await provider(body))
-        }
-    }
-
-    static func historicalObserve(_ question: String, grants: String, solo: Bool, clock: LookupClock,
-                        billing: Route = .subscription, verifyRefusal: String? = nil,
-                        setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
-                        provider: @escaping @Sendable (Data, TaskProgressPage) async throws -> SubagentAPI.Reply) async throws -> Report {
-        try await SharedSubagentGrant.$allowReplay.withValue(true) {
-            try await observe(question, grants: grants, solo: solo, clock: clock, billing: billing,
-                              verifyRefusal: verifyRefusal, shareInput: false, setup: setup, provider: provider)
-        }
-    }
-
     static func run(_ question: String, grants: String = "both", solo: Bool = false, clock: LookupClock = .init(),
                     setup: @escaping @Sendable (RealComponentFixture, ClaimedReply) async throws -> Void = { _, _ in },
                     provider: @escaping @Sendable (Data) async throws -> String) async throws -> Report {
