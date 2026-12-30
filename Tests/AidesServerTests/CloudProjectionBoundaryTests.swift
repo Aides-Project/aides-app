@@ -100,9 +100,9 @@ struct CloudProjectionBoundaryTests {
         let decision = try await chat.reply("Remember our mosaic trim is LOCAL-ONLY-Ruby.", answer: "LOCAL-ONLY-Jade.")
         let change = try await chat.reply("更正，镶嵌画饰边改为 LOCAL-ONLY-Blue。", answer: "LOCAL-ONLY-Reply.")
         let rule = try await f.service.store.update { state -> UUID in
-            var note = try #require(state.context.notes[decision.claim.run.id])
-            try #require(note.automatic && note.status == .candidate)
-            note.status = .confirmed
+            try #require(state.context.notes[decision.claim.run.id] == nil)
+            var note = ContextNote(scope:.chat(f.chat.id),type:.decision,
+                                   value:"Our mosaic trim is LOCAL-ONLY-Ruby.",source:decision.claim.origin)
             note.eligible = true
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
             #expect(state.context.notes[note.id]?.eligible == false)
