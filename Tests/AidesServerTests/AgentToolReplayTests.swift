@@ -439,6 +439,7 @@ struct AgentToolReplayTests {
                 #"{"action":"terminal_write","session":"T1","input":"late"}"#, "Unexpected."], event: event)
         try await check(story) { result, bodies in
             switch event {
+            case .approve, .deny, .refusal, .mixedRefusal: throw Invalid.fixture
             case .spentProof, .peerProof:
                 #expect(result.stage == "admission" && result.rejection != nil)
                 #expect(result.tasks == 0 && bodies.isEmpty && result.actions.isEmpty)
