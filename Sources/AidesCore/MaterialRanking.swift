@@ -54,6 +54,7 @@ enum MaterialRanking {
 
 extension SelectedMaterial {
     static func lines(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
+        try options.validate(for: .text)
         let start = Date()
         guard var value = String(data: data, encoding: .utf8), !value.contains("\0") else { throw unsupported }
         if value.first == "\u{feff}" { value.removeFirst() }
@@ -85,7 +86,7 @@ extension SelectedMaterial {
             }
             let hits = try MaterialRanking.hits(options.query, in: fragments)
             guard let first = hits.first else {
-                throw StorageError("No matching text. Select a line range or enter a more specific search.")
+                throw MaterialSelectionError("No matching text. Select a line range or enter a more specific search.")
             }
             var keep = Set<Int>(), available = 3200
             let anchors = Array(hits.prefix(4))

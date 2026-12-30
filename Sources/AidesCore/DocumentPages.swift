@@ -143,10 +143,10 @@ package final class DocumentPages {
     }
 
     static func excerpt(_ data: Data, _ options: MaterialOptions) throws -> MaterialDraft {
+        try options.validate(for: .pdf)
         let reader = try DocumentPages(data)
         let count = reader.document.pageCount
-        let explicit = try options.positions(maximum: count, limit: 12)
-        var pages = try explicit.isEmpty ? MaterialRange.pages(options.query,maximum:count) : explicit
+        var pages = try options.positions(maximum: count, limit: 12)
         let directed = !pages.isEmpty
         var native = [Int:String](), recognized = [Int:String]()
         var draft = MaterialDraft()
@@ -155,7 +155,7 @@ package final class DocumentPages {
             let blanks = (1...count).filter { native[$0]?.isEmpty == true }
             let sparse = (1...count).filter { (1..<100).contains(native[$0]?.utf8.count ?? 0) }
             guard blanks.count + sparse.count <= 8 else {
-                throw StorageError("Too many pages have little searchable text. Select specific PDF pages for recognition.")
+                throw MaterialSelectionError("Too many pages have little searchable text. Select specific PDF pages for recognition.")
             }
             for i in blanks + sparse {
                 recognized[i] = try autoreleasepool { try reader.recognize(reader.render(i), beside: native[i] ?? "") }
@@ -165,23 +165,16 @@ package final class DocumentPages {
                 (native[$0] ?? "") + "\n" + (recognized[$0] ?? "")
             })
             reader.timing["search"] = SelectedMaterial.ms(start)
-            if count <= 3 { pages = Array(1...count) }
-            else if options.query.isEmpty { pages = [1,(count+1)/2,count] }
-            else if !hits.isEmpty {
-                let top = hits[0]+1
-                var selected = Set(hits.prefix(3).map { $0+1 })
-                for near in [top-1,top+1] where selected.count < 3 && (1...count).contains(near) { selected.insert(near) }
-                pages = selected.sorted()
-            } else {
-                throw StorageError("No match in the text checked. Images may contain more. Enter a PDF page number to review it.")
+            guard !hits.isEmpty else {
+                throw MaterialSelectionError("No match in the text checked. Images may contain more. Enter a PDF page number to review it.")
             }
+            pages = hits.prefix(3).map { $0+1 }.sorted()
         }
         guard !options.pixels || pages.count <= ChatImageSnapshot.maximumImageCount else {
-            throw StorageError("Choose up to three pages to include images.")
+            throw MaterialSelectionError("Choose up to three pages to include images.")
         }
         let list = pages.map(String.init).joined(separator: ",")
-        let selection = directed ? (explicit.isEmpty ? "Pages from draft" : "Selected pages") :
-            (options.query.isEmpty ? "Sample" : "Search preview")
+        let selection = directed ? "Selected pages" : "Search preview"
         draft.coverage = ["\(selection) · p. \(list) / \(count). Only listed pages included. OCR can miss or misread values.",
             options.pixels ? "Use only separate images with the matching version and page number." :
             "Text only. No pixels. Chart heights, colours and spatial relationships are unverified."]
