@@ -28,6 +28,32 @@ struct PreviousAnswerBoundaryTests {
         #expect(before.runs.map(\.id) == after.runs.map(\.id))
     }
 
+    @Test func aReopenedTaskStillNamesExactlyTheApprovedPredecessor() async throws {
+        let fixture = try await OperationFixture()
+        defer { fixture.cleanup() }
+        let chat = ContinuityConversation(fixture: fixture)
+        _ = try await chat.reply("Choose a name for the bridge.", answer: "Far Shore")
+        let prior = try await chat.reply("Suggest a name for the mural.", answer: "Zia")
+        let question = "Just the name from your previous answer."
+        let request = NewMessage(text: question, modelID: fixture.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+            toolkitMailAccountID: nil, selection: nil)
+        _ = try await chat.service.message(in: fixture.chat.id, input: request, deviceID: fixture.peer)
+        let reopened = try await AidesService(host: fixture.service.host)
+        let claim = try #require(try await reopened.store.claimQueuedReply())
+        let live = await reopened.store.snapshot()
+        let input = try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: live)
+        #expect(input.history.compactMap(\.sourceMessageID) == [prior.claim.origin, prior.claim.run.id])
+        try await reopened.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, true)), device: fixture.owner)
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, false)), device: fixture.owner)
+        }
+        let changed = await reopened.store.snapshot()
+        #expect(throws: (any Error).self) {
+            try ChatContextPreparation.prepare(work: claim.run, model: fixture.model, snapshot: changed)
+        }
+    }
+
     @Test(arguments: Variation.allCases, [false,true])
     func anUnresolvedPreviousAnswerCannotFallBackToEarlierPairs(_ variation: Variation, english: Bool) async throws {
         let fixture = try await OperationFixture()
@@ -65,6 +91,10 @@ struct PreviousAnswerBoundaryTests {
             let input = try plan.input.reviewableText()
             #expect(!input.contains("XY319") && !input.contains("BV227"))
             let policy = DispatchPolicy(claim: claim, model: fixture.model, plan: plan, registry: chat.registry)
+            #expect(plan.input.preference == nil)
+            #expect(plan.input.excerpts.isEmpty && plan.input.attachments.isEmpty && plan.input.userUpdates.isEmpty)
+            #expect(plan.input.blocks.map(\.kind).isEmpty, "Non-history blocks \(plan.input.blocks.map(\.kind))")
+            #expect(plan.trace.sources.isEmpty, "Source types \(plan.trace.sources.map(\.kind))")
             try policy.validate(approved)
             // Same pin and dependencies, different bytes, order, or an
             // incomplete pair. Authority is checked against the final frame.
