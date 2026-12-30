@@ -40,7 +40,10 @@ struct WorkspaceDispatchAreaReadTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["desktop", "peer", "home", "sameArea", "sameAreaNoLookup", "noLookup", "revoke", "changedModel", "retry"])
+    @Test(.timeLimit(.minutes(1)), arguments: [
+        "desktop", "peer", "home", "sameArea", "sameAreaNoLookup", "noLookup", "ordinary",
+        "sameAreaMessageOnly", "messageOnly", "revoke", "changedModel", "retry"
+    ])
     func crossAreaLookupAtTheTransportBoundary(_ mode: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -65,7 +68,8 @@ struct WorkspaceDispatchAreaReadTests {
         let model = try #require(enabled.chatModels.first)
         let finance = Area(name: "Finance", icon: .book, sortOrder: 0)
         let travel = Area(name: "Travel", icon: .book, sortOrder: 1)
-        let sameArea = mode == "sameArea" || mode == "sameAreaNoLookup"
+        let sameArea = mode == "sameArea" || mode == "sameAreaNoLookup" || mode == "sameAreaMessageOnly"
+        let isolated = mode == "messageOnly" || mode == "sameAreaMessageOnly"
         let noLookup = mode == "noLookup" || mode == "sameAreaNoLookup"
         let chat = Chat(title: "Audit", role: .task, areaID: mode == "home" ? nil : sameArea ? finance.id : travel.id)
         func note(_ title: String, _ text: String, eligible: Bool = true) -> ContextNote {
@@ -104,12 +108,15 @@ struct WorkspaceDispatchAreaReadTests {
 
         var consent = TurnSelection(revision: revision)
         consent.modelID = model.id
+        consent.preferenceRevision = snapshot.app.settings.preferenceRevision
         consent.connectionID = connection
         consent.credentialRevision = enabled.cloudConnection(for: model)?.credentialRevision
-        consent.lookup = !noLookup
+        consent.lookup = !noLookup && !isolated
+        if isolated { consent.messageOnly = true }
         let message = NewMessage(text: "Find my airfare reimbursement in Finance", modelID: model.id,
             approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: consent)
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: mode == "ordinary" ? nil : consent,
+            expectedRoute: try #require(ChatModelRoute(model, in: snapshot.app)), requestID: UUID())
         _ = try await service.message(in: chat.id, input: message, deviceID: origin)
         let claim = try #require(try await service.store.claimQueuedReply())
         let task = claim.run.id
@@ -164,7 +171,7 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(final.components.shares?.isEmpty != false)
         #expect(final.context.notes[old.id]?.eligible == false)
         let lookupBodies = bodies.filter { $0.contains("search_workspace(query)") }
-        #expect(lookupBodies.count == (noLookup ? 0 : 2))
+        #expect(lookupBodies.count == (isolated ? 0 : 2))
         let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") || $0.contains("medical record 888") }
         #expect(!leakedBeforeRead)
         if mode == "revoke" || mode == "changedModel" {
@@ -174,7 +181,7 @@ struct WorkspaceDispatchAreaReadTests {
             return
         }
         try #require(outcome == .completed)
-        if noLookup {
+        if isolated {
             #expect(bodies.count == 1 && bodies.first?.contains("search_workspace") == false)
             return
         }

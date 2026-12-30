@@ -21,7 +21,7 @@ struct WorkspaceLookupTests {
 
         init(_ question: String = "财务里还有哪些报销没交？", cloud: Bool = false,
              lookup: Bool = false, home: Bool = false, selected: Bool = false,
-             count: Int = 1) async throws {
+             count: Int = 1, isolated: Bool = false) async throws {
             let connection = CloudConnection(method: .openAIKey, isEnabled: true)
             model = cloud ? ModelProfile(name: "Fixture", kind: .openAI, endpoint: "", model: "fixture",
                 hasCredential: true, connectionID: connection.id) :
@@ -56,6 +56,8 @@ struct WorkspaceLookupTests {
             selection.modelID = model.id
             selection.connectionID = cloud ? connection.id : nil
             selection.lookup = lookup
+            selection.preferenceRevision = state.app.settings.preferenceRevision
+            if isolated { selection.messageOnly = true }
             if selected {
                 let request = WorkspaceSearchRequest(workspace: try state.resolve(chat).workspaceID,
                     draft: OptionsRequest(chat), query: "报销", kind: .memory)
@@ -66,7 +68,7 @@ struct WorkspaceLookupTests {
             var request = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: run.id,
                 origin: message.id, modelID: model.id, connectionID: cloud ? connection.id : nil,
                 credentialRevision: nil, preferenceRevision: 0, cutoff: 0,
-                selection: selected || cloud || lookup ? selection : nil)
+                selection: selected || cloud || lookup || isolated ? selection : nil)
             request.attemptID = UUID()
             try request.freeze(work: run, model: model, in: state)
             pin = request
@@ -82,17 +84,21 @@ struct WorkspaceLookupTests {
         }
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func onlyTurnSelectionOffersWorkspaceSearch(_ cloud: Bool, _ lookup: Bool) async throws {
+    enum Mode { case ordinary, explicit, isolated }
+
+    @Test(arguments: [false, true], [Mode.ordinary, .explicit, .isolated])
+    func discoveryDependsOnFrozenScopeAndNeverReadsByItself(_ cloud: Bool, _ mode: Mode) async throws {
+        let isolated = mode == .isolated
         for text in ["过程记录：完成接缝处理。", "计划分两步。", "按原安排继续。", "My plan is to test fabric.",
                      "Our records are complete.", "查阅工作区里的资料", "我有哪些会议", "找一下上次资料",
                      "财务报销", "What is my schedule?", "Find our invoices", "不要搜索。", "Don't look anything up."] {
-            let f = try await Fixture(text, cloud: cloud, lookup: lookup)
+            let f = try await Fixture(text, cloud: cloud, lookup: mode == .explicit, isolated: isolated)
             var turn = try await f.turn()
-            #expect(turn.needsLookup == lookup)
-            #expect(f.pin.basis?.lookupScope == (lookup ? .standard : .noDiscovery))
-            #expect((f.pin.basis?.workspaceRead != nil) == lookup)
-            if lookup {
+            #expect(turn.needsLookup == !isolated)
+            #expect(f.pin.permitsWorkspaceDiscovery == !isolated)
+            #expect(f.pin.basis?.lookupScope == (isolated ? .messageOnly : .standard))
+            #expect((f.pin.basis?.workspaceRead != nil) == !isolated)
+            if !isolated {
                 let plan = try turn.plan(.lookup, model: f.model)
                 #expect(plan.input.currentMessage.text == text)
                 #expect(try plan.input.reviewableText().contains("search_workspace(query)"))
@@ -172,17 +178,19 @@ struct WorkspaceLookupTests {
                 try plan.dependencies.validate(f.pin, state: revoked, registry: f.audit.registry)
             }
         }
-        let noCloud = try await Fixture(cloud: true, lookup: false)
-        #expect(try await !noCloud.turn().needsLookup)
+        let isolated = try await Fixture(cloud: true, isolated: true)
+        #expect(try await !isolated.turn().needsLookup)
         let greeting = try await Fixture("你好！")
-        #expect(try await !greeting.turn().needsLookup)
+        var greetingTurn = try await greeting.turn()
+        #expect(greetingTurn.needsLookup && greetingTurn.reads == 0)
+        #expect(try greetingTurn.plan(.reply, model: greeting.model).trace.sources.isEmpty)
         #expect(greeting.audit.recorded.allSatisfy { !$0.action.contains("workspace") })
     }
 
-    @Test func explicitReferenceDoesNotGrantCloudSearchAndCannotBeTrimmed() async throws {
+    @Test func explicitReferenceIsOpenedOnceWithoutAutomaticSearchAndCannotBeTrimmed() async throws {
         let f = try await Fixture("请解释", cloud: true, lookup: false, selected: true)
         var turn = try await f.turn()
-        #expect(!turn.needsLookup)
+        #expect(turn.needsLookup)
         var plan = try turn.plan(.reply, model: f.model)
         let point = try #require(plan.trace.sources.first?.location.workspaceSource)
         #expect(point.id == f.note.id && plan.dependencies.mandatory.contains(.workspace(point)))

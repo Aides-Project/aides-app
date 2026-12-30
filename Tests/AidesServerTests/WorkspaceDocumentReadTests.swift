@@ -2,6 +2,7 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
+import struct Vapor.Abort
 @testable import AidesServer
 
 struct WorkspaceDocumentReadTests {
@@ -30,7 +31,7 @@ struct WorkspaceDocumentReadTests {
     @Test(arguments: [false, true], [
         "Do not use Standard.md.", "Do not use Index.md. Summarize the selected file.", "Find and use Standard.md."
     ])
-    func onlyTheSignedSelectionGrantsTheDocument(_ only: Bool, _ question: String) async throws {
+    func signedSelectionPinsTheDocumentAndOnlyExclusiveUseBlocksDiscovery(_ only: Bool, _ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let (f, initial, doc) = try fixture(root, question: question)
@@ -42,9 +43,11 @@ struct WorkspaceDocumentReadTests {
         let hit = try await gateway.searchWorkspace(search, caller: .page(device: f.pin.deviceID, draft: draft), in: initial)
         let source = try #require(hit.hits.first?.source)
         try #require(source.id == doc.id)
-        // A signed hit on the paired device grants nothing to the unselected turn.
-        #expect(f.pin.selection == nil && f.pin.basis?.workspaceRead == nil)
-        await #expect(throws: OperationGateway.Denied.self) {
+        // The task predates this grant. A later page signature cannot refresh its frozen catalog.
+        #expect(f.pin.selection == nil && f.pin.basis?.defaultTools == true)
+        #expect(f.pin.basis?.workspaceRead != nil)
+        #expect(throws: StorageError.self) { try initial.validateWorkspaceSource(source, for: f.pin) }
+        await #expect(throws: StorageError.self) {
             try await gateway.readWorkspace(source, caller: .run(f.pin), in: initial)
         }
 
@@ -61,7 +64,8 @@ struct WorkspaceDocumentReadTests {
         try pin.freeze(work: f.work, model: f.model, in: initial)
         try pin.validateFormat()
         #expect(pin.basis?.recall == (only ? .selectedOnly : .standard))
-        #expect(pin.basis?.blocksDiscovery == true && pin.basis?.workspaceRead?.hasSearchTargets == false)
+        #expect(pin.basis?.blocksDiscovery == only)
+        #expect(pin.basis?.workspaceRead?.hasSearchTargets == !only)
         try initial.validateWorkspaceSource(source, for: pin)
 
         var state = initial
@@ -69,7 +73,13 @@ struct WorkspaceDocumentReadTests {
         let base = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: state)
         var session = try await TurnSession(pin, latest: fixedState(state), work: f.work, model: f.model,
                                             registry: f.registry, base: base)
-        #expect(!session.needsLookup)
+        #expect(session.needsLookup == !only)
+        if only {
+            let blocked = await #expect(throws: Abort.self) {
+                try await gateway.searchWorkspace(search, caller: .run(pin), in: state)
+            }
+            #expect(blocked?.status.code == 403)
+        }
         let plan = try session.plan(.reply, model: f.model)
         #expect(plan.input.currentMessage.text == question)
         #expect(plan.dependencies.mandatory.contains(.workspace(source)))
@@ -77,6 +87,9 @@ struct WorkspaceDocumentReadTests {
         #expect(try plan.input.reviewableText().contains("Synthetic airline invoice"))
         try plan.dependencies.validate(pin, state: state, registry: f.registry)
 
+        let events = f.audit.recorded.filter { $0.scope.run == f.work.id }
+        #expect(events.filter { $0.action == "read_workspace" }.count == 1)
+        #expect(!events.contains { $0.action == "search_workspace" })
         let reads = f.audit.physicalReads
         state.components.datasets[doc.binding]?.revision += 1
         #expect(throws: (any Error).self) { try plan.dependencies.validate(pin, state: state, registry: f.registry) }
@@ -84,6 +97,44 @@ struct WorkspaceDocumentReadTests {
             try await gateway.readWorkspace(source, caller: .run(pin), in: state)
         }
         #expect(f.audit.physicalReads == reads)
+    }
+
+    @Test func ordinaryDirectoryRequiresAnExplicitSearchAndOpenOfTheFrozenDocument() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (f, initial, doc) = try fixture(root)
+        var state = initial
+        var pin = ContextRequest(scope: try state.resolve(state.app.chats[0]), deviceID: f.pin.deviceID, taskID: f.work.id,
+            origin: f.work.inputMessageID, modelID: f.model.id, connectionID: nil, credentialRevision: nil,
+            preferenceRevision: state.app.settings.preferenceRevision, cutoff: state.app.revision,
+            selection: nil, contextLength: f.model.contextLength, attemptID: UUID())
+        try pin.freeze(work: f.work, model: f.model, in: state)
+        try pin.validateFormat()
+        state.context.requests[f.work.id] = pin
+        let base = try ChatContextPreparation.prepare(work: f.work, model: f.model, snapshot: state)
+        let live = fixedState(state)
+        var turn = try await TurnSession(pin, latest: live, work: f.work, model: f.model, registry: f.registry, base: base)
+        let menu = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(menu.contains("search_workspace(query)") && !menu.contains("Synthetic airline invoice"))
+        #expect(f.audit.physicalReads.isEmpty && turn.reads == 0)
+        let result = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"invoice"}]}"#, latest: live)
+        #expect(result.gained && result.verified == 0)
+        let unopened = try turn.plan(.reply, model: f.model)
+        #expect(unopened.trace.sources.isEmpty && unopened.verifiedIDs.isEmpty)
+        #expect(try !unopened.input.reviewableText().contains("Synthetic airline invoice"))
+        let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let handle = try #require(directory.firstMatch(of: /w[0-9a-f]{12}/)?.output)
+        let read = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
+        let opened = try await turn.evaluate(read, latest: live)
+        #expect(opened.verified == 1 && turn.reads == 2)
+        let plan = try turn.plan(.reply, model: f.model)
+        let source = try #require(plan.trace.sources.first?.location.workspaceSource)
+        #expect(source.id == doc.id && source.kind == .document && !source.signature.isEmpty)
+        #expect(try plan.input.reviewableText().contains("Synthetic airline invoice"))
+        try plan.dependencies.validate(pin, state: state, registry: f.registry)
+        state.components.datasets[doc.binding]?.revision += 1
+        #expect(throws: (any Error).self) { try plan.dependencies.validate(pin, state: state, registry: f.registry) }
+        #expect(Set(f.audit.physicalReads) == [doc.id])
     }
 
     @Test func homeAndOtherAreaUseTheImportedVersionOnly() async throws {

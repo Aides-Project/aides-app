@@ -2,7 +2,6 @@ import AidesCore
 import AidesExecution
 import Foundation
 import Testing
-import struct Vapor.Abort
 @testable import AidesServer
 
 struct WorkspaceMessagePermissionTests {
@@ -18,16 +17,18 @@ struct WorkspaceMessagePermissionTests {
     }
 
     private func submit(_ f: OperationFixture, in chat: Chat, selected: WorkspaceSource? = nil,
-                        lookup: Bool = false) async throws -> ClaimedReply {
+                        lookup: Bool = false, isolated: Bool = false) async throws -> ClaimedReply {
         let state = await f.service.store.snapshot()
         var choice = TurnSelection(revision: try #require(state.contextRevision))
         choice.modelID = f.model.id
         choice.preferenceRevision = state.app.settings.preferenceRevision
         choice.lookup = lookup
+        if isolated { choice.messageOnly = true }
         if let selected { choice.workspaceSources = [selected] }
         let message = NewMessage(text: selected == nil ? "Find Stonehaven in the workspace." : "What color was chosen?",
             modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selected == nil && !lookup ? nil : choice)
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selected == nil && !lookup && !isolated ? nil : choice,
+            expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), requestID: UUID())
         _ = try await f.service.message(in: chat.id, input: message, deviceID: f.peer)
         return try #require(try await f.service.store.claimQueuedReply())
     }
@@ -66,18 +67,11 @@ struct WorkspaceMessagePermissionTests {
         let pin = try #require(state.context.requests[claim.run.id])
         #expect(pin.selection?.workspaceSources == [chosen])
         #expect(pin.selection?.lookup == lookup)
-        #expect(pin.basis?.blocksDiscovery == !lookup)
+        #expect(pin.basis?.blocksDiscovery == false && pin.permitsWorkspaceDiscovery)
         #expect(pin.basis?.workspaceRead?.hasSearchTargets == false)
         for query in [search, other] {
-            if lookup {
-                // Even with search enabled, the paused chat cannot appear in the directory.
-                #expect(try await gateway.searchWorkspace(query, caller: .run(pin), in: state).hits.isEmpty)
-            } else {
-                let denial = await #expect(throws: Abort.self) {
-                    try await gateway.searchWorkspace(query, caller: .run(pin), in: state)
-                }
-                #expect(denial?.status.code == 403)
-            }
+            // The exact selected origin does not unpause its chat or expose its neighbors.
+            #expect(try await gateway.searchWorkspace(query, caller: .run(pin), in: state).hits.isEmpty)
         }
         await #expect(throws: (any Error).self) { try await gateway.readWorkspace(sibling, caller: .run(pin), in: state) }
         let plan = try await chat.plan(claim)
@@ -283,17 +277,24 @@ struct WorkspaceMessagePermissionTests {
                                      registry: chat.registry, base: base, recovering: recovering)
     }
 
-    @Test func askingToSearchDoesNotGrantDiscovery() async throws {
+    @Test(arguments: [false, true])
+    func askingToSearchDoesNotOverrideIsolationOrReadAutomatically(_ isolated: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let destination = try await seed(f)
-        let claim = try await submit(f, in: destination)
+        let claim = try await submit(f, in: destination, isolated: isolated)
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        #expect(pin.selection == nil && pin.basis?.workspaceRead == nil)
+        #expect((pin.selection == nil) == !isolated)
+        #expect((pin.basis?.workspaceRead != nil) == !isolated)
         var turn = try await session(chat, pin: pin, work: claim.run, state: state)
-        #expect(!turn.needsLookup)
+        #expect(turn.needsLookup == !isolated)
+        if isolated {
+            let search = #"{"requests":[{"op":"search_workspace","query":"Stonehaven"}]}"#
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(search, latest: fixedState(state)) }
+        }
+        #expect(turn.reads == 0)
         let plan = try turn.plan(.reply, model: f.model)
         #expect(plan.input.currentMessage.text == "Find Stonehaven in the workspace.")
         #expect(plan.trace.sources.compactMap(\.location.workspaceSource).isEmpty)
@@ -301,15 +302,17 @@ struct WorkspaceMessagePermissionTests {
         #expect(!text.contains("cedar red") && !text.contains("DUSK53"))
     }
 
-    @Test func aPausedSourceRevokesAutomaticDispatchAndRecoveryEvenAfterReenable() async throws {
+    @Test(arguments: [false, true])
+    func aPausedSourceRevokesAutomaticDispatchAndRecoveryEvenAfterReenable(_ lookup: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let destination = try await seed(f)
-        let claim = try await submit(f, in: destination, lookup: true)
+        let claim = try await submit(f, in: destination, lookup: lookup)
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        #expect(pin.selection?.lookup == true && pin.selection?.workspaceSources == nil)
+        #expect((pin.selection?.lookup == true) == lookup && pin.selection?.workspaceSources == nil)
+        #expect(pin.permitsWorkspaceDiscovery)
         #expect(pin.basis?.selectionPolicy == AppState.currentInputPolicy && pin.basis?.workspaceRead?.hasSearchTargets == true)
         var turn = try await session(chat, pin: pin, work: claim.run, state: state)
         let menu = try turn.plan(.lookup, model: f.model)
@@ -344,7 +347,7 @@ struct WorkspaceMessagePermissionTests {
 
         try await restore(state)
         // A stored pre-policy grant cannot be resumed as an explicit search.
-        for version in [nil, 1] as [Int?] {
+        for version in [nil, 1, 2] as [Int?] {
             var legacy = state
             var oldPin = pin
             oldPin.basis?.selectionPolicy = version
