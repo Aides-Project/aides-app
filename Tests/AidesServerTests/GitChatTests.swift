@@ -82,7 +82,8 @@ struct GitChatTests {
             "locales/en.json":Data(#"{"title":"Repository"}"#.utf8)])
     }
 
-    private func install(_ repo: Repository, _ f: OperationFixture, _ registry: ComponentRegistry) async throws -> (UUID, UUID) {
+    private func install(_ repo: Repository, _ f: OperationFixture, _ registry: ComponentRegistry,
+                         operations: [String] = ["status", "diff"]) async throws -> (UUID, UUID) {
         try LocalImport.makeDirectory(registry.data)
         let area = try #require(f.chat.areaID)
         let package = archive()
@@ -99,7 +100,7 @@ struct GitChatTests {
             try JSONEncoder().encode(["path":repo.folder.path]).write(to: registry.data.appending(path:token.uuidString + ".directory"))
             try state.saveBinding(.object(["installation":.string(id), "area":.id(area), "kind":.string("connector"),
                 "entry":.string("source"), "resources":.array([.string("repository")]), "directoryToken":.id(token),
-                "operations":.array([.string("status"),.string("diff")])]), registry:registry)
+                "operations":.array(operations.map(CJ.string))]), registry:registry)
             let binding = try #require(state.bindings?.last?.id)
             try state.saveBinding(.object(["installation":.string(id), "area":.id(area), "kind":.string("view"),
                 "entry":.string("panel"), "connector":.id(binding)]), registry:registry)
@@ -162,18 +163,77 @@ struct GitChatTests {
                 credentialRevision: nil, preferenceRevision: 0, cutoff: state.app.revision, selection: choice)
             try request.freeze(work: work, model: model, in: state)
             let basis = try #require(request.basis)
-            #expect(basis.operationGrants == nil && basis.selectedConnectors == nil)
-            #expect(basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead == nil)
+            let explicit = selected && model.kind.isLocal
+            #expect(basis.namedFile == nil)
+            #expect(basis.selectedConnectors == (explicit ? [binding] : nil))
+            #expect(basis.notes.isEmpty && basis.documents.isEmpty && basis.workspaceRead != nil)
+            let source = try #require(state.bindings?.first { $0.id == binding })
+            let pack = try #require(state.installed?[source.component])
+            let actions = try ComponentContextRead.available(source, package:pack, state:state, basis:basis, offset:0)
+            #expect(actions.map(\.id) == (explicit ? ["status","diff"] : []))
         }
     }
 
-    @Test func diffOnlyDoesNotGrantRepositoryStatus() async throws {
+    @Test(arguments: [false, true])
+    func discoveryCannotReadAnUnselectedRepository(_ selectSibling: Bool) async throws {
+        let repo = try Repository()
+        defer { repo.remove() }
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let registry = ComponentRegistry(workspace:f.service.host.directory)
+        let (id, _) = try await install(repo, f, registry)
+        var selected = [UUID]()
+        let sibling = selectSibling ? try Repository() : nil
+        defer { sibling?.remove() }
+        if let sibling {
+            let path = sibling.folder.path
+            let other = try await f.service.store.update { state -> UUID in
+                let original = try #require(state.bindings?.first { $0.id == id })
+                let token = UUID()
+                try JSONEncoder().encode(["path":path]).write(to:registry.data.appending(path:token.uuidString + ".directory"))
+                return try state.saveBinding(.object(["installation":.string(original.component), "area":.id(original.area),
+                    "kind":.string("connector"), "entry":.string("source"), "resources":.array([.string("repository")]),
+                    "directoryToken":.id(token), "operations":.array([.string("status")])]),registry:registry,device:f.owner)
+            }
+            selected = [other]
+        }
+        var choice = TurnSelection(revision:await f.service.store.snapshot().contextRevision ?? 0)
+        choice.lookup = true
+        choice.modelID = f.model.id
+        choice.approved = selected
+        let input = NewMessage(text:"Read status and the diff for one.txt.",modelID:f.model.id,approveCloud:false,
+            cloudPreferenceRevision:nil,computerObservation:nil,attachments:nil,toolkitResourceID:nil,
+            toolkitMailAccountID:nil,selection:choice)
+        _ = try await f.service.message(in:f.chat.id,input:input,deviceID:f.owner)
+        let claim = try #require(try await f.service.store.claimQueuedReply())
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let gateway = OperationGateway(registry:registry)
+        let (_, catalog) = try gateway.runCatalog(for:pin,in:state,local:true,checking:nil)
+        #expect(catalog.operations.map(\.binding.id) == selected)
+        let binding = try #require(state.bindings?.first { $0.id == id })
+        for name in ["status","diff"] {
+            let args = name == "status" ? CJ.object([:]) : .object(["path":.string("one.txt")])
+            await #expect(throws:(any Error).self) {
+                try await gateway.invokeAgent(store:f.service.store,request:pin,binding:binding,operation:name,
+                    input:args,host:f.service.host,delivery:.init(testHostHandler: { _ in
+                        Issue.record("An unselected repository reached the command host")
+                        throw ComponentAdapterError.denied
+                    }))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func diffOnlyDoesNotGrantRepositoryStatus(_ archived: Bool) async throws {
         let repo = try Repository()
         defer { repo.remove() }
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let registry = ComponentRegistry(workspace: f.service.host.directory)
-        let (id, _) = try await install(repo, f, registry)
+        let (id, _) = try await install(repo, f, registry, operations: archived ? ["status","diff"] : ["diff"])
+        try repo.write("one.txt", "allowed")
+        try repo.write("other.txt", "not selected by the legacy grant")
         var choice = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
         choice.modelID = f.model.id
         choice.approved = [id]
@@ -182,6 +242,21 @@ struct GitChatTests {
             toolkitMailAccountID: nil, selection: choice)
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let claim = try #require(try await f.service.store.claimQueuedReply())
+        if archived {
+            // Recreate the narrower persisted ceiling independently of the
+            // message. The current connector itself grants both operations.
+            try await f.service.store.update { state in
+                var saved = try #require(state.context.requests[claim.run.id])
+                let digest = LocalImport.digest(Data("one.txt".utf8))
+                let bytes = try JSONEncoder().encode(CJ.object(["digest":.string(digest),
+                    "gitPathDigest":.string(digest),"repositoryStatus":.bool(false)]))
+                saved.basis?.namedFile = try JSONDecoder().decode(TaskBasis.NamedFile.self,from:bytes)
+                saved.basis?.lookupScope = .namedDocument
+                saved.basis?.recall = .excluded
+                try saved.validateFormat()
+                state.context.requests[claim.run.id] = saved
+            }
+        }
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let gateway = OperationGateway(registry: registry)
@@ -192,6 +267,15 @@ struct GitChatTests {
             try await gateway.invokeAgent(store: f.service.store, request: pin, binding: binding,
                                           operation: "status", input: .object([:]), host: f.service.host)
         }
+        if archived {
+            await #expect(throws:(any Error).self) {
+                try await gateway.invokeAgent(store:f.service.store,request:pin,binding:binding,operation:"diff",
+                    input:.object(["path":.string("other.txt")]),host:f.service.host)
+            }
+        }
+        let diff = try await gateway.invokeAgent(store:f.service.store,request:pin,binding:binding,operation:"diff",
+            input:.object(["path":.string("one.txt")]),host:f.service.host)
+        #expect(diff["path"] == .string("one.txt"))
     }
 
     @Test(arguments: ["status", "diff"])
@@ -235,12 +319,12 @@ struct GitChatTests {
             let gateway = OperationGateway(registry: registry)
             await #expect(throws: (any Error).self) {
                 try await gateway.invokeAgent(store: service.store, request: pin, binding: operation.binding,
-                    operation: name, input: .object(["path": .string("other.txt")]), host: service.host)
+                    operation: name, input: .object(["path": .string("../other.txt")]), host: service.host)
             }
         }
         let range = try #require(prompt.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
         let args = name == "status" ? "{}" : #"{"path":"one.txt"}"#
-        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":\#(args)}]}"#
+        let command = #"{"requests":[{"op":"read_operation","handle":"\#(prompt[range])","input":\#(args)}]}"#
         let observation = try await turn.evaluate(command, latest: latest)
         #expect(observation.verified == 1)
         let staged = await latest()
