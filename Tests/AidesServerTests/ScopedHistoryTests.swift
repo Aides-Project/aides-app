@@ -114,3 +114,39 @@ struct ScopedHistoryTests {
                                             independent.claim.origin,independent.claim.run.id])
     }
 }
+
+extension ScopedHistoryTests {
+    @Test(arguments: [
+        ("Duplicate it.", false), ("Repeat it.", false), ("A category?", false),
+        ("Use cat9.", false), ("Use 4cat.", false), ("Use red_cat.", false),
+        ("Use cat-house.", false), ("Use cat.", true), ("Duplicate it. Use “cat”.", true),
+        ("本次写cat。", true)
+    ])
+    func embeddedLettersCannotSeverTheSourceOfARepeatedLabel(_ text: String, _ supplied: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let seed = try await chat.reply("Suggest a single short label.", answer: "cat")
+        let copy = try await chat.reply(text, peer: true, answer: "cat")
+        try #require(copy.plan.input.history.last?.sourceMessageID == seed.claim.run.id)
+        let baseline = await f.service.store.snapshot()
+        let link = baseline.context.requests[copy.claim.run.id]?.echoOrigins
+        #expect(link == (supplied ? nil : [seed.claim.run.id]))
+        let unrelated = try await chat.reply("Use a square frame.", answer: "Sure.")
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .exclude(seed.claim.origin, true)), device: f.owner)
+        }
+        let claim = try await chat.submit("What was the label?", peer: true)
+        let state = await f.service.store.snapshot()
+        let plan = try await chat.plan(claim)
+        let shown = Set(plan.input.history.compactMap(\.sourceMessageID))
+        #expect(!shown.contains(seed.claim.run.id) && shown.contains(unrelated.claim.run.id))
+        #expect(shown.contains(copy.claim.run.id) == supplied)
+        #expect(shown.contains(copy.claim.origin) == supplied)
+        var old = state
+        old.context.requests[copy.claim.run.id]?.echoOrigins = nil
+        old.context.requests[copy.claim.run.id]?.echoDigest = nil
+        let replay = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: old)
+        #expect(replay.history.contains { $0.sourceMessageID == copy.claim.run.id } == supplied)
+    }
+}
