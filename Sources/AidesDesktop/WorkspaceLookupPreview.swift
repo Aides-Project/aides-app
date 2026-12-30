@@ -171,7 +171,9 @@ extension WorkspaceLookup {
 
 struct WorkspaceLookupActions: View {
     let workspace: Workspace
-    let source: WorkspaceSource
+    let hit: WorkspaceSearchHit
+    private var source: WorkspaceSource { hit.source }
+    @ViewState private var editing = false
     let draft: Chat
     let composing: Bool
     let options: ContextOptions
@@ -191,7 +193,7 @@ struct WorkspaceLookupActions: View {
     }
 
     private var choice: TurnSelection? {
-        guard current(), let target, target.workspaceID == source.workspace else { return nil }
+        guard !workspace.hasChange(in: draft.id), current(), let target, target.workspaceID == source.workspace else { return nil }
         let existing = workspace.turnSelections[draft.id] ?? target.initialSelection(options.revision)
         guard target.accepts(existing, in: options),
               let next = WorkspaceLookup.reference(source, to: existing, from: target.area, in: workspace.state),
@@ -217,7 +219,10 @@ struct WorkspaceLookupActions: View {
             if !composing {
                 Text(L10n.text("Open a chat to reference this source."))
             } else if let target, let model {
-                if source.localOnly && !target.route.kind.isLocal {
+                if editing {
+                    ChatAreaChangeEditor(workspace: workspace, hit: hit, target: target, options: options,
+                                         current: current, close: close, cancel: { editing = false })
+                } else if source.localOnly && !target.route.kind.isLocal {
                     Text(L10n.text("Choose a local model to use this source."))
                 } else if choice == nil {
                     if source.kind == .message, let prior = workspace.turnSelections[draft.id]?.workspaceSources,
@@ -238,7 +243,12 @@ struct WorkspaceLookupActions: View {
                                         "发送消息时，云端模型可能收到此引用的内容。"))
                         }
                     }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    if WorkspaceLookup.isCrossAreaResource(source, from: target.area) {
+                    if workspace.offersChange(hit: hit, target: target, options: options) {
+                        Button(ccText("Request change…", "请求更改…")) {
+                            guard current(), workspace.offersChange(hit: hit, target: target, options: options) else { return }
+                            editing = true
+                        }.accessibilityIdentifier("area-change-start")
+                    } else if WorkspaceLookup.isCrossAreaResource(source, from: target.area) {
                         Text(ccText("You can only reference this item here. To make changes, go to its Area.",
                                     "这里只能引用。要更改内容，请前往来源所在的领域。"))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -286,7 +296,7 @@ struct WorkspaceLookupActions: View {
     }
 
     private func addReference(keepingOpen: Bool = false) {
-        guard let choice, !workspace.isWorking else { return }
+        guard !editing, let choice, !workspace.isWorking else { return }
         workspace.turnSelections[draft.id] = choice
         if keepingOpen { backToResults() } else { close() }
     }

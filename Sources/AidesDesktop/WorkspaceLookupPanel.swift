@@ -151,9 +151,10 @@ private struct WorkspaceLookupBrowser: View {
                     Text(verbatim: hit.title).desktopUIFont(.headline)
                     WorkspaceSourceCaption(details: .init(hit.source, in: workspace.state), readOnly: true)
                     WorkspaceLookupPreview(workspace: workspace, source: hit.source, chat: draft) {
-                        WorkspaceLookupActions(workspace: workspace, source: hit.source, draft: draft,
+                        WorkspaceLookupActions(workspace: workspace, hit: hit, draft: draft,
                                                composing: composing, options: options, current: current,
                                                close: close, openChat: openChat, backToResults: back)
+                            .id(hit)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
             }

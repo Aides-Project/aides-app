@@ -847,6 +847,142 @@ extension HomeAgentDesktopTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_TASK_LIST_WINDOWS"] == "1"))
+    @MainActor func isolatedHomeTaskListWindows() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"])
+        try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let suite = "home-list-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(20, forKey: DesktopTypography.uiKey)
+        defaults.set(26, forKey: DesktopTypography.contentKey)
+        let localization = DesktopLocalization(preferences: defaults)
+        let args = UserDefaults.standard
+        let old = args.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { args.setVolatileDomain(old, forName: UserDefaults.argumentDomain) }
+        try await DesktopLocalization.$shared.withValue(localization) {
+            for english in [false, true] {
+                let language: AppLanguage = english ? .english : .simplifiedChinese
+                var domain = old
+                domain["aides.language"] = language.rawValue
+                args.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+                localization.language = language
+                defaults.set(english ? "dark" : "light", forKey: "aides.appearance")
+                try await checkTaskList(english: english, in: directory, defaults: defaults)
+            }
+        }
+    }
+
+    @MainActor private func checkTaskList(english: Bool, in directory: URL, defaults: UserDefaults) async throws {
+        let workspace = Workspace(preview: true)
+        try #require(workspace.isPreview)
+        workspace.state = AppState()
+        let reading = HomeAgentReading()
+        let draft = english ? "A note for tomorrow" : "明天的备忘"
+        reading.draft = draft
+        let language = english ? "en" : "zh"
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
+        var requests = [HomeAgentAction]()
+        let api = HomeAgentAPI(fetch: { snapshot }, action: { action in
+            requests.append(action)
+            let id = try #require(action.conversationID)
+            try #require(action.action == .ask && action.question == nil && action.language == language)
+            let next = !snapshot.conversations.isEmpty
+            let expected: HomeScopeQuery = next ? .more(turn: 0, revision: 9) : .start(status: .queued, revision: 8)
+            try #require(action.scopeQuery == expected)
+            var thread = snapshot.conversations.first ?? HomeAgentConversation(id: id)
+            try #require(thread.id == id)
+            let question = next ? (english ? "View next page" : "查看下一页")
+                : (english ? "View queued tasks" : "查看排队中的任务")
+            let answer = next ? (english ? "3. Review the outline" : "3. 复核提纲")
+                : (english ? "1. Compare estimates\n2. Check dates" : "1. 比较报价\n2. 核对日期")
+            var turn = HomeAgentConversation.Turn(question: question, answer: answer)
+            turn.scopeQuery = expected
+            thread.turns.append(turn)
+            snapshot = HomeAgentSnapshot(workspaceID: snapshot.workspaceID, revision: snapshot.revision + 1)
+            snapshot.scopeQueryVersion = 1
+            snapshot.conversations = [thread]
+            if !next { snapshot.nextScopeTurns = [id: 0] }
+            return snapshot
+        }, claim: { _ in throw CancellationError() })
+        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: UUID(), revision: 8, api: api, notices: .disabled)
+        defer { workspace.home.disconnect() }
+        await workspace.home.refresh()
+        let page = HomeAgentPage(workspace: workspace, reading: reading, covered: false,
+                                 settings: {}, open: { _, _ in })
+            .frame(width: 540, height: 522).desktopWindowStyle().defaultAppStorage(defaults)
+        let host = NSHostingView(rootView: page)
+        let panel = ScopeKeyPanel(contentRect: .init(x: 0, y: 0, width: 540, height: 522),
+                                  styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.contentView = host
+        defer {
+            panel.optionsPanel?.orderOut(nil)
+            panel.makeFirstResponder(nil)
+            panel.close()
+        }
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(170))
+            host.layoutSubtreeIfNeeded()
+        }
+        func save(_ state: String, view: NSView) throws {
+            try #require(!panel.isVisible && view.window?.alphaValue == 0)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            let bytes = try #require(image.representation(using: .png, properties: [:]))
+            try bytes.write(to: directory.appending(path: "\(language)-task-list-\(state).png"), options: .atomic)
+        }
+        func menu(in view: NSView) -> DesktopActionMenuAnchor? {
+            if let anchor = view as? DesktopActionMenuAnchor { return anchor }
+            for child in view.subviews {
+                if let found = menu(in: child) { return found }
+            }
+            return nil
+        }
+        try await settle()
+        #expect(!hasControl("home-agent-tasks", in: host))
+        #expect(composer(in: host)?.string == draft)
+        snapshot.scopeQueryVersion = 1
+        await workspace.home.refresh()
+        try await settle()
+        try save("start", view: host)
+        let anchor = try #require(menu(in: host))
+        anchor.open(fromKeyboard: true)
+        let popup = try #require(anchor.popup)
+        popup.orderOut(nil)
+        try await settle()
+        try #require(popup.ignoresMouseEvents && !popup.isVisible && popup.selection.ordered.count == 3)
+        try save("choices", view: try #require(popup.contentView))
+        #expect(requests.isEmpty && reading.draft == draft)
+        popup.selection.move(forward: true, edge: true)
+        popup.selection.confirm()
+        try await settle()
+        try #require(requests.count == 1 && reading.target.conversation == requests.first?.conversationID)
+        let followUp = english ? "My unsent reply" : "还没发的追问"
+        reading.draft = followUp
+        try await settle()
+        try save("first", view: host)
+        try #require(hasControl("home-agent-tasks-more", in: host, press: true))
+        try await settle()
+        try #require(requests.count == 2 && !hasControl("home-agent-tasks-more", in: host))
+        #expect(reading.draft == followUp && composer(in: host)?.string == followUp)
+        try save("last", view: host)
+        reading.overview()
+        try await settle()
+        #expect(reading.draft == draft && composer(in: host)?.string == draft)
+        #expect(requests.count == 2)
+    }
+
     @MainActor private func checkScopeKeys(_ snapshot: HomeAgentSnapshot, draft: String,
                                             defaults: UserDefaults) async throws {
         let workspace = Workspace(preview: true)

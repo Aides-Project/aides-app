@@ -82,6 +82,7 @@ struct ChatView: View {
 
     private var contextReady: Bool {
         !workspace.hasRetiredName(in: chat.id) &&
+            (!workspace.hasChange(in: chat.id) || workspace.currentChange(in: chat.id) != nil) &&
             (!messageOnly || workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty)) &&
             documentRequest.wrappedValue?.chatID != chat.id && materialIssue == nil &&
             sources.checked(workspace.turnSelections[chat.id], for: turnTarget, in: workspace.state)
@@ -542,7 +543,7 @@ struct ChatView: View {
 
     private var plainTextOnly: Bool {
         !protection.wrappedValue.active && draftAttachments.isEmpty && !isPickingFiles && composition == nil &&
-            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && workspace.turnSelections[chat.id] == nil &&
+            documentRequest.wrappedValue?.chatID != chat.id && !workspace.nameDrafts.contains(chat.id) && !workspace.hasChange(in: chat.id) && workspace.turnSelections[chat.id] == nil &&
             workspace.projectSelections[chat.id] == nil && workspace.files.targets[chat.id] == nil
     }
 
@@ -588,7 +589,7 @@ struct ChatView: View {
             }
             if workspace.hasRetiredName(in: chat.id) {
                 NameDraftWarning(workspace: workspace, draft: chat.id, model: changedRoute || route == nil ? nil : selectedModel)
-            } else if workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
+            } else if workspace.hasChange(in: chat.id) || workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
                 documentRequest.wrappedValue?.chatID == chat.id {
                 ChatTurnBar(workspace: workspace, chat: chat, target: turnTarget, sources: sources,
                             editor: editor, document: documentRequest,
