@@ -13,6 +13,12 @@ struct ServiceApprovalViewTests {
     ]
 
     @Test func localizedEffectsAreIndependentOfOptionOrderAndText() {
+        let order = ServiceApprovalChoice.presentationOrder(options)
+        #expect(order == [1, 2, 0])
+        #expect(order.map { options[$0].id } == ["no", "once", "persist"])
+        let adversarial = options + [ServiceApprovalChoice(id: "persist2", label: "Reject", persistent: true, denies: false),
+                                     ServiceApprovalChoice(id: "deny2", label: "Allow once", persistent: false, denies: true)]
+        #expect(ServiceApprovalChoice.presentationOrder(adversarial) == [1, 4, 2, 0, 3])
         let notices: [ServiceApprovalReview.Notice] = [.expired, .invalid, .unavailable, .unconfirmed]
         let labels = options.map(\.effect) + notices.map(\.label)
         for label in labels {

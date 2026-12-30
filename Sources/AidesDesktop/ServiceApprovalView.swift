@@ -30,6 +30,14 @@ extension GmailWriteReview {
 }
 
 extension ServiceApprovalChoice {
+    /// Preserve the service's indices, IDs and order within each effect.
+    static func presentationOrder(_ choices: [Self]) -> [Int] {
+        let indices = choices.indices
+        return indices.filter { choices[$0].denies }
+            + indices.filter { !choices[$0].denies && !choices[$0].persistent }
+            + indices.filter { !choices[$0].denies && choices[$0].persistent }
+    }
+
     // The service controls the option text, never its trusted effect caption.
     var effect: LocalizedText {
         if denies { return "Decline this request" }
@@ -219,7 +227,8 @@ struct ServiceApprovalSheet: View {
     }
 
     private var providerChoices: some View {
-        ForEach(Array(prompt.choices.enumerated()), id: \.element.id) { index, choice in
+        ForEach(ServiceApprovalChoice.presentationOrder(prompt.choices), id: \.self) { index in
+            let choice = prompt.choices[index]
             Button { submit(choice.id) } label: {
                 ViewThatFits(in: .horizontal) {
                     HStack {
