@@ -109,16 +109,27 @@ struct QueueEvidenceTests {
         let eligible = (history.earlier + history.recent).contains { $0.id == parent.run.id }
         #expect(eligible == readable)
         #expect(history.previousUnavailable == (!readable && sibling == nil))
-        #expect(!pin.explicitLookup(local: true))
+        #expect(pin.selection == nil && pin.basis?.defaultTools == true && pin.explicitLookup(local: true))
+        #expect(pin.projectWork == nil && pin.editIntent == nil && !pin.permitsSubagents)
         if let note {
             let base = try ChatContextPreparation.prepare(work: child.run, model: f.model, snapshot: before)
             var probe = try await TurnSession(pin, latest: fixedState(before), work: child.run, model: f.model,
                 registry: registry, base: base, componentStore: store, componentHost: f.service.host)
-            #expect(!probe.needsLookup)
-            #expect(throws: StorageError.self) { try probe.plan(.lookup, model: f.model) }
+            // Compare the actual stop proposal below with a read from the
+            // same frozen menu. Only the latter may supply the saved fact.
+            let menu = try probe.plan(.lookup, model: f.model).input.reviewableText()
+            #expect(menu.contains("search_memory(query)") && !menu.contains(note.value) && !menu.contains(marker))
             let read = #"{"requests":[{"op":"search_memory","query":"\#(note.topic)"}]}"#
-            await #expect(throws: (any Error).self) {
-                try await probe.evaluate(read, latest: fixedState(before))
+            let found = try await probe.evaluate(read, latest: fixedState(before))
+            let evidence = try probe.plan(.reply, model: f.model)
+            let visible = try evidence.input.reviewableText()
+            #expect(found.verified == 1 && evidence.verifiedIDs == [note.id])
+            #expect(visible.contains(note.value) && !visible.contains(marker) && !visible.contains(input.text))
+            try evidence.dependencies.validate(pin, state: before, registry: registry)
+            var revoked = before
+            try revoked.editMemory(.init(revoked.memorySettings.revision, .forget(note.id)), device: f.owner)
+            #expect(throws: (any Error).self) {
+                try evidence.dependencies.validate(pin, state: revoked, registry: registry)
             }
         }
         let messages = try await run(child, answer: "A synthetic reply.", on: service)
@@ -157,15 +168,16 @@ struct QueueEvidenceTests {
         // authorize another lookup or dictate a host-generated reply.
         #expect(trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") } == history.previousUnavailable)
         #expect(trace.sources.isEmpty && !asked && progress.summary?.verified == 0)
-        #expect(calls.count == 1 && calls.first?.purpose == .reply && calls.first?.receivedAt != nil)
+        #expect(calls.count == (note == nil ? 1 : 2))
+        #expect(calls.filter { $0.purpose == .lookup }.count == (note == nil ? 0 : 1))
+        #expect(calls.filter { $0.purpose == .reply }.count == 1 && calls.allSatisfy { $0.receivedAt != nil })
         #expect(reply.text == "A synthetic reply.")
         #expect(!reply.text.contains("37") && !reply.text.contains("QA73"))
         #expect(state.chatState(for: f.peer).chatFollowUps.contains {
             $0.queuedTaskID == child.run.id && $0.taskID == parent.run.id && $0.originMessageID == parent.origin
         })
 
-        // The same words with an independent, explicit selection let the
-        // model search the saved fact, never the withheld operation.
+        // An independent, explicitly enabled lookup has the same limits.
         guard let note else { return }
         var selection = TurnSelection(revision: try #require(state.contextRevision))
         selection.modelID = f.model.id

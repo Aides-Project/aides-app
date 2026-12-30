@@ -40,8 +40,10 @@ struct RevokedTitleTests {
         return first.claim.origin
     }
 
-    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"], [false, true])
-    func lookupOfLaterMessageAfterRestart(_ mode: String, lookupEnabled: Bool) async throws {
+    enum Scope: CaseIterable, Sendable { case ordinary, explicit, messageOnly }
+
+    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"], Scope.allCases)
+    func lookupOfLaterMessageAfterRestart(_ mode: String, scope: Scope) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let origin = try await opening(f)
@@ -85,10 +87,12 @@ struct RevokedTitleTests {
         var selection = TurnSelection(revision: try #require(snapshot.contextRevision))
         selection.modelID = route.modelID
         selection.preferenceRevision = snapshot.app.settings.preferenceRevision
-        selection.lookup = true
+        selection.lookup = scope == .explicit
+        if scope == .messageOnly { selection.messageOnly = true }
         let message = NewMessage(text: "Find Glassfin in the workspace.", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
-            toolkitMailAccountID: nil, selection: lookupEnabled ? selection : nil, expectedRoute: route)
+            toolkitMailAccountID: nil, selection: scope == .ordinary ? nil : selection, expectedRoute: route,
+            requestID: UUID())
         _ = try await service.message(in: destination.id, input: message, deviceID: f.peer)
         let claim = try #require(try await service.store.claimQueuedReply())
         let state = await service.store.snapshot()
@@ -97,8 +101,8 @@ struct RevokedTitleTests {
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: registry, base: base)
         let proposal = #"{"requests":[{"op":"search_workspace","query":"Glassfin"}]}"#
-        #expect(turn.needsLookup == lookupEnabled)
-        guard lookupEnabled else {
+        #expect(turn.needsLookup == (scope != .messageOnly))
+        guard scope != .messageOnly else {
             // A successful search from the user's page does not grant the model access.
             #expect(pin.basis?.workspaceRead == nil)
             #expect(throws: StorageError.self) { try turn.plan(.lookup, model: f.model) }
@@ -120,7 +124,8 @@ struct RevokedTitleTests {
             return
         }
         let first = try turn.plan(.lookup, model: f.model)
-        #expect(try first.input.reviewableText().contains("search_workspace(query)"))
+        let menu = try first.input.reviewableText()
+        #expect(menu.contains("search_workspace(query)") && !menu.contains("Glassfin opens") && !menu.contains(marker))
         _ = try await turn.evaluate(proposal, latest: fixedState(state))
         let lookup = try turn.plan(.lookup, model: f.model)
         let directory = try lookup.input.reviewableText()

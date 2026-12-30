@@ -211,7 +211,8 @@ struct AboutMeOutboundTests {
         try service.host.saveAPIKey("sk-fixture-offline-only", for: key)
         _ = try await service.selectChatModel(model.id, in: f.chat.id, deviceID: f.peer)
         let route = try #require(ChatModelRoute(model, in: state.app))
-        for phase in ["followup", "unselected", "lookup", "delegation", "typed"] {
+        for phase in ["followup", "unselected", "messageOnly", "lookup", "delegation", "typed"] {
+            let isolated = phase == "messageOnly"
             let review = phase == "delegation"
             let documents = review ? try await publicDocuments(f) : []
             let live = await service.store.snapshot()
@@ -220,8 +221,9 @@ struct AboutMeOutboundTests {
             choice.connectionID = route.connectionID
             choice.credentialRevision = route.credentialRevision
             choice.preferenceRevision = live.app.settings.preferenceRevision
-            choice.approved = [connector]
-            choice.lookup = true
+            choice.approved = isolated ? [] : [connector]
+            choice.lookup = !isolated
+            if isolated { choice.messageOnly = true }
             let lookup = phase == "lookup"
             if review {
                 choice.documents = documents
@@ -229,11 +231,11 @@ struct AboutMeOutboundTests {
                 choice.approved = documents
             }
             let question = review ? "Review these two selected documents, citing the line from each." :
-                (lookup || phase == "unselected") ? "Check Catalog 0. Read the first row." :
+                (lookup || isolated || phase == "unselected") ? "Check Catalog 0. Read the first row." :
                 (phase == "typed" ? "Spell this word: " + Self.name : "Make it shorter. PublicAzure.")
             let input = NewMessage(text: question, modelID: model.id, approveCloud: true, cloudPreferenceRevision: nil,
                 computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-                selection: (lookup || review) ? choice : nil, expectedRoute: route)
+                selection: (lookup || review || isolated) ? choice : nil, expectedRoute: route, requestID: UUID())
             _ = try await service.message(in: f.chat.id, input: input, deviceID: f.peer)
             let claim = try #require(try await service.store.claimQueuedReply())
             let packets = Mutex<[String]>([])
@@ -255,7 +257,7 @@ struct AboutMeOutboundTests {
                     let handle = try #require(wire.firstMatch(of: /o1-[0-9a-fA-F]{8}/)?.output)
                     return #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1},"column":"title"}]}"#
                 }
-                if lookup && call == 2 { return #"{"action":"answer"}"# }
+                if !review && !isolated && call == (lookup ? 2 : 1) { return #"{"action":"answer"}"# }
                 return "Public reply."
             }
             let client = ModelClient(exchange: { request in
@@ -282,21 +284,30 @@ struct AboutMeOutboundTests {
             let result = await runtime.run()
             let sent = packets.withLock { $0 }
             #expect(result == .completed)
-            try #require(sent.count == (lookup || review ? 3 : 1))
+            let current = await service.store.snapshot()
+            let calls = current.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+            try #require(sent.count == (lookup || review ? 3 : isolated ? 1 : 2), "\(phase)")
+            #expect(calls.count == sent.count && calls.allSatisfy { $0.receivedAt != nil })
             if review {
                 for word in ["PublicAmber", "PublicPine"] {
                     #expect(sent.prefix(2).filter { $0.contains(word) }.count == 1)
                     #expect(sent[2].contains(word))
                 }
-            } else if phase == "unselected" {
+            } else {
+                // A menu is not a read. Stop without executing even when
+                // the same words on a separately approved request do read.
+                #expect(calls.filter { $0.purpose == .lookup }.count == sent.count - 1)
+                #expect(calls.filter { $0.purpose == .reply }.count == 1)
+                #expect(sent[0].contains("read_operation") == !isolated)
                 #expect(sent[0].contains(question) && !sent[0].contains("PublicHazelRow"))
-                #expect(!sent[0].contains("read_operation"))
-                let current = await service.store.snapshot()
-                #expect(current.agentReceipts(claim.run.id).isEmpty)
-            } else if lookup {
-                #expect(!sent[0].contains("PublicHazelRow"))
-                #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
-            } else { #expect(sent[0].contains(phase == "typed" ? Self.name : "PublicAzure")) }
+                if lookup {
+                    #expect(sent[1].contains("PublicHazelRow") && sent[2].contains("PublicHazelRow"))
+                    #expect(current.agentReceipts(claim.run.id).count == 1)
+                } else {
+                    #expect(!sent.contains { $0.contains("PublicHazelRow") })
+                    #expect(current.agentReceipts(claim.run.id).isEmpty)
+                }
+            }
         }
     }
     private func publicDocuments(_ f: OperationFixture) async throws -> [UUID] {

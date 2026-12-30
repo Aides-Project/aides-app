@@ -99,7 +99,16 @@ struct LockedFieldEvidenceTests {
         let claim = try await chat.submit(question, peer: true, selection: choice)
         let state = await chat.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
-        await #expect(throws: (any Error).self) { try await gateway.readWorkspace(unselected, caller: .run(pin), in: state) }
+        // A v3 workspace pick is mandatory, not exclusive. Another eligible
+        // reply can be opened, but is never promoted to a selected source.
+        #expect(pin.permitsWorkspaceDiscovery)
+        let extra = try await gateway.readWorkspace(unselected, caller: .run(pin), in: state)
+        #expect(extra == (english ? "Noted." : "收到。"))
+        var withdrawn = state
+        try withdrawn.editMemory(.init(withdrawn.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.owner)
+        await #expect(throws: (any Error).self) {
+            try await gateway.readWorkspace(unselected, caller: .run(pin), in: withdrawn)
+        }
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         let recent = Set(base.history.compactMap(\.sourceMessageID))
         try #require(rolled ? ids.isDisjoint(with: recent) : ids.isSubset(of: recent))
@@ -125,6 +134,7 @@ struct LockedFieldEvidenceTests {
             try policy.validate(state)
             #expect(plan.trace.calls == 1 && plan.verifiedIDs == ids && plan.dependencies.lookup.isEmpty)
             #expect(plan.trace.restricted && plan.trace.localHistory == nil)
+            #expect(!plan.dependencies.mandatory.contains(.workspace(unselected)))
             #expect(plan.input.applicationInstructions.contains("Quoting a proposal does not adopt it."))
             #expect(plan.input.applicationInstructions.contains("An assistant reply alone cannot establish a user decision"))
             let refs = plan.trace.sources.filter { $0.kind == .reference }

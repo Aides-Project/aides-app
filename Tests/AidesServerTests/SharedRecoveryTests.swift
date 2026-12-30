@@ -173,7 +173,9 @@ struct SharedRecoveryTests {
         let id = try #require(snapshot.runs.first?.id)
         let pin = try #require(snapshot.context.requests[id])
         #expect(pin.basisVersion == 1 && pin.selection?.subagents == nil)
-        #expect(pin.explicitLookup(local: true) == lookup)
+        #expect((pin.selection?.lookup == true) == lookup)
+        #expect(pin.basis?.defaultTools == true && pin.explicitLookup(local: true))
+        #expect(throws: StorageError.self) { try pin.checkTeamInput(input.text, local: true) }
         #expect(pin.basis?.subagentVersion == nil && !pin.permitsSubagents)
         #expect(snapshot.context.calls.isEmpty)
     }
