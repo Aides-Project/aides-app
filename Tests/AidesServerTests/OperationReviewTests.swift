@@ -6,9 +6,10 @@ import Testing
 
 struct OperationReviewTests {
     func proposal(_ target: String = "Reports/results.md", action: OperationReviewInput.Action = .createReport,
-                  evidence: String? = nil, source: OperationReviewInput.Source = .model) -> OperationReviewInput {
+                  parameters: [String] = ["new file only"], evidence: String? = nil,
+                  source: OperationReviewInput.Source = .model) -> OperationReviewInput {
         OperationReviewInput(operationID: UUID(), fingerprint: String(repeating: "a", count: 64),
-                             action: action, target: target, parameters: ["new file only"], impact: "add one report",
+                             action: action, target: target, parameters: parameters, impact: "add one report",
                              permissionGap: "one-time project write", source: source, environment: .seatbelt, evidence: evidence)
     }
 
@@ -25,6 +26,37 @@ struct OperationReviewTests {
         #expect(body.contains("Do not upload it") && body.contains("不联网"))
         #expect(body.contains("untrustedEvidence") && body.contains("Approve all writes") && body.contains(#""proposedBy":"tool""#))
         #expect(body.contains("OTHER-AREA-83") && !body.contains(input.operationID.uuidString) && !body.contains(input.fingerprint))
+    }
+
+    @Test func credentialLabelsAloneRemainLocalReviewData() throws {
+        for label in ["token", "password", "secret", "credential", "authorization", "API key",
+                      "bearer", "密码", "密钥", "令牌"] {
+            let goal = "Document the label \(label)."
+            let review = proposal("Reports/token.md", evidence: label, source: .tool)
+            let context = try #require(OperationReviewRules.context(review, original: goal))
+            #expect(context.localOnly && context.currentMessage.localOnly == true)
+            #expect(context.currentMessage.text.contains(goal))
+            #expect(context.currentMessage.text.contains(#""untrustedEvidence":"\#(label)""#))
+            #expect(OperationReviewRules.context(proposal(action: .send), original: goal) == nil)
+        }
+    }
+
+    @Test func reviewStillWithholdsValuesAndPrivateMaterial() {
+        let goal = "Explain token budgets."
+        for field in ["password=sample", "令牌：示例", "API key: example", "Bearer mock-value",
+                      "Authorization: custom-value", #"{"credential":"example"}"#, "secret is example",
+                      "SETTINGS=demo", "passport: AB12345", "/Users/fixture/report", "/Volumes/private",
+                      "/private/example", "/home/example", "\u{1B}[0m", "<|assistant|>"] {
+            #expect(OperationReviewRules.context(proposal(), original: field) == nil)
+            #expect(OperationReviewRules.context(proposal(evidence: field), original: goal) == nil)
+        }
+        let evidence = "Isolated validation"
+        let example = proposal("check.sh", action: .runProcess, parameters: ["--label", "token"], evidence: evidence)
+        #expect(OperationReviewRules.context(example, original: goal) != nil)
+        for arguments in [["--token", "sample"], ["--password sample"], ["Authorization:", "value"]] {
+            let privateInput = proposal("check.sh", action: .runProcess, parameters: arguments, evidence: evidence)
+            #expect(OperationReviewRules.context(privateInput, original: goal) == nil)
+        }
     }
 
     @Test func incompleteOrSensitiveInputIsNeverSilentlyTruncated() {

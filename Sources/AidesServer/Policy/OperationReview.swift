@@ -115,7 +115,10 @@ enum OperationReviewRules {
         // manual review. Dropping a clause can change the operation.
         let intent = [original]
         let strings = intent + [input.target, input.impact, input.permissionGap, input.evidence ?? ""] + input.parameters
-        guard strings.allSatisfy({ $0.utf8.count <= 768 && safe($0) }) else { return nil }
+        // An option and its value can occupy separate arguments. Check their
+        // combined form too, without changing the array supplied for review.
+        guard strings.allSatisfy({ $0.utf8.count <= 768 && safe($0) }),
+              input.parameters.count < 2 || safe(input.parameters.joined(separator: " ")) else { return nil }
         let facts = Facts(userIntent: intent, proposedBy: input.source, action: input.action, target: input.target,
                           parameters: input.parameters, impact: input.impact, permissionGap: input.permissionGap,
                           minimumEnvironment: input.environment, untrustedEvidence: input.evidence)
@@ -133,8 +136,13 @@ enum OperationReviewRules {
 
     private static func safe(_ value: String) -> Bool {
         guard (try? CloudBoundary.validate(value)) != nil else { return false }
-        let privateData = #"(?i)(?:\b(?:bearer|api[ _-]?key|authorization|token|password|secret|credential)\b|密码|密钥|令牌|(?:^|\s)[a-z_][a-z0-9_]*\s*=\s*\S|/Users/|/Volumes/|/private/|/home/|<\||\|>|[\x00-\x08\x0B-\x1F])"#
-        return value.range(of: privateData, options: .regularExpression) == nil
+        // CloudBoundary already checks credential assignments and identifiers.
+        // Also keep valued headers and command options out of local review.
+        let header = #"\b(?:bearer|authorization|credential)\b["']?\s*(?:[:=]|\bis\b|是|为)\s*["']?[^\s"']"#
+        let option = #"(?:^|\s)--?(?:\w+-)*(?:bearer|api[_-]?key|authorization|token|password|secret|credential|密码|密钥|令牌)\s+\S"#
+        let privateData = #"(?:^|\s)[a-z_][a-z0-9_]*\s*=\s*\S|/Users/|/Volumes/|/private/|/home/|<\||\|>|[\x00-\x08\x0B-\x1F]"#
+        return value.precomposedStringWithCompatibilityMapping.range(
+            of: header + "|" + option + "|" + privateData, options: [.regularExpression, .caseInsensitive]) == nil
     }
 
     static func parse(_ output: String, minimum: OperationReviewInput.Environment) -> Verdict? {
