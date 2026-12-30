@@ -341,9 +341,9 @@ public struct AppState: Codable, Sendable {
     package var supportsExtendedAreaAppearance = false
     /// Advertised only by the serving process, never inferred from a draft.
     package var supportsLocalSolo = false
-    /// Live capability. Missing on a client or host that relied on wording
-    /// to derive the recipients or automatic sources of a turn.
-    package static let currentInputPolicy = 2
+    /// Only v3 advertises default tool discovery. Older queued inputs
+    /// carry a different ceiling even when their visible text is identical.
+    package static let currentInputPolicy = 3
     package var inputPolicyVersion: Int?
     package var supportsChatFollowUps = false
     package var chatFollowUps: [ChatFollowUp] = []

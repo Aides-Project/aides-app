@@ -40,6 +40,8 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     package var chatBrowse: Bool?
     package var agentWeb: Bool?
     package var agentTerminal: Bool?
+    /// Enables the host's review monitor. Grants no action by itself.
+    package var agentActionReview: Bool?
     package var followUpModes: [ChatFollowUpMode]?
     /// A waiting pre-authorization reply cannot be resumed by changing its model.
     /// Older hosts omit this display hint. It never authorizes another attempt.
@@ -66,7 +68,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     enum Keys: String, CodingKey {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case projectEditAccessNeeded, projectEditReview, hasOperationDetails, projectEditHistory
-        case followUpAttemptID, followUpModes, agentWeb, agentTerminal, chatBrowse
+        case followUpAttemptID, followUpModes, agentWeb, agentTerminal, agentActionReview, chatBrowse
         case reselectForNewMessage
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
@@ -84,6 +86,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         chatBrowse = try box.decodeIfPresent(Bool.self, forKey: .chatBrowse)
         agentWeb = try box.decodeIfPresent(Bool.self, forKey: .agentWeb)
         agentTerminal = try box.decodeIfPresent(Bool.self, forKey: .agentTerminal)
+        agentActionReview = try box.decodeIfPresent(Bool.self, forKey: .agentActionReview)
         followUpModes = try box.decodeIfPresent([ChatFollowUpMode].self, forKey: .followUpModes)
         reselectForNewMessage = try box.decodeIfPresent(Bool.self, forKey: .reselectForNewMessage)
         projectEditReview = try box.decodeIfPresent(Bool.self, forKey: .projectEditReview)
@@ -119,6 +122,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(chatBrowse, forKey: .chatBrowse)
         try box.encodeIfPresent(agentWeb, forKey: .agentWeb)
         try box.encodeIfPresent(agentTerminal, forKey: .agentTerminal)
+        try box.encodeIfPresent(agentActionReview, forKey: .agentActionReview)
         try box.encodeIfPresent(followUpModes, forKey: .followUpModes)
         try box.encodeIfPresent(reselectForNewMessage, forKey: .reselectForNewMessage)
         try box.encodeIfPresent(projectEditReview, forKey: .projectEditReview)
