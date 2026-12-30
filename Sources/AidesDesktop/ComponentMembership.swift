@@ -70,7 +70,7 @@ extension ComponentClient {
     var members: [ComponentJSON] { installations.filter(isMember) }
 
     func setMembership(_ package: ComponentJSON, joined: Bool, at revision: Int) async throws {
-        guard !busy, installations.contains(package), !joined || package.canJoinArea,
+        guard !busy, installations.contains(package), !joined || package.acceptsNewBindings,
               UUID(uuidString: package.fieldID) != nil else { throw ServerError.invalidResponse }
         guard joined != isMember(package) else { return }
         guard supportsMembership, let area, let id = catalog?["workspaceID"] else { throw ServerError.invalidResponse }
@@ -90,6 +90,7 @@ extension ComponentJSON {
     }
 
     var canJoinArea: Bool { !flag("invalid") && !flag("incompatible") }
+    var acceptsNewBindings: Bool { canJoinArea && !isRetiredInstallation }
 
     var componentSummary: String {
         if flag("upgradeClient") { return L10n.text("This page requires a newer Aides client.") }

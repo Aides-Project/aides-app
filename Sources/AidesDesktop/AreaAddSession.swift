@@ -111,7 +111,7 @@ final class AreaAddSession {
         guard readable, let order else { return [] }
         let byKey = Dictionary(uniqueKeysWithValues: client.installations.map { (Key($0), $0) })
         return order.compactMap { key in
-            guard let item = byKey[key] else { return nil }
+            guard let item = byKey[key], !item.isRetiredInstallation else { return nil }
             return !client.isMember(item) || added.contains(key) || busy(key) || pending(item) ? item : nil
         }
     }

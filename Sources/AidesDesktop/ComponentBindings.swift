@@ -72,7 +72,7 @@ struct ComponentEntrySettings: View {
                     copies(binding)
                 }
             }
-            if client.canUseComponents(for: item) && client.project == nil {
+            if client.canUseComponents(for: item) && client.project == nil && !item.isRetiredInstallation {
                 if kind == "connector" {
                     sourceActions
                 } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
@@ -212,8 +212,10 @@ struct ComponentEntrySettings: View {
             }
             if client.project == nil && client.canUseComponents(for: item) {
                 SettingsActions {
-                    Button(L10n.text("Edit…")) { edit(binding) }
-                        .accessibilityIdentifier("edit-binding-" + binding.fieldID)
+                    if !item.isRetiredInstallation {
+                        Button(L10n.text("Edit…")) { edit(binding) }
+                            .accessibilityIdentifier("edit-binding-" + binding.fieldID)
+                    }
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
                     } else {

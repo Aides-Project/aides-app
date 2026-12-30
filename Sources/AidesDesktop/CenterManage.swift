@@ -35,7 +35,7 @@ struct CenterManagementScope: Equatable {
               matches(host: host, client: inventory), matches(host: host, client: scoped),
               let row = CenterAreaStatus.current(package, in: scoped),
               package["memberAreas"]?.arrayValue != nil, row["memberAreas"] == package["memberAreas"],
-              scoped.isMember(row) != joined, !joined || package.canJoinArea else {
+              scoped.isMember(row) != joined, !joined || package.acceptsNewBindings else {
             throw ServerError.response(status: 409, message: "Reload before saving.")
         }
         try await scoped.setMembership(row, joined: joined, at: revision)
@@ -53,7 +53,8 @@ struct CenterManagementScope: Equatable {
         var fields: ComponentClient.Payload = ["installation": .string(package.fieldID)]
         switch change {
         case .policy(let value):
-            guard package.isOfficial, ["manual", "notify", "auto"].contains(value), package.text("updatePolicy") != value
+            guard package.isOfficial, !package.isRetiredInstallation,
+                  ["manual", "notify", "auto"].contains(value), package.text("updatePolicy") != value
             else { throw ServerError.invalidResponse }
             fields["updatePolicy"] = .string(value)
             return try await inventory.change("policy", fields, at: revision)
@@ -115,7 +116,10 @@ struct CenterManage: View {
                     : package.componentSummary
                 Text(verbatim: reason).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
             }
-            if package.isOfficial {
+            if package.isRetiredInstallation {
+                Text(verbatim: package.retirementNotice).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if package.isOfficial {
                 if item.needsUpdate || item.status == "repair" || package.flag("invalid") {
                     updateAction(package).padding(.vertical, 6)
                 }

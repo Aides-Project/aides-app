@@ -410,7 +410,10 @@ final class CenterModel {
                number < floor.revision { throw ServerError.invalidResponse }
         }
         try checkFloor()
-        await media.bind(client: client, catalog: index, locale: language, scale: scale, force: force)
+        // Older paired hosts can still advertise a withdrawn repository. Filter
+        // the offer before resolving recommendations, keeping installed rows intact.
+        let offers = index.updating("entries", .array(entries.filter { !$0.isRetiredRepository }))
+        await media.bind(client: client, catalog: offers, locale: language, scale: scale, force: force)
         guard current(), epoch == client.epoch, language == locale else { return }
         try checkFloor()
         media.onCatalogAdvance = { [weak self] next in
@@ -418,7 +421,7 @@ final class CenterModel {
         }
         // Publish authenticated content, the matching layout and local
         // artwork together. Neither host media nor notices gate interaction.
-        catalog = index
+        catalog = offers
         loading = false
         reconcile()
         onCatalog?()
