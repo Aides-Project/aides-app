@@ -89,14 +89,20 @@ struct DefaultToolContinuityTests {
                 #expect(copy.reads == turn.reads)
                 #expect((await live()).agentReceipts(claim.run.id).isEmpty)
             }
-            var removed = await live()
-            removed.context.forgotten[old.claim.origin] = true
-            let revoked = removed
-            var copy = turn
-            await #expect(throws: (any Error).self) {
-                try await copy.evaluate(#"{"requests":[\#(list),\#(read)]}"#, latest: { revoked })
+            var forgotten = await live()
+            forgotten.context.forgotten[old.claim.origin] = true
+            var unbound = await live()
+            unbound.bindings?.removeAll { $0.entry == "desk" }
+            for revoked in [forgotten, unbound] {
+                for pair in [[list, read], [read, list]] {
+                    var copy = turn
+                    await #expect(throws: (any Error).self) {
+                        try await copy.evaluate(#"{"requests":[\#(pair.joined(separator: ","))]}"#, latest: { revoked })
+                    }
+                    #expect(copy.reads == turn.reads)
+                    #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+                }
             }
-            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
             _ = try await turn.evaluate(#"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#, latest: live)
         }
         try #require(turn.usedWorkspace == (source != .document) && turn.needsLookup)
