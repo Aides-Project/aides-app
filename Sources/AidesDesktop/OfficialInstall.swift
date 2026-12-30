@@ -44,7 +44,7 @@ struct OfficialInstallRequest: Identifiable, Equatable {
     }
 
     static func pinned(entry: ComponentJSON, index: ComponentJSON, installation: ComponentJSON?) -> Self? {
-        guard validID(entry.fieldID), !entry.text("version").isEmpty,
+        guard !entry.isRetiredRepository, validID(entry.fieldID), !entry.text("version").isEmpty,
               entry["ownerID"]?.intValue == 368857922, (entry["repositoryID"]?.intValue ?? 0) > 0,
               entry.text("repository") == "Aides-Project/comp-" + entry.fieldID,
               entry.text("digest").wholeMatch(of: /[a-f0-9]{64}/) != nil,
@@ -94,6 +94,17 @@ struct OfficialInstallRequest: Identifiable, Equatable {
 
 extension ComponentJSON {
     var isOfficial: Bool { text("source") == "github" && flag("official") }
+    var isRetiredInstallation: Bool { isOfficial && isRetiredRepository }
+
+    var retirementNotice: String {
+        var text = ccText("This component is closed to new installations and new grants.",
+                          "此组件不再接受新安装或新增授权。")
+        if (self["bindingCount"]?.intValue ?? 0) > 0 {
+            text += ccText(" Existing bindings are preserved.", "原有绑定保留。")
+        }
+        return text + ccText(" The built-in terminal in ordinary chat requires separate permission.",
+                             "普通聊天中的内置终端需单独授权。")
+    }
 }
 
 /// A URL received during launch waits for the configured connection exactly
@@ -139,7 +150,7 @@ struct OfficialReview {
         self.index = index
         self.revision = revision
         guard OfficialInstallRequest.validID(target.id) else { throw ServerError.invalidResponse }
-        let matches = index.items("entries").filter { $0.fieldID == target.id }
+        let matches = index.items("entries").filter { $0.fieldID == target.id && !$0.isRetiredRepository }
         let installed = installations.filter { $0.isOfficial && $0["manifest"]?.fieldID == target.id }
         entry = matches.first
         if target.pin != nil {

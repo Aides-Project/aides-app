@@ -110,6 +110,8 @@ struct AreaAddSheet: View {
             if candidates.isEmpty {
                 if client.members.count == client.installations.count {
                     Text(ccText("All installed components are in this Area.", "已安装的组件都已加入此领域。"))
+                } else if client.installations.allSatisfy({ $0.isRetiredInstallation || client.isMember($0) }) {
+                    Text(ccText("No other installed components can be added to this Area.", "没有其他可加入此领域的已安装组件。"))
                 } else {
                     Text(ccText("Installations changed. Reopen this window to see new components.",
                                 "安装列表已变化，重新打开此窗口即可查看新组件。"))

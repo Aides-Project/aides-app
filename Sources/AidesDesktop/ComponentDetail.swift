@@ -15,7 +15,7 @@ struct ComponentDetailSelection: Equatable {
     }
 
     static func canActivate(_ item: ComponentJSON) -> Bool {
-        guard item.canJoinArea else { return false }
+        guard item.acceptsNewBindings else { return false }
         #if DEBUG
         if item.text("source") == "local" { return true }
         #endif
@@ -46,7 +46,7 @@ struct ComponentBindingSession: Identifiable {
           kind: String, existing: ComponentJSON?) {
         guard let area = client.area, client.project == nil,
               client.revision == revision, let current = CenterAreaStatus.current(item, in: client),
-              current.canJoinArea, client.isMember(current), client.canUseComponents(for: current),
+              current.acceptsNewBindings, client.isMember(current), client.canUseComponents(for: current),
               current["manifest"]?.items(kind + "s").contains(entry) == true else { return nil }
         if let existing {
             guard existing.text("installation") == item.fieldID, existing.text("entry") == entry.fieldID,
@@ -77,7 +77,7 @@ struct ComponentBindingSession: Identifiable {
     func isVisible(in client: ComponentClient) -> Bool {
         guard client.area?.uuidString == draft.value.text("area"), client.project == nil,
               client.catalog?["workspaceID"] == workspace, client.areaEnabled,
-              let current = CenterAreaStatus.current(item, in: client), current.canJoinArea,
+              let current = CenterAreaStatus.current(item, in: client), current.acceptsNewBindings,
               client.isMember(current) else { return false }
         if draft.value["id"] == nil { return true }
         return client.bindings.contains { row in

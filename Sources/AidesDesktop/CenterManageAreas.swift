@@ -74,11 +74,11 @@ struct CenterAreas: View {
             if !membershipKnown {
                 Text(L10n.text("Update the App Server to manage Area components."))
             } else {
-                if !manage && members.isEmpty {
+                if (!manage || package.isRetiredInstallation) && members.isEmpty {
                     Text(ccText("This component has not been added to an Area.", "此组件尚未加入领域。"))
                         .foregroundStyle(DesktopSecondary())
                 }
-                if rows.isEmpty && manage {
+                if rows.isEmpty && manage && !package.isRetiredInstallation {
                     Text(ccText("Create an Area, then choose whether to add this component.", "请先新建领域，再选择是否加入此组件。"))
                         .foregroundStyle(DesktopSecondary())
                 }
@@ -86,13 +86,13 @@ struct CenterAreas: View {
                     Text(verbatim: failure).foregroundStyle(DesktopWarning())
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    let displayed = manage ? rows : members
+                    let displayed = manage && !package.isRetiredInstallation ? rows : members
                     ForEach(displayed) { area in
                         if area.id != displayed.first?.id { Divider().padding(.leading, 32) }
                         areaRow(area)
                     }
                 }
-                if manage && package.canJoinArea {
+                if manage && package.acceptsNewBindings {
                     Button { creating = true } label: {
                         Label(L10n.text("New Area"), systemImage: "plus")
                     }.accessibilityIdentifier("setup-new-area")
@@ -222,7 +222,8 @@ struct CenterAreas: View {
         if manage {
             if joined {
                 if target != nil, status != nil, status != .notAdded, status != .legacyRestriction {
-                    let label = status == .unconfigured ? ccText("Continue setup", "继续设置") :
+                    let label = package.isRetiredInstallation ? ccText("Manage features", "管理功能") :
+                        status == .unconfigured ? ccText("Continue setup", "继续设置") :
                         status == .resource || status == .missingStorage
                             ? ccText("Repair setup…", "修复设置…") : ccText("Manage features", "管理功能")
                     Button(label) {

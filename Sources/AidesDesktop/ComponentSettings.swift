@@ -319,10 +319,13 @@ struct ComponentSettings: View {
             .id(target.generation)
         } else {
             Text(CenterAreaStatus.verified(item, client: client, pending: pending).label)
-            if client.supportsActivation {
+            if item.isRetiredInstallation {
+                Text(verbatim: item.retirementNotice).foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if client.supportsActivation {
                 Text(L10n.text("Set up this existing package manually.")).foregroundStyle(DesktopSecondary())
             } else { LegacyActivationNotice() }
-            if !detail.joined {
+            if !detail.joined && !item.isRetiredInstallation {
                 if client.supportsMembership {
                     Button(L10n.text("Add to Area")) {
                         Task {
@@ -523,17 +526,20 @@ struct ComponentSources: View {
         if client.installations.isEmpty { Text(L10n.text("No components added")) }
         ForEach(client.installations, id: \.fieldID) { item in
             Section {
-                if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations) {
+                if item.isRetiredInstallation {
+                    Text(verbatim: item.retirementNotice).foregroundStyle(DesktopSecondary())
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let target = ComponentSetupTarget(item, device: workspace.deviceID, reset: workspace.workspaceResetRevision, alternatives: client.installations) {
                     Button(L10n.text("Set up in an Area")) { setup = target }
                         .accessibilityIdentifier("setup-installation-" + item.fieldID)
                 }
                 if item.flag("incompatible") {
                     Text(item.componentSummary).foregroundStyle(DesktopWarning())
                 } else if item.flag("invalid") {
-                    Text(item.isOfficial ? L10n.text("Invalid package. Reinstall it.") :
+                    Text(item.isOfficial && !item.isRetiredInstallation ? L10n.text("Invalid package. Reinstall it.") :
                          L10n.text("This package is unavailable. Your data stays in the workspace.")).foregroundStyle(DesktopWarning())
                 }
-                if item.isOfficial {
+                if item.isOfficial && !item.isRetiredInstallation {
                     if let notice = notices.first(where: { $0.text("installation") == item.fieldID }) {
                         ComponentUpdateLabel(notice: notice)
                     }
@@ -557,7 +563,7 @@ struct ComponentSources: View {
                     }
                 }
                 SettingsActions {
-                    if item.isOfficial {
+                    if item.isOfficial && !item.isRetiredInstallation {
                         Button(item.flag("invalid") ? L10n.text("Repair…") : L10n.text("Update…")) {
                             guard let target = OfficialInstallRequest.installed(item) else {
                                 error = L10n.text("Update the App Server before installing this version.")

@@ -47,7 +47,7 @@ struct CenterItem: Identifiable {
     }
     var actionable: Bool { installation != nil || status == "installable" }
     var managementTitle: String {
-        guard let installation, installation.canJoinArea, installation["manifest"] != nil,
+        guard let installation, installation.acceptsNewBindings, installation["manifest"] != nil,
               UUID(uuidString: installation.text("generation")) != nil,
               installation["memberAreas"]?.arrayValue?.isEmpty == true else { return ccText("Manage", "管理") }
         return ccText("Enable in Area", "在领域中启用")

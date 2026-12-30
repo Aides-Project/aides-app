@@ -104,7 +104,9 @@ struct OfficialCatalog: Sendable {
             try Self.validate(item, id: id, channel: expected)
             last = id
         }
-        entries = items
+        // Verify and stamp the complete original envelope, including retired
+        // entries. Even a still-valid cached index must no longer offer them.
+        entries = items.filter { !$0.isRetiredRepository }
     }
 
     func checkTime(_ now: Date = .now) throws {

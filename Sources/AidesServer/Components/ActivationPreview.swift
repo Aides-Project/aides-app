@@ -24,7 +24,7 @@ extension ServerState {
             trusted = try TaskBasis.fingerprint(package.hashes) == digest
         }
         #endif
-        guard trusted else { throw Abort(.forbidden) }
+        guard trusted, package.github?.retired != true else { throw Abort(.forbidden) }
         try registry.verifyContents(package)
         if let minimum = package.manifest.minAidesVersion, try !PackageContract.supports(minimum) {
             throw Abort(.conflict)
