@@ -28,23 +28,13 @@ struct ProseHistoryRepetitionTests {
         }
         let query = "How did the west garden fountain test end?"
         let claim = try await chat.submit(query, peer: true)
-        let plan = try await chat.plan(claim)
-        let sent = plan.input.history.compactMap(\.sourceMessageID) + plan.trace.sources.map(\.location.id)
-        #expect(sent.contains(actual.claim.origin))
+        let history = try await chat.verifyWindow(claim)
+        #expect(history.recent.contains { $0.id == actual.claim.origin } == !distant)
+        #expect((distant ? history.earlier : history.recent).map(\.id).filter(ids.contains) == ids)
         if distant {
-            let state = await chat.service.store.snapshot()
-            let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
-            let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
-            let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
-            let retained = history.search(query, automatic: true).map(\.id).filter(ids.contains)
-            #expect(retained == Array(ids.suffix(1)))
-            #expect(sent.filter(ids.contains).count <= 1)
+            #expect(history.search(query).isEmpty)
+            #expect(history.search("west garden fountain pump leaks").map(\.id) == Array(ids.reversed()))
             for id in ids { #expect(history.search(id.uuidString).first?.id == id) }
-        } else {
-            #expect(sent.filter(ids.contains) == Array(ids.suffix(1)))
-            try await chat.complete(claim, plan, answer: "OK.")
-            let explicit = try await chat.reply("Look back at the earlier replies about the west garden fountain.")
-            #expect(explicit.plan.input.history.compactMap(\.sourceMessageID).filter(ids.contains) == ids)
         }
     }
 
@@ -97,20 +87,16 @@ extension ProseHistoryRepetitionTests {
         let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
         let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
-        let hits = history.search(query, automatic: true).map(\.id)
-        #expect(hits.contains(first.claim.origin))
-        let latest = try #require(replies.last)
-        #expect(hits.filter(replies.contains) == [latest])
-        #expect(hits.contains(check.claim.run.id) && hits.contains(qualifier.claim.run.id))
-        #expect(history.search(query).filter { replies.contains($0.id) }.count > 1)
-        let review = history.search("Look back at earlier replies about the orchard kiln door.", automatic: true)
-        #expect(review.filter { replies.contains($0.id) }.count > 1)
-        for id in replies { #expect(history.search(id.uuidString).first?.id == id) }
+        #expect(history.search(query).isEmpty)
+        #expect(history.search("orchard kiln door").map(\.id) == Array(replies.suffix(8).reversed()))
+        #expect(history.search("hinge snapped").map(\.id) == [first.claim.origin])
+        #expect(history.search("except at noon").map(\.id) == [qualifier.claim.run.id])
+        for id in replies + [check.claim.run.id] { #expect(history.search(id.uuidString).first?.id == id) }
     }
 }
 
 extension ProseHistoryRepetitionTests {
-    @Test func aRepeatedAsideChangesOnlyOptionalPriority() async throws {
+    @Test func aRepeatedAsideKeepsItsRecordedPosition() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -128,8 +114,7 @@ extension ProseHistoryRepetitionTests {
         let thread = try #require(state.app.chats.first { $0.id == f.chat.id })
         let index = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         let history = ChatHistory(state, chat: thread, before: index, work: claim.run, local: true)
-        #expect(history.lowerPriorityEchoes(for: query) == [first.claim.origin])
-        #expect(history.lowerPriorityEchoes(for: "Look back at every earlier answer about the rope bridge.").isEmpty)
+        #expect(history.recent.first?.id == first.claim.origin)
         let plan = try await chat.plan(claim)
         #expect(plan.input.history.compactMap(\.sourceMessageID) == thread.messages.prefix(index).map(\.id))
     }
