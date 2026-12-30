@@ -176,6 +176,9 @@ struct ComparisonScopeEditor: View {
     private func assignments(_ shown: ComparisonDraft, prefix: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             heading(ccText("Choose recipients for each part", "每段条件发给谁"))
+            explanation(ccText(
+                "Only your choices set the recipients. Instructions in one part won’t change who gets another.",
+                "接收范围以每段的选择为准。正文里的要求不会改变其他段的去向。"))
             Text(verbatim: summary(shown.choices))
                 .desktopUIFont(.body, weight: .medium)
                 .fixedSize(horizontal: false, vertical: true)
