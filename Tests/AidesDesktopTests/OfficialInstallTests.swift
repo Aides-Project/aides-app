@@ -93,6 +93,41 @@ struct OfficialInstallTests {
         #expect(repair.artworkEntry(in: current) == nil)
     }
 
+    @Test func retiredRepositoryOnAnOlderHostCanOnlyBeManaged() throws {
+        let entry = self.entry.updating("id", .string("terminal"))
+            .updating("repository", .string("Aides-Project/comp-terminal"))
+            .updating("repositoryID", .number(1499018457))
+        let index = self.index("installable").updating("entries", .array([entry]))
+            .updating("selections", .object(["terminal": .object(["status": .string("installable")])]))
+        let link = OfficialInstallRequest(id: "terminal")
+        let review = try OfficialReview(index: index, target: link, device: device, installations: [], revision: 9)
+        #expect(review.status == "unlisted" && review.request == nil)
+        #expect(OfficialInstallRequest.pinned(entry: entry, index: index, installation: nil) == nil)
+
+        let existing = item.updating("repositoryID", entry["repositoryID"])
+            .updating("manifest", .object(["id": .string("terminal")]))
+            .updating("memberAreas", .array([]))
+        let management = try OfficialReview(index: index, target: link, device: device,
+                                            installations: [existing], revision: 9)
+        #expect(management.status == "withdrawn" && management.request == nil)
+        #expect(OfficialInstallRequest.installed(existing) != nil)
+        let selection = try #require(ComponentDetailSelection(installation: existing.fieldID, target: nil))
+        #expect(selection.resolve([existing]) == existing)
+        #expect(existing.isRetiredInstallation && !ComponentDetailSelection.canActivate(existing))
+        let installed = CenterItem(entry: nil, installation: existing, copy: nil, update: nil,
+                                   status: "withdrawn", memberNames: [])
+        #expect(installed.managementTitle == ccText("Manage", "管理"))
+        let withGrant = existing.updating("bindingCount", .number(1))
+        #expect(withGrant.retirementNotice != existing.retirementNotice)
+
+        // A short ID alone never selects a repository, including in a deep link.
+        let different = entry.updating("repositoryID", .number(124))
+        let another = index.updating("entries", .array([different]))
+        #expect(OfficialInstallRequest.pinned(entry: different, index: another, installation: nil) != nil)
+        let fork = existing.updating("official", .bool(false)).updating("ownerID", .number(32))
+        #expect(!fork.isRetiredInstallation && fork.acceptsNewBindings)
+    }
+
     @Test func requestDependsOnPairedServerSelectionAndNumericSource() throws {
         let fork = item.updating("official",.bool(false)).updating("ownerID", .number(456))
         #expect(OfficialInstallRequest.installed(fork) == nil)

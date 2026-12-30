@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use a final Terminal ZIP, two real loopback pairings and a disposable folder."""
+"""Exercise the legacy fixed-command ABI using a DEBUG import, not a registry installation."""
 import argparse
 import base64
 import hashlib
@@ -15,6 +15,7 @@ import zipfile
 smoke = runpy.run_path(str(Path(__file__).with_name("test-server.py")))
 Server, Client, require = (smoke[k] for k in ("IsolatedServer", "Client", "require"))
 route = "/components/manage"
+client_abi = {"hostCapabilities": {"command": 1}}
 
 
 def uid():
@@ -68,9 +69,11 @@ def exercise(server, root, package):
     owner.post("/areas", {"id": area, "name": "Terminal", "icon": "hammer"})
 
     def catalog():
-        return owner.post(route, {"action": "catalog", "area": area, "localeCapability": 3})
+        return owner.post(route, {"action": "catalog", "area": area, "localeCapability": 3, **client_abi})
 
     def change(action, **fields):
+        if action in ("install", "bind"):
+            fields.update(client_abi)
         owner.post(route, {"revision": catalog()["revision"], "action": action, **fields})
         return catalog()
 
@@ -88,14 +91,14 @@ def exercise(server, root, package):
     fields = {"installation": identity, "area": area}
     grant = {**fields, "kind": "connector", "entry": "folder", "name": "Synthetic folder",
              "directoryToken": ticket, "operations": ["location", "entries"]}
-    peer.post(route, {"revision": catalog()["revision"], "action": "bind", "binding": grant}, status=403)
+    peer.post(route, {"revision": catalog()["revision"], "action": "bind", "binding": grant, **client_abi}, status=403)
     bindings = change("bind", binding=grant)["bindings"]
     first = bindings[0]
     require("directoryID" not in first and str(folder.resolve()) not in str(first), "Leaked filesystem details")
     bindings = change("bind", binding={**fields, "kind": "view", "entry": "inspect",
                       "name": "Inspect", "connector": first["id"]})["bindings"]
     view = next(row for row in bindings if row["kind"] == "view")
-    page = {"binding": view["id"], "area": area, "version": view["version"]}
+    page = {"binding": view["id"], "area": area, "version": view["version"], **client_abi}
     presentation = installation["presentations"].get("view.inspect")
     if presentation is not None:
         rejected(peer, {"action": "page", **page})
@@ -134,6 +137,9 @@ def exercise(server, root, package):
     rejected(peer, stale)
     require(not any(b["enabled"] for b in refreshed["bindings"]), "Changed generation reused a grant")
     rejected(peer, {"action": "page", **page})
+    remaining = change("remove", binding=view["id"])["bindings"]
+    require([b["id"] for b in remaining] == [first["id"]], "Removing the page changed the folder grant")
+    require(not change("remove", binding=first["id"])["bindings"], "Folder grant survived removal")
     require(not change("uninstall", installation=identity)["installations"], "Installation survived removal")
     replacement = change("install", zip=archive)["installations"][0]
     require(replacement["id"] != identity and not catalog()["bindings"], "Reinstalled package inherited bindings")
