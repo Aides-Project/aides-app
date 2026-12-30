@@ -45,10 +45,26 @@ struct CanvasRevisionTests {
 }
 
 extension CanvasRevisionTests {
+    @Test func portableSourceKeepsEmptyLabelsAcrossEncoding() throws {
+        let document = sample()
+        for label in ["Password:", "密码：", "The label is “Password:”", "API_key = ",
+                      "designToken is a field", "护照 VISA", #"{"password":""}"#] {
+            #expect(!CanvasDocument.containsSensitiveText(label))
+            let copy = try document.revising(name: label, parameters: [:])
+            let wire = try copy.encoded(validators: .standard)
+            #expect(!CanvasDocument.containsSensitiveText(String(decoding: wire, as: UTF8.self)))
+            try copy.validatePortable()
+        }
+    }
+
     @Test func portableSourceExcludesLocalPathsAndCredentials() throws {
         let document = sample()
         try document.validatePortable()
-        for unsafe in ["/Users/example/file", "bearer abcdef", #"{"client_secret":"fixture"}"#, "file:///tmp/new"] {
+        for unsafe in ["/Users/example/file", "bearer abcdef", #"{"client_secret":"fixture"}"#, "file:///tmp/new",
+                       #"C:\example\file"#, "~/example", "ghp_abcdefghijkl", "sk-abcdefghijkl", "github_pat_abcdefghijkl",
+                       "password: x", "accessToken=q", "密码是甲", "Bearer a", "身份证号 ABCD",
+                       #"{"password":"x"}"#, #"{"label":"Password:","token":"s"}"#] {
+            #expect(CanvasDocument.containsSensitiveText(unsafe))
             let copy = try document.revising(name: unsafe, parameters: [:])
             #expect(throws: (any Error).self) { try copy.validatePortable() }
         }
