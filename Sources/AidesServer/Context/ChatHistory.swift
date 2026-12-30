@@ -195,13 +195,8 @@ struct ChatHistory {
          validatingRecent: Set<UUID>? = nil) {
         let request = state.context.requests[work.id]
         let prior = chat.messages.prefix(index)
-        // Check the physical boundary before filtering. Never slide back
-        // over an unavailable last pair or expose an older search pool.
-        let adjacent = request?.basis?.adjacentReplyDigest
-        let bounded = local && adjacent != nil && index >= 2 &&
-            chat.messages.indices.contains(index) && chat.messages[index].id == request?.origin &&
-            request?.adjacentDigest(in: chat, state: state) == adjacent
-        let messages = bounded || (adjacent == nil && request?.basis?.blocksEarlierChat != true)
+        // A legacy adjacent-only grant must never reopen as ordinary history.
+        let messages = request?.basis?.adjacentReplyDigest == nil && request?.basis?.blocksEarlierChat != true
             ? prior : prior.prefix(0)
         let replies = state.runs.filter { $0.chatID == chat.id }
         var byUser: [UUID: Run] = [:]
@@ -231,7 +226,7 @@ struct ChatHistory {
         var queueGap = false
         var legacy: [Message] = []
         let excludedCopies = messages.isEmpty ? [] : state.excludedLegacyCopies(in: chat)
-        let offset = bounded ? index - 2 : Self.validationStart(validatingRecent, in: messages, state: state)
+        let offset = Self.validationStart(validatingRecent, in: messages, state: state)
         for i in messages.indices.dropFirst(offset) where messages[i].role == .user {
             let user = messages[i]
             let included = state.includesOriginal(user.id, through: request?.cutoff ?? state.app.revision) &&
