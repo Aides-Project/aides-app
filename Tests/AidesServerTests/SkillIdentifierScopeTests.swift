@@ -7,8 +7,8 @@ import Testing
 struct SkillIdentifierScopeTests {
     enum Binding: CaseIterable, Sendable { case automatic, manual, selected, disabled }
 
-    // Keep the document, method ID and read verb fixed within each language.
-    // A method required for this read cannot be silently dropped or substituted.
+    // The fixture makes the same two model proposals across phrasings.
+    // Only a selected or discoverable method can satisfy the combined request.
     @Test(arguments: [
         "请使用 review-spec 核对 Standard.md。",
         "请运行 review-spec 核对 Standard.md。",
@@ -25,6 +25,8 @@ struct SkillIdentifierScopeTests {
         try await check(question, access: access, document: enabled, method: enabled)
     }
 
+    // The booleans script the model's choices, not a classification by the host.
+    // A paraphrase or a negation must not change the available directory.
     @Test(arguments: [
         ("不要运行 review-spec。请核对 Standard.md。", true, false),
         ("不要遵循 review-spec。请核对 Standard.md。", true, false),
@@ -38,7 +40,7 @@ struct SkillIdentifierScopeTests {
         ("Use review-spec-extra to check Standard.md in the library.", false, false),
         ("请使用 review-spec2 核对 Standard.md。", false, false)
     ])
-    func directInstructionOnly(_ question: String, _ document: Bool, _ method: Bool) async throws {
+    func sameMenuWithDifferentProposals(_ question: String, _ document: Bool, _ method: Bool) async throws {
         try await check(question, access: .automatic, document: document, method: method)
     }
 
@@ -64,14 +66,44 @@ struct SkillIdentifierScopeTests {
             turn = try await f.session()
         }
         let basis = try #require(pin.basis)
+        let picked = access == .selected
+        let available = picked || access == .automatic
+        let candidates = picked ? [f.first.id] : [f.first.id, f.missing.id]
+        #expect(Set(basis.documents.keys) == Set(candidates.map(\.uuidString)))
+        #expect(basis.bindings.keys.contains(skill.id.uuidString) == available)
+        #expect(basis.operationGrants == nil && basis.workspaceRead?.hasSearchTargets != true)
+        #expect(turn.catalog.skills.map(\.binding.id) == (available ? [skill.id] : []))
+        #expect(turn.catalog.operations.isEmpty)
+        let live = fixedState(f.state)
+        if !picked {
+            let plan = try turn.plan(.lookup, model: f.model)
+            #expect(plan.input.currentMessage.text == question)
+            let menu = plan.input.blocks.flatMap { $0.offers ?? [] }
+            let methods = menu.filter { $0.op == "load_skill" }
+            #expect(methods.map(\.handle) == turn.catalog.skills.map(\.handle))
+            let file = try #require(menu.first { $0.op == "search_resources" && $0.name == f.first.name })
+            var stopped = turn
+            try await stopped.fallback(latest: live)
+            let direct = try stopped.plan(.reply, model: f.model).input.reviewableText()
+            #expect(!direct.contains("Offline evidence") && !direct.contains("Compare the supplied draft"))
+            #expect(f.audit.physicalReads.isEmpty && !f.audit.recorded.contains { $0.action == "load_skill" })
+            if !available {
+                let forged = #"{"requests":[{"op":"load_skill","handle":"review-spec"}]}"#
+                await #expect(throws: LookupFailure.self) { try await turn.evaluate(forged, latest: live) }
+            }
+            if method {
+                let handle = try #require(methods.first?.handle)
+                let load = #"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#
+                _ = try await turn.evaluate(load, latest: live)
+                _ = try turn.plan(.lookup, model: f.model)
+            }
+            if document {
+                let search = #"{"requests":[{"op":"search_resources","handle":"\#(file.handle)","query":"Offline"}]}"#
+                _ = try await turn.evaluate(search, latest: live)
+            }
+        }
         let ids: Set<UUID> = document ? [f.first.id] : []
         let methods: Set<UUID> = method ? [skill.id] : []
-        #expect(Set(basis.documents.keys) == Set(ids.map(\.uuidString)))
-        #expect(basis.bindings.keys.contains(skill.id.uuidString) == method)
-        #expect(basis.operationGrants == nil && basis.workspaceRead?.hasSearchTargets != true)
-        #expect(Set(turn.catalog.skills.map(\.binding.id)) == methods)
-        #expect(turn.catalog.operations.isEmpty)
-        try await turn.fallback(latest: fixedState(f.state))
         let wire = try turn.plan(.reply, model: f.model).input.reviewableText()
         #expect(wire.contains("Offline evidence") == document)
         #expect(wire.contains("Compare the supplied draft") == method)
