@@ -785,6 +785,41 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
+    @Test func aSharedReadVerbVetoesBothOperands() async throws {
+        for ban in ["Use neither chat history nor project memory.",
+                    "Please consult neither the saved project facts nor our previous conversation.",
+                    "Draw on neither our chat history nor the project memories."] {
+            let ask = ban + " What time did we agree?"
+            let rules = RecallDirections(ask)
+            let limits = RecallSources(rules, recall:RecallPolicy(ask), isolated:false)
+            #expect(!limits.chat && !limits.facts && !limits.suggestions)
+            for count in [3,5] {
+                let row = Story(id:.label("pairedVeto"),turns:(1...count).map { ["Time \($0)", "Understood."] },ask:ask,peer:true)
+                let automatic = try await replay(row,window:131072,text:false)
+                let received = try #require(try JSONSerialization.jsonObject(with:automatic) as? [String:Any])
+                #expect(received["ok"] as? Bool == true)
+                #expect(received["wireHistoryCount"] as? Int == 0)
+                #expect(received["executionWireMatches"] as? Bool == true)
+                for range in [0..<2, 0..<3] {
+                    for selected in [true,false] {
+                        let data = try await replay(row,window:131072,text:false,interval:selected ? range : nil,
+                                                    referenceTurns:selected ? nil : range,confirmStart:selected)
+                        let denied = try #require(try JSONSerialization.jsonObject(with:data) as? [String:Any])
+                        #expect(denied["errorStage"] as? String == "admission")
+                        #expect(denied["calls"] == nil)
+                    }
+                }
+            }
+        }
+        for allowed in ["Translate ‘Use neither chat history nor project memory.’",
+                        "Save neither chat history nor project memory.",
+                        "Mention neither chat history nor project memory in your answer.",
+                        "Use both our chat history and project memory."] {
+            let rules = RecallDirections(allowed)
+            #expect(!rules.excludeChat && !rules.excludeSaved)
+        }
+    }
+
     @Test func aCountDoesNotVerifyAnInputRange() async throws {
         let question = "Limit the model to the three exchanges immediately before this question. Leave out anything earlier and all project memories. Which colour did I choose?"
         for count in [3, 7] {

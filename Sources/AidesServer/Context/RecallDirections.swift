@@ -210,7 +210,14 @@ struct RecallDirections {
             let staysHere = direct.contains(/(?:禁止|不能|不许|不可|不得)(?:离开|离机|外发|出境)|(?:只能|只许|必须)?留在(?:这|本)|\b(?:off[- ]limits|must (?:remain|stay)|(?:may|must|can) not leave|cannot leave|keep .+ on this|none of .+ (?:may|can|should) leave)\b/)
             let noRead = direct.contains(/(?:禁(?:止|用)|不能|不许|不准|不可以|不可|不要|不得|请勿|别|一律不)(?:再)?(?:参考|查|读|看|使用|用|取|调取|翻|检索|传|交|发|带|将|把)|(?:排除|忽略)(?:在|掉)?|(?:这次|本次|本轮|这轮|暂时|先|都|一律)?不(?:再)?(?:读|查|取用|参考|翻看|看|使用)|\b(?:exclude|skip|disregard|without|ignore|no (?:conversation|chat|earlier|prior|past|previous)|(?:keep|leave) .+ out of|(?:do not|don['’]t|never) (?:look|read|search|retrieve|check|consult|include|send|forward|pass|share|use|rely|access))\b/)
             let withheld = direct.contains(/(?:请)?(?:先)?放一边|不用(?:再)?(?:读|查|看|使用)|\b(?:leaving|keeping) .+ out of\b|^not (?:our |the |my )?/)
-            guard deliveryVeto || staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
+            // Correlative negation governs both objects of the same
+            // input operation. It does not require a separate recipient.
+            // A quote, a ban on saving, or an output-only omission does
+            // not establish a read operation.
+            let pairedVeto = refusal && direct.contains(/\bneither\b.+\bnor\b/) &&
+                direct.contains(/\b(?:use|read|consult|review|search|retrieve|access|fetch|check|include|give|send|share|pass|show|provide|consider|see|rely on|refer to|draw on)\b/) &&
+                !TurnOmission.explicitOutputLimit(direct)
+            guard pairedVeto || deliveryVeto || staysHere || noRead || withheld || boundary.omitSource || (refusal && (exposure || anaphoric || conversation)) else {
                 // Preserve a separately requested source only on a direct
                 // instruction to consult it. Neither a mention, a contrast
                 // inside a quotation nor a negative is an affirmative read.
