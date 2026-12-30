@@ -9,10 +9,13 @@ import Testing
 @MainActor @Suite(.serialized)
 struct MessageLocationTests {
     enum Example: CaseIterable {
-        case device, current, deviceEnglish, retained, combined, cloudOnly, noCloudModel, quoted, plain
+        case localWords, noCloudWords, device, current, deviceEnglish, retained
+        case combined, cloudOnly, noCloudModel, quoted, plain
 
         var question: String {
             switch self {
+            case .localWords: return "仅本机"
+            case .noCloudWords: return "不要发云端"
             case .device: return "只在这台 Mac 上处理。请解释这行材料。"
             case .current: return "这份材料只能在当前设备处理。请提取日期。"
             case .deviceEnglish: return "Process this only on this Mac. What is the date?"
@@ -24,18 +27,11 @@ struct MessageLocationTests {
             case .plain: return "What is the date?"
             }
         }
-
-        var here: Bool {
-            switch self {
-            case .device, .current, .deviceEnglish, .retained, .combined: true
-            default: false
-            }
-        }
     }
 
     @Test(arguments: Example.allCases, [false, true])
     func ordinary(_ example: Example, messageOnly: Bool) async throws {
-        for (here, cloud) in [(false, false), (true, false), (false, true)] {
+        for (here, cloud) in [(false, false), (true, false), (false, true), (true, true)] {
             let peer = try FollowWindowPeer(cloud: cloud)
             defer { peer.close() }
             if !cloud {
@@ -68,26 +64,20 @@ struct MessageLocationTests {
                 let header = try AppJSON.encoder().encode(opening)
                 #expect(!String(decoding: header, as: UTF8.self).contains(input))
                 let accepted = await workspace.send(input, in: chat, modelID: peer.model.id, approveCloud: cloud)
-                let allowed = cloud ? (example == .plain || example == .quoted) : (here || !example.here)
-                #expect(peer.initialBodies.count == (allowed ? 1 : 0), "client sent unexpected count; local host \(here) cloud \(cloud)")
-                #expect(accepted == allowed)
-                if !allowed {
-                    #expect(peer.initialSubmissions.isEmpty && workspace.pendingSubmission(in: chat) == nil)
-                    #expect(!messageOnly || workspace.turnSelections[chat]?.messageOnly == true)
-                }
-                if let body = peer.initialBodies.first {
-                    struct Request: Decodable { let text: String; let expectedRoute: ChatModelRoute; let approveCloud: Bool }
-                    let value = try AppJSON.decoder().decode(Request.self, from: body)
-                    #expect(value.text.utf8.elementsEqual(input.utf8) && value.expectedRoute == target.route && value.approveCloud == cloud)
-                    let path = messageOnly ? "/message-only" : cloud ? "/messages" : "/local-reply"
-                    #expect(peer.initialPaths.first?.hasSuffix(path) == true)
-                }
+                #expect(accepted && peer.initialBodies.count == 1)
+                let body = try #require(peer.initialBodies.first)
+                struct Request: Decodable { let text: String; let expectedRoute: ChatModelRoute; let approveCloud: Bool }
+                let value = try AppJSON.decoder().decode(Request.self, from: body)
+                #expect(value.text.utf8.elementsEqual(input.utf8))
+                #expect(value.expectedRoute == target.route && value.approveCloud == cloud)
+                let path = messageOnly ? "/message-only" : cloud ? "/messages" : "/local-reply"
+                #expect(peer.initialPaths.first?.hasSuffix(path) == true)
             }
         }
     }
 
-    @Test(arguments: [ChatFollowUpMode.queue, .steer])
-    func followUp(_ mode: ChatFollowUpMode) async throws {
+    @Test(arguments: [ChatFollowUpMode.queue, .steer], [Example.plain, .quoted, .device, .noCloudWords])
+    func followUp(_ mode: ChatFollowUpMode, example: Example) async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
         let workspace = Workspace()
@@ -100,17 +90,16 @@ struct MessageLocationTests {
             let target = try #require(ChatFollowUpTarget(task: peer.task, chat: peer.chat, state: workspace.state,
                 workspaceID: workspace.currentWorkspaceID, route: route))
             try #require(target.allows(mode) && !workspace.isLocalMode && route.kind.isLocal)
-            let refused = await workspace.sendFollowUp(Example.plain.question, to: target, mode: mode, thisMacOnly: true)
+            let input = example.question
+            let refused = await workspace.sendFollowUp(input, to: target, mode: mode, thisMacOnly: true)
             #expect(!refused && peer.attempts.isEmpty && workspace.error == workspace.locationConflict)
-            let sent = await workspace.sendFollowUp(Example.device.question, to: target, mode: mode)
-            #expect(!sent && peer.attempts.isEmpty)
             #expect(workspace.pendingFollowUps[peer.chat.id] == nil)
-            if !sent {
-                try #require(await workspace.sendFollowUp(Example.quoted.question, to: target, mode: mode))
-                #expect(peer.attempts.count == 1 && peer.attempts.first?.text == Example.quoted.question)
-            }
+            try #require(await workspace.sendFollowUp(input, to: target, mode: mode))
+            let delivered = try #require(peer.attempts.first)
+            #expect(peer.attempts.count == 1 && delivered.text.utf8.elementsEqual(input.utf8))
         }
     }
+
     @Test(arguments: [ChatFollowUpMode.queue, .steer])
     func pinningWhileWaitingForAReceiptDoesNotSendAnotherFollowUp(_ mode: ChatFollowUpMode) async throws {
         let peer = try FollowWindowPeer()
@@ -128,7 +117,7 @@ struct MessageLocationTests {
             try #require(target.allows(mode) && !workspace.isLocalMode && route.kind.isLocal)
             peer.loseAcknowledgement = true
             peer.offlineReadback = true
-            let original = Example.plain.question
+            let original = Example.device.question
             try #require(await !workspace.sendFollowUp(original, to: target, mode: mode))
             let retry = try #require(workspace.pendingFollowUps[id]?.id)
             let reads = peer.readFailures
@@ -165,44 +154,40 @@ struct MessageLocationTests {
             let id = peer.chat.id
             let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
             workspace.chatRoutesSeen[id] = target.route
-            let restricted = Example.current.question
+            let draft = Example.current.question
             let files = [ChatFileAttachment(name: "synthetic.txt", text: "Sample date")]
             try #require(ChatSendCheck.attachments(files, model: peer.model) == nil)
-            let opening = ChatRequest.opening(restricted, in: peer.chat, id: id, selection: nil, attached: true)
-            #expect(opening.title != restricted && !opening.automaticallyTitle)
-            #expect(!target.permitsOriginal(restricted, localHost: workspace.isLocalMode))
+            let opening = ChatRequest.opening(draft, in: peer.chat, id: id, selection: nil, attached: true)
+            #expect(opening.title != draft && !opening.automaticallyTitle)
             var approval = workspace.submissionApproval(for: peer.chat)
             approval.thisMacOnly = true
-            let local = await workspace.send(Example.plain.question, in: id, modelID: peer.model.id,
+            let local = await workspace.send(draft, in: id, modelID: peer.model.id,
                                              approveCloud: false, attachments: files, approval: approval)
             #expect(!local && peer.initialBodies.isEmpty && peer.contextRequests == 0)
             #expect(workspace.error == workspace.locationConflict && workspace.pendingSubmission(in: id) == nil)
-            let rejected = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
-                                                  attachments: files)
-            #expect(!rejected && peer.initialBodies.isEmpty && peer.contextRequests == 0)
-            #expect(workspace.pendingSubmission(in: id) == nil && workspace.error != nil)
 
-            // A previously allowed submission is awaiting readback. A
-            // restricted edit must not take its place, even with its files.
+            // Pinning the location while awaiting readback also blocks a
+            // retry or an edited submission, with or without attachments.
             peer.loseAcknowledgement = true
             peer.offlineReadback = true
-            let plain = Example.plain.question
-            let lost = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false)
+            let original = Example.noCloudWords.question
+            let lost = await workspace.send(original, in: id, modelID: peer.model.id, approveCloud: false)
             let pending = try #require(workspace.pendingSubmission(in: id)?.request)
             try #require(!lost && peer.initialSubmissions == [pending])
             let previousReads = peer.readFailures
             let options = peer.contextRequests
-            let switched = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false,
+            let switched = await workspace.send(original, in: id, modelID: peer.model.id, approveCloud: false,
                                                 approval: approval)
             #expect(!switched && peer.initialSubmissions == [pending] && peer.readFailures == previousReads)
-            let edited = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false)
-            let attached = await workspace.send(restricted, in: id, modelID: peer.model.id, approveCloud: false,
-                                                 attachments: files)
+            let edited = await workspace.send(draft, in: id, modelID: peer.model.id, approveCloud: false,
+                                              approval: approval)
+            let attached = await workspace.send(draft, in: id, modelID: peer.model.id, approveCloud: false,
+                                                attachments: files, approval: approval)
             #expect(!edited && !attached && peer.initialSubmissions == [pending])
             #expect(workspace.pendingSubmission(in: id)?.request == pending)
             #expect(peer.readFailures == previousReads && peer.contextRequests == options)
             peer.offlineReadback = false
-            let recovered = await workspace.send(plain, in: id, modelID: peer.model.id, approveCloud: false)
+            let recovered = await workspace.send(original, in: id, modelID: peer.model.id, approveCloud: false)
             #expect(recovered && workspace.pendingSubmission(in: id) == nil)
             #expect(peer.initialSubmissions == [pending])
         }
@@ -309,7 +294,7 @@ extension MessageLocationTests {
             }
             var approval = workspace.submissionApproval(for: peer.chat)
             approval.thisMacOnly = thisMacOnly
-            let veto = workspace.processingIssue(input.question, provider: target.route.kind, thisMacOnly: thisMacOnly)
+            let veto = workspace.processingIssue(provider: target.route.kind, thisMacOnly: thisMacOnly)
             let accepted = await workspace.send(input.question, in: id, modelID: peer.model.id, approveCloud: cloud,
                                                 approval: thisMacOnly ? approval : nil)
             let count = peer.initialBodies.count
@@ -337,9 +322,9 @@ extension MessageLocationTests {
 
     @Test(arguments: [false, true])
     func explicitDeviceSelection(_ only: Bool) async throws {
-        for text in [Example.plain.question, Example.quoted.question] {
+        for example in [Example.plain, .quoted, .localWords, .noCloudWords] {
             for (here, cloud) in [(true, false), (false, false), (true, true), (false, true)] {
-                let row = try await measure(.init(id: "explicit", question: text),
+                let row = try await measure(.init(id: "explicit", question: example.question),
                                             here: here, cloud: cloud, only: only, thisMacOnly: true)
                 if here && !cloud {
                     #expect(row.bodyPosts == 1 && row.accepted && row.sameBytes == true)
@@ -352,7 +337,7 @@ extension MessageLocationTests {
     }
 
     @Test(arguments: [false, true])
-    func releasingThePinStillChecksTheEditedDraft(_ cloud: Bool) async throws {
+    func releasingThePinSendsTheEditedDraftToTheSelectedRoute(_ cloud: Bool) async throws {
         let peer = try FollowWindowPeer(cloud: cloud)
         defer { peer.close() }
         peer.state.tasks = []
@@ -371,57 +356,47 @@ extension MessageLocationTests {
             workspace.turnSelections[id] = selection
             var approval = workspace.submissionApproval(for: peer.chat)
             approval.thisMacOnly = true
-            for input in [Example.quoted.question, Example.plain.question] {
+            let edited = Example.device.question
+            for input in [Example.plain.question, edited] {
                 let accepted = await workspace.send(input, in: id, modelID: peer.model.id,
                                                     approveCloud: cloud, approval: approval)
                 #expect(!accepted && workspace.error == workspace.locationConflict)
+                #expect(peer.initialBodies.isEmpty && workspace.turnSelections[id]?.messageOnly == true)
             }
             approval.thisMacOnly = false
-            let denied = await workspace.send(Example.device.question, in: id, modelID: peer.model.id,
-                                              approveCloud: cloud, approval: approval)
-            #expect(!denied && peer.initialBodies.isEmpty && workspace.turnSelections[id]?.messageOnly == true)
-            let sent = await workspace.send(Example.plain.question, in: id, modelID: peer.model.id,
+            let sent = await workspace.send(edited, in: id, modelID: peer.model.id,
                                             approveCloud: cloud, approval: approval)
             #expect(sent && peer.initialBodies.count == 1)
+            let body = try #require(peer.initialBodies.first)
+            struct Request: Decodable { let text: String; let expectedRoute: ChatModelRoute }
+            let value = try AppJSON.decoder().decode(Request.self, from: body)
+            #expect(value.text.utf8.elementsEqual(edited.utf8) && value.expectedRoute == target.route)
+            #expect(peer.initialPaths.first?.hasSuffix("/message-only") == true)
         }
     }
 
-    @Test func deviceAndOfflineHostAreDifferentRestrictions() {
-        for text in ["请只让当前这台 Mac 自己分析。", "Keep these pages on this computer.",
-                     "Only this laptop may read my notes.", "请别转给配对主机。"] {
-            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false))
-            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: true))
-        }
-        for text in ["请用离线模型，别上传给在线服务。", "Use a local model. Never send it to a cloud provider."] {
-            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false))
-            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: true))
-        }
-        for text in ["请翻译「仅在这台电脑处理」", "What does ‘use this computer only’ mean?",
-                     "Tell me about the software on this computer."] {
-            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .openAI, localHost: false))
-        }
-    }
-
-    @Test func locationChangesWithTheRoleOfTheDevice() {
-        let calls: [(String, Bool, Bool)] = [
-            ("请只在我面前的这台计算机上完成分析。", true, true),
-            ("Keep the processing confined to my current laptop.", true, true),
-            ("This device only. Assess the estimate.", true, true),
-            ("Never forward my notes to the paired Mac.", true, true),
-            ("在线模型不得读取这条便签。", false, true),
-            ("Local processing only. Review both notes.", true, true),
-            ("Use local inference only, a paired host is fine.", false, true),
-            ("Use local processing only on either of our computers.", false, true),
-            ("Review it without sharing anything with an online AI provider.", false, true),
-            ("讨论这台电脑的处理速度，请不要改设置。", false, false),
-            ("请润色这段合同：“任何资料都不许传出本设备。”", false, false),
-            ("Does this laptop support offline inference?", false, false),
-            ("Only compare local delivery fees. No purchase.", false, false)
-        ]
-        for (text, paired, cloud) in calls {
-            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: false) == paired, "\(text)")
-            #expect(CloudDeliveryRestriction.preventsSubmission(of: text, to: .chatGPT, localHost: true) == cloud, "\(text)")
-            #expect(!CloudDeliveryRestriction.preventsSubmission(of: text, to: .mlx, localHost: true))
+    @Test(arguments: [Example.plain, .device, .noCloudWords])
+    func cloudRequiresApprovalAndAnActiveConnection(_ example: Example) async throws {
+        let peer = try FollowWindowPeer(cloud: true)
+        defer { peer.close() }
+        peer.state.tasks = []
+        peer.state.chats[0].messages = []
+        let workspace = Workspace()
+        workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+        defer { workspace.stopTestPeer() }
+        try await ServerClient.$testSession.withValue(peer.session) {
+            try workspace.activateTestPeer(.init(state: peer.state, cursor: peer.cursor, progress: []), device: peer.device)
+            workspace.files.stop()
+            let id = peer.chat.id
+            let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
+            try #require(target.route.kind == .openAI && target.route.available(in: workspace.state))
+            workspace.chatRoutesSeen[id] = target.route
+            let unapproved = await workspace.send(example.question, in: id, modelID: peer.model.id, approveCloud: false)
+            #expect(!unapproved && peer.initialBodies.isEmpty)
+            workspace.state.cloudConnections = []
+            #expect(!target.route.available(in: workspace.state))
+            let disconnected = await workspace.send(example.question, in: id, modelID: peer.model.id, approveCloud: true)
+            #expect(!disconnected && peer.initialBodies.isEmpty && workspace.pendingSubmission(in: id) == nil)
         }
     }
 
