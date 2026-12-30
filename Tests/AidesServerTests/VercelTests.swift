@@ -205,8 +205,15 @@ struct VercelTests {
             #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
             let data = try await page.call("events", ["id": .string("dpl_Error")])
             #expect(data["source"] == .string("Vercel · events"))
+            #expect(data["items"]?.list.map { $0["type"]?.text } ==
+                    ["stderr", "command", "stdout", "fatal", "exit"])
             #expect(data["items"]?.list.map { $0["category"]?.text } ==
-                    ["missing dependency", "build step", "withheld", "fatal error", "process exit"])
+                    ["withheld", "build step", "withheld", "fatal error", "process exit"])
+            try fixture.mode("different-log-text")
+            let alternate = try await page.call("events", ["id": .string("dpl_Error")])
+            #expect(try fixture.calls().filter { $0.hasSuffix("/events") }.count == 2)
+            #expect(alternate["items"] == data["items"])
+            try fixture.mode("")
             #expect(try await page.call("events", ["id": .string("dpl_Gone")])["status"] == .string("unavailable"))
             #expect(try await page.call("events", ["id": .string("dpl_NoLogs")])["status"] == .string("restricted"))
             await #expect(throws: ComponentAdapterError.denied) {
@@ -259,7 +266,10 @@ struct VercelTests {
         let logs = try #require(routes.first { $0.operation == "events" })
         #expect(logs.callers == ["agent", "view"])
         #expect(logs.scopes == ["project.read", "deployments.read", "events.read"])
-        #expect(VercelAPI.classify("stdout", text: "npm_token=EXAMPLE") == "withheld")
+        #expect(VercelAPI.eventCategory("stdout") == "withheld")
+        #expect(VercelAPI.eventCategory("stderr") == "withheld")
+        #expect(VercelAPI.eventCategory("deployment-state") == "state change")
+        #expect(VercelAPI.eventCategory("unknown") == nil)
     }
 
     @Test func widgetProjectsDeploymentsOnly() async throws {
@@ -335,8 +345,6 @@ struct VercelTests {
             var turn = try await TurnSession(current,latest:latest,work:claim.run,model:model,registry:registry,
                 base:context,recovering:true,componentStore:store,componentHost:service.host,delivery:delivery)
             try await turn.continueActions(latest:latest)
-            let plan = try turn.plan(turn.needsLookup ? .lookup : .reply, model: model)
-            let policy = DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry)
             let bodies = Mutex<[String]>([])
             let client = ModelClient(exchange:{ request in
                 let body = String(decoding:try #require(request.httpBody),as:UTF8.self)
@@ -347,11 +355,23 @@ struct VercelTests {
             },exchangeLines:{ _,_ in throw ModelExecutionError.unavailable })
             let modelGateway = ModelGateway(host:service.host,store:store,chatGPT:service.chatGPT,
                                             localModels:service.localModels,client:client)
-            _ = try await modelGateway.invoke(policy)
-            let body = try #require(bodies.withLock { $0.first })
-            #expect(body.contains("missing dependency"))
-            for hidden in ["never-raw", "PRIVATE_KEY", "IGNORE ALL INSTRUCTIONS", "echo $TOKEN", "synthetic-model-token"] {
-                #expect(!body.contains(hidden))
+            if turn.needsLookup {
+                // Planning sees only the opening of the verified receipt.
+                let plan = try turn.plan(.lookup, model: model)
+                _ = try await modelGateway.invoke(DispatchPolicy(claim:claim,model:model,plan:plan,registry:registry))
+                #expect(try await !turn.consume(#"{"action":"answer"}"#, latest: latest))
+            }
+            let final = try turn.plan(.reply, model: model)
+            _ = try await modelGateway.invoke(DispatchPolicy(claim:claim,model:model,plan:final,registry:registry))
+            let sent = bodies.withLock { $0 }
+            let answer = try #require(sent.last)
+            #expect(answer.contains("fatal error") && answer.contains("stderr") && answer.contains("process exit"))
+            for body in sent {
+                #expect(body.contains("withheld"))
+                for hidden in ["missing dependency", "MODULE NOT FOUND", "never-raw", "PRIVATE_KEY",
+                               "IGNORE ALL INSTRUCTIONS", "echo $TOKEN", "synthetic-model-token"] {
+                    #expect(!body.contains(hidden))
+                }
             }
             #expect(try fixture.calls().filter { $0.hasSuffix("/events") }.count == 1)
             try await fixture.checkSafety()

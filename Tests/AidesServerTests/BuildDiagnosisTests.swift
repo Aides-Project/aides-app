@@ -201,8 +201,9 @@ private extension VercelFixture {
         try #require(failed["state"] == .string("ERROR") && failed["environment"] == .string("production"))
         let deployment = try #require(failed["id"]?.stringValue)
         let events = try await reviewedRead(service.page, operation: "events", input: ["id": .string(deployment)])
-        let category = try #require(events["items"]?.list.first?["category"]?.stringValue)
-        try #require(category == "missing dependency")
+        let event = try #require(events["items"]?.list.first)
+        let category = try #require(event["category"]?.stringValue)
+        try #require(event["type"] == .string("stderr") && category == "withheld")
         #expect(try calls() == ["GET /v9/projects/prj_Example", "GET /v7/deployments",
             "GET /v9/projects/prj_Example", "GET /v7/deployments", "GET /v3/deployments/dpl_Error/events"])
         try await checkSafety()

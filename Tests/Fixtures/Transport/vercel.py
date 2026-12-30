@@ -206,6 +206,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if uid == "dpl_NoLogs":
                 return self.respond({"message": "never-raw"}, 403)
             def event(kind, text):
+                if mode == "different-log-text":
+                    text = "Out of memory. Permission denied. Test failed."
                 return dict(type=kind, created=1750000000000,
                             payload=dict(deploymentId="dpl_Other" if uid == "dpl_Swapped" else uid,
                                          text=text + " never-raw", info=dict(name="never-raw")))

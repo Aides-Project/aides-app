@@ -138,9 +138,7 @@ extension VercelAPI {
                   payload["deploymentId"].map({ $0 == .string(uid) }) ?? true,
                   payload["projectId"].map({ $0 == .string(id) }) ?? true,
                   let created = stamp(event["created"]) else { throw ComponentAdapterError.denied }
-            guard let type = event["type"]?.stringValue,
-                  ["command", "deployment-state", "exit", "fatal", "stderr", "stdout"].contains(type) else { continue }
-            let category = Self.classify(type, text: payload["text"]?.stringValue ?? "")
+            guard let type = event["type"]?.stringValue, let category = Self.eventCategory(type) else { continue }
             rows.append(.object(["id": .string(uid), "title": .string(category), "type": .string(type),
                                  "category": .string(category), "created": .string(date(created)),
                                  "detail": .string(ServiceRowText.details([type, date(created)]))]))
@@ -149,22 +147,15 @@ extension VercelAPI {
         return result(rows, project: project, status: partial ? "partial" : nil)
     }
 
-    /// Fixed categories only. Even unrecognized secrets, shell commands and
-    /// instructions embedded in compiler diagnostics cannot enter a projection.
-    static func classify(_ type: String, text: String) -> String {
-        if type == "command" { return "build step" }
-        if type == "deployment-state" { return "state change" }
-        let line = text.prefix(4096).lowercased()
-        if line.contains("out of memory") || line.contains("heap limit") { return "memory limit" }
-        if line.contains("timed out") || line.contains("timeout") { return "timeout" }
-        if line.contains("cannot find module") || line.contains("module not found") { return "missing dependency" }
-        if line.contains("type error") || line.contains("typeerror") { return "type error" }
-        if line.contains("syntaxerror") || line.contains("syntax error") { return "syntax error" }
-        if line.contains("failed to compile") { return "compilation failed" }
-        if line.contains("permission denied") { return "access denied" }
-        if line.contains("test failed") { return "test failure" }
-        if type == "fatal" { return "fatal error" }
-        if type == "exit" { return "process exit" }
-        return "withheld"
+    /// Log streams carry arbitrary build output. Only the event type is verified.
+    static func eventCategory(_ type: String) -> String? {
+        switch type {
+        case "command": "build step"
+        case "deployment-state": "state change"
+        case "fatal": "fatal error"
+        case "exit": "process exit"
+        case "stderr", "stdout": "withheld"
+        default: nil
+        }
     }
 }
