@@ -162,6 +162,23 @@ struct SubagentGrantTests {
 }
 
 extension SubagentGrantTests {
+    @Test func neitherBrokenNorCompleteMarkersCanFallBackToWholeApproval() throws {
+        for cloud in [false, true] {
+            let fixture = GrantFixture(cloud: cloud)
+            for text in ["I1: one", "I2: two", "I1: one\nI1: two", "I1: one\nI2: two",
+                         "I1: one\nI2: two\nI3: three", "Check both.\nI1: one\nI2:"] {
+                var consent = fixture.selection()
+                consent.sharedSubagentInput = SharedSubagentInput(text)
+                do {
+                    try SharedSubagentGrant.validate(consent, message: text, local: !cloud)
+                    Issue.record("A marked or incomplete pair became a shared question.")
+                } catch let denial as Abort {
+                    #expect(denial.status == .conflict && denial.reason == SharedSubagentGrant.pairNotice)
+                }
+            }
+        }
+    }
+
     @Test func onlyCurrentExplicitReviewAllowsSharingOnBothRoutes() throws {
         for cloud in [false, true] {
             var fixture = GrantFixture(cloud: cloud)

@@ -108,8 +108,8 @@ struct SubagentInlineAssignmentTests {
                     let index = rules.contains("original I1") ? 0 : 1
                     for bit in example.privateValues[index] { #expect(wire.contains(bit)) }
                     for bit in example.privateValues[1 - index] { #expect(!wire.contains(bit)) }
-                    let common = try #require(example.question.split(separator: "\n").first)
-                    #expect(wire.contains(String(common)))
+                    let messages = try #require(envelope["input"] as? [[String: String]])
+                    #expect(messages.last?["content"] == pair.question(for: index == 0 ? .first : .second))
                     return .text(example.reports[index])
                 }
                 if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
