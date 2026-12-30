@@ -96,10 +96,9 @@ struct ChatProjectEditProposal: View {
                     .foregroundStyle(DesktopSecondary())
             }
             if drafts.isEmpty {
-                DisclosureGroup(ccText("How to use model drafts", "如何使用模型草稿")) {
-                    Text(L10n.text("For model drafts, start a new message with “Suggest file changes: ” and describe the complete files in order. Omit attachments, references and skills. You can also enter text here."))
-                        .foregroundStyle(DesktopSecondary())
-                }
+                Text(L10n.text("Choose an existing file or add a new one. In “Complete proposed text”, enter or paste the entire file as you want it saved. Previewing does not write files. You confirm writing separately."))
+                    .foregroundStyle(DesktopSecondary())
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(ccText("Assign all \(drafts.count) drafts in order or enter your own text.",
                             "按顺序分配全部 \(drafts.count) 份草稿，也可以自行填写内容。"))

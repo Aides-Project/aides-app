@@ -14,6 +14,21 @@ private final class ProposalEntryOfflineTransport: URLProtocol, @unchecked Senda
 
 @MainActor
 struct ChatProjectEditProposalEntryTests {
+    @Test(arguments: ["What changed?", "Do not edit files.", "建议文件修改：请起草", "Add a greeting."])
+    func onlyAnAdjacentDraftReplyCanSupplyText(_ question: String) {
+        let input = Message(question, role: .user)
+        let draft = MessageBlock(id: "draft.1", kind: "code", fallback: "Text", text: "Greeting\n")
+        let answer = Message("Proposed text", role: .assistant, presentation: .init(blocks: [draft]))
+        let plain = Message("draft.1", role: .assistant)
+        var chat = Chat(title: "Review", role: .task)
+        chat.messages = [input, answer]
+        #expect(chat.projectEditDrafts(question: input.id, reply: answer.id) == ["Greeting\n"])
+        #expect(chat.projectEditDrafts(question: UUID(), reply: answer.id).isEmpty)
+        chat.messages = [input, plain, answer]
+        #expect(chat.projectEditDrafts(question: input.id, reply: plain.id).isEmpty)
+        #expect(chat.projectEditDrafts(question: input.id, reply: answer.id).isEmpty)
+    }
+
     @Test func onlyActionableManualProposalsOccupyTheReplyToolbar() throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ProposalEntryOfflineTransport.self]
@@ -28,7 +43,7 @@ struct ChatProjectEditProposalEntryTests {
         var project = Project(name: "Notes", areaID: area.id)
         project.checkBinding = CheckBinding(id: UUID(), platform: .trustedMac, canReport: true)
         var chat = Chat(title: "Review", role: .task, projectID: project.id, areaID: area.id)
-        let question = Message("Suggest file changes: Update a report.", role: .user)
+        let question = Message("Update a report.", role: .user)
         var reply = Message("Proposed text", role: .assistant)
         chat.messages = [question, reply]
         var legacy = RunSummary(title: "Reply", chatID: chat.id, id: reply.id, inputMessageID: question.id)

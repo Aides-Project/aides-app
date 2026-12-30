@@ -96,6 +96,18 @@ struct ChatProjectEditButton: View {
     }
 }
 
+extension Chat {
+    /// Only the reply paired with this input may supply optional drafts.
+    /// Selection of each destination and approval to write remain separate.
+    func projectEditDrafts(question: UUID, reply: UUID) -> [String] {
+        guard let index = messages.firstIndex(where: { $0.id == question }),
+              messages[index].isUser, messages[index].attachments == nil,
+              messages[index].privateReplyExpiry == nil, messages[index].handoff == nil,
+              messages.indices.contains(index + 1), messages[index + 1].id == reply else { return [] }
+        return ProjectEditDrafts.texts(reply: messages[index + 1])
+    }
+}
+
 private struct ChatProjectEditSheet: View {
     let workspace: Workspace
     let scope: EditScope
@@ -136,10 +148,8 @@ private struct ChatProjectEditSheet: View {
     }
 
     private var drafts: [String] {
-        guard let owner = workspace.state.chats.first(where: { $0.id == scope.chat }),
-              let input = owner.messages.first(where: { $0.id == scope.question && $0.isUser }),
-              let reply = owner.messages.first(where: { $0.id == scope.run }) else { return [] }
-        return ProjectEditDrafts.texts(question: input.text, reply: reply)
+        workspace.state.chats.first(where: { $0.id == scope.chat })?
+            .projectEditDrafts(question: scope.question, reply: scope.run) ?? []
     }
 
     var body: some View {
