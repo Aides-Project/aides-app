@@ -97,8 +97,8 @@ struct ChatAreaChangeEditor: View {
                     } else if offer == .shiftEvent {
                         TextField(ccText("Minutes", "分钟数"), text: $parameter)
                             .accessibilityIdentifier("area-change-minutes")
-                        Text(ccText("Enter 1–720 minutes. Use a minus sign to move earlier.",
-                                    "请输入 1 至 720 的整数。提前请加负号，延后请用正数。"))
+                        Text(ccText("Move 1–720 minutes. Enter -45 for 45 minutes earlier or 45 for 45 minutes later.",
+                                    "可提前或延后 1–720 分钟。提前 45 分钟填 -45，延后 45 分钟填 45。"))
                         if let action { Text(verbatim: action.summary).bold() }
                     }
                 }

@@ -952,12 +952,31 @@ extension HomeAgentDesktopTests {
             }
             return nil
         }
+        func transcriptFrame(in view: NSView) -> NSRect? {
+            if let scroll = view as? NSScrollView, scroll.contentView.bounds.width > 420,
+               scroll.contentView.bounds.height > 100 {
+                return panel.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+            }
+            for child in view.subviews {
+                if let frame = transcriptFrame(in: child) { return frame }
+            }
+            return nil
+        }
+        workspace.state.inputPolicyVersion = nil
         try await settle()
         #expect(!hasControl("home-agent-tasks", in: host))
-        #expect(composer(in: host)?.string == draft)
+        #expect(hasControl("home-agent-input-policy", in: host))
+        let editor = try #require(composer(in: host))
+        try #require(panel.makeFirstResponder(editor))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await settle()
+        #expect(requests.isEmpty && reading.draft == draft && editor.string == draft)
+        try save("legacy", view: host)
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         snapshot.scopeQueryVersion = 1
         await workspace.home.refresh()
         try await settle()
+        #expect(!hasControl("home-agent-input-policy", in: host))
         try save("start", view: host)
         let anchor = try #require(menu(in: host))
         anchor.open(fromKeyboard: true)
@@ -975,6 +994,16 @@ extension HomeAgentDesktopTests {
         reading.draft = followUp
         try await settle()
         try save("first", view: host)
+        let transcript = try #require(transcriptFrame(in: host))
+        let editorFrame = try #require(composer(in: host))
+        let bottom = panel.convertToScreen(editorFrame.convert(editorFrame.bounds, to: nil)).maxY
+        let available = NSRect(x: transcript.minX, y: bottom, width: transcript.width, height: transcript.minY - bottom)
+            .insetBy(dx: -1, dy: -1)
+        #expect(hasControl("home-agent-tasks-more", in: host, inside: available))
+        try await settle()
+        try await settle()
+        try save("first-settled", view: host)
+        #expect(hasControl("home-agent-tasks-more", in: host, inside: available))
         try #require(hasControl("home-agent-tasks-more", in: host, press: true))
         try await settle()
         try #require(requests.count == 2 && !hasControl("home-agent-tasks-more", in: host))
@@ -1116,7 +1145,7 @@ extension HomeAgentDesktopTests {
     }
 
     @MainActor private func hasControl(_ identifier: String, in host: NSView, press: Bool = false,
-                                       label: String? = nil) -> Bool {
+                                       label: String? = nil, inside: NSRect? = nil) -> Bool {
         if let window = host.window {
             var windows: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
@@ -1127,6 +1156,9 @@ extension HomeAgentDesktopTests {
         while let element = pending.popLast(), seen.count < 1_000 {
             guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
             if element.accessibilityIdentifier?() == identifier {
+                if let inside {
+                    guard let frame = element.accessibilityFrame?(), !frame.isEmpty, inside.contains(frame) else { continue }
+                }
                 if let label {
                     let labels = [element.accessibilityLabel?(), element.accessibilityTitle?(),
                                   (element.accessibilityValue?() as Any?) as? String].compactMap { $0 }

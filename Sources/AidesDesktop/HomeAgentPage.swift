@@ -211,6 +211,17 @@ struct HomeAgentPage: View {
                     .frame(maxWidth: 736)
                     .padding(.horizontal, 28)
                     .disabled(checking || covered || sending)
+                } else if let thread = conversation?.id, let query = snapshot.nextTaskPage(thread) {
+                    let lease = session
+                    let id = snapshot.workspaceID
+                    Button(L10n.text("View next page")) {
+                        listTasks(query, in: thread, workspaceID: id, lease: lease)
+                    }
+                    .desktopLink()
+                    .disabled(checking || covered || sending)
+                    .accessibilityIdentifier("home-agent-tasks-more")
+                    .frame(maxWidth: 736, alignment: .leading)
+                    .padding(.horizontal, 28)
                 }
                 composer(snapshot).padding(.top, 6)
             }
@@ -506,17 +517,6 @@ struct HomeAgentPage: View {
                     .textSelection(.enabled)
             }
             citations(turn, index: index, in: conversation, snapshot: snapshot)
-        }
-        if let query = snapshot.nextTaskPage(conversation.id) {
-            let lease = session
-            let id = snapshot.workspaceID
-            let thread = conversation.id
-            Button(L10n.text("View next page")) {
-                listTasks(query, in: thread, workspaceID: id, lease: lease)
-            }
-            .desktopLink()
-            .disabled(checking || covered || sending)
-            .accessibilityIdentifier("home-agent-tasks-more")
         }
         if let scope = reading.scopeCorrection(in: snapshot) {
             HomeScopeAdjustment(workspace: workspace, reading: reading, workspaceID: snapshot.workspaceID,

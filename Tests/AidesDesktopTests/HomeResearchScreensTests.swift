@@ -14,6 +14,7 @@ struct HomeResearchScreensTests {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_EVIDENCE"])
         try #require(path.hasPrefix("/") && !CloudPreviewData.isPreview)
         let directory = URL(fileURLWithPath: path, isDirectory: true)
+        let inputOnly = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_INPUT_ONLY"] == "1"
         // Dedicated static pass for the choice and cost labels. This does not
         // depend on the accessibility implementation of the editor's picker.
         let separateOnly = ProcessInfo.processInfo.environment["AIDES_HOME_RESEARCH_SEPARATE_ONLY"] == "1"
@@ -37,6 +38,7 @@ struct HomeResearchScreensTests {
             domain["aides.language"] = language.rawValue
             arguments.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
             for compact in [true, false] {
+                if inputOnly && !compact { continue }
                 if onlyComparisons && !compact && !subagents { continue }
                 let suite = "home-research-\(UUID().uuidString)"
                 let defaults = try #require(UserDefaults(suiteName: suite))
@@ -48,6 +50,11 @@ struct HomeResearchScreensTests {
                 let localization = DesktopLocalization(preferences: defaults)
                 localization.language = language
                 try await DesktopLocalization.$shared.withValue(localization) {
+                    if inputOnly {
+                        try await exercise(english: english, compact: true, defaults: defaults, in: directory,
+                                           legacyInput: true)
+                        return
+                    }
                     if separateOnly {
                         try await compare(english: english, defaults: defaults, in: directory, subagents: true,
                                           compact: compact, coverage: .both, separate: true)
@@ -90,7 +97,7 @@ struct HomeResearchScreensTests {
     }
 
     private func exercise(english: Bool, compact: Bool, defaults: UserDefaults, in directory: URL,
-                          cancelAfterConfirmation: Bool = false) async throws {
+                          cancelAfterConfirmation: Bool = false, legacyInput: Bool = false) async throws {
         let id = UUID(), device = PairedDevice(name: "Studio")
         let workspace = try isolatedWorkspace(id, device: device)
         var state = AppState()
@@ -193,7 +200,7 @@ struct HomeResearchScreensTests {
             defer { home.contentView = nil; home.close() }
             try await capture(home, in: directory, name: prefix + step, control: "home-research")
         }
-        if !cancelAfterConfirmation { try await showHome("home") }
+        if !cancelAfterConfirmation && !legacyInput { try await showHome("home") }
 
         // Mount the production sheet separately so AppKit never orders it in.
         let draft = reading.research
@@ -210,6 +217,14 @@ struct HomeResearchScreensTests {
         defer { sheet.close() }
         func save(_ step: String, _ control: String) async throws {
             try await capture(sheet, in: directory, name: prefix + step, control: "home-research-" + control)
+        }
+        if legacyInput {
+            workspace.state.inputPolicyVersion = nil
+            try await save("legacy-input", "input-policy")
+            #expect(!draft.canPrepare(in: workspace))
+            await draft.prepare(in: workspace)
+            #expect(draft.question == question && reviewed == nil && confirmations == 0)
+            return
         }
         if cancelAfterConfirmation {
             // Same title in two scopes. Changing the picker selection cannot
@@ -532,12 +547,25 @@ struct HomeResearchScreensTests {
             try #require(control(key, in: sheet, press: true), sourceLocation: site)
             try await waitFor({ draft.canPrepare(in: workspace) && draft.comparisonDraft?.delivery != nil }, at: site)
         }
-        func search() async throws {
-            draft.query = query
+        func search(at site: Testing.SourceLocation = #_sourceLocation) async throws {
+            // Changing the page replaces the scroll view. Wait for its
+            // controls before editing the synthetic search, even in runs
+            // without an intermediate screenshot to force window layout.
+            try await waitFor({
+                sheet.contentView?.layoutSubtreeIfNeeded()
+                return draft.selection(in: workspace).count < 2 &&
+                    control("home-research-selection-count", in: sheet) &&
+                    control("home-research-query", in: sheet)
+            }, at: site)
             let start = searches
-            try await waitFor { draft.canSearch(in: workspace) }
-            try await press("search")
-            try await waitFor { searches == start + 1 && draft.candidates(in: workspace) == materials }
+            draft.query = query
+            try await waitFor({
+                sheet.contentView?.layoutSubtreeIfNeeded()
+                return draft.canSearch(in: workspace) &&
+                    control("home-research-search", in: sheet, enabled: true)
+            }, at: site)
+            try await press("search", at: site)
+            try await waitFor({ searches == start + 1 && draft.candidates(in: workspace) == materials }, at: site)
         }
         func choose(_ index: Int) async throws {
             let item = materials[index]
