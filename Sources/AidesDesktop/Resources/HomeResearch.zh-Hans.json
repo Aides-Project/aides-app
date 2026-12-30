@@ -1,7 +1,7 @@
 {
-  "Your question may require local processing. Even without subtasks, this model needs your question and both messages sent to the cloud. Use a local model in Home instead. No request was sent to the model.": "问题可能要求仅在本机处理。即使关闭子任务，当前订阅模型仍需将问题和两条原文发往云端。请返回主页，改用本地模型提问。本次未向模型发送请求。",
-  "You allowed subtasks, but your question may rule them out. Uncheck the box or go back and clarify which parts can be delegated. No request was sent to the model or counted toward your plan’s limit.": "已允许子任务，但问题可能要求不分工。请取消勾选，或返回修改问题，说明哪些部分可以分工。未向模型发送请求，未占用订阅额度。",
-  "The host couldn’t verify what may be sent to the model. Clarify the sharing limits in your question. No model request was sent.": "主机无法确认哪些内容可以发送给模型。请在问题中写明允许共享的范围。未向模型发送请求。",
+  "No request was sent to the model. The host requires local processing. The selected subscription model uses the cloud even with subtasks off. Return to Home and choose a local model.": "本次未向模型发送请求。主机要求在本机处理。即使关闭子任务，当前订阅模型也需要云端处理。请返回主页，改用本地模型提问。",
+  "No request was sent to the model. The host declined subtasks. A direct comparison sends your full question and both originals to the selected model. Go back to edit, or turn off subtasks and review again.": "本次未向模型发送请求。主机拒绝了本次分工。直接比较会把完整问题和两条原文发给所选模型。请返回编辑，或关闭子任务后重新核对。",
+  "No request was sent to the model. The host couldn’t verify what would be shared. Go back and check your question and both originals. Remove anything you don’t want to share, then review again.": "本次未向模型发送请求。主机无法核实发送范围。请返回检查问题和两条原文，移除不愿共享的内容后重新核对。",
   "Host record": "主机记录",
   "Subtasks were off. The model compared both messages directly.": "未启用分工，直接比较了两条原文。",
   "Subtasks were allowed. The model started none.": "已允许分工，模型未启动子任务。",
