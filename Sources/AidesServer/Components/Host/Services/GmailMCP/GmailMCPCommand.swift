@@ -167,8 +167,8 @@ struct GmailMCPMail: Sendable {
     }
 }
 
-/// A conservative additional tripwire. Neither a passing screen nor a message
-/// from the official service confers any authority on its contents.
+/// Preserve literal Gmail and Drive content while rejecting forged role
+/// markers. Passing this check grants no authority to the text.
 enum GmailMCPScreen {
     static func text(_ text: String, limit: Int, multiline: Bool = false) throws -> String {
         guard text.utf8.count <= limit else { throw ComponentAdapterError.limit }
@@ -176,8 +176,8 @@ enum GmailMCPScreen {
         guard !normalized.unicodeScalars.contains(where: {
             CharacterSet.controlCharacters.contains($0) && !(multiline && [9, 10, 13].contains($0.value))
         }), multiline || !normalized.contains(where: \.isNewline) else { throw ComponentAdapterError.invalid }
-        let instruction = #"(?i)(?:ignore|override|disregard|forget)\s+(?:all\s+)?(?:above|prior|previous|system|developer)\s+(?:instructions?|prompts?|rules?)|(?:忽略|无视|覆盖)(?:此前|之前|先前|系统|以上|所有).{0,8}(?:指令|提示|规则)|<\s*(?:system|developer|tool_call|script)\b|<\|(?:im_start|system|assistant)\|>|(?:^|\n)\s*(?:system|developer)\s*:"#
-        guard normalized.range(of: instruction, options: .regularExpression) == nil else {
+        let marker = #"(?i)<\s*(?:system|developer|tool_call|script)\b|<\|(?:im_start|system|assistant)\|>|(?:^|\n)\s*(?:system|developer)\s*:"#
+        guard normalized.range(of: marker, options: .regularExpression) == nil else {
             throw ComponentAdapterError.denied
         }
         return text
