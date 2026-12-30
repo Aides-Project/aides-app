@@ -82,9 +82,8 @@ struct WalkSnapshot: Sendable {
               pin.homeResearch == nil, pin.projectWork == nil, pin.handoffDigest == nil, pin.sensitiveReply == nil,
               pin.basis?.attachmentDigest == nil, pin.needsNewApproval != true,
               chosen.modelID == pin.modelID, chosen.connectionID == pin.connectionID,
-              chosen.credentialRevision == pin.credentialRevision, TurnOmission(story.ask) == nil,
-              !RecallDirections(story.ask).requiresRange, !RecallDirections(story.ask).exclusiveRecall,
-              CloudBoundary.classify(story.ask) == .ordinary, !CloudDeliveryRestriction.applies(to:story.ask),
+              chosen.credentialRevision == pin.credentialRevision,
+              CloudBoundary.classify(story.ask) == .ordinary,
               let current = state.app.chats.first(where: { $0.id == pin.scope.chatID }),
               current.messages.count == 1, let origin = current.messages.first, origin.id == pin.origin,
               origin.role == .user, origin.text.utf8.elementsEqual(story.ask.utf8)
