@@ -6,8 +6,10 @@ import Testing
 @testable import AidesServer
 
 struct DefaultToolContinuityTests {
-    @Test(arguments: [false, true])
-    func referenceAndLocalPageAreIndependent(_ picked: Bool) async throws {
+    enum Source: CaseIterable { case search, workspace, workspaceWithGuide, document }
+
+    @Test(arguments: Source.allCases)
+    func referenceAndLocalPageAreIndependent(_ source: Source) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -16,10 +18,29 @@ struct DefaultToolContinuityTests {
         let old = try await chat.reply("Larkspur43 sample.", answer: "Another message.")
         let (_, seed) = try await RecordBindingTests().prepare(f, "Setup")
         let destination = Chat(title: "Studio meeting", role: .task, areaID: f.chat.areaID)
-        try await store.update { state in
+        let registry = chat.registry
+        let selected = try await store.update { state -> UUID? in
             _ = try state.cancelReply(seed.run.id)
             state.app.chats.append(destination)
             state.revise()
+            guard source == .document || source == .workspaceWithGuide else { return nil }
+            let area = try #require(destination.areaID)
+            try registry.install(LocalImport(at: ComponentTests.library), state: &state)
+            let key = try #require(state.installed?.values.first { $0.manifest.id == "library" }?.storageKey)
+            state.components.areaMembers?[area, default: []].append(key)
+            let binding = ComponentBinding(area: area, component: key, kind: .connector, entry: "documents")
+            try state.bind(binding)
+            if source == .workspaceWithGuide {
+                let guide = ComponentBinding(area: area, component: key, kind: .skill, entry: "review-spec")
+                try state.bind(guide)
+                return guide.id
+            }
+            let bytes = Data("Pier Cobalt65".utf8)
+            let doc = LibraryDocument(binding: binding.id, name: "Review.md", digest: LocalImport.digest(bytes), version: 1)
+            try LocalImport.makeDirectory(registry.file(doc.id).deletingLastPathComponent())
+            try bytes.write(to: registry.file(doc.id), options: .withoutOverwriting)
+            state.documents = [doc]
+            return doc.id
         }
         let live: @Sendable () async -> ServerState = { await store.snapshot() }
         let before = await live()
@@ -27,7 +48,12 @@ struct DefaultToolContinuityTests {
         var selection = TurnSelection(revision: try #require(before.contextRevision))
         selection.modelID = f.model.id
         selection.preferenceRevision = before.app.settings.preferenceRevision
-        if picked {
+        if let selected {
+            selection.approved = [selected]
+            if source == .document { selection.documents = [selected] }
+            else { selection.skill = selected }
+        }
+        if source == .workspace || source == .workspaceWithGuide {
             let search = WorkspaceSearchRequest(workspace: try #require(before.workspaceID),
                                                 draft: draft, query: "Larkspur43", kind: .message)
             let result = try await OperationGateway(registry: chat.registry).searchWorkspace(search,
@@ -36,7 +62,7 @@ struct DefaultToolContinuityTests {
         }
         let input = NewMessage(text: "Compare a card with a note.", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: picked ? selection : nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: source == .search ? nil : selection,
             expectedRoute: ChatModelRoute(f.model, in: before.app), requestID: UUID())
         _ = try await service.message(in: destination.id, input: input, deviceID: f.peer)
         let claim = try #require(try await store.claimQueuedReply())
@@ -45,7 +71,7 @@ struct DefaultToolContinuityTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: start)
         var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model, registry: chat.registry,
                                          base: base, componentStore: store, componentHost: service.host)
-        if !picked {
+        if source == .search {
             _ = try turn.prepareLookup(model: f.model)
             _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Larkspur43"}]}"#, latest: live)
             let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
@@ -73,15 +99,33 @@ struct DefaultToolContinuityTests {
             #expect((await live()).agentReceipts(claim.run.id).isEmpty)
             _ = try await turn.evaluate(#"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#, latest: live)
         }
-        try #require(turn.usedWorkspace && turn.needsLookup)
-        _ = try turn.prepareLookup(model: f.model)
+        try #require(turn.usedWorkspace == (source != .document) && turn.needsLookup)
+        guard case let .request(proposal) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("A valid reference must keep the ordinary menu")
+            return
+        }
+        if source == .workspaceWithGuide {
+            #expect(try proposal.input.reviewableText().contains("Compare the supplied draft"))
+        }
         let handle = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.contains("Studio Index") }?.handle)
         #expect(!turn.offers.contains { $0.op == "invoke_operation" })
         let read = RecordBindingTests().read(handle, #"{"ids":["Q74"],"limit":1}"#, column: "note")
+        if let skill = selection.skill {
+            var removed = await live()
+            removed.bindings?.removeAll { $0.id == skill }
+            let revoked = removed
+            var copy = turn
+            await #expect(throws: (any Error).self) {
+                try await copy.evaluate(read, latest: { revoked })
+            }
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        }
         _ = try await turn.evaluate(read, latest: live)
         let plan = try turn.plan(.reply, model: f.model)
         let answer = try plan.input.reviewableText()
-        #expect(answer.contains("Larkspur43") && answer.contains("Studio-new") && !answer.contains("Harbor-new"))
+        #expect(answer.contains("Larkspur43") == (source != .document))
+        #expect(answer.contains("Pier Cobalt65") == (source == .document))
+        #expect(answer.contains("Studio-new") && !answer.contains("Harbor-new"))
         let state = await live()
         #expect(state.agentReceipts(claim.run.id).count == 1)
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
