@@ -89,7 +89,7 @@ struct ChatView: View {
 
     struct Composition {
         let selectModel: (UUID) -> Void
-        let send: (String, ModelProfile, [ChatFileAttachment], ChatSubmissionApproval) async -> Void
+        let send: @MainActor (String, ModelProfile, [ChatFileAttachment], ChatSubmissionApproval) async -> Void
     }
 
     @Environment(\.desktopTypography) private var typography
