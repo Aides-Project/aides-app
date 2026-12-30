@@ -49,18 +49,21 @@ struct OrdinaryRecordLookupTests {
         let reopened = try await AidesService(host: fixture.f.service.host)
         var state = await reopened.store.snapshot()
         state.components.datasets[data.id]?.records["events"] = [
-            event("Review ordinary"), event("Review 病历"), event("Review private", ["private": .bool(true)]),
+            event("Review ordinary"), event("Review 病历"), event("Review 病历 护照号：A1234567"),
+            event("Review private", ["private": .bool(true)]),
             event("Review offline", ["localOnly": .bool(true)]), event("Review refused", ["eligible": .bool(false)]),
             event("Review blocked", ["outbound": .bool(false)]), event("Review password=FakeMarker")
         ]
         let lookup = try RecordDatasetSearch(data.id, in: state)
         let hits = try lookup.search("Review", local: false).hits
-        #expect(hits.map(\.title) == ["Review ordinary"])
-        let ref = try #require(hits.first?.source)
-        #expect(!ref.localOnly && ref.binding == binding.id && ref.area == fixture.area)
+        #expect(hits.map(\.title) == ["Review ordinary", "Review 病历"])
+        let refs = hits.map(\.source)
         let adapter = RecordWorkspaceAdapter()
         let snapshot = try adapter.freeze(in: state)
-        #expect(adapter.allows(ref, frozen: snapshot, in: state))
+        for ref in refs {
+            #expect(!ref.localOnly && ref.binding == binding.id && ref.area == fixture.area)
+            #expect(adapter.allows(ref, frozen: snapshot, in: state))
+        }
         for change in ["pause", "disable", "membership", "scope", "owner", "connection", "source", "oldStore", "rebind"] {
             var other = state
             switch change {
@@ -90,8 +93,10 @@ struct OrdinaryRecordLookupTests {
             }
             let changed = try RecordDatasetSearch(data.id, in: other)
             #expect(try changed.search("Review", local: false).hits.isEmpty, "change: \(change)")
-            #expect(throws: (any Error).self) { try changed.resolve(ref) }
-            #expect(!adapter.allows(ref, frozen: snapshot, in: other))
+            for ref in refs {
+                #expect(throws: (any Error).self) { try changed.resolve(ref) }
+                #expect(!adapter.allows(ref, frozen: snapshot, in: other))
+            }
         }
     }
 

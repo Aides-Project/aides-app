@@ -136,7 +136,12 @@ struct OlderThreadTests {
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("Suggest a wood for the pavilion entrance arch.", answer: "Try alder.")
         let second = try await chat.reply(line, answer: "Already installed.")
-        let third = try await chat.reply("Her private diagnosis is pending.", answer: "Noted.")
+        let statement = "Her private diagnosis is pending."
+        let third = try await chat.reply(statement, answer: "Noted.")
+        let next = try await chat.reply("Continue.", peer: true, answer: "OK.")
+        #expect(next.plan.input.history.contains {
+            $0.sourceMessageID == third.claim.origin && $0.role == .user && $0.text == statement
+        })
         try await advance(chat, 28)
         let (_, variants) = try await plans(chat, question: "Which wood did I choose for the pavilion entrance arch?",
                                             old: [first.claim.origin, second.claim.origin, third.claim.origin])

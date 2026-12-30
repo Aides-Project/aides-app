@@ -25,7 +25,7 @@ struct FirstTitleBoundaryTests {
     }
 
     @Test(arguments: ["message", "selection", "attachment", "sensitive", "localSource", "excluded",
-                      "manual", "ordinary"])
+                      "manual", "ordinary", "medical"])
     func onlyOrdinaryFirstTurnsCanDispatchTitle(_ mode: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -47,7 +47,12 @@ struct FirstTitleBoundaryTests {
         selection.preferenceRevision = start.app.settings.preferenceRevision
         if mode == "message" { selection.messageOnly = true }
         if mode == "selection" { selection.selectedOnly = true }
-        let text = mode == "sensitive" ? "Discuss medical record 888." : "Draft the announcement YN56."
+        let mayTitle = mode == "ordinary" || mode == "medical"
+        let text = switch mode {
+        case "sensitive": "Discuss medical record YN56. Passport number: A1234567"
+        case "medical": "Discuss medical record YN56."
+        default: "Draft the announcement YN56."
+        }
         let file = ChatFileAttachment(name: "brief.txt", text: "Notes NP16")
         let route = try #require(ChatModelRoute(f.model, in: start.app))
         let input = NewMessage(text: text, modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
@@ -69,28 +74,28 @@ struct FirstTitleBoundaryTests {
         let first = try #require(completed.app.chats[0].messages.first)
         let title = ContextPlan(purpose: .title, input: ChatTitleGeneration.context(for: first), trace: .init())
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: title, registry: conversation.registry)
-        if mode == "ordinary" { try policy.validate(completed) }
+        if mayTitle { try policy.validate(completed) }
         else { #expect(throws: ApprovalExpired.self) { try policy.validate(completed) } }
 
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                    localModels: f.service.localModels, client: ModelClient())
         let titles = ReplyFollowUp(gateway: gateway, registry: conversation.registry)
         await titles.schedule(claim)
-        if mode == "ordinary" {
+        if mayTitle {
             for _ in 0..<200 {
                 if await store.snapshot().app.chats[0].awaitsAutomaticTitle != true { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
         // A later reply cannot grant naming authority over a withheld first turn.
-        let later = try await conversation.reply("Draft a reminder.", file: mode == "ordinary" ? file : nil)
+        let later = try await conversation.reply("Draft a reminder.", file: mayTitle ? file : nil)
         await titles.schedule(later.claim)
         let last = try await conversation.reply("What is next?")
         await titles.schedule(last.claim)
         await titles.stop()
         let end = await store.snapshot()
         let calls = end.context.calls.values.filter { $0.purpose == .title }
-        if mode == "ordinary" {
+        if mayTitle {
             #expect(calls.count == 1 && calls.first?.taskID == claim.run.id)
             #expect(end.app.chats[0].title.contains("YN56"))
         } else {

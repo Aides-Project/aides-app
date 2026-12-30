@@ -73,9 +73,9 @@ struct WorkspaceDispatchAreaReadTests {
             row.eligible = eligible
             return row
         }
-        let used = note("Airfare", "Airfare for Lena is pending.")
+        let used = note("Airfare", "Airfare for Lena is pending. Discuss medical record 888.")
         let old = note("LegacyHidden", "Airfare LegacySecret", eligible: false)
-        let sensitive = note("MedicalHidden", "Airfare medical record 888")
+        let sensitive = note("IdentityHidden", "Airfare medical record 888. Passport number: A1234567")
         let unused = note("Other", "UnrelatedMarker")
         let secret = note("ExcludedHidden", "Airfare password=FakeMarker")
         let extra = ContextNote(scope: .area(travel.id), value: "OtherAreaMarker")
@@ -149,14 +149,14 @@ struct WorkspaceDispatchAreaReadTests {
         }
         let final = await current.store.snapshot()
         let bodies = await modelHTTP.payloads
-        let hidden = ["LegacyHidden", "LegacySecret", "MedicalHidden", "medical record 888", "ExcludedHidden",
+        let hidden = ["LegacyHidden", "LegacySecret", "IdentityHidden", "A1234567", "ExcludedHidden",
             "FakeMarker", "OtherAreaMarker", "UnrelatedMarker", "fixture-key", a.token, b.token, c.token]
         let blocked = hidden + [
             workspace.uuidString, used.id.uuidString, origin.uuidString, root.path]
         let journal = try [AppJSON.encoder().encode(final.context.calls), AppJSON.encoder().encode(final.context.traces),
                            AppJSON.encoder().encode(final.context.requests)]
         for blob in journal.map({ String(decoding: $0, as: UTF8.self) }) {
-            let leaked = (hidden + ["Lena"]).contains { blob.contains($0) }
+            let leaked = (hidden + ["Lena", "medical record 888"]).contains { blob.contains($0) }
             #expect(!leaked)
         }
         for body in bodies { #expect(!blocked.contains { body.contains($0) }) }
@@ -165,7 +165,7 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(final.context.notes[old.id]?.eligible == false)
         let lookupBodies = bodies.filter { $0.contains("search_workspace(query)") }
         #expect(lookupBodies.count == (noLookup ? 0 : 2))
-        let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") }
+        let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") || $0.contains("medical record 888") }
         #expect(!leakedBeforeRead)
         if mode == "revoke" || mode == "changedModel" {
             #expect(outcome == .waiting)
@@ -179,7 +179,7 @@ struct WorkspaceDispatchAreaReadTests {
             return
         }
         #expect(bodies.first?.contains("search_workspace(query)") == true)
-        #expect(bodies.last?.contains("Lena") == true && bodies.last?.contains("search_workspace") == false)
+        #expect(bodies.last?.contains(used.value) == true && bodies.last?.contains("search_workspace") == false)
         #expect(final.context.traces[task]?.restricted == true)
         for reader in [peer, c.deviceID] {
             let trace = try gateway.trace(task, device: reader, in: final)

@@ -194,7 +194,8 @@ struct RecordAreaReadTests {
                 kind: .record, frozen: try adapter.freeze(in: current))
             return try await adapter.search("Review", access: access).hits
         }
-        let titles = ["Review ordinary", "Review 病历", "Review /private/synthetic", "Review /Users/synthetic",
+        let titles = ["Review ordinary", "Review 病历", "Review 病历 护照号：A1234567",
+                      "Review /private/synthetic", "Review /Users/synthetic",
                       "Review file:///tmp/test", "Review Bearer x", "Review " + String(repeating:"x", count: 500) + " 密码: synthetic"]
         state.components.datasets[f.dataset]?.records["records"] = titles.enumerated().map { index, title in
             .object(["id": .string("r\(index)"), "title": .string(title), "version": .int(1)])
@@ -203,10 +204,10 @@ struct RecordAreaReadTests {
         #expect(try await visible(state, local: false).isEmpty)
         state.bindings?[0].eligible = true
         let local = try await visible(state, local: true)
-        #expect(local.map(\.title) == ["Review ordinary", "Review 病历"])
-        #expect(local.map(\.source.localOnly) == [false, true])
+        #expect(local.map(\.title) == ["Review ordinary", "Review 病历", "Review 病历 护照号：A1234567"])
+        #expect(local.map(\.source.localOnly) == [false, false, true])
         let cloud = try await visible(state, local: false)
-        #expect(cloud.map(\.title) == ["Review ordinary"])
+        #expect(cloud.map(\.title) == ["Review ordinary", "Review 病历"])
         let ordinary = try #require(cloud.first?.source)
         #expect(!ordinary.localOnly && ordinary.binding == f.binding.id)
         #expect(!adapter.allows(ordinary, frozen: before, in: state))
@@ -215,16 +216,17 @@ struct RecordAreaReadTests {
         state.components.settings[f.binding.id] = nil
         #expect(try await visible(state, local: false).isEmpty)
         let retained = try await visible(state, local: true)
-        #expect(retained.map(\.title) == ["Review ordinary", "Review 病历"])
+        #expect(retained.map(\.title) == local.map(\.title))
         #expect(retained.allSatisfy { $0.source.localOnly })
     }
 
-    @Test func automationSummariesNeverExposeInputOrPrivateResultsEvenToCreator() async throws {
+    @Test(arguments: [false, true])
+    func automationSummariesNeverExposeInputOrPrivateResultsEvenToCreator(_ identified: Bool) async throws {
         let f = try await AutomationAuthorizationTests.Fixture()
         defer { f.dispose() }
         var state = await f.service.store.snapshot()
         var create = f.request
-        create["name"] = .string("Test 病历")
+        create["name"] = .string(identified ? "Test 病历 护照号：A1234567" : "Test 病历")
         state.bindings?[0].eligible = true
         try state.editAutomation(.object(create), device: f.creator.id)
         let id = try #require(state.components.rules.keys.first)
@@ -239,7 +241,7 @@ struct RecordAreaReadTests {
             let page = try await gateway.searchWorkspace(request, caller: caller, in: state)
             let hit = try #require(page.hits.first)
             #expect(hit.title == rule.name && hit.source.area == f.binding.area && hit.source.binding == f.binding.id)
-            #expect(hit.source.localOnly)
+            #expect(hit.source.localOnly == identified)
             let body = try await gateway.readWorkspace(hit.source, caller: caller, in: state)
             #expect(body.contains("ready") && !body.contains("private-rule-output") && !body.contains(rule.lock))
             var detached = state

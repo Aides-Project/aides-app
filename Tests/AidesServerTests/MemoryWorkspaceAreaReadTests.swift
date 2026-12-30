@@ -219,15 +219,17 @@ struct MemoryWorkspaceAreaReadTests {
         var f = Fixture()
         var ordinary = ContextNote(scope: .area(f.area.id), value: "例会安排")
         ordinary.eligible = true
-        var sensitive = ContextNote(scope: .global, value: "例会病历明细")
+        var medical = ContextNote(scope: .global, value: "例会病历明细")
+        medical.eligible = true
+        var sensitive = ContextNote(scope: .global, value: "例会病历明细 护照号：A1234567")
         sensitive.eligible = true
         let privateNote = ContextNote(scope: .global, value: "例会仅本地")
         let secret = ContextNote(scope: .global, value: "例会" + String(repeating: "x", count: 300) + " password: synthetic")
         let badTitle = ContextNote(scope: .global, topic: "token: synthetic", value: "例会")
-        for note in [ordinary, sensitive, privateNote, secret, badTitle] { f.state.context.notes[note.id] = note }
+        for note in [ordinary, medical, sensitive, privateNote, secret, badTitle] { f.state.context.notes[note.id] = note }
         f.state.app.chats[0].messages[1] = Message(secret.value, role: .assistant, id: f.task.id)
         let local = try await f.search(.memory)
-        #expect(Set(local.map { $0.source.id }) == Set([ordinary.id, sensitive.id, privateNote.id]))
+        #expect(Set(local.map { $0.source.id }) == Set([ordinary.id, medical.id, sensitive.id, privateNote.id]))
         #expect(try await f.search(.message).isEmpty)
         #expect(ServerState.safeNote(sensitive.value) && !ServerState.safeNote(badTitle.topic))
         let adapter = MemoryWorkspaceAdapter()
@@ -235,10 +237,14 @@ struct MemoryWorkspaceAreaReadTests {
         let frozen = try adapter.freeze(in: f.state)
         let cloud = f.access(request: pin, frozen: frozen, local: false)
         let results = try await adapter.search("例会", access: cloud)
-        #expect(results.hits.map { $0.source.id } == [ordinary.id])
+        #expect(Set(results.hits.map { $0.source.id }) == [ordinary.id, medical.id])
+        let allowed = try #require(results.hits.first { $0.source.id == medical.id }?.source)
+        #expect(try await adapter.read(allowed, access: cloud) == medical.value)
+        f.state.context.notes[medical.id]?.eligible = false
         f.state.context.notes[ordinary.id]?.value = "例会修改"
         let stale = f.access(request: pin, frozen: frozen, local: false)
         #expect(try await adapter.search("例会", access: stale).hits.isEmpty)
+        await #expect(throws: StorageError.self) { try await adapter.read(allowed, access: stale) }
     }
 
     @Test func legacyReferenceOnlyAcceptsUnblockedCompletePair() {
