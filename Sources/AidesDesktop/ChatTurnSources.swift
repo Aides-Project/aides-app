@@ -152,20 +152,30 @@ extension TurnSelection {
 
     var isEditableSubagentSelection: Bool { delivery == nil && sharedSubagentInput == nil }
 
-    /// A local lookup flag is part of the subtask choice. A cloud lookup
-    /// is a separate user decision and survives disabling subtasks.
-    mutating func clearSubagentConsent(local: Bool) {
-        if local && subagents == true { lookup = false }
+    /// Regular discovery is a separate per-turn decision. A grant for
+    /// a dedicated tool or a restricted mode cannot become a general lookup.
+    var permitsLookupChoice: Bool {
+        isEditableSubagentSelection && !stagesHostTools && !limitedToMessage &&
+            selectedOnly != true && reviewedInterval == nil && !requestsChange &&
+            !hasReportChoices && canvasSummary == nil && canvasRevision == nil
+    }
+
+    mutating func setLookup(_ enabled: Bool) {
+        guard !stagesHostTools, !enabled || permitsLookupChoice else { return }
+        lookup = enabled
+        if !enabled { clearSubagentConsent() }
+    }
+
+    mutating func clearSubagentConsent() {
         subagents = nil
         sharedSubagentInput = nil
         delivery = nil
     }
 
     func grantingSubagents(local: Bool) -> TurnSelection? {
-        guard isEditableSubagentSelection, local || lookup else { return nil }
+        guard isEditableSubagentSelection, lookup else { return nil }
         var next = self
         next.subagents = true
-        next.lookup = true
         return next.permitsSubagents(local: local) ? next : nil
     }
 
@@ -179,7 +189,7 @@ extension TurnSelection {
         guard on else { return }
         messageOnly = nil
         lookup = false
-        clearSubagentConsent(local: connectionID == nil)
+        clearSubagentConsent()
         approvePreference = nil
         reference = nil
         record = nil
@@ -198,7 +208,7 @@ extension TurnSelection {
 
     mutating func remove(_ id: UUID) {
         if approved.contains(id) || documents.contains(id) || skill == id || reference == id {
-            clearSubagentConsent(local: connectionID == nil)
+            clearSubagentConsent()
         }
         if analysisDocuments?.contains(id) == true { analysisDocuments = nil }
         if skill == id { skill = nil }
@@ -212,7 +222,7 @@ extension TurnSelection {
 
     mutating func includeLocal(_ item: TurnOption) {
         guard messageOnly != true else { return }
-        clearSubagentConsent(local: true)
+        clearSubagentConsent()
         if analysisDocuments?.contains(item.id) == false { analysisDocuments = nil }
         if item.kind == .skill {
             if let skill { remove(skill) }
@@ -555,6 +565,10 @@ struct ChatTurnBar: View {
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference {
                     chip(L10n.text("Reference one message"), icon: "quote.bubble", id: id)
+                }
+                if target?.route.kind == .mlx && selection.lookup && !selection.stagesHostTools && selection.subagents != true {
+                    Button(ccText("Up to 3 local model lookups", "本机模型可额外检索，最多 3 次")) { review(nil) }
+                        .accessibilityIdentifier("chat-local-lookup-review")
                 }
                 if target?.route.kind.isLocal == false && selection.chatBrowse == nil && selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
                     Button(L10n.text("Cloud approval")) { review(nil) }

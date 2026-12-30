@@ -16,7 +16,7 @@ struct ChatSubagentConsent: View {
     var consent: Binding<Bool> {
         Binding(get: { selection.subagents == true }, set: { on in
             if !on {
-                selection.clearSubagentConsent(local: local)
+                selection.clearSubagentConsent()
             } else if supported && compatible, let next = selection.grantingSubagents(local: local) {
                 selection = next
             }
@@ -49,9 +49,9 @@ struct ChatSubagentConsent: View {
                 .disabled(!available && selection.subagents != true)
                 .accessibilityIdentifier("chat-context-subagents")
             if supported {
-                if local {
-                    note(ccText("This also enables lookups on the workspace host for this turn. The same local model handles the checks.",
-                                "同时开启本次检索。核对由工作区主机上的同一本地模型完成。"))
+                if selection.subagents == true {
+                    note(ccText("Turning off additional lookups also turns off subtasks for this message.",
+                                "关闭额外检索也会关闭本次子任务。"))
                 }
                 note(Self.scope)
                 if selection.subagents == true && !showingFullMessage {
@@ -74,7 +74,7 @@ struct ChatSubagentConsent: View {
     }
 
     private var hint: String {
-        if !local && !selection.lookup {
+        if !selection.lookup {
             return ccText("Allow lookup requests above first.", "请先在上方允许检索请求。")
         }
         if !available {

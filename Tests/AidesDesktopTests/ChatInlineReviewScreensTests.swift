@@ -22,7 +22,14 @@ struct ChatInlineReviewScreensTests {
         try await render(path, history: true)
     }
 
-    private func render(_ path: String, history: Bool) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_LOCAL_LOOKUP_WINDOWS"] == "1"))
+    func localLookupForOneMessage() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_LOCAL_LOOKUP_SCREENS"])
+        try #require(!FileManager.default.fileExists(atPath: path))
+        try await render(path, history: false, local: true)
+    }
+
+    private func render(_ path: String, history: Bool, local: Bool = false) async throws {
         try #require(path.hasPrefix("/"))
         InlineReviewTransport.ranges = history
         defer { InlineReviewTransport.ranges = false }
@@ -56,18 +63,27 @@ struct ChatInlineReviewScreensTests {
 
             try await DesktopLocalization.$shared.withValue(localization) {
                 try await ServerClient.$testSession.withValue(session) {
-                    try await capture(folder, zh: language == .simplifiedChinese, preferences: preferences, history: history)
+                    try await capture(folder, zh: language == .simplifiedChinese, preferences: preferences,
+                                      history: history, local: local)
                 }
             }
         }
     }
 
-    private func capture(_ folder: URL, zh: Bool, preferences: UserDefaults, history: Bool) async throws {
+    private func capture(_ folder: URL, zh: Bool, preferences: UserDefaults, history: Bool, local: Bool) async throws {
         var state = AppState()
-        let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
-        let enabled = state.enableCloudConnection(connection)
-        try #require(enabled)
-        let model = try #require(state.chatModels.first { $0.connectionID == connection })
+        let model: ModelProfile
+        if local {
+            state.inputPolicyVersion = AppState.currentInputPolicy
+            state.supportsLocalSolo = true
+            model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
+            state.models = [model]
+        } else {
+            let connection = CloudPreviewData.save(.chatGPTSubscription, to: &state)
+            let enabled = state.enableCloudConnection(connection)
+            try #require(enabled)
+            model = try #require(state.chatModels.first { $0.connectionID == connection })
+        }
         var room = Chat(title: zh ? "交货核对" : "Delivery dates", role: .task)
         if history {
             room.messages = [
@@ -92,15 +108,22 @@ struct ChatInlineReviewScreensTests {
         let peer = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:54731"),
                                     credential: .init(token: "synthetic", deviceID: UUID()))
         let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-        try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: peer, local: false)
+        try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: peer, local: local)
         workspace.files.stop()
         let target = try #require(ChatTurnTarget(workspace, chat: chat, model: model))
-        var initial = target.initialSelection(7)
-        initial.lookup = true
         workspace.chatRoutesSeen[chat.id] = target.route
-        workspace.turnSelections[chat.id] = initial
+        var initial = target.initialSelection(7)
+        if local {
+            try #require(workspace.isLocalMode && workspace.acceptsCurrentInput && target.route.kind == .mlx)
+            try #require(workspace.turnSelections[chat.id] == nil)
+        } else {
+            initial.lookup = true
+            workspace.turnSelections[chat.id] = initial
+        }
         let draft = zh ? "请核对两份清单里的交货日期。" : "Check the delivery dates on both lists."
-        let recipient = ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + state.billingLabel(for: model)
+        let recipient = local
+            ? ccText("Local model on ", "本地模型运行于") + ModelHost.label(workspace) + " " + model.name
+            : ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + state.billingLabel(for: model)
         let priorPosts = InlineReviewTransport.messagePosts
         let priorLoads = InlineReviewTransport.optionRequests
         var choice = ChatInlineSubagentChoice()
@@ -301,8 +324,8 @@ struct ChatInlineReviewScreensTests {
         }
         scroll(0.77, anchor: "chat-context-subagents", top: 30)
         try await settle { node("chat-context-subagents") != nil }
-        func selected() -> Bool? {
-            guard let element = node("chat-context-subagents") else { return nil }
+        func selected(_ identifier: String = "chat-context-subagents") -> Bool? {
+            guard let element = node(identifier) else { return nil }
             if let control = element as? NSSwitch { return control.state == .on }
             if let button = element as? NSButton { return button.state == .on }
             return ((element.accessibilityValue?() as Any?) as? NSNumber)?.boolValue
@@ -312,35 +335,86 @@ struct ChatInlineReviewScreensTests {
             guard let action = node("chat-context-use-once") else { return false }
             return action.accessibilityLabel?() == label || action.accessibilityTitle?() == label
         }
-        try #require(selected() == false && !showingConsent())
-        for enabled in [true, false, true] {
-            let toggle = try #require(node("chat-context-subagents"))
-            try #require(toggle.isAccessibilityEnabled?() == true)
-            // An NSSwitch can deliver the event and return false. Verify the
-            // live control after re-rendering as well as the current action.
-            _ = toggle.accessibilityPerformPress?()
-            try await settle {
-                selected() == enabled && showingConsent() == enabled &&
-                    (node("chat-context-shared-draft") != nil) == enabled
+        if local {
+            let lookup = "chat-context-lookup", team = "chat-context-subagents"
+            @MainActor func verify(_ allowed: Bool, _ delegated: Bool, at location: Testing.SourceLocation = #_sourceLocation) async throws {
+                try await settle(at: location) {
+                    selected(lookup) == allowed && selected(team) == delegated &&
+                        node(lookup)?.isAccessibilityEnabled?() == true &&
+                        node(team)?.isAccessibilityEnabled?() == allowed && showingConsent() == delegated &&
+                        (node("chat-context-shared-draft") != nil) == delegated
+                }
+                #expect(workspace.turnSelections[chat.id] == nil && !choice.active && confirmations == 0)
+                #expect(InlineReviewTransport.messagePosts == priorPosts)
             }
-            #expect(!choice.active && confirmations == 0 && InlineReviewTransport.messagePosts == priorPosts)
+            @MainActor func toggle(_ id: String) throws {
+                let control = try #require(node(id))
+                try #require(control.isAccessibilityEnabled?() == true)
+                // The live states below also cover switches that report a false AX return value.
+                _ = control.accessibilityPerformPress?()
+            }
+            scroll(0.55, anchor: lookup, top: 32)
+            try await verify(false, false)
+            _ = node(team)?.accessibilityPerformPress?()
+            try await snapshot("lookup-default")
+            try await verify(false, false)
+            try toggle(lookup)
+            try await verify(true, false)
+            try await snapshot("lookup-only")
+            try toggle(team)
+            try await verify(true, true)
+            scroll(0.55, anchor: lookup, top: 32)
+            try await snapshot("lookup-team")
+            try toggle(team)
+            try await verify(true, false)
+            try await snapshot("lookup-team-off")
+            try toggle(team)
+            try await verify(true, true)
+            try toggle(lookup)
+            try await verify(false, false)
+            try await snapshot("lookup-reset")
+            try toggle(lookup)
+            try await verify(true, false)
+            let confirm = try #require(node("chat-context-use-once"))
+            let once = L10n.text("Use once")
+            #expect(confirm.accessibilityLabel?() == once || confirm.accessibilityTitle?() == once)
+            try #require(confirm.accessibilityPerformPress?() == true)
+            try await settle { workspace.turnSelections[chat.id]?.lookup == true }
+            var expected = target.initialSelection(7)
+            expected.lookup = true
+            #expect(ChatReviewBaseline(expected).matches(workspace.turnSelections[chat.id]))
+            #expect(workspace.turnSelections.count == 1 && !choice.active && confirmations == 0)
+        } else {
+            try #require(selected() == false && !showingConsent())
+            for enabled in [true, false, true] {
+                let toggle = try #require(node("chat-context-subagents"))
+                try #require(toggle.isAccessibilityEnabled?() == true)
+                // An NSSwitch can deliver the event and return false. Verify the
+                // live control after re-rendering as well as the current action.
+                _ = toggle.accessibilityPerformPress?()
+                try await settle {
+                    selected() == enabled && showingConsent() == enabled &&
+                        (node("chat-context-shared-draft") != nil) == enabled
+                }
+                #expect(!choice.active && confirmations == 0 && InlineReviewTransport.messagePosts == priorPosts)
+            }
+            try await Task.sleep(for: .milliseconds(550))
+            let action = try #require(node("chat-context-use-once"))
+            #expect(action.accessibilityLabel?() == label || action.accessibilityTitle?() == label)
+            #expect(!choice.active && confirmations == 0)
+            #expect(workspace.turnSelections[chat.id]?.subagents != true)
+            scroll(0.56, anchor: "chat-context-subagents", top: 14)
+            try await snapshot("scope")
+            try #require(selected() == true && showingConsent())
+            scroll(0.91, anchor: "chat-context-shared-text", top: 290)
+            try await snapshot("preview")
+            try #require(selected() == true && showingConsent())
+            let confirm = try #require(node("chat-context-use-once"))
+            try #require(confirm.accessibilityPerformPress?() == true)
+            try await settle { confirmations == 1 && choice.active }
         }
-        try await Task.sleep(for: .milliseconds(550))
-        let action = try #require(node("chat-context-use-once"))
-        #expect(action.accessibilityLabel?() == label || action.accessibilityTitle?() == label)
-        #expect(!choice.active && confirmations == 0)
-        #expect(workspace.turnSelections[chat.id]?.subagents != true)
-        scroll(0.56, anchor: "chat-context-subagents", top: 14)
-        try await snapshot("scope")
-        try #require(selected() == true && showingConsent())
-        scroll(0.91, anchor: "chat-context-shared-text", top: 290)
-        try await snapshot("preview")
-        try #require(selected() == true && showingConsent())
-        let confirm = try #require(node("chat-context-use-once"))
-        try #require(confirm.accessibilityPerformPress?() == true)
-        try await settle { confirmations == 1 && choice.active }
         let staged = try #require(workspace.turnSelections[chat.id])
-        #expect(staged.subagents == true && staged.lookup)
+        #expect((staged.subagents == true) == !local && staged.lookup)
         #expect(staged.sharedSubagentInput == nil && staged.delivery == nil)
         #expect(InlineReviewTransport.messagePosts == priorPosts)
 
@@ -361,6 +435,19 @@ struct ChatInlineReviewScreensTests {
         }
         host.rootView = styled(card, 340)
         panel.setContentSize(CGSize(width: 390, height: 340))
+        if local {
+            let summary = "chat-local-lookup-review"
+            try await settle { sources.loaded == target && node(summary) != nil && editor.field?.string == draft }
+            #expect(node("chat-shared-checks-allowed") == nil && node("chat-subagent-review") == nil)
+            try await snapshot("lookup-returned")
+            let again = try #require(node(summary))
+            try #require(again.accessibilityPerformPress?() == true)
+            try await settle { reopened }
+            #expect(ChatReviewBaseline(staged).matches(workspace.turnSelections[chat.id]))
+            #expect(!choice.active && confirmations == 0 && editor.field?.string == draft)
+            #expect(InlineReviewTransport.messagePosts == priorPosts && workspace.state.chats.first?.messages.isEmpty == true)
+            return
+        }
         try await settle { sources.loaded == target && node("chat-shared-checks-allowed") != nil && editor.field?.string == draft }
         let live = choice.stillValid(target: target, localHost: workspace.isLocalMode, original: draft,
             recipient: recipient, approval: workspace.submissionApproval(for: chat), selection: staged, options: sources.options)

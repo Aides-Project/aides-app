@@ -102,6 +102,7 @@ struct ChatContextPicker: View {
         guard live, !choosingInterval, !workspace.isWorking, let options,
               selection.reviewedInterval == nil || !attached,
               checkedRevision == workspace.state.revision else { return false }
+        if model.kind == .mlx && selection.lookup && !workspace.acceptsCurrentInput { return false }
         if let grant = selection.chatBrowse {
             guard browseOffer(options) == grant.offer, target.reviewedChats(grant, in: workspace.state) != nil
             else { return false }
@@ -236,6 +237,37 @@ struct ChatContextPicker: View {
         }
     }
 
+    @ViewBuilder private func localReview(_ options: ContextOptions, _ displayed: ChatSharedSubagentReview?) -> some View {
+        Section {
+            if workspace.acceptsCurrentInput {
+                let available = selection.permitsLookupChoice && selection.analysisDocuments == nil
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: Binding(
+                        get: { selection.lookup },
+                        set: { enabled in
+                            guard !enabled || (workspace.acceptsCurrentInput && available) else { return }
+                            selection.setLookup(enabled)
+                        }))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat-context-lookup")
+                        .disabled(!selection.lookup && !available)
+                    Text(available
+                         ? ccText("The local model may look up authorized results from other areas, projects and components you haven’t selected. This doesn’t enable subtasks.",
+                                  "本机模型可按需检索工作区内获准的资料，范围可能包括未选中的组件，以及其他领域和项目的结果。开启检索不会自动开启子任务。")
+                         : ccText("Use additional lookups separately from document analysis, projections and reply widgets.",
+                                  "请将额外检索与逐份文档分析、试算和回复小组件分开使用。"))
+                        .desktopUIFont(.callout)
+                        .foregroundStyle(selection.lookup ? AnyShapeStyle(DesktopWarning()) : AnyShapeStyle(DesktopSecondary()))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                subagentConsent(options, displayed)
+            } else {
+                Text(verbatim: Workspace.inputPolicyNotice).desktopUIFont(.callout)
+                    .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private func cloudReview(_ options: ContextOptions, _ displayed: ChatSharedSubagentReview?) -> some View {
         let required = selection.lookup && selection.requiresCloudLookup(in: options)
         return Section {
@@ -245,10 +277,7 @@ struct ChatContextPicker: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Toggle(L10n.text("Allow up to 3 additional lookup requests"), isOn: Binding(
                     get: { selection.lookup },
-                    set: { enabled in
-                        selection.lookup = enabled
-                        if !enabled { selection.clearSubagentConsent(local: false) }
-                    }))
+                    set: { selection.setLookup($0) }))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-context-lookup")
                     .disabled(required || selection.canvasSummary != nil || selection.selectedOnly == true)
@@ -281,7 +310,7 @@ struct ChatContextPicker: View {
                     let safe = ModelContent.classify(preference) != .credential
                     Toggle(L10n.text("Global reply preference"), isOn: Binding(
                         get: { selection.approvePreference == true }, set: {
-                            selection.clearSubagentConsent(local: model.kind.isLocal)
+                            selection.clearSubagentConsent()
                             selection.approvePreference = $0
                         }))
                         .disabled(!safe && selection.approvePreference != true)
@@ -416,7 +445,7 @@ struct ChatContextPicker: View {
                         if !model.kind.isLocal {
                             cloudReview(options, displayed)
                         } else if model.kind == .mlx && selection.selectedOnly != true {
-                            Section { subagentConsent(options, displayed) }
+                            localReview(options, displayed)
                         }
                         catalog(options)
                         if selection.selectedOnly != true && model.kind.isLocal && !options.replyWidgets.isEmpty {
@@ -432,14 +461,19 @@ struct ChatContextPicker: View {
                                         set: { selection.analysisDocuments = $0 ? selection.documents : nil }
                                     ))
                                     .toggleStyle(.switch)
-                                    .disabled(!selection.permitsAnalysis(local: model.kind.isLocal))
+                                    .disabled(!selection.permitsAnalysis(local: model.kind.isLocal) ||
+                                              (model.kind == .mlx && selection.lookup && selection.analysisDocuments == nil))
                                     .accessibilityIdentifier("analyze-with-agents")
                                     Text(ccText(
                                         "Select only full documents. Each agent sends your question and one document to this model, in turn. The final reply uses the documents and available analyses.",
                                         "请只选择完整文档。每位助手会依次将你的问题和一份文档发送给此模型，最终回复会使用文档和已完成的分析。"))
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                         .fixedSize(horizontal: false, vertical: true)
-                                    if !model.kind.isLocal && !selection.lookup {
+                                    if model.kind == .mlx && selection.lookup {
+                                        Text(ccText("Turn off additional lookups before analyzing documents separately.",
+                                                    "请先关闭额外检索，再逐份分析文档。"))
+                                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                                    } else if !model.kind.isLocal && !selection.lookup {
                                         Text(ccText("Allow lookup requests above for one extra request per document.",
                                                     "请在上方允许查询请求，每份文档会额外请求一次模型。"))
                                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -476,7 +510,7 @@ struct ChatContextPicker: View {
                 }.formStyle(.desktopSettings)
                 .toggleStyle(.switch)
                 .onChange(of: selection.reference) { _, reference in
-                    if reference != nil { selection.clearSubagentConsent(local: model.kind.isLocal) }
+                    if reference != nil { selection.clearSubagentConsent() }
                 }
                 .onChange(of: selection.acceptsAnalysis(local: model.kind.isLocal)) { _, valid in
                     if !valid { selection.analysisDocuments = nil }
@@ -630,7 +664,7 @@ struct ChatContextPicker: View {
                         error = L10n.text("Review sources after a model or permission change.")
                         return
                     }
-                    selection.clearSubagentConsent(local: true)
+                    selection.clearSubagentConsent()
                     selection.reference = reference.id
                 }
                 fromChat = workspace.state.chats.first { source in source.messages.contains { $0.id == selection.reference } }?.id
@@ -671,7 +705,7 @@ struct ChatContextPicker: View {
                     isOn: Binding(get: {
                         selection.skill == item.id || selection.documents.contains(item.id)
                     }, set: { on in
-                        selection.clearSubagentConsent(local: model.kind.isLocal)
+                        selection.clearSubagentConsent()
                         if item.kind == .skill { selection.skill = on ? item.id : nil }
                         else {
                             selection.documents.removeAll { $0 == item.id }
@@ -768,7 +802,7 @@ struct ChatContextPicker: View {
                 return
             }
             guard selection.messageOnly != true else { return }
-            selection.clearSubagentConsent(local: model.kind.isLocal)
+            selection.clearSubagentConsent()
             if selection.selectedOnly == true && item.kind != .reference && item.kind != .skill { return }
             if item.kind == .skill && model.kind.isLocal {
                 let old = selection.skill

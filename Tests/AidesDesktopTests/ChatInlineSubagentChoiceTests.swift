@@ -38,7 +38,7 @@ struct ChatInlineSubagentChoiceTests {
         let menu = Menu(target.initialSelection(4))
         menu.value.approved = [source]
         menu.value.documents = [source]
-        menu.value.lookup = !local
+        menu.value.setLookup(true)
         let consent = ChatSubagentConsent(selection: menu.binding, compatible: true, local: local)
         consent.consent.wrappedValue = true
         let approval = workspace.submissionApproval(for: chat)
