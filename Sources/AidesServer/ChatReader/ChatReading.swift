@@ -145,7 +145,7 @@ struct ChatReading: Sendable {
             .including(blocks, localOnly: false, removalOrder: [])
         let budget = ContextBudget(model: window.model, purpose: purpose)
         guard budget.accommodates(input) else { throw ChatReadAccess.Failure.tooLarge }
-        if !planning, !originals.isEmpty { input = ChatBrowseLoop.advised(input, within: budget) }
+        if !planning, !originals.isEmpty { input = ChatBrowseLoop.advised(input, within: budget, finalOnly: true) }
         trace.estimatedBytes = try input.inputBytes()
         return ContextPlan(purpose: purpose, input: input, trace: trace, dependencies: deps)
     }

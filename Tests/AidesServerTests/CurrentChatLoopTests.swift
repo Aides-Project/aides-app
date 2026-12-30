@@ -18,21 +18,29 @@ struct CurrentChatLoopTests {
                 .init(role: .user, text: String(repeating: "x", count: count), sourceMessageID: UUID()))
         }
         // Fit the previous guidance right at the actual encoded cost boundary.
-        let note = ChatBrowseLoop.followUpGuidance
-        var lo = 0, hi = budget.limit * 8
-        while hi - lo > 1 {
-            let mid = (lo + hi)/2
-            if budget.accommodates(try plan(mid).appendingInstructions(note)) { lo = mid } else { hi = mid }
+        #expect(ChatBrowseLoop.finalGuidance.utf8.count == 595)
+        #expect(ChatBrowseLoop.detailedGuidance.utf8.count == 466)
+        let small = plan(32)
+        let final = ChatBrowseLoop.advised(small, within: budget, finalOnly: true)
+        #expect(final.applicationInstructions == "Host\n" + ChatBrowseLoop.finalGuidance)
+        #expect(ChatBrowseLoop.advised(small, within: budget).applicationInstructions == "Host\n" + ChatBrowseLoop.detailedGuidance)
+        for note in [ChatBrowseLoop.detailedGuidance, ChatBrowseLoop.followUpGuidance] {
+            var lo = 0, hi = budget.limit * 8
+            while hi - lo > 1 {
+                let mid = (lo + hi)/2
+                if budget.accommodates(try plan(mid).appendingInstructions(note)) { lo = mid } else { hi = mid }
+            }
+            let original = plan(lo)
+            let optional = ChatBrowseLoop.advised(original, within: budget, finalOnly: true)
+            #expect(optional.applicationInstructions == "Host\n" + note)
+            #expect(optional.currentMessage.text == original.currentMessage.text)
+            let full = plan(hi)
+            #expect(budget.accommodates(full))
+            let plain = ChatBrowseLoop.advised(full, within: budget, finalOnly: true)
+            let fallback = note == ChatBrowseLoop.detailedGuidance ? "Host\n" + ChatBrowseLoop.followUpGuidance : "Host"
+            #expect(plain.applicationInstructions == fallback)
+            #expect(plain.currentMessage.text == full.currentMessage.text)
         }
-        let original = plan(lo)
-        let optional = ChatBrowseLoop.advised(original, within: budget)
-        #expect(optional.applicationInstructions == "Host\n" + note)
-        #expect(optional.currentMessage.text == original.currentMessage.text)
-        let full = plan(hi)
-        #expect(budget.accommodates(full))
-        let plain = ChatBrowseLoop.advised(full, within: budget)
-        #expect(plain.applicationInstructions == "Host")
-        #expect(plain.currentMessage.text == full.currentMessage.text)
     }
 
     enum Scenario: CaseIterable, Sendable {
@@ -159,7 +167,8 @@ struct CurrentChatLoopTests {
             #expect(sent[2].contains("PQ83") && sent[2].contains("VK61"))
             #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
         } else if scenario == .open {
-            #expect(!sent[1].contains(note) && sent[2].contains(note))
+            #expect(!sent[1].contains(note) && !sent[1].contains(ChatBrowseLoop.finalGuidance))
+            #expect(sent[2].contains(ChatBrowseLoop.finalGuidance))
             #expect(sent[2].contains("Cite [R#]") && sent[2].contains("Use only supplied originals"))
             #expect(sent[1].contains("Navigation only") && sent[1].contains("PQ83"))
             #expect(!sent[2].contains("Navigation only") && sent[2].contains("VK61") && sent[2].contains("PQ83"))

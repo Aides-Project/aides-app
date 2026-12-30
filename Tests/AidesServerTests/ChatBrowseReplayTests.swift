@@ -394,6 +394,8 @@ struct ChatBrowseReplayTests {
         try #require(result.status == .completed && result.frames.count == 4)
         #expect(result.reads == 3)
         let frames = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "batch") }
+        #expect(!result.frames.prefix(3).contains { $0.contains(ChatBrowseLoop.finalGuidance) })
+        #expect(result.frames[3].contains(ChatBrowseLoop.finalGuidance))
         let name = "find_message_pages"
         #expect(!result.frames[0].contains(name))
         for (i, max) in [(1,3), (2,2)] {

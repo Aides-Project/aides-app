@@ -9,9 +9,15 @@ struct ChatBrowseLoop: Sendable {
 
     static let detailGuidance = "If asked about one detail, leave other details out of both the quotation and the answer. Quote just the relevant words unless the full text is requested."
 
+    static let detailedGuidance = followUpGuidance + " " + detailGuidance
+    static let finalGuidance = detailedGuidance.replacingOccurrences(
+        of: "Cite values and changes.",
+        with: "Cite values, changes and the evidence connecting records. Use other cases to disambiguate. Do not repeat their details, even as a contrast, unless asked.")
+
     /// Advice uses only the space left after the question and evidence fit.
-    static func advised(_ input: ModelContext, within budget: ContextBudget) -> ModelContext {
-        for text in [followUpGuidance + " " + detailGuidance, followUpGuidance] {
+    static func advised(_ input: ModelContext, within budget: ContextBudget, finalOnly: Bool = false) -> ModelContext {
+        let options = finalOnly ? [finalGuidance, detailedGuidance, followUpGuidance] : [detailedGuidance, followUpGuidance]
+        for text in options {
             if let result = try? input.appendingInstructions(text), budget.accommodates(result) {
                 return result
             }
@@ -148,7 +154,12 @@ struct ChatBrowseLoop: Sendable {
            budget.accommodates(advised) {
             input = advised
         }
-        if !nav.results.isEmpty { input = Self.advised(input, within: budget) }
+        if !nav.results.isEmpty {
+            // A reply may be produced earlier, but a step with tools still
+            // available must keep its navigation instructions unchanged.
+            let finalOnly = remaining == 0 || (native && !nav.offersCatalog(remaining: remaining))
+            input = Self.advised(input, within: budget, finalOnly: finalOnly)
+        }
         guard budget.accommodates(input) else { throw ModelExecutionError.inputLimit }
         var dependencies = PlanDependencies(local: false, scopeRevision: pin.scope.revision,
                                             taskID: pin.taskID, attemptID: pin.attemptID)
