@@ -5,20 +5,17 @@ import Testing
 
 @MainActor
 struct ChatTurnSourceTests {
-    @Test func subscriptionHistoryShowsOnlyTheApplicableScope() {
+    @Test func recentHistoryNoticeIsIndependentOfLookup() {
         var choice = TurnSelection(revision: 1)
-        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
-        choice.lookup = true
-        #expect(ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
-        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: false, attached: false))
-        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: true))
-        choice.approved = [UUID()]
-        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
-        choice.approved = []
-        choice.selectedOnly = true
-        #expect(!ChatHistoryReview.permitsEarlier(choice, subscription: true, attached: false))
+        for lookup in [false, true] {
+            choice.lookup = lookup
+            #expect(ChatHistoryReview.mayReviewInterval(choice))
+            choice.approved = [UUID()]
+            #expect(!ChatHistoryReview.mayReviewInterval(choice))
+            choice.approved = []
+        }
         for key in [
-            "This cloud model may receive up to 6 eligible exchanges from this chat. For a follow-up, up to 4 may come from earlier in the chat.",
+            "An ordinary reply may use up to 6 recent eligible exchanges with this model in this chat.",
             "Your local review model checks the proposed text before it goes to the cloud and can block sending.",
             "The cloud model received earlier exchanges from this chat in place of some recent ones.",
         ] {

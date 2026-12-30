@@ -21,12 +21,7 @@ enum ChatHistoryReview {
     // Browsing a replacement must not clear the existing selection. Only
     // an otherwise empty, lookup-only turn can make this transition.
     static func mayReviewInterval(_ selection: TurnSelection) -> Bool {
-        selection.messageOnly != true && (selection.compatibleWithMessageOnly ||
-            permitsEarlier(selection, subscription: true, attached: false))
-    }
-
-    static func permitsEarlier(_ selection: TurnSelection, subscription: Bool, attached: Bool) -> Bool {
-        guard subscription, !attached, selection.lookup, selection.messageOnly != true else { return false }
+        guard !selection.limitedToMessage else { return false }
         var other = selection
         other.lookup = false
         return other.compatibleWithMessageOnly
@@ -270,12 +265,7 @@ struct ChatContextPicker: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if selection.selectedOnly != true && selection.canvasSummary == nil {
-                    let earlier = ChatHistoryReview.permitsEarlier(selection, subscription: model.kind == .chatGPT,
-                                                                  attached: attached || reference != nil)
-                    Text(earlier
-                         ? L10n.text("This cloud model may receive up to 6 eligible exchanges from this chat. For a follow-up, up to 4 may come from earlier in the chat.")
-                         : ccText("An ordinary follow-up can also include eligible recent messages from this chat with the same model.",
-                                  "普通追问还可能包含本对话中使用同一模型、符合条件的近期问答。"))
+                    Text(L10n.text("An ordinary reply may use up to 6 recent eligible exchanges with this model in this chat."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                 }

@@ -372,7 +372,7 @@
   "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.": "未发送到云端。主机未能核实聊天范围。请重新选择聊天记录，或开启“仅本条消息”。",
   "Remove the prior source or clarify which material to use.": "请移除之前的来源，或重新选择要使用的资料。",
   "Local review only. Row and cell positions (x, y) are not sent.": "仅供本机核对。行号和各单元格的位置 (x, y) 不会发送。",
-  "This cloud model may receive up to 6 eligible exchanges from this chat. For a follow-up, up to 4 may come from earlier in the chat.": "上方云模型最多可收到本对话中符合条件的 6 轮问答。追问时，其中最多 4 轮可来自更早的记录。",
+  "An ordinary reply may use up to 6 recent eligible exchanges with this model in this chat.": "普通回复最多可使用本对话中同一模型的 6 轮近期合格问答。",
   "Your local review model checks the proposed text before it goes to the cloud and can block sending.": "发送到云端前，本地复审模型会先检查拟发送的文字，并可阻止发送。",
   "The cloud model received earlier exchanges from this chat in place of some recent ones.": "这次发送给云模型的对话记录中，较早的问答替换了部分近期问答。",
   "Older turns trimmed to fit.": "已按容量裁剪较早的问答。",
