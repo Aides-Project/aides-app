@@ -230,9 +230,9 @@ struct ContextPlan: Sendable {
 
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
-    mutating func selectPresentation(for model: ModelProfile) {
+    mutating func selectPresentation(for model: ModelProfile, reportCanvas: CanvasSummarySelection? = nil) {
         guard plainInput == nil, ChatProjection.available,
-              let choice = PresentationSelection.select(self, model: model) else { return }
+              let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas) else { return }
         guard let enriched = try? input.appendingInstructions(choice.guidance),
               ContextBudget(model: model, purpose: purpose).accommodates(enriched),
               let bytes = try? enriched.inputBytes() else { return }

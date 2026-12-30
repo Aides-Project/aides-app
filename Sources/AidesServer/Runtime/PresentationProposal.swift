@@ -7,7 +7,7 @@ import Foundation
 struct PresentationOffer: Sendable {
     fileprivate static let marker = PresentationHeader.marker
     fileprivate static let inline: Set<String> = ["markdown", "code", "math", "mermaid"]
-    fileprivate static let referenced: Set<String> = ["citation", "file", "gallery", "component"]
+    fileprivate static let referenced: Set<String> = ["citation", "file", "gallery", "component", "weeklyReport"]
     fileprivate static let structured: Set<String> = ["chart", "table", "canvas"]
 
     let kinds: Set<String>
@@ -30,7 +30,7 @@ struct PresentationOffer: Sendable {
         }
         self.sources = Set(tokens.sorted().prefix(MessagePresentationLimits.maxBlocks))
         let available = Self.inline.union(Self.structured).union(self.sources.isEmpty ? [] : Self.referenced)
-        self.kinds = kinds.intersection(available)
+        self.kinds = kinds.intersection(self.sources.isEmpty ? available : available.union(["sum"]))
         self.chinese = chinese
     }
 
@@ -108,6 +108,9 @@ struct PresentationOffer: Sendable {
                 lines.append("Use a source token and chart payload.kind. Use column names for xLabel/yLabel where applicable. Never supply points or calculated values.")
             }
             if kinds.contains("file") { lines.append("A file proposes an in-chat CSV from a complete selected table. It never saves to disk.") }
+            if kinds.contains("sum") {
+                lines.append("Only for a complete selected CSV: request a checked sum with kind sum, source, fallback and payload {\"column\":\"exact header\"}, or a downloadable reading-week report with kind weeklyReport, source and fallback. No totals, rows, paths or success claims.")
+            }
             if kinds.contains("canvas") { lines.append("For canvas a source token is required.") }
             lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
         }
@@ -269,9 +272,12 @@ struct PresentationProposal: Sendable {
                 return MessageBlock(id: block.id, kind: block.kind, fallback: block.fallback,
                                     text: block.text, payload: block.payload)
             }
-            if block.kind != "fallback", let verified = resolve(block),
-               verified.id == block.id, verified.kind == block.kind {
-                return verified
+            if block.kind != "fallback", let verified = resolve(block) {
+                if block.kind == "sum", let key = block.source, verified.kind == "markdown",
+                   verified.id.hasPrefix("src1:\(key):"), verified.id.hasSuffix(":\(block.id)") { return verified }
+                if block.kind == "weeklyReport", verified.kind == "file", verified.id == "weekly-report",
+                   verified.artifact != nil { return verified }
+                if verified.id == block.id, verified.kind == block.kind { return verified }
             }
             return MessageBlock(id: block.id, kind: "fallback", fallback: block.fallback)
         }
@@ -351,6 +357,11 @@ private extension PresentationOffer {
                          text: text, payload: payload)
         }
         guard let fallback else { return rejected }
+        if kind == "sum" {
+            guard keys == ["kind", "source", "fallback", "payload"], source != nil,
+                  payload?.objectValue?.count == 1, payload?["column"]?.stringValue != nil else { return rejected }
+            return .init(id: id, kind: kind, fallback: unavailable, payload: payload, source: source)
+        }
         if Self.referenced.contains(kind) || (kind == "table" && source != nil) {
             guard keys == ["kind", "source", "fallback"], source != nil else { return rejected }
             return .init(id: id, kind: kind, fallback: unavailable, source: source)

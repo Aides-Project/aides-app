@@ -147,9 +147,21 @@ extension ServerState {
             objects.append(staged)
             return MessageBlock(id: blockID, kind: kind, fallback: fallback, artifact: staged.record.ref)
         }
+        var reportSummary: MessageBlock?
         func resolveBlock(_ block: PresentationProposal.Block) -> MessageBlock? {
             guard !Task.isCancelled else { return nil }
             switch block.kind {
+            case "sum": return projection.sum(block)
+            case "weeklyReport":
+                // A weekly file has one stable slot for subsequent explicit
+                // revisions. Its anchor is computed from the same selected CSV.
+                guard reportSummary == nil, proposal.blocks.count < MessagePresentationLimits.maxBlocks,
+                      let (summary, attachment) = projection.weeklyReport(block),
+                      let file = stage(attachment, blockID: "weekly-report", kind: "file",
+                          fallback: plan.presentationOffer?.chinese == true ? "阅读周报.md" : "Weekly reading report.md")
+                else { return nil }
+                reportSummary = summary
+                return file
             case "table":
                 if block.source == nil {
                     guard !plan.trace.restricted, plan.presentationOffer?.sources.isEmpty == true,
@@ -173,6 +185,9 @@ extension ServerState {
             }
         }
         var blocks = proposal.materialize(resolveBlock)?.blocks ?? []
+        if let reportSummary, blocks.contains(where: { $0.id == "weekly-report" }) {
+            blocks.insert(reportSummary, at: 0)
+        }
         if issue == .unavailable {
             // Retain the inert artifact for preview. Replace all claims of
             // successful execution, including fallback text on older clients.

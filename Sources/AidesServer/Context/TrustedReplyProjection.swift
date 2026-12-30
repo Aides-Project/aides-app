@@ -18,6 +18,7 @@ struct TrustedReplyProjection: Sendable {
     private let offer: PresentationOffer?
     private var sources = [Source]()
     private var photoDigest: String?
+    private var reportSelection: CanvasSummarySelection?
     private var canvasInput: CanvasInputGrant?
 
     init(claim: ClaimedReply, plan: ContextPlan, state: ServerState) {
@@ -37,6 +38,10 @@ struct TrustedReplyProjection: Sendable {
               question.role == .user, question.text.utf8.elementsEqual(plan.input.currentMessage.text.utf8),
               (try? claim.index(in: state)) != nil, state.context.mail[owner.taskID] == nil,
               !Task.isCancelled else { return }
+        if plan.dependencies.deviceOperation {
+            guard let choice = request.selection?.reportCanvas, state.hasReportCanvasInput(request) else { return }
+            reportSelection = choice
+        }
         photoDigest = basis.attachmentDigest
         if let grant = plan.canvasInput, grant.matches(request.selection), state.hasCanvasInput(request) {
             canvasInput = grant
@@ -62,7 +67,8 @@ struct TrustedReplyProjection: Sendable {
             switch use {
             case let .document(id, version, mode):
                 guard location.id == id, location.version == version, mode != .directory else { continue }
-                let selected = request.selection?.documents.contains(id) == true
+                let selected = request.selection?.documents.contains(id) == true &&
+                    (reportSelection == nil || (reportSelection?.documentID == id && reportSelection?.version == version))
                 let forecast = request.selection?.reportCanvas?.documentID == id
                 if mode == .full, selected, offered || forecast {
                     guard let doc = state.displayDocument(request, location: location, csvOnly: false) else { continue }
@@ -155,6 +161,9 @@ struct TrustedReplyProjection: Sendable {
               request.attemptID == owner.attemptID, request.origin == claim.origin,
               request.scope.chatID == claim.chatID, (try? state.requirePairedDevice(request.deviceID)) != nil
         else { return false }
+        if let reportSelection, reportSelection != request.selection?.reportCanvas || !state.hasReportCanvasInput(request) {
+            return false
+        }
         if let canvasInput, !canvasInput.matches(request.selection) || !state.hasCanvasInput(request) { return false }
         for source in sources {
             let current = trace.sources.filter { $0.id == source.key }
@@ -186,6 +195,25 @@ struct TrustedReplyProjection: Sendable {
     func resolve(_ block: PresentationProposal.Block) -> MessageBlock? {
         guard block.kind == "citation", let source = allowed(block) else { return nil }
         return citation(source.key, id: block.id)
+    }
+
+    /// The selector can only reference the CSV verified above. A storage
+    /// projection or an independently authorized canvas is not a CSV grant.
+    func sum(_ block: PresentationProposal.Block) -> MessageBlock? {
+        guard block.kind == "sum", canvasInput == nil, let item = allowed(block),
+              case .document? = item.origin, let column = block.payload?["column"]?.stringValue,
+              let value = item.table?.checkedSum(column: column, chinese: chinese) else { return nil }
+        return item.identity.pin(.init(id: block.id, kind: "markdown", fallback: value, text: value))
+    }
+
+    func weeklyReport(_ block: PresentationProposal.Block) -> (MessageBlock, ReplyAttachment)? {
+        guard block.kind == "weeklyReport", canvasInput == nil, let item = allowed(block),
+              let origin = item.origin, case .document = origin, let table = item.table,
+              let data = table.weeklyReport(chinese: chinese),
+              let text = table.weeklySummary(chinese: chinese),
+              let summary = item.identity.pin(.init(id: "summary", kind: "markdown", fallback: text, text: text))
+        else { return nil }
+        return (summary, ReplyAttachment(data: data, format: .markdown, source: origin))
     }
 
     /// The model can only place a table, never supply a value or row ID.
