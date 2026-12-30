@@ -220,3 +220,38 @@ extension HomeOverviewScopeTests {
         await #expect(throws: (any Error).self) { try await f.service.homeAction(action, device: f.owner) }
     }
 }
+
+extension HomeOverviewScopeTests {
+    @Test func missingInputPolicyCannotReplayAnAskOrAdvanceAnOfferedPage() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await queue(9, in: f)
+        let before = try await f.service.homeSnapshot(f.owner)
+        let id = UUID()
+        var start = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        start.conversationID = id
+        start.scopeQuery = .start(status: .queued, revision: before.revision)
+        let first = try await f.service.homeAction(start, device: f.owner)
+        let turn = try #require(first.nextScopeTurns?[id])
+        var more = start
+        more.scopeQuery = .more(turn: turn, revision: first.revision)
+        var text = HomeAgentAction(workspaceID: before.workspaceID, action: .ask)
+        text.conversationID = UUID()
+        text.question = "Show queued tasks."
+        for action in [text, more] {
+            let data = try AppJSON.encoder().encode(action)
+            var fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            try #require(fields.removeValue(forKey: "inputPolicyVersion") != nil)
+            let old = try AppJSON.decoder().decode(HomeAgentAction.self, from: JSONSerialization.data(withJSONObject: fields))
+            #expect(old.inputPolicyVersion == nil)
+            await #expect(throws: (any Error).self) { try await f.service.homeAction(old, device: f.owner) }
+            var unsupported = action
+            unsupported.inputPolicyVersion = AppState.currentInputPolicy + 1
+            await #expect(throws: (any Error).self) { try await f.service.homeAction(unsupported, device: f.owner) }
+        }
+        let unchanged = try await f.service.homeSnapshot(f.owner)
+        #expect(unchanged.revision == first.revision && unchanged.conversations == first.conversations)
+        let last = try await f.service.homeAction(more, device: f.owner)
+        #expect(last.conversations.first?.turns.last?.scopeQuery == more.scopeQuery && last.nextScopeTurns == nil)
+    }
+}

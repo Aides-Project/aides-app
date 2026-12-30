@@ -218,7 +218,11 @@ struct HomeInferenceBenchmarkTests {
         var recall: [String: Any] = ["mode": "reply", "question": "Which label did I give the tripod?",
                                      "evidence": [String](), "history": mixed]
         let trimmed = try await run(recall, profile: model)
-        #expect(trimmed.retainedIndices == [0, 2] && trimmed.retainedTurns == 2 && trimmed.omittedTurns == 1)
+        // A production reply fits a contiguous suffix of whole pairs. A
+        // matching word in the first pair cannot leap over the oversized one.
+        #expect(trimmed.retainedIndices == [2] && trimmed.retainedTurns == 1 && trimmed.omittedTurns == 2)
+        #expect(trimmed.historyFits?.last?.positions == [2])
+        #expect(requests.withLock { $0.last?.context.history.map(\.text) } == ["Correction: tripod label DP-19.", "Updated."])
         #expect(trimmed.dispatches == 1 && trimmed.inputTokens == 500 && trimmed.reply == nil)
         let diagnostic = String(decoding: try JSONEncoder().encode(trimmed), as: UTF8.self)
         #expect(!diagnostic.contains("tripod") && !diagnostic.contains("DP-17") && !diagnostic.contains("Last row"))
@@ -228,14 +232,20 @@ struct HomeInferenceBenchmarkTests {
         recall["window"] = nil
         recall["history"] = [mixed[1]]
         let missing = try await run(recall, profile: model)
-        #expect(missing.dispatches == 0 && missing.attemptedWindows.isEmpty && missing.error == "insufficientEvidence")
+        #expect(missing.dispatches == 1 && missing.error == nil && missing.omittedTurns == 1)
+        #expect(missing.retainedIndices == [] && missing.historyFits?.last?.positions == [])
+        #expect(requests.withLock { $0.last?.context.history.isEmpty } == true)
         recall["history"] = [mixed[0], ["question": "Correction: use QA-11 instead.", "answer": "Noted."]]
         recall["historyIndices"] = [0, 2]
         let gap = try await run(recall, profile: model)
-        #expect(gap.dispatches == 0 && gap.attemptedWindows.isEmpty && gap.error == "insufficientEvidence")
+        // A supplied index gap is trace metadata for this offline probe.
+        // It cannot fabricate a missing pair or change admission by wording.
+        #expect(gap.dispatches == 1 && gap.error == nil && gap.retainedIndices == [0, 1])
+        #expect(gap.historyFits?.last?.positions == [0, 2])
         recall["history"] = [mixed[0], mixed[2]]
         let explicit = try await run(recall, profile: model)
-        #expect(explicit.dispatches == 1 && explicit.retainedIndices == [0, 1])
+        #expect(explicit.dispatches == gap.dispatches && explicit.retainedIndices == gap.retainedIndices)
+        #expect(explicit.historyFits?.last?.positions == gap.historyFits?.last?.positions)
         for invalid in [[0], [1, 1], [2, 1], [-1, 0]] {
             recall["historyIndices"] = invalid
             await #expect(throws: StorageError.self) { try await run(recall, profile: model) }
