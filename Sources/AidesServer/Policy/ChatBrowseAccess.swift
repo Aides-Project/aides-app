@@ -28,7 +28,7 @@ enum ChatBrowseAccess {
 
         func matches(_ text: String) -> Bool { question.utf8.elementsEqual(text.utf8) }
 
-        static func permitsReading(_ text: String, signedChats: Bool) -> Bool {
+        static func permitsReading(_ text: String, signedChats: Bool = true) -> Bool {
             guard signedChats else {
                 return TurnOmission(text) == nil && !RecallDirections(text).excludeChat &&
                     CloudBoundary.classify(text) == .ordinary && HistoryClassification.mayReuseUserInput(text)
