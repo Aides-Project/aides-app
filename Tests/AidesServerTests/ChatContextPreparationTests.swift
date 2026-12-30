@@ -255,7 +255,15 @@ extension ChatContextPreparationTests {
         state.context.requests[task.id] = pin
         let input = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
         let expected = (2...7).flatMap { ["U\($0)", "A\($0)"] }
-        #expect(input.history.map(\.text) == expected)
+        let pool = ChatHistory(state, chat: chat, before: chat.messages.count - 1, work: task, local: false)
+        #expect(pool.recent.map(\.text) == expected)
+        // Pair 8 was expressly restricted. The eligible pool can still be
+        // verified, but nothing before the gap goes into automatic history.
+        #expect(input.history.isEmpty)
+        let restricted = chat.messages[17].id
+        state.context.traces[restricted]?.restricted = false
+        let restored = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        #expect(restored.history.map(\.text) == (3...8).flatMap { ["U\($0)", "A\($0)"] })
         #expect(input.currentMessage.text == "Current")
         state.contextVisibility = [chat.messages[14].id: 0]
         let hidden = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)

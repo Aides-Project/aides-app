@@ -251,8 +251,12 @@ struct ChatHistory {
                 if turns.count == before || pairs[user.id] == nil {
                     start = turns.count
                 }
+                // A different cloud recipient, credential revision or unfinished
+                // attempt never belonged to this route. Filter those as before.
+                // An exclusion or restricted pair still closes the cloud suffix.
                 if turns.count == before, let request, let next, next.role == .assistant,
-                   let end = state.context.traces[next.id]?.completedAtRevision, end <= request.historyEnd {
+                   let trace = state.context.traces[next.id], local || trace.restricted || !included,
+                   let end = trace.completedAtRevision, end <= request.historyEnd {
                     lastGap = turns.count
                 }
             }
