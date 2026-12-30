@@ -13,17 +13,15 @@ struct PresentationOffer: Sendable {
     let kinds: Set<String>
     let sources: Set<String>
     let chinese: Bool
-    let expectsJSON: Bool
     private let projectDrafts: Bool
     private let token = PresentationHeader()
     var header: String { token.line }
     var creationHeader: PresentationHeader? {
-        expectsJSON && kinds == ["markdown", "canvas"] ? token : nil
+        kinds == ["markdown", "canvas"] ? token : nil
     }
 
     init(kinds: Set<String>, sources: Set<String> = [], chinese: Bool = false,
-         projectDrafts: Bool = false, expectsJSON: Bool = true) {
-        self.expectsJSON = expectsJSON
+         projectDrafts: Bool = false) {
         self.projectDrafts = projectDrafts && kinds == ["code"] && sources.isEmpty
         let tokens = sources.filter { token in
             (1...64).contains(token.utf8.count) && token.utf8.allSatisfy(Self.tokenByte)
@@ -91,7 +89,10 @@ struct PresentationOffer: Sendable {
             if kinds.contains("table") {
                 lines.append("For a source table supply only kind, source and fallback. Never send its rows or totals.")
             }
-            if kinds.contains("chart") { lines.append("For chart source is optional.") }
+            if kinds.contains("chart") {
+                lines.append("Use a source token and chart payload.kind. Use column names for xLabel/yLabel where applicable. Never supply points or calculated values.")
+            }
+            if kinds.contains("file") { lines.append("A file proposes an in-chat CSV from a complete selected table. It never saves to disk.") }
             if kinds.contains("canvas") { lines.append("For canvas a source token is required.") }
             lines.append("Allowed source tokens: " + sources.sorted().joined(separator: ", ") + ".")
         }

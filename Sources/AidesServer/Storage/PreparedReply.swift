@@ -65,12 +65,12 @@ struct PreparedReply: Sendable {
     fileprivate let blocks: [MessageBlock]
     fileprivate let objects: [PreparedArtifact]
 
-    /// The plain-text fallback and the rich reply must lose source access
-    /// together. A late revocation cannot leave the derived amount in text.
+    /// If a prepared display lost its source before adoption, do not expose
+    /// the model's source-derived summary as a surviving plain-text answer.
     func validatedText(claim: ClaimedReply, trace: ContextTrace, state: ServerState) -> String {
-        if let projection, let unavailable = projection.totalUnavailable,
-           !projection.isCurrent(claim: claim, trace: trace, state: state) { return unavailable }
-        return text
+        guard let projection, !projection.isCurrent(claim: claim, trace: trace, state: state) else { return text }
+        return text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+            ? "来源已不可用，请重新选择。" : "The source is unavailable. Select it again."
     }
 
     func matches(_ claim: ClaimedReply, _ result: CallResult) -> Bool {
@@ -121,26 +121,18 @@ extension ServerState {
                               proposal: PresentationProposal, issue: CanvasReplyIssue?) -> PreparedReply {
         let id = claim.run.id
         let eligible = presentationEligible(claim, plan)
-        var answer = issue?.message(chinese: plan.presentationOffer?.chinese == true) ?? proposal.text
+        let answer = issue?.message(chinese: plan.presentationOffer?.chinese == true) ?? proposal.text
         func prepared(_ projection: TrustedReplyProjection? = nil, _ blocks: [MessageBlock] = [],
                       _ files: [PreparedArtifact] = []) -> PreparedReply {
             .init(owner: claim.owner, callID: result.id, original: result.output.text, text: answer,
                   projection: projection, blocks: blocks, objects: files)
         }
         if let issue, issue != .unavailable { return prepared() }
-        if eligible, let question = plan.chartClarification {
-            answer = question
-            return prepared()
-        }
-        guard eligible, ChatProjection.available || plan.checksPlainTotal, (try? claim.index(in: self)) != nil,
+        guard eligible, ChatProjection.available, (try? claim.index(in: self)) != nil,
               let chat = app.chats.first(where: { $0.id == claim.chatID && $0.archivedAt == nil }),
               let scope = try? resolve(chat) else { return prepared() }
 
         let projection = TrustedReplyProjection(claim: claim, plan: plan, state: self)
-        guard ChatProjection.available else {
-            answer = projection.verifiedTotal ?? projection.totalUnavailable ?? answer
-            return prepared(projection)
-        }
         let files = ArtifactFiles(directory: workspace)
         var objects: [PreparedArtifact] = []
         var remaining = MessagePresentationLimits.maxFileBytes
@@ -179,12 +171,7 @@ extension ServerState {
             default: return projection.resolve(block)
             }
         }
-        // Do not merge model prose, code, titles or fallbacks into an
-        // independently calculated answer. Malformed proposals cannot mint
-        // attachments. All display requests here come from the original user.
-        let hostAnswer = projection.verifiedTotal ?? projection.totalUnavailable
-        let presentation = hostAnswer == nil ? proposal.materialize(resolveBlock) : nil
-        var blocks = presentation?.blocks ?? []
+        var blocks = proposal.materialize(resolveBlock)?.blocks ?? []
         if issue == .unavailable {
             // Retain the inert artifact for preview. Replace all claims of
             // successful execution, including fallback text on older clients.
@@ -193,65 +180,17 @@ extension ServerState {
             }
             blocks = [MessageBlock(id: canvas.id, kind: "canvas", fallback: answer, artifact: ref),
                       Self.summaryBlock(answer)]
-        } else if let hostAnswer {
-            answer = hostAnswer
-            guard let summary = projection.pinSummary(Self.summaryBlock(answer)) else {
-                answer = projection.totalUnavailable ?? answer
-                return prepared(projection)
+        } else if plan.trace.restricted, let request = context.requests[id],
+                  let choice = request.selection?.reportCanvas, hasReportCanvasInput(request) {
+            let zh = plan.presentationOffer?.chinese == true
+            if blocks.isEmpty { blocks = [Self.summaryBlock(answer)] }
+            if let canvas = stage(projection.forecast(for: choice), blockID: "weekly-forecast", kind: "canvas",
+                                  fallback: zh ? "下周阅读试算" : "Next week’s reading plan") {
+                blocks.append(canvas)
+            } else {
+                let message = zh ? "请补齐七天的记录后再试算。" : "Complete all seven days to try next week’s plan."
+                blocks.append(.init(id: "forecast-unavailable", kind: "fallback", fallback: message))
             }
-            blocks = [summary]
-            let recognized = (1...8).contains(proposal.blocks.count) && proposal.blocks.allSatisfy { block in
-                switch block.kind {
-                case "markdown": return true
-                case "citation": return projection.resolve(block) != nil
-                case "chart", "file": return projection.attachment(block) != nil
-                default: return false
-                }
-            }
-            if let week = projection.week, proposal.isPlainAnswer {
-                let zh = week.request.chinese
-                if let chart = stage(week.plot, blockID: "weekly-chart", kind: "chart",
-                                     fallback: zh ? "每日阅读时长" : "Daily reading time") {
-                    blocks.append(chart)
-                }
-                if let groups = week.groupedSummary { blocks.append(groups) }
-                blocks += week.quotes
-                if week.request.forecast {
-                    if week.reading.mean != nil,
-                       let work = mixedCanvas(claim: claim, plan: plan, table: week.table,
-                                              source: week.source, key: week.identity.key),
-                       work.format == .canvas, work.source == week.source, work.replacing == nil,
-                       let canvas = stage(work, blockID: "weekly-forecast", kind: "canvas",
-                                          fallback: zh ? "下周阅读试算" : "Next week’s reading plan") {
-                        blocks.append(canvas)
-                    } else {
-                        let message = week.reading.mean == nil
-                            ? (zh ? "请补齐七天的记录后再试算。" : "Complete all seven days to try next week’s plan.")
-                            : (zh ? "试算未启用。请单独允许使用本周的汇总数据再试。" :
-                               "The forecast is unavailable. Check permission to use this week’s totals for the forecast.")
-                        blocks.append(.init(id: "forecast-unavailable", kind: "fallback", fallback: message))
-                    }
-                }
-                if week.request.details,
-                   let table = resolveBlock(.init(id: "weekly-table", kind: "table",
-                                                  fallback: "Table", source: week.identity.key)) {
-                    blocks.append(table)
-                }
-                blocks += week.explanation
-                if let file = stage(week.download, blockID: "weekly-report", kind: "file",
-                                    fallback: zh ? "阅读周报.md" : "Weekly reading report.md") {
-                    blocks.append(file)
-                }
-            } else if projection.week == nil, projection.verifiedTotal != nil, proposal.isPlainAnswer || recognized {
-                blocks += projection.requestedAttachments(plan).compactMap(resolveBlock)
-            }
-        } else if proposal.isPlainAnswer, context.requests[id]?.selection?.canvasSummary == nil,
-           proposal.text.utf8.elementsEqual(result.output.text.utf8) {
-            // A plain answer cannot suggest a path, issue a command, select a
-            // source or provide a value. A failed proposal is never repaired
-            // by quietly constructing an attachment from its fallback.
-            let verified = projection.requestedAttachments(plan).compactMap(resolveBlock)
-            if !verified.isEmpty { blocks = [Self.summaryBlock(proposal.text)] + verified }
         }
         let citations = projection.remaining(excluding: blocks)
         guard !blocks.isEmpty || !citations.isEmpty else { return prepared() }
@@ -302,8 +241,9 @@ extension ServerState {
                 guard refs.contains(record.ref), record.workspaceID == scope.workspaceID,
                       record.chatID == scope.chatID, record.messageID == id,
                       record.areaID == scope.areaID, record.projectID == scope.projectID else { return nil }
-                if record.format == .canvas, let week = prepared.projection?.week {
-                    guard record.source == week.source, let request = context.requests[id],
+                if record.format == .canvas, body.contains(where: { $0.id == "weekly-forecast" && $0.artifact == record.ref }) {
+                    guard let request = context.requests[id], let choice = request.selection?.reportCanvas,
+                          record.source == .document(documentID: choice.documentID, version: choice.version),
                           hasReportCanvasInput(request) else {
                         unavailable.append(record.ref)
                         continue

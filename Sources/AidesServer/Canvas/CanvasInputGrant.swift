@@ -14,7 +14,6 @@ struct CanvasInputGrant: Sendable {
 
     init?(selection: TurnSelection?, plan: ContextPlan) {
         guard let choice = selection?.scopedCanvasSummary, plan.purpose == .reply,
-              PresentationSelection.requestsCanvas(plan.input.currentMessage.text),
               plan.input.currentMessage.role == .user, plan.trace.restricted,
               plan.input.attachments.isEmpty, plan.input.excerpts.isEmpty,
               plan.trace.attachmentLabels?.isEmpty != false, plan.coverage.missing == 0,

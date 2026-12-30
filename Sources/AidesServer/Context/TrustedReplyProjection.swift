@@ -15,33 +15,16 @@ struct TrustedReplyProjection: Sendable {
 
     private let owner: AttemptToken
     private let chinese: Bool
-    private let exportRequested: Bool
-    private let requestedSourceChart: String?
     private let offer: PresentationOffer?
     private var sources = [Source]()
     private var photoDigest: String?
     private var canvasInput: CanvasInputGrant?
-    private var incompleteTable = false
-    private var totalSource: ChatSourceIdentity?
-    private(set) var week: WeeklyReply?
-    private(set) var verifiedTotal: String?
-    private(set) var totalUnavailable: String?
-
 
     init(claim: ClaimedReply, plan: ContextPlan, state: ServerState) {
         owner = claim.owner
         offer = plan.presentationOffer
         chinese = plan.presentationOffer?.chinese ??
             (plan.input.currentMessage.text.range(of: #"\p{Han}"#, options: .regularExpression) != nil)
-        exportRequested = plan.presentationOffer?.kinds.contains("file") == true &&
-            PresentationSelection.requestsFile(plan.input.currentMessage.text)
-        if plan.presentationOffer?.kinds.contains("chart") == true, plan.coverage.missing == 0,
-           let intent = PresentationSelection.intent(in: plan.input.currentMessage.text) {
-            requestedSourceChart = BuiltinVisualizationSkill.geography(in: intent)
-                ?? BuiltinVisualizationSkill.observations(in: intent)
-        } else {
-            requestedSourceChart = nil
-        }
         guard plan.purpose == .reply, !plan.dependencies.mail, state.matchesReplyPhotos(claim, plan),
               plan.dependencies.taskID == owner.taskID, plan.dependencies.attemptID == owner.attemptID,
               let request = state.context.requests[owner.taskID], request.origin == claim.origin,
@@ -58,13 +41,6 @@ struct TrustedReplyProjection: Sendable {
         if let grant = plan.canvasInput, grant.matches(request.selection), state.hasCanvasInput(request) {
             canvasInput = grant
         }
-        let sum = request.selection?.canvasSummary == nil && request.projectWork == nil &&
-            plan.dependencies.canvasRevision == nil && plan.canvasInput == nil &&
-            (plan.presentationOffer != nil || plan.checksPlainTotal)
-            ? VerifiedCSVSum.request(question.text) : nil
-        let weekly = offer?.expectsJSON == false && plan.canvasInput == nil && plan.dependencies.canvasRevision == nil
-            ? WeeklyReplyRequest(question.text) : nil
-        var quotes = [MessageBlock]()
         let input = Dictionary(grouping: plan.input.blocks, by: \.citation)
         let unique = Dictionary(grouping: plan.trace.sources, by: \.id)
         var documents = [UUID: VerifiedReplyTable]()
@@ -80,19 +56,18 @@ struct TrustedReplyProjection: Sendable {
             var table: VerifiedReplyTable?
             var origin: ArtifactSource?
             let offered = offer?.sources.contains(key) == true &&
-                (weekly != nil || exportRequested || offer?.kinds.contains("chart") == true || offer?.kinds.contains("table") == true ||
+                (offer?.kinds.contains("file") == true || offer?.kinds.contains("chart") == true ||
+                 offer?.kinds.contains("table") == true ||
                  (canvasInput?.key == key && offer?.kinds.contains("canvas") == true))
             switch use {
             case let .document(id, version, mode):
                 guard location.id == id, location.version == version, mode != .directory else { continue }
-                if offered || sum != nil, mode == .full, request.selection?.documents.contains(id) == true {
-                    guard let doc = state.displayDocument(request, location: location, csvOnly: false) else {
-                        incompleteTable = true
-                        continue
-                    }
+                let selected = request.selection?.documents.contains(id) == true
+                let forecast = request.selection?.reportCanvas?.documentID == id
+                if mode == .full, selected, offered || forecast {
+                    guard let doc = state.displayDocument(request, location: location, csvOnly: false) else { continue }
                     if doc.name.lowercased().hasSuffix(".csv") {
                         if checked.insert(id).inserted {
-                            totalUnavailable = sum?.unavailable
                             if let grant = canvasInput, grant.key == key {
                                 documents[id] = grant.table(for: doc)
                             } else if plan.canvasInput == nil {
@@ -102,12 +77,6 @@ struct TrustedReplyProjection: Sendable {
                         }
                         table = documents[id]
                         if table != nil { origin = .document(documentID: id, version: version) }
-                        else { incompleteTable = true }
-                    } else if weekly?.excerpt == true, quotes.isEmpty, doc.name.lowercased().hasSuffix(".md"),
-                              Self.selectedText(doc, plan: plan, input: input) != nil,
-                              let quoted = WeeklyReply.quote(in: block.text,
-                                  identity: .init(turn: turn, key: key, location: location)) {
-                        quotes = [quoted, citation(key, id: "excerpt-citation")]
                     }
                 }
             case let .operation(target, revision):
@@ -132,47 +101,16 @@ struct TrustedReplyProjection: Sendable {
             let identity = ChatSourceIdentity(turn: turn, key: key, location: location)
             sources.append(Source(identity: identity, table: table, origin: origin))
         }
-        if let weekly {
-            totalUnavailable = weekly.unavailable
-            let entries = sources.filter { item in
-                if case .document = item.origin { return item.table != nil }
-                return false
-            }
-            guard !incompleteTable, let first = entries.first, let origin = first.origin,
-                  entries.allSatisfy({ $0.origin == origin }), let table = first.table,
-                  let reading = table.weeklyReading, let summary = table.weeklySummary(chinese: weekly.chinese)
-            else { return }
-            totalSource = first.identity
-            verifiedTotal = summary
-            week = WeeklyReply(request: weekly, identity: first.identity, source: origin,
-                               table: table, reading: reading, quotes: quotes)
-            return
-        }
-        // Calculation and display use exactly the same digest-checked rows.
-        // Never combine documents, partial evidence, or a second tool result.
-        if let sum, totalUnavailable != nil, let source = singleTable(in: plan),
-           case .document = source.origin, let table = source.table,
-           request.selection?.documents.contains(source.location.id) == true {
-            verifiedTotal = sum.answer(table)
-            totalSource = source.identity
-        }
     }
 
-    /// The table may be accompanied by notes, citations, or other evidence.
-    /// Never guess which of multiple tables a plain answer was referring to.
-    private func singleTable(in plan: ContextPlan) -> Source? {
-        let tables = sources.filter { $0.table != nil }
-        guard !incompleteTable, plan.coverage.missing == 0,
-              let first = tables.first, let origin = first.origin,
-              tables.allSatisfy({ $0.origin == origin }),
-              Set(sources.map(\.key)) == Set(plan.trace.sources.filter { $0.kind == .reference }.map(\.id))
-        else { return nil }
-        return first
-    }
-
-    func pinSummary(_ block: MessageBlock) -> MessageBlock? {
-        guard verifiedTotal != nil else { return block }
-        return totalSource?.pin(block)
+    /// The checked weekly projection is a separate local UI selection.
+    /// Neither a model block nor a question can pick the table or the program.
+    func forecast(for selection: CanvasSummarySelection) -> ReplyAttachment? {
+        let origin = ArtifactSource.document(documentID: selection.documentID, version: selection.version)
+        guard let source = sources.first(where: { $0.origin == origin }),
+              let work = source.table?.weeklyReading?.readingPlan, !Task.isCancelled,
+              let data = try? work.document(chinese: chinese, capturedAt: .now).encoded() else { return nil }
+        return ReplyAttachment(data: data, format: .canvas, source: origin)
     }
 
     /// Passage.parse retains 10% overlap. Join only full passages seen by
@@ -283,39 +221,6 @@ struct TrustedReplyProjection: Sendable {
         }
     }
 
-    /// A plain-text answer can still carry a requested chart or export.
-    /// Never inspect the reply for instructions. Require one complete source,
-    /// no unresolved lookups and the same per-turn negotiation as a proposal.
-    func requestedAttachments(_ plan: ContextPlan) -> [PresentationProposal.Block] {
-        guard canvasInput == nil, plan.canvasInput == nil, let offer, plan.presentationOffer?.header == offer.header,
-              let item = singleTable(in: plan), let origin = item.origin,
-              Set(sources.map(\.key)) == offer.sources else { return [] }
-        var requests = [PresentationProposal.Block]()
-        if offer.kinds.contains("chart") {
-            let question = plan.input.currentMessage.text.lowercased()
-            let names = [
-                ("line", #"折线图|趋势图|\b(?:line|trend) (?:chart|graph|plot)\b"#),
-                ("area", #"面积图|\barea (?:chart|graph|plot)\b"#),
-                ("bar", #"柱状图|柱形图|条形图|\b(?:bar|column) (?:chart|graph|plot)\b"#),
-                ("pie", #"饼图|饼状图|\bpie chart\b"#),
-                ("donut", #"环形图|\b(?:donut|doughnut) chart\b"#)
-            ]
-            var charts = names.filter { question.range(of: $0.1, options: .regularExpression) != nil }.map { $0.0 }
-            if let requestedSourceChart, case .document = origin { charts.append(requestedSourceChart) }
-            if charts.count == 1, let kind = charts.first {
-                requests.append(.init(id: "source-chart", kind: "chart", fallback: "Chart",
-                                     payload: .object(["kind": .string(kind)]), source: item.key))
-            }
-        }
-        if offer.kinds.contains("table") {
-            requests.append(.init(id: "source-table", kind: "table", fallback: "Table", source: item.key))
-        }
-        if exportRequested {
-            requests.append(.init(id: "source-file", kind: "file", fallback: "CSV", source: item.key))
-        }
-        return requests
-    }
-
     func fallback(_ block: PresentationProposal.Block) -> String? {
         guard allowed(block)?.table != nil else { return nil }
         switch block.kind {
@@ -333,7 +238,7 @@ struct TrustedReplyProjection: Sendable {
 
     func unavailableChart(_ block: PresentationProposal.Block) -> MessageBlock? {
         guard block.kind == "chart", let kind = block.payload?["kind"]?.stringValue,
-              block.source != nil || requestedSourceChart != nil else { return nil }
+              block.source != nil else { return nil }
         let message: String
         if kind == "map" || kind == "route" {
             message = chinese
@@ -359,15 +264,15 @@ struct TrustedReplyProjection: Sendable {
         case "canvas":
             return canvasInput?.attachment(block, source: source, table: table, chinese: chinese)
         case "file":
-            guard canvasInput == nil, exportRequested, block.payload == nil else { return nil }
+            guard canvasInput == nil, case .document = source, block.payload == nil else { return nil }
             return ReplyAttachment(data: table.csv, format: .csv, source: source)
         case "chart":
             guard canvasInput == nil, let request = block.payload else { return nil }
             guard let kind = request["kind"]?.stringValue else { return nil }
-            if requestedSourceChart != nil || kind == "map" || kind == "route" ||
+            if kind == "map" || kind == "route" ||
                 VerifiedReplyTable.analysisKinds.contains(kind) {
-                // No storage results, inferred locations or substituted chart types.
-                guard case .document = source, kind == requestedSourceChart else { return nil }
+                // A geography or analysis chart requires the complete selected file.
+                guard case .document = source else { return nil }
             }
             guard let value = table.chart(request),
                   let chart = try? ChatChart(value), !chart.sample,

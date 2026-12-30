@@ -6,12 +6,12 @@ struct CanvasEventGuidanceTests {
     @Test func localCreationUsesTheSameEventRulesForUnrelatedTasks() throws {
         let offer = PresentationOffer(kinds: ["canvas", "markdown"])
         let header = try #require(offer.creationHeader)
-        func guidance(_ request: String, local: Bool) -> String {
-            CanvasAuthoringGuidance.creation(for: request, offer: offer, grant: nil, prefilling: local)
+        func guidance(local: Bool) -> String {
+            CanvasAuthoringGuidance.creation(offer: offer, grant: nil, prefilling: local)
         }
-        let local = guidance("Make an interactive knitting tracker.", local: true)
-        let remote = guidance("Make an interactive knitting tracker.", local: false)
-        #expect(local == guidance("制作一个交互式仓库模拟器。", local: true))
+        let local = guidance(local: true)
+        let remote = guidance(local: false)
+        #expect(local.contains(CanvasAuthoringGuidance.schema))
         for rule in ["\"step\":1", "state[event.id]=event.value", "if(event && event.id===",
                      "No action on initial render."] {
             #expect(local.contains(rule))

@@ -6,19 +6,19 @@ import Testing
 
 struct GeographyReplyTests {
     enum Scenario: CaseIterable, Sendable {
-        case map, route, invalidData, forgedPoint, wrongKind, unsolicited, missingSource
+        case map, route, invalidData, forgedPoint, plain, wrongSource, missingSource
     }
 
     /// The document selection, fitted reply context, proposal, attachment
     /// store, commit and second-device authorization are real. Only the final
     /// model output and CSV records are synthetic.
     @Test(arguments: Scenario.allCases)
-    func selectedCSVMapsOnlyTheRequestedAndVerifiedLocations(_ scenario: Scenario) async throws {
+    func selectedCSVMapsOnlyAProposedShapeWithVerifiedLocations(_ scenario: Scenario) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let question = switch scenario {
         case .route: "请按所选 CSV 行序绘制路线。"
-        case .unsolicited: "Show a bar chart."
+        case .plain: "Show a route map."
         default: "Show the selected CSV on a map."
         }
         let latitude = scenario == .invalidData ? "94" : "14.5"
@@ -30,7 +30,7 @@ struct GeographyReplyTests {
         plan.selectPresentation(for: fixture.model)
         if scenario == .missingSource {
             #expect(plan.presentationOffer == nil)
-            #expect(plan.input.applicationInstructions.contains("Ask for the missing data"))
+            #expect(!plan.input.applicationInstructions.contains("AIDES-PRESENTATION"))
             return
         }
         let offer = try #require(plan.presentationOffer)
@@ -40,13 +40,14 @@ struct GeographyReplyTests {
         let owner = AttemptToken(workspaceID: fixture.pin.scope.workspaceID, taskID: fixture.pin.taskID,
                                  attemptID: try #require(fixture.pin.attemptID))
         let claim = ClaimedReply(owner: owner, run: fixture.work, reviewModelID: nil)
-        let kind = scenario == .wrongKind ? "route" : "map"
+        let kind = scenario == .route ? "route" : "map"
+        let token = scenario == .wrongSource ? "R999" : key
         let injection = scenario == .forgedPoint ? #","points":[{"label":"Fake","latitude":22,"longitude":33}]"# : ""
         let block = #"""
-        {"summary":"Summary","blocks":[{"kind":"chart","source":"\#(key)","fallback":"Fake result",
+        {"summary":"Summary","blocks":[{"kind":"chart","source":"\#(token)","fallback":"Fake result",
          "payload":{"kind":"\#(kind)","title":"Fake title"\#(injection)}}]}
         """#
-        let answer = scenario == .route ? "按原行序绘制。" : offer.header + "\n" + block
+        let answer = scenario == .plain ? "按原行序绘制。" : offer.header + "\n" + block
         let result = CallResult(id: UUID(), output: .init(text: answer, inputTokens: 12, outputTokens: 8))
         var state = fixture.state
         try state.reserveCall(result.id, for: claim, purpose: .reply, modelID: fixture.model.id)
@@ -63,6 +64,10 @@ struct GeographyReplyTests {
             #expect(!wire.contains(forbidden))
         }
         #expect(blocks.last?.kind == "citation")
+        if scenario == .plain || scenario == .wrongSource {
+            #expect(!blocks.contains { $0.kind == "chart" } && state.artifacts.isEmpty)
+            return
+        }
         let chartBlock = try #require(blocks.first { $0.kind == "chart" })
         guard scenario == .map || scenario == .route else {
             #expect(chartBlock.artifact == nil && state.artifacts.isEmpty)
@@ -84,18 +89,5 @@ struct GeographyReplyTests {
         #expect(try state.requireArtifact(access, deviceID: device.id) == record)
         state.bindings?.removeAll { $0.id == fixture.first.binding }
         #expect(throws: (any Error).self) { try state.requireArtifact(access, deviceID: device.id) }
-    }
-}
-
-extension GeographyReplyTests {
-    @Test func onlyVisibleRequestsForOfflinePlotsCanChooseASourceMap() {
-        #expect(PresentationSelection.requestedGeography("在地图上标出所选 CSV 的地点") == "map")
-        #expect(PresentationSelection.requestedGeography("Show this route on a map") == "route")
-        #expect(PresentationSelection.requestedGeography("Map selected CSV") == "map")
-        #expect(PresentationSelection.requestedGeography("Plot these routes") == "route")
-        for text in ["Explain this route", "Plan the fastest route on a map", "只给我文字，别画地图",
-                     "Show a bar chart. \"Plot this route\"", "Show a chart without a map", "Show the Swift map function"] {
-            #expect(PresentationSelection.requestedGeography(text) == nil)
-        }
     }
 }

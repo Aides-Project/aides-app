@@ -7,7 +7,7 @@ import Testing
 struct ObservationReplyTests {
     enum Scenario: CaseIterable, Sendable {
         case histogram, boxPlot, scatter, timeline, gantt, calendarHeatmap
-        case missingValue, missingSource, invalidOffset, forgedPoint, wrongKind, unsolicited, revoked
+        case missingValue, missingSource, invalidOffset, forgedPoint, wrongSource, removedFile, revoked
 
         var chartKind: String {
             switch self {
@@ -26,7 +26,7 @@ struct ObservationReplyTests {
             case .timeline, .invalidOffset: "请画所选 CSV 的时间线。"
             case .gantt: "Show the selected CSV as a Gantt chart."
             case .calendarHeatmap: "用所选 CSV 绘制日历热力图。"
-            case .unsolicited: "Show a bar chart."
+            case .removedFile: "Show the selected chart."
             default: "Show the selected CSV as a scatter plot."
             }
         }
@@ -49,8 +49,8 @@ struct ObservationReplyTests {
         try await check(scenario, plain: false)
     }
 
-    @Test(arguments: Scenario.allCases.filter { ![.forgedPoint, .wrongKind, .unsolicited].contains($0) })
-    func plainRepliesUseOnlyTheRequestedSource(_ scenario: Scenario) async throws {
+    @Test(arguments: Scenario.allCases.filter { ![.forgedPoint, .wrongSource, .removedFile].contains($0) })
+    func plainRepliesDoNotCreateCharts(_ scenario: Scenario) async throws {
         try await check(scenario, plain: true)
     }
 
@@ -64,7 +64,7 @@ struct ObservationReplyTests {
         plan.selectPresentation(for: fixture.model)
         if scenario == .missingSource {
             #expect(plan.presentationOffer == nil)
-            #expect(plan.input.applicationInstructions.contains("Ask for the missing data"))
+            #expect(!plan.input.applicationInstructions.contains("AIDES-PRESENTATION"))
             return
         }
         let offer = try #require(plan.presentationOffer)
@@ -73,10 +73,11 @@ struct ObservationReplyTests {
         let owner = AttemptToken(workspaceID: fixture.pin.scope.workspaceID, taskID: fixture.pin.taskID,
                                  attemptID: try #require(fixture.pin.attemptID))
         let claim = ClaimedReply(owner: owner, run: fixture.work, reviewModelID: nil)
-        let kind = scenario == .wrongKind ? "histogram" : scenario.chartKind
+        let kind = scenario.chartKind
+        let token = scenario == .wrongSource ? "R999" : key
         let injection = scenario == .forgedPoint ? #","points":[{"x":999,"y":999}]"# : ""
         let block = #"""
-        {"summary":"Summary","blocks":[{"kind":"chart","source":"\#(key)","fallback":"Fake result",
+        {"summary":"Summary","blocks":[{"kind":"chart","source":"\#(token)","fallback":"Fake result",
         "payload":{"kind":"\#(kind)","title":"Fake title"\#(injection)}}]}
         """#
         let answer = plain ? "Summary" : offer.header + "\n" + block
@@ -88,10 +89,11 @@ struct ObservationReplyTests {
         let reads = fixture.audit.physicalReads
         let prepared = state.prepareReply(claim: claim, result: result, plan: plan, workspace: root)
         defer { withExtendedLifetime(prepared) {} }
+        if scenario == .removedFile { state.documents?.removeAll { $0.id == fixture.first.id } }
         if scenario == .revoked { state.bindings?.removeAll { $0.id == fixture.first.binding } }
         try state.completeReply(claim, model: fixture.model, result: result, trace: plan.trace, prepared: prepared)
         #expect(fixture.audit.physicalReads == reads)
-        if scenario == .revoked {
+        if scenario == .revoked || scenario == .removedFile {
             #expect(state.artifacts.isEmpty && state.app.chats[0].messages.last?.presentation == nil)
             return
         }
@@ -101,8 +103,12 @@ struct ObservationReplyTests {
             #expect(!wire.contains(forbidden))
         }
         #expect(blocks.last?.kind == "citation")
+        if plain || scenario == .wrongSource {
+            #expect(!blocks.contains { $0.kind == "chart" } && state.artifacts.isEmpty)
+            return
+        }
         let blockChart = try #require(blocks.first { $0.kind == "chart" })
-        if [.missingValue, .invalidOffset, .forgedPoint, .wrongKind, .unsolicited].contains(scenario) {
+        if [.missingValue, .invalidOffset, .forgedPoint].contains(scenario) {
             #expect(blockChart.artifact == nil && state.artifacts.isEmpty)
             #expect(blockChart.fallback.contains(scenario == .invalidOffset ? "所选 CSV" : "selected CSV"))
             return
