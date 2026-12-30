@@ -102,7 +102,7 @@ struct ChatTurnTarget: Equatable {
         }
         if let tools = selection.agentTools {
             guard selection.permitsAgentTools, tools.web || tools.terminal, options.agentTools == tools.offer,
-                  tools.offer.version == 1, tools.offer.workspace == workspaceID,
+                  tools.matchesTerminalOffer(options), tools.offer.version == 1, tools.offer.workspace == workspaceID,
                   tools.offer.host == session.device else { return false }
         }
         if let interval = selection.reviewedInterval {

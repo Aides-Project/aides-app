@@ -967,6 +967,7 @@ struct FollowUpInteractionTests {
     var resumeChanges: (@MainActor () throws -> Void)?
     var missingMessageOnlyRoute = false
     var missingAgentToolsRoute = false
+    var missingTerminalRoute = false
     var missingBrowseRoute = false
     var preferredNameResponse = 200
     var holdNamePreview = false
@@ -1170,7 +1171,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             let reference = PreferredNameUse(workspace: peer.cursor.workspaceID, device: peer.device,
                                             chat: peer.chat.id, revision: 1, ticket: UUID())
             payload = try AppJSON.encoder().encode(PreferredNamePreview(name: "Clover", use: reference))
-        case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name", "agent-tools-v1", "browse-reply"].contains(action)
+        case ("POST", let action) where ["messages", "local-reply", "message-only", "attachment-messages", "selected-messages", "preferred-name", "agent-tools-v1", "agent-terminal-v2", "browse-reply"].contains(action)
             && url.deletingLastPathComponent().lastPathComponent == peer.chat.id.uuidString:
             struct Submission: Decodable { let text: String; let requestID: UUID }
             let data = try body()
@@ -1181,6 +1182,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             if action == "preferred-name", peer.preferredNameResponse != 200 { status = peer.preferredNameResponse; break }
             if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
             if action == "agent-tools-v1", peer.missingAgentToolsRoute { status = 404; break }
+            if action == "agent-terminal-v2", peer.missingTerminalRoute { status = 404; break }
             if action == "browse-reply", peer.missingBrowseRoute { status = 404; break }
             let message = ChatSubmission.messageID(device: peer.device, chat: peer.chat.id, request: input.requestID)
             peer.beginNext(input.text, messageID: message)
