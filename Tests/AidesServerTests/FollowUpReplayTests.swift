@@ -5,47 +5,29 @@ import Foundation
 import Synchronization
 import Testing
 
-/// The transport produces a unique side answer that occurs in neither the
-/// user's question nor the main delivery. Inspect what the next request was
-/// actually sent, not just the follow-up row in the synchronized transcript.
+/// The synthetic transport sees only complete user amendments and the one
+/// delivered assistant reply, including after a restart or a queued successor.
 struct FollowUpReplayTests {
-    @Test(arguments: [false,true])
-    func sideAnswerAloneCannotReportMainTaskResumption(_ rejected: Bool) async throws {
+    @Test(arguments: ["插问：一打是多少？继续用中文。", "进度怎样？请保留原编号。"])
+    func recoveryBeforeTheFirstDispatchDoesNotCreateASideCall(_ text: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
-        let library = try await ReviewTestLibrary(root:f.root,store:service.store)
+        _ = try await ReviewTestLibrary(root:f.root,store:service.store)
         let model = try #require(await service.store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
         let goal = "写一首短诗，末尾保留代号 BK57。"
         let input = NewMessage(text:goal,modelID:model.id,approveCloud:false,cloudPreferenceRevision:nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,requestID:UUID())
         _ = try await service.message(in:f.chat.id,input:input,deviceID:f.owner)
         let claim = try #require(try await service.store.claimQueuedReply())
-        let side = try await f.sendFollowUp(to:claim,mode:.steer,"插问：一打是多少？继续用中文。")
-        let question = try #require(await service.store.snapshot().context.requests[claim.run.id]?.pendingQuestion)
-        let reply = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
-            exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
-            localGenerate:{ input,_,_ in
-                #expect(input.context.currentMessage.text == "一打是多少？")
-                return ModelOutput(text:rejected ? "12 [R1]" : "12",inputTokens:2,outputTokens:2)
-            })
-        let gateway = ModelGateway(host:service.host,store:service.store,chatGPT:service.chatGPT,
-                                   localModels:library.library,client:reply)
-        // Stop at the actual durable boundary, before the worker can dispatch
-        // the main request. Reopen this exact workspace to recover the claim.
-        try await gateway.answerQuestion(question,claim:claim,model:model,
-                                         registry:.init(workspace:service.host.directory))
-        let answered = await service.store.snapshot().chatState(for:f.owner)
-        let receipt = try #require(answered.chatFollowUps.first { $0.id == side.id })
-        #expect(receipt.status == (rejected ? .unapplied : .applied))
-        #expect(receipt.answer == (rejected ? nil : "12"))
-        #expect(receipt.continued != true)
-
+        let side = try await f.sendFollowUp(to: claim, mode: .steer, text)
+        #expect(side.answer == nil && side.status == .received)
+        #expect(await service.store.snapshot().context.calls.isEmpty)
         let live = try await AidesService(host:service.host)
         let waiting = await live.store.snapshot().chatState(for:f.peer)
         #expect(waiting.tasks.first { $0.id == claim.run.id }?.status == .waiting)
         let restored = try #require(waiting.chatFollowUps.first { $0.id == side.id })
-        #expect(restored.answer == receipt.answer && restored.continued != true)
+        #expect(restored.answer == nil && restored.continued != true && restored.text == text)
         let models = try await ReviewTestLibrary(root:f.root,store:live.store)
         _ = try await live.resumeTask(claim.run.id,deviceID:f.owner)
         let resumed = try #require(try await live.store.claimQueuedReply())
@@ -57,7 +39,7 @@ struct FollowUpReplayTests {
             exchangeLines:{ _,_ in throw ModelExecutionError.unavailable },
             localGenerate:{ request,_,_ in
                 #expect(request.context.currentMessage.text == goal)
-                #expect(request.context.userUpdates == ["继续用中文。"])
+                #expect(request.context.userUpdates == [text])
                 let current = await live.store.snapshot().chatState(for:f.peer)
                 #expect(current.chatFollowUps.first { $0.id == side.id }?.continued == true)
                 return ModelOutput(text:"风吹过山岗。BK57",inputTokens:9,outputTokens:4)
@@ -69,35 +51,18 @@ struct FollowUpReplayTests {
         #expect(result == .completed)
         let completed = await live.store.snapshot()
         let calls = completed.context.calls.values.filter { $0.taskID == claim.run.id && $0.purpose == .reply }
-        #expect(calls.count == 2 && calls.allSatisfy { $0.receivedAt != nil })
+        #expect(calls.count == 1 && calls.allSatisfy { $0.receivedAt != nil })
         let done = try #require(completed.context.requests[claim.run.id]?.followUps?.first)
-        #expect(done.display.continued == true && done.display.answer == receipt.answer)
-        if !rejected {
-            let digest = try done.verifiedSideDigest()
-            #expect(done.sideReplyDigest == digest)
-        }
+        #expect(done.display.continued == true && done.display.answer == nil)
+        #expect(done.steeringText == text && !done.legacyDelivery)
     }
 
-    @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief"],[false,true])
-    func independentAnswerReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
-        try await replay(sample, restart, invalidSide: false)
-    }
-
-    @Test(arguments:["language","brief","plain"],[false,true])
-    func invalidSideReplyKeepsOnlyTheVerifiedMainAmendment(_ sample: String, _ restart: Bool) async throws {
-        try await replay(sample, restart, invalidSide: true)
-    }
-
-    @Test(arguments:["fieldName","fieldRequired","fieldChange","fieldPosition","fieldDifferent","fieldOther"],[false,true])
-    func fieldReminderDuringStreamingPreservesBothAnswers(_ sample: String, _ restart: Bool) async throws {
-        try await replay(sample, restart, invalidSide: false)
-    }
-
-    private func replay(_ sample: String, _ restart: Bool, invalidSide: Bool) async throws {
+    @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief",
+                     "fieldName","fieldRequired","fieldChange","fieldPosition","fieldDifferent","fieldOther"], [false,true])
+    func anAmendmentReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let field = sample.hasPrefix("field")
-        let reminder = ["reminder","retain","fieldName","fieldRequired","fieldOther"].contains(sample)
         let original = sample == "fieldOther" ? "列出交接步骤。首行保留交接暗号 ST36，必须包含暗号。" :
             field ? "请为竹厅工作坊列出六个准备步骤，每步一句话。最后一行写上本次入场编号 KD82，必须包含编号。" :
             "请给展览写三条入场清单，末行保留编号 MU58。" +
@@ -143,15 +108,13 @@ struct FollowUpReplayTests {
             question = "How many wheels does a bicycle have?"
             supplement = "Side question: " + question
         }
-        let combined = !invalidSide && (["combined", "language", "brief"].contains(sample) || (field && !reminder))
-        let afterDispatch = !invalidSide && (sample == "apples" || sample == "plain" || combined || reminder)
-        let change = sample == "language" ? ["继续用中文。"] : sample == "brief" ? ["Then continue briefly."] : []
+        let afterDispatch = !["tail", "implicit", "language", "brief"].contains(sample)
         let next = sample == "apples" ? "刚才插问的答案是什么？只答数字，没有依据答 NONE。" : "复述刚才插问的答复，然后给出清单里的编号。"
         let marker = sample == "apples" ? String(Int.random(in:10000000...99999999)) : "Side answer " + String(UUID().uuidString.prefix(8))
         let answer = sample == "fieldOther" ? "交接暗号 ST36。整理文件，确认交付。" :
             field ? "1. 取票。2. 排队。3. 签到。4. 领取资料。5. 确认分组。6. 检查座位。入场编号 KD82。" :
             "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
-        let delivery = combined ? marker + "\n\n" + answer : answer
+        let delivery = marker + "\n\n" + answer
         let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
         let store = f.service.store
@@ -167,8 +130,6 @@ struct FollowUpReplayTests {
         @Sendable func addQuestion() async throws {
             let received = try await f.sendFollowUp(to:parent,mode:.steer,supplement)
             #expect(received.answer == nil && received.status == .received)
-            try await f.expectFinalSlotConflict(parent,refused)
-            try await f.expectFinalSlotConflict(parent,lateRevision)
             if !restart { try await f.sendFollowUp(to:parent,mode:.queue,next,by:f.owner) }
             #expect(try await store.claimQueuedReply() == nil)
         }
@@ -194,50 +155,28 @@ struct FollowUpReplayTests {
                     #expect(user.localOnly == true && assistant.localOnly == true)
                     #expect(user.text.contains(original))
                     #expect(!user.text.contains(marker) && !input.applicationInstructions.contains(marker))
-                    if invalidSide {
-                        let text = try ModelContext.priorUserText(original,updates:change)
-                        #expect(user.text == text && assistant.text == answer)
-                        #expect(!body.contains(question) && !body.contains(marker) && !body.contains("[R1]"))
-                    } else {
-                        #expect(user.text.contains(question))
-                        let first = try #require(assistant.text.range(of:marker))
-                        let last = try #require(assistant.text.range(of:answer))
-                        #expect(first.upperBound <= last.lowerBound)
-                        #expect(body.components(separatedBy:marker).count == 2)
-                    }
+                    let expected = try ModelContext.priorUserText(original, updates: [supplement])
+                    #expect(user.text == expected && assistant.text == delivery)
+                    #expect(body.components(separatedBy: marker).count == 2)
                     output = "Successor complete."
-                } else if input.currentMessage.text == original {
+                } else {
+                    try #require(input.currentMessage.text == original)
                     let count = steps.withLock { $0.append("main"); return $0.count }
+                    #expect(!body.contains(next) && !body.contains(marker))
                     if afterDispatch && count == 1 {
+                        #expect(input.userUpdates.isEmpty && !body.contains(question))
                         await emit("1. 取票。")
                         try await addQuestion()
-                    }
-                    if sample == "tail" {
-                        #expect(input.userUpdates.contains { $0.contains("不要省略最后的编号") })
-                    }
-                    if invalidSide {
-                        #expect(input.userUpdates == change && !body.contains(question))
-                    }
-                    #expect(!body.contains(next) && !body.contains(marker))
-                    if combined {
-                        if count == 1 {
-                            #expect(!body.contains(question))
-                            output = "Superseded main reply"
-                        } else {
-                            #expect(count == 2 && input.userUpdates == [supplement])
-                            #expect(body.contains(supplement))
-                            #expect(!body.contains("Superseded main reply"))
-                            output = delivery
+                        output = "Superseded main reply"
+                    } else {
+                        #expect(input.userUpdates == [supplement] && body.contains(supplement))
+                        #expect(!body.contains("Superseded main reply"))
+                        if afterDispatch {
+                            try await f.expectFinalSlotConflict(parent, refused)
+                            try await f.expectFinalSlotConflict(parent, lateRevision)
                         }
-                    } else { output = answer }
-                } else {
-                    steps.withLock { $0.append("side") }
-                    #expect(input.currentMessage.text == question)
-                    #expect(input.currentMessage.role == .user && input.localOnly)
-                    #expect(input.history.isEmpty && input.attachments.isEmpty && input.blocks.isEmpty)
-                    #expect(!body.contains("MU58") && !body.contains("不要省略最后的编号"))
-                    #expect(!body.contains("KD82") && !body.contains("ST36"))
-                    output = invalidSide ? marker + " [R1]" : marker
+                        output = delivery
+                    }
                 }
                 return ModelOutput(text:output,inputTokens:nil,outputTokens:nil)
             })
@@ -248,46 +187,29 @@ struct FollowUpReplayTests {
                 registry:.init(workspace:service.host.directory),useLoop:true).run()
         }
         try #require(await run(f.service,library.library,parent) == .completed)
-        let order = combined ? ["main","main"] : (afterDispatch ? ["main","side"] : ["side","main"])
+        let order = afterDispatch ? ["main", "main"] : ["main"]
         #expect(steps.withLock { $0 } == order)
         let live = restart ? try await AidesService(host:f.service.host) : f.service
         let models = restart ? try await ReviewTestLibrary(root:f.root,store:live.store).library : library.library
         let state = await live.store.snapshot()
         let accepted = state.chatState(for:f.owner).chatFollowUps
         let receipt = try #require(accepted.first)
-        #expect(receipt.answer == (combined || invalidSide ? nil : marker) && receipt.continued == true)
-        #expect(receipt.status == (invalidSide ? .unapplied : .applied))
-        if invalidSide {
-            let pin = try #require(state.context.requests[parent.run.id])
-            let item = try #require(pin.followUps?.first)
-            #expect(item.questionDelivery == .separate && item.steeringText == change.first)
-            #expect(item.sideReplyID != nil && item.sideReplyID == item.sideDispatchID && item.sideReplyDigest == nil)
-            #expect(pin.steeredReplyID != nil && pin.steeredReplyID != item.sideReplyID)
-        }
-        if reminder {
-            let pin = try #require(state.context.requests[parent.run.id])
-            let item = try #require(pin.followUps?.first)
-            #expect(item.questionDelivery == .separate && item.repeatsOriginal == true)
-            #expect(pin.steering.entries.isEmpty && item.sideReplyID != nil)
-            #expect(item.display.text == supplement)
-        }
-        if combined {
-            let pin = try #require(state.context.requests[parent.run.id])
-            let item = try #require(pin.followUps?.first)
-            #expect(item.questionDelivery == .combined && item.steeringText == supplement)
-            #expect(item.sideReplyID == nil && item.sideDispatchID == nil && item.sideReplyDigest == nil)
-            #expect(pin.steering.noLookup && pin.steering.blocks(.createReport))
-            let calls = state.context.calls.filter { $0.value.taskID == parent.run.id && $0.value.purpose == .reply }
-            #expect(calls.count == OperationLimits.replies && calls.values.allSatisfy { $0.receivedAt != nil })
-            let final = try #require(pin.steeredReplyID)
-            #expect(calls[final]?.receivedAt != nil)
-        }
+        #expect(receipt.answer == nil && receipt.continued == true && receipt.status == .applied)
+        let pin = try #require(state.context.requests[parent.run.id])
+        let item = try #require(pin.followUps?.first)
+        #expect(!item.legacyDelivery && item.steeringText == supplement)
+        #expect(pin.steering.entries.map(\.text) == [supplement])
+        #expect(pin.steering.blocks(.createReport))
+        let calls = state.context.calls.filter { $0.value.taskID == parent.run.id && $0.value.purpose == .reply }
+        #expect(calls.count == order.count && calls.values.allSatisfy { $0.receivedAt != nil })
+        let delivered = try #require(pin.steeredReplyID)
+        #expect(calls[delivered]?.receivedAt != nil)
         #expect(accepted.map(\.text) == (restart ? [supplement] : [supplement,next]))
         #expect(state.app.chats.first?.messages.first { $0.id == parent.run.id }?.text == delivery)
         if restart { try await submit(live,text:next) }
         let successor = try #require(try await live.store.claimQueuedReply())
         if !restart { #expect(successor.run.id == accepted.last?.queuedTaskID) }
-        if combined || (invalidSide && !change.isEmpty) {
+        do {
             let ready = await live.store.snapshot()
             let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })
             let before = try #require(chat.messages.firstIndex { $0.id == successor.origin })
@@ -299,26 +221,24 @@ struct FollowUpReplayTests {
             withdrawn.context.forgotten[receipt.id] = true
             let rebuilt = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: withdrawn)
             #expect(rebuilt.history.isEmpty)
-            if invalidSide {
-                var tampered = ready
-                tampered.context.requests[parent.run.id]?.followUps?[0].display.answer = marker
-                let altered = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:tampered)
-                #expect(altered.history.isEmpty)
-                var missing = ready
-                missing.context.requests[parent.run.id]?.followUps?[0].sideReplyID = nil
-                let incomplete = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:missing)
-                #expect(incomplete.history.isEmpty)
-                var replaced = ready
-                var edited = ChatFollowUp(id:receipt.id,chatID:receipt.chatID,taskID:receipt.taskID,
-                    originMessageID:receipt.originMessageID,attemptID:receipt.attemptID,mode:.steer,
-                    text:receipt.text + " Use a different format.",sequence:receipt.sequence,
-                    status:receipt.status,queuedTaskID:nil)
-                edited.progress = receipt.progress
-                edited.continued = receipt.continued
-                replaced.context.requests[parent.run.id]?.followUps?[0].display = edited
-                let changed = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:replaced)
-                #expect(changed.history.isEmpty)
-            }
+            var tampered = ready
+            tampered.context.requests[parent.run.id]?.followUps?[0].display.answer = marker
+            let altered = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:tampered)
+            #expect(altered.history.isEmpty)
+            var missing = ready
+            missing.context.requests[parent.run.id]?.followUps?[0].independentQuestion = true
+            let incomplete = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:missing)
+            #expect(incomplete.history.isEmpty)
+            var replaced = ready
+            var edited = ChatFollowUp(id:receipt.id,chatID:receipt.chatID,taskID:receipt.taskID,
+                originMessageID:receipt.originMessageID,attemptID:receipt.attemptID,mode:.steer,
+                text:receipt.text + " Use a different format.",sequence:receipt.sequence,
+                status:receipt.status,queuedTaskID:nil)
+            edited.progress = receipt.progress
+            edited.continued = receipt.continued
+            replaced.context.requests[parent.run.id]?.followUps?[0].display = edited
+            let changed = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:replaced)
+            #expect(changed.history.isEmpty)
         }
         #expect(await run(live,models,successor) == .completed)
         #expect(steps.withLock { $0 } == order + ["successor"])

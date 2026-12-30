@@ -26,8 +26,9 @@ struct SideQuestionHistoryTests {
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, _ in
-                let answer = request.context.currentMessage.sourceMessageID == receipt.id ? sideAnswer : main
-                return ModelOutput(text: answer, inputTokens: 20, outputTokens: 8)
+                #expect(request.context.currentMessage.sourceMessageID == parent.origin)
+                #expect(request.context.userUpdates == [side])
+                return ModelOutput(text: sideAnswer + " " + main, inputTokens: 20, outputTokens: 8)
             })
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: library.library, client: client)
@@ -40,9 +41,9 @@ struct SideQuestionHistoryTests {
         let state = await store.snapshot()
         let id = parent.run.id
         let item = try #require(state.context.requests[id]?.followUps?.first)
-        let call = try #require(item.sideReplyID)
-        let digest = try item.verifiedSideDigest()
-        #expect(item.sideReplyDigest == digest)
+        let call = try #require(state.context.requests[id]?.steeredReplyID)
+        #expect(!item.legacyDelivery && item.display.answer == nil)
+        #expect(item.steeringText == side && item.display.status == .applied)
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: model,
@@ -72,12 +73,11 @@ struct SideQuestionHistoryTests {
             #expect(throws: (any Error).self) { try policy.validate(changed, verifyFiles: false) }
         }
         try reject { $0.context.requests[id]?.followUps?[0].display.answer = "Substituted." }
-        try reject { $0.context.requests[id]?.followUps?[0].sideReplyDigest = nil }
+        try reject { $0.context.requests[id]?.followUps?[0].sideReplyDigest = "stale" }
         try reject { $0.context.requests[id]?.followUps?[0].sideDispatchID = UUID() }
         try reject { $0.context.requests[id]?.followUps?[0].independentQuestion = false }
         var privateAnswer = item
         privateAnswer.display.answer = "sk-" + String(repeating: "Q", count: 36)
-        privateAnswer.sideReplyDigest = try privateAnswer.verifiedSideDigest()
         try reject { $0.context.requests[id]?.followUps?[0] = privateAnswer }
         try reject { $0.context.calls[call]?.receivedAt = nil }
         try reject { $0.context.requests[id]?.needsNewApproval = true }

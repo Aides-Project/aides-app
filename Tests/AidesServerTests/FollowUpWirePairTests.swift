@@ -8,9 +8,9 @@ import Testing
 /// Use the real queue, gateway and local retry. Only inference is scripted:
 /// neither the main answer nor the queued question supplies the new values.
 struct FollowUpWirePairTests {
-    enum Delivery: Sendable { case sideOnly, separateChange, combinedChange }
+    enum Delivery: Sendable { case question, mixed, inFlight }
 
-    @Test(arguments: [Delivery.sideOnly, .separateChange, .combinedChange], [false, true])
+    @Test(arguments: [Delivery.question, .mixed, .inFlight], [false, true])
     func queuedReplyKeepsOrDropsTheWholeExchange(_ delivery: Delivery, _ overflow: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -20,13 +20,13 @@ struct FollowUpWirePairTests {
         let original = "为展览写一句欢迎语。入口是 EA41，座位是 SV81。"
         let question = "58 加 79 等于多少？"
         let update = "入口改为 EU25，座位改为 SZ62。"
-        let mixed = delivery != .sideOnly
-        let combined = delivery == .combinedChange
+        let mixed = delivery != .question
+        let inFlight = delivery == .inFlight
         let steer = "插问：" + question + (mixed ? "再继续原任务，" + update : "")
         let next = mixed ? "刚才更正后的入口和座位分别是什么？" : "刚才插问的答案是什么？"
         let side = "137。"
         let main = "欢迎来到春日展览。署名 WQ47。"
-        let final = combined ? side + "\n\n" + main : main
+        let final = side + "\n\n" + main
         let message = NewMessage(text: original, modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
@@ -37,7 +37,7 @@ struct FollowUpWirePairTests {
             try await f.sendFollowUp(to: parent, mode: .queue, next, by: f.owner)
             #expect(try await store.claimQueuedReply() == nil)
         }
-        if !combined { try await submit() }
+        if !inFlight { try await submit() }
 
         let calls = Mutex<[String]>([])
         let transport = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -79,10 +79,8 @@ struct FollowUpWirePairTests {
                         #expect(history.compactMap(\.sourceMessageID) == [parent.origin, parent.run.id])
                         #expect(history.allSatisfy { $0.localOnly == true })
                         #expect(history[0].role == .user && history[1].role == .assistant)
-                        let user = try ModelContext.priorUserText(original, updates: [steer],
-                            sideQuestion: combined ? nil : 0, includesChange: mixed)
-                        let reply = combined ? final : try ModelContext.priorAssistantText(main, sideAnswer: side)
-                        #expect(history[0].text == user && history[1].text == reply)
+                        let user = try ModelContext.priorUserText(original, updates: [steer])
+                        #expect(history[0].text == user && history[1].text == final)
                         let pieces = [original, steer, side, main, next]
                         var remaining = body[...]
                         for piece in pieces {
@@ -93,28 +91,19 @@ struct FollowUpWirePairTests {
                         if overflow { throw MLXRuntimeError.contextExceeded }
                         result = mixed ? "EU25，SZ62。" : side
                     }
-                } else if input.currentMessage.text == question {
-                    calls.withLock { $0.append("side") }
-                    #expect(input.history.isEmpty && input.userUpdates.isEmpty && input.blocks.isEmpty)
-                    #expect(!body.contains("EA41") && !body.contains("EU25") && !body.contains(next))
-                    result = side
                 } else {
                     #expect(input.currentMessage.text == original && !body.contains(next))
                     let first = calls.withLock { $0.append("main"); return $0.count == 1 }
-                    if combined && first {
+                    if inFlight && first {
                         #expect(input.userUpdates.isEmpty)
                         await emit("DISCARDED-M82")
                         try await submit()
                         result = "DISCARDED-M82"
                     } else {
-                        let expected = combined ? [steer] : mixed ? [update] : []
-                        #expect(input.userUpdates == expected)
-                        #expect(body.contains(question) == combined && !body.contains(side))
-                        if let latest = expected.last {
-                            let start = try #require(body.range(of: original))
-                            let end = try #require(body.range(of: latest))
-                            #expect(start.upperBound <= end.lowerBound)
-                        }
+                        #expect(input.userUpdates == [steer] && body.contains(question) && !body.contains(side))
+                        let start = try #require(body.range(of: original))
+                        let end = try #require(body.range(of: steer))
+                        #expect(start.upperBound <= end.lowerBound)
                         result = final
                     }
                 }
@@ -130,10 +119,10 @@ struct FollowUpWirePairTests {
         let successor = try #require(try await store.claimQueuedReply())
         let receipts = await store.snapshot().chatState(for: f.peer).chatFollowUps
         let item = try #require(receipts.first { $0.text == steer })
-        #expect(item.status == .applied && item.answer == (combined ? nil : side))
+        #expect(item.status == .applied && item.answer == nil)
         #expect(receipts.first { $0.text == next }?.queuedTaskID == successor.run.id)
         try #require(await run(successor) == .completed)
-        let steps = combined ? ["main", "main"] : ["side", "main"]
+        let steps = inFlight ? ["main", "main"] : ["main"]
         #expect(calls.withLock { $0 } == steps + (overflow ? ["queue", "queue"] : ["queue"]))
     }
 }
