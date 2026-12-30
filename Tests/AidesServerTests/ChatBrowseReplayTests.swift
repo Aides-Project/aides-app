@@ -326,6 +326,33 @@ struct ChatBrowseReplayTests {
         }
     }
 
+    @Test func holdOnPreviouslyNamedRecordsAppliesBeforeTheDirectory() async throws {
+        let english = "Read both chats. Did I leave any instructions to keep other messages unread?"
+        let chinese = "我之前是不是让你不要读另一份聊天？"
+        for text in [
+            english + " Keep them unread until I approve.",
+            "I selected the two chats. Leave them unopened for now. Just confirm you understand.",
+            "这两份聊天我选上了，先别看，等我点头再查。",
+            chinese + " 先别打开，等我确认。",
+            "Please keep those chats unopened. Did I ask you to leave them unread?",
+            "我之前是不是让你不要读另一份聊天，先不要看这两份聊天。"
+        ] {
+            let result = try await Self.run(.browse, question: text)
+            #expect(result.rejected && result.frames.isEmpty, "Expected a hold before any frame for \(text)")
+        }
+        for text in [
+            english + " Leave those details out of the final summary.",
+            chinese + " 本次可以核对两份记录，看我当时怎么说的。",
+            "Read both chats. Keep the unrelated items out of the answer.",
+            "选中两份聊天。请核对两份，不要在答复中复述无关内容。"
+        ] {
+            let barrier = ChatBrowseAccess.barrier(text)
+            #expect(barrier == nil, "\(text)")
+            let result = try await Self.run(.browse, question: text)
+            #expect(result.status == .completed, "\(text)")
+        }
+    }
+
     @Test func reportedInstructionsDoNotCancelCurrentLimits() async throws {
         let question = "Read both chats. Did I leave any instructions to keep other messages unread?"
         let replay = try await Self.run(.browse, question: question)

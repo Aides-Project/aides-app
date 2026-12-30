@@ -96,7 +96,11 @@ extension ContextRequest {
               selection?.handoffChatID == nil, selection?.canvasRevision == nil, selection?.canvasSummary == nil,
               selection?.analysisDocuments == nil, selection?.reportCanvas == nil, selection?.analysisConnector == nil
         else { return [] }
-        if selection?.messageOnly == true { return basis.target.provider.isLocal ? [.queue] : [] }
+        // The predecessor is fixed for exactly one unamended question.
+        // A separate queued message receives its own admission and scope.
+        if selection?.messageOnly == true || basis.adjacentReplyDigest != nil {
+            return basis.target.provider.isLocal ? [.queue] : []
+        }
         if !basis.target.provider.isLocal {
             guard permitsCloudFollowUp(contextRevision: state.contextRevision),
                   basis.attachmentDigest == nil, projectWork == nil, editIntent == nil,
