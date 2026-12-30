@@ -332,7 +332,9 @@ struct LookupObjectScopeTests {
         let input = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: audit.registry, base: input)
-        #expect(turn.catalog.skills.isEmpty)
+        let method = try #require(state.bindings?.first { $0.kind == .skill && $0.entry == "review-spec" })
+        #expect((basis.bindings[method.id.uuidString] != nil) == grant.discover)
+        #expect(turn.catalog.skills.map(\.binding.id) == (grant.discover ? [method.id] : []))
         if grant.discover {
             #expect(audit.physicalReads.isEmpty)
             guard case .request(let lookup) = try turn.prepareLookup(model: f.model) else {
@@ -341,6 +343,7 @@ struct LookupObjectScopeTests {
             }
             let directory = try lookup.input.reviewableText()
             #expect(!directory.contains("FM23"))
+            #expect(turn.offers.filter { $0.op == "load_skill" }.map(\.handle) == turn.catalog.skills.map(\.handle))
             let offer = try #require(turn.offers.first { $0.op == "search_resources" && $0.name == target.name })
             #expect(audit.physicalReads.isEmpty)
             let handle = grant == .forged ? target.name : offer.handle
@@ -365,6 +368,8 @@ struct LookupObjectScopeTests {
         #expect(sent.contains("FM23") == read)
         #expect(!sent.contains("NZ65") && !sent.contains("AB11") && !sent.contains("CD21") && !sent.contains("RT01"))
         #expect(Set(audit.physicalReads) == expected)
+        #expect(!audit.recorded.contains { $0.action == "load_skill" })
+        #expect(!plan.trace.sources.contains { $0.kind == .skill })
         try await chat.complete(claim, plan)
     }
 }

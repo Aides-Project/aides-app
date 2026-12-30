@@ -38,7 +38,10 @@ struct LookupScopeTests {
         #expect(basis.namedFile == nil)
         #expect((basis.workspaceRead != nil) == enabled)
         var turn = try await f.session()
-        #expect(turn.catalog.skills.isEmpty && turn.needsLookup == enabled)
+        let method = try #require(f.state.bindings?.first { $0.kind == .skill && $0.entry == "review-spec" })
+        #expect(turn.needsLookup == enabled)
+        #expect(turn.catalog.skills.map(\.binding.id) == (enabled ? [method.id] : []))
+        #expect(!turn.items.contains { $0.kind == .skill })
         #expect(turn.reads == 0 && f.audit.physicalReads.isEmpty)
         var direct = turn
         let answer = try direct.plan(.reply, model: f.model)
@@ -58,7 +61,7 @@ struct LookupScopeTests {
             return
         }
         #expect(Set(basis.documents.keys) == [f.first.id.uuidString, f.missing.id.uuidString])
-        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString, method.id.uuidString])
         let plan = try turn.plan(.lookup, model: f.model)
         let menu = plan.input.blocks.map(\.text).joined(separator: "\n")
         #expect(menu.contains("search_resources") && menu.contains("search_memory"))
@@ -67,12 +70,15 @@ struct LookupScopeTests {
         #expect(f.audit.opened.isEmpty && f.audit.physicalReads.isEmpty)
         let offers = plan.input.blocks.flatMap { $0.offers ?? [] }
         let offered = try #require(offers.first { $0.op == "search_resources" && $0.name == f.first.name })
-        #expect(!offers.contains { $0.op == "load_skill" })
+        // A directory entry is not a method read. Only the explicitly
+        // proposed document should reach the answer.
+        #expect(offers.filter { $0.op == "load_skill" }.map(\.handle) == turn.catalog.skills.map(\.handle))
         let search = #"{"requests":[{"op":"search_resources","handle":"\#(offered.handle)","query":"Offline"}]}"#
         _ = try await turn.evaluate(search, latest: latest)
         let result = try turn.plan(.reply, model: f.model)
         #expect(f.audit.opened == [f.first.id] && !f.audit.physicalReads.contains(f.missing.id))
         #expect(result.trace.sources.map(\.location.id) == [f.first.id])
+        #expect(!f.audit.recorded.contains { $0.action == "load_skill" })
         #expect(try result.input.reviewableText().contains("Offline evidence"))
         #expect(try !result.input.reviewableText().contains("LK67"))
         try result.dependencies.validate(f.pin, state: f.state, registry: f.registry)
@@ -81,6 +87,25 @@ struct LookupScopeTests {
         #expect(throws: StorageError.self) {
             try result.dependencies.validate(f.pin, state: revoked, registry: f.registry)
         }
+    }
+
+    @Test func discoveryCannotLoadAManualMethodByNameOrGuessedHandle() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try LookupFixture(root, question:"Use review-spec.", manual:true, lookup:true)
+        var turn = try await f.session()
+        let basis = try #require(f.pin.basis)
+        #expect(Set(basis.bindings.keys) == [f.first.binding.uuidString])
+        #expect(turn.catalog.skills.isEmpty)
+        _ = try turn.plan(.lookup, model:f.model)
+        #expect(turn.offers.contains { $0.op == "search_resources" })
+        #expect(!turn.offers.contains { $0.op == "load_skill" })
+        for handle in ["s1","review-spec"] {
+            let load = #"{"requests":[{"op":"load_skill","handle":"\#(handle)"}]}"#
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(load,latest:fixedState(f.state)) }
+        }
+        #expect(turn.reads == 0 && !turn.items.contains { $0.kind == .skill })
+        #expect(f.audit.opened.isEmpty && f.audit.physicalReads.isEmpty)
     }
 
     @Test(arguments: questions, [false, true])
