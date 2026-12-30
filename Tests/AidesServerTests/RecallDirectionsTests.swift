@@ -247,7 +247,9 @@ struct RecallDirectionsTests {
                      "Please don’t pull anything from either of those places, our previous conversations or the project’s saved memories.",
                      "Never read from both these sources, project memory and the earlier chat.",
                      "以前的聊天和项目里存的记忆，这次两个都别用。",
-                     "项目记忆和聊天记录，两者都不能读。"] {
+                     "项目记忆和聊天记录，两者都不能读。",
+                     "这回咱们把聊天记录和项目里保存的记忆都先搁一边，哪样都别拿来用。",
+                     "之前的对话和项目记忆，哪一种都别拿去用。"] {
             let rules = RecallDirections(text)
             #expect(rules.excludeChat && rules.excludeSaved)
             #expect(!rules.consultFacts && !rules.consultHistory)
@@ -263,6 +265,22 @@ struct RecallDirectionsTests {
                      "两个都别用。请翻译「项目记忆和聊天记录」。"] {
             let rules = RecallDirections(text)
             #expect(!rules.excludeChat && !rules.excludeSaved)
+        }
+    }
+
+    @Test func boundedDeliveryMustNotFallBackToTheDefaultTail() {
+        for directive in ["Please share just the last 3 turns with the model.",
+                          "Send the last two exchanges to the assistant.",
+                          "Give the model exactly the most recent four rounds.",
+                          "Show at most the last 2 messages.",
+                          "只把最后三轮给模型。"] {
+            let rule = RecallDirections(directive)
+            #expect(rule.requiresRange && rule.excludeChat && rule.excludeSaved)
+        }
+        for directive in ["Summarize the last three turns in just a sentence.",
+                          "Translate “Give the model exactly the last two rounds.”",
+                          "I used to share weekly updates. What did we discuss last month?"] {
+            #expect(!RecallDirections(directive).requiresRange)
         }
     }
 
