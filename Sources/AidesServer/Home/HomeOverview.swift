@@ -15,8 +15,6 @@ struct HomeOverviewTask: Sendable {
     let origin: String?
     let target: String?
 
-    var names: [String] { [title, project, area, origin, target].compactMap { $0 } }
-
     static func label(_ value: String?) -> String? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty, value.count <= 96, value.utf8.count <= 256,
