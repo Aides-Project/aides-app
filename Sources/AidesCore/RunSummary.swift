@@ -5,6 +5,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     // Safe, fixed guidance for a non-resumable local selection. No field,
     // value, or provider error accompanies it across devices.
     package static let reselectForNewMessage = "This one-time selection has ended. Select it again and resend your message."
+    package static let reselectModelAndSources = "Choose the model and sources again, then send a new message."
 
     // Fixed display copy in the existing error field. The run and its call
     // receipt on the host remain the sole record of what happened.
@@ -40,6 +41,9 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     package var agentWeb: Bool?
     package var agentTerminal: Bool?
     package var followUpModes: [ChatFollowUpMode]?
+    /// A waiting pre-authorization reply cannot be resumed by changing its model.
+    /// Older hosts omit this display hint. It never authorizes another attempt.
+    package var reselectForNewMessage: Bool?
     public var status: WorkStatus
     public var error: String?
     public let createdAt: Date
@@ -63,6 +67,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case projectEditAccessNeeded, projectEditReview, hasOperationDetails, projectEditHistory
         case followUpAttemptID, followUpModes, agentWeb, agentTerminal, chatBrowse
+        case reselectForNewMessage
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -80,6 +85,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         agentWeb = try box.decodeIfPresent(Bool.self, forKey: .agentWeb)
         agentTerminal = try box.decodeIfPresent(Bool.self, forKey: .agentTerminal)
         followUpModes = try box.decodeIfPresent([ChatFollowUpMode].self, forKey: .followUpModes)
+        reselectForNewMessage = try box.decodeIfPresent(Bool.self, forKey: .reselectForNewMessage)
         projectEditReview = try box.decodeIfPresent(Bool.self, forKey: .projectEditReview)
         projectEditAccessNeeded = try box.decodeIfPresent(Bool.self, forKey: .projectEditAccessNeeded)
         hasOperations = try box.decodeIfPresent(Bool.self, forKey: .hasOperations)
@@ -114,6 +120,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(agentWeb, forKey: .agentWeb)
         try box.encodeIfPresent(agentTerminal, forKey: .agentTerminal)
         try box.encodeIfPresent(followUpModes, forKey: .followUpModes)
+        try box.encodeIfPresent(reselectForNewMessage, forKey: .reselectForNewMessage)
         try box.encodeIfPresent(projectEditReview, forKey: .projectEditReview)
         try box.encodeIfPresent(projectEditAccessNeeded, forKey: .projectEditAccessNeeded)
         try box.encodeIfPresent(hasOperations, forKey: .hasOperations)

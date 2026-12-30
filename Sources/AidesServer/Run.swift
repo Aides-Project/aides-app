@@ -108,6 +108,12 @@ extension Run {
 
     var projectEditHistory: UUID? { status == .completed ? editInquiry?.source : nil }
 
+    // A weekly save has its own authorization. Ordinary historic replies
+    // predate the request that would prove which sources were approved.
+    var requiresFreshSelection: Bool {
+        status == .waiting && authority == .historic && weeklySave == nil
+    }
+
     func summary() -> RunSummary {
         var result = RunSummary(replyID: id, chat: chatID, input: inputMessageID, model: modelID,
                    created: createdAt, updated: updatedAt, status: status)
@@ -124,6 +130,7 @@ extension Run {
         if status == .failed, error == RunSummary.reselectForNewMessage {
             result.error = RunSummary.reselectForNewMessage
         }
+        if requiresFreshSelection { result.requestFreshSelection() }
         if weeklySave != nil && status == .failed {
             result.error = "Save could not be verified. Check the destination before trying again."
         }
@@ -190,6 +197,11 @@ extension ServerState {
 }
 
 extension RunSummary {
+    fileprivate mutating func requestFreshSelection() {
+        reselectForNewMessage = true
+        error = Self.reselectModelAndSources
+    }
+
     /// A provider failure or an imported title may contain arbitrary data.
     /// Only send stable UI strings when projecting an old journal or a new Run.
     fileprivate init(replyID: UUID, chat: UUID, input: UUID, model: UUID?,
@@ -216,6 +228,7 @@ extension RunSummary {
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }
         if let researchFailure { result.error = researchFailure }
         if status == .failed, error == Self.reselectForNewMessage { result.error = Self.reselectForNewMessage }
+        if status == .waiting, reselectForNewMessage == true { result.requestFreshSelection() }
         if modelID == nil, projectEditReview == false, status == .failed,
            error == "Save could not be verified. Check the destination before trying again." {
             result.error = error

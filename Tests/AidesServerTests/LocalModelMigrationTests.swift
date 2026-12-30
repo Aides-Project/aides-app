@@ -95,6 +95,10 @@ struct LocalModelMigrationTests {
         #expect(snapshot.runs.map(\.id) == [pending])
         #expect(snapshot.runs.first?.status == .waiting)
         #expect(snapshot.runs.first?.inputMessageID == draft.id)
+        #expect(snapshot.runs.first?.authority == .historic)
+        #expect(snapshot.context.requests[pending] == nil)
+        #expect(snapshot.chatState.tasks.first?.reselectForNewMessage == true)
+        #expect(snapshot.chatState.tasks.first?.error == RunSummary.reselectModelAndSources)
         let data = try AppJSON.encoder().encode(snapshot.legacy.tasks)
         let archived = try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         #expect(archived.first { $0["id"] as? String == completed.uuidString }?["result"] as? String == "Original result")
@@ -116,9 +120,48 @@ struct LocalModelMigrationTests {
         let rebound = try await restarted.rebindTaskModel(pending, to: mlx.id, deviceID: peer.deviceID)
         let task = try #require(rebound.tasks.first { $0.id == pending })
         #expect(task.modelID == mlx.id && task.status == .waiting)
+        #expect(task.reselectForNewMessage == true)
+        #expect(task.error == RunSummary.reselectModelAndSources)
+        let page = try await restarted.taskProgress(pending, after: 0, deviceID: peer.deviceID)
+        let event = try #require(page.summary)
+        let wireTask = try AppJSON.decoder().decode(RunSummary.self, from: AppJSON.encoder().encode(task))
+        let patch = try #require(wireTask.projected(for: event))
+        #expect(patch.reselectForNewMessage == true)
+        #expect(patch.error == RunSummary.reselectModelAndSources)
+
+        // Use the current sequence, a paired device and a runnable replacement.
+        // Rebinding cannot manufacture the original source selection.
+        do {
+            _ = try await restarted.resumeTask(pending, after: event.sequence, deviceID: peer.deviceID)
+            Issue.record("A migrated reply without a source selection resumed.")
+        } catch let failure as Abort {
+            #expect(failure.status == .conflict)
+            #expect(failure.reason == RunSummary.reselectModelAndSources)
+        }
+        #expect(try await restarted.store.claimQueuedReply() == nil)
         let after = await restarted.store.snapshot()
+        #expect(after.runs.first?.status == .waiting)
+        #expect(after.runs.first?.error == RunSummary.reselectModelAndSources)
+        #expect(after.context.requests[pending] == nil)
+        #expect(after.context.calls.isEmpty)
+        #expect(after.app.chats.first?.messages.map(\.id) == [draft.id])
         let afterData = try AppJSON.encoder().encode(after.legacy.tasks)
         let unchanged = try #require(try JSONSerialization.jsonObject(with: afterData) as? [[String: Any]])
         #expect(unchanged.first { $0["id"] as? String == completed.uuidString }?["modelID"] as? String == old.id.uuidString)
+    }
+
+    @Test func waitingWithRecordedAuthorityKeepsTheReviewPath() throws {
+        let question = Message("Request", role: .user)
+        for authority in [Run.Authority.revision(cutoff: 1), .frozen(cutoff: 1)] {
+            var run = Run(chatID: UUID(), input: question, modelID: UUID(), authority: authority)
+            run.status = .waiting
+            run.error = RunSummary.reselectModelAndSources
+            let task = run.summary()
+            let bytes = try AppJSON.encoder().encode(task)
+            #expect(!String(decoding: bytes, as: UTF8.self).contains("reselectForNewMessage"))
+            let decoded = try AppJSON.decoder().decode(RunSummary.self, from: bytes)
+            #expect(decoded.reselectForNewMessage == nil)
+            #expect(decoded.error != RunSummary.reselectModelAndSources)
+        }
     }
 }
