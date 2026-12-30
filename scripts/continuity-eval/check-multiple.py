@@ -19,7 +19,9 @@ with TemporaryDirectory() as temp:
     assert set(script) == set(early) == set(key["checks"]) == {r["id"] for r in rows}
     assert all(r["op"] != "read_operation" for plan in early.values()
                for step in plan for r in step.get("requests", []))
-    for patch in (dict(grants={"Other": ["cards"]}), dict(key="secret"), dict(selectedSkill="bad"),
+    for flag in (True, False):
+        run.validate_methods(dict(rows[0], lookup=flag))
+    for patch in (dict(lookup="true"), dict(lookup=1), dict(grants={"Other": ["cards"]}), dict(key="secret"), dict(selectedSkill="bad"),
                   dict(selected=True), dict(skills=[rows[0]["skills"][0]] * 2)):
         try:
             run.validate_methods({**rows[0], **patch})

@@ -117,10 +117,9 @@ done
 下列字段只在 `fittedInput` 中。消息 ID 沿用合成对话的零起始序号，排除末问。数组按原话顺序去重，角色及实际排列仍看 `messages` 和 `references`。
 
 - `history.count` 和 `bytes` 统计所有历史消息及其 UTF-8 正文字节。`eligible` 是主机历史索引中的消息，`recent` 和 `recentBytes` 反映近期池，`earlier` 是早期检索池。各池用途不同。
-- `prepared` 是准备好的近史，`ranked` 是进入会话的历史检索项。`candidates` 合并这两个可观察集合。组装时还会抑制部分条目，或从合格原话补入任务摘录。`initial` 是初次主机拟合结果，不能把所有候选差额都归因于窗口。
+- `prepared` 是准备好的近史，`ranked` 是进入会话的历史检索项。`candidates` 合并这两个可观察集合。`initial` 是初次主机拟合结果，不能把所有候选差额都归因于窗口。
 - `entered` 是该样本最终留下的历史 ID，含摘录。`trimmed` 是首次结果里有、再拟合后已消失的 ID。`neverEntered` 是两次结果中均未出现的历史 ID，可能出于授权、相关性或首次预算。摘录若只保留一部分，仍算进入，具体看引用的 `truncated`。
-- 仅合成回放的 `stages` 用同一组消息下标定位首次组装。deviceAction、attachment 标出旧请求对应的用户轮，restrictedReply、echo 标出受限或已登记复述的助手轮。derived 包含有来源依赖的本机问答双方，blockedHistory 是历史策略标出的受限项。taskTurns、revisionCandidates、revisions、related 分别表示任务候选、可回查的修订原话、召回的修订与关联项。rank 仅报告会话已经给分的历史项及其必选标记。priority、priorityReferences、lowerPriority 是首次拟合后的优先保留、优先引用及可优先移除位置，读取不到则省略。优先项仍会受窗口约束。对照 history.initial 和 entered 可分辨后续裁剪，不从空集推断具体拒绝理由。这些诊断不进入模型请求。
-- `stages.originalMatches` 对每个已获准的原话候选只记位置、同语种词项命中数、原始匹配分和近端/依赖标志。另记首问主题词数量及几项问题分类。统计在组装后生成，未重复翻译或重排，原始分不能代替最终排名。结合 `revisions`、`priority`、`history.initial`、`history.entered` 区分未选、未保护、缩窗被裁和实际拟合。CPU 导出没有模型接收凭据。
+- 仅合成回放的 `stages` 用同一组消息下标定位首次组装。deviceAction、attachment 标出旧请求对应的用户轮，restrictedReply、echo 标出受限或已登记复述的助手轮。derived 包含有来源依赖的本机问答双方，blockedHistory 是历史策略标出的受限项。queryBytes 是本轮用户消息的 UTF-8 字节数。rank 仅报告会话已经给分的历史项及其必选标记。priority、priorityReferences、lowerPriority 是首次拟合后的优先保留、优先引用及可优先移除位置，读取不到则省略。优先项仍会受窗口约束。对照 history.initial 和 entered 可分辨后续裁剪，不从空集推断具体拒绝理由。这些诊断不进入模型请求。
 - `budget.window` 是本样本窗口，`hostInputLimit` 和 `hostInputCost` 是主机预算与估计用量。`responseLimit` 为宿主回复上限，MLX 另记请求上限 `requestedOutput` 和按模板计量后可用的 `effectiveOutput`。实际用量见外层 `inputTokens` 和 `outputTokens`。
 - `hostMS` 从末问准备计至首次校验，CPU 两档共享。`refitMS` 在 CPU 侧计缩窗检查和裁剪，在 MLX 侧计最后一次重试前的累计耗时，已包含在生成侧 `ms` 中。原有 CPU `assemblyMS` 仍累计至当档审阅完成。以上均不含前面固定对话的创建耗时。
 
@@ -145,15 +144,9 @@ python3 -B "$DRIVER/run.py" export --repo "$PKG" --lock "$LOCK" --jobs 2 \
 `turnTrace` 按输入顺序每题一行。例中应有 5 轮、1 轮，首题可检查 8192 转 4096 的删减，次题可检查附件标志与受限回放。每轮 `turn` 从 1 开始，`user`、`assistant` 对应零起始消息位置 `2*(turn-1)` 与下一位。入口先核对回复归属。所有标记均来自合成回放，未判定某句是否构成有效约束。
 
 - `indexed` 只表示本轮允许进入历史索引，`restrictedPair` 仍可能允许受限本机回放。`notIndexed` 不推断原因。另记 `excludesHistory`、`excluded`、`attachment`、`restrictedReply` 与上文各候选阶段。
-- `originalBytes` 仅统计本轮两段原文的 UTF-8 总字节数。计数不包含角色模板。对准备完成的消息，`outsideKeyRange` 表示落在当前编号所指片段之外，`beforeRecentGap` 表示位于近期缺口的另一侧。两个标记只解释来源所在的位置，不把所有未入选都归因为容量不足。
+- `originalBytes` 仅统计本轮两段原文的 UTF-8 总字节数。计数不包含角色模板。对准备完成的消息，`beforeRecentGap` 表示位于近期缺口的另一侧。该标记只报告所在位置。
 - `messageGroupPriority` 按首次拟合中实际存在的消息组记录证据、较低、普通、未出现或未知。`decisionGroup` 标出须同时保留的来源，`priorityReference` 单列引用优先级。读取不到引用优先标记时 `referencePriorityObserved` 为假。
 - `initialMessage`、`initialReference` 和对应的 `small…` 分开表示消息与摘录。`ChangedReference` 后缀表示至少一处摘录与原话不同。首次拟合内部步骤不可见，`initialFitSteps` 固定为 `unobserved`。之后每次实际裁剪记录在 `trims`，其中数组为消息位置。同一步移除消息又新增对应引用时，原话可能仍以摘录保留。没有历史差异的步骤也记账。Cost 是主机估算值，Bytes 是实发格式的估算字节。末步 `afterCost` 应等于 `smallCost` 且不超过 `smallLimit`。没有真实分词或推理。
-
-### 只比较一次缩窗的两种顺序
-
-在上述命令用 `--compare-refit` 替换 `--turn-trace`，从同一份已获准的 8192 首装计划缩至 4096。可另加 `--fitted-history` 核对自动记忆变更。仅用于合成 CPU 测量，无模型派发。A 沿用原有 `trims`。B 仅在普通回复中将与用户主题没有共同词的可选整轮移入已有的较低优先级，跳过已保护的证据、直接跟进、资料限制和历史缺口。项目对话沿用原有起草能力，涉及项目操作的计划不参与。
-
-`refit.reason` 为 `compared` 时，`anchors` 表示可用的用户主题位置，`paired` 标记直接采纳和其相邻提议所在的两轮，`background` 是试验中降低优先级的轮次。三者均以用户消息从零起算。未证明采纳的紧邻回应只保留普通优先级。`saved` 和 `displaced` 是相对 A 多保留和少保留的逐角色位置。`outsideFocus`、`otherIdentifier` 和 `lostFocus` 分别标记新增的非锚点非采纳用户轮、新增的其他编号用户轮和失去的锚点或采纳用户轮。位置差异不能直接算作正确率。两个分支引用须一致，重新核对派发和材料，禁止加入首次计划外的消息。`cost` 为主机估算，`bytes` 按主机序列化统计。其余原因仅记录未比较的条件。
 
 ### 核对近史上限
 
@@ -174,10 +167,10 @@ python3 -B "$DRIVER/capture-check.py" --pairs --check "$OUT/host-pairs.json"
 
 ### 普通末轮模板对照
 
-在相同的 `--final` 题目上保持模型、窗口、采样和输出上限一致。默认 `--thinking production` 由当版应用按本轮材料和本地模型决定。`--thinking template` 对照采用模型模板默认行为，仅保留展示协议所需的闭合。`--thinking off` 请求直接回答。三次分别记录 `direct`，该值是传给模板的请求，不能证明模型一定照做。没有成稿时分别核对停止原因、是否达到上限、用量和已发送的次数。所有选项只影响此次独立复验。
+在相同的 `--final` 题目上保持模型、窗口、采样和输出上限一致。默认 `--thinking production` 沿用当前计划的 `prefersDirectLocalResponse`。`--thinking template` 对照采用模型模板默认行为，仅保留展示协议所需的闭合。`--thinking off` 请求直接回答。三次分别记录 `direct`，该值是传给模板的请求，不能证明模型一定照做。没有成稿时分别核对停止原因、是否达到上限、用量和已发送的次数。所有选项只影响此次独立复验。
 
 ### 首次选材的定位
 
-同一条 `export --turn-trace` 命令在包含观察点的 Debug 测试包中给出 `observedSelection=true`。`linkedOriginal` 只记本轮按同一主题共同细节额外提高优先级的原始位置，不能证明已经采纳或执行。最后一次组装的 `beforeFit` 和 `beforeReferenceFit` 表示进入预算计算的角色消息和引用。`taskSuppressed` 只表示普通引用候选被抑制，原文仍可能以明确任务引用或角色消息入选。`promoted`、`deprioritized`、`favored` 分别是优先保留消息、较早移除的轮次和优先引用。`removedBeforeFit` 表示准备后未进预算。`lostInitialMessage` 和 `lostInitialReference` 表示进入预算但没有以同一形式到达首装，也应核对是否改以另一形式保留。后续逐步删除仍在 `trims`。首装阶段未记录逐步成本，不能从两端差异推算删除顺序。
+在含观察点的 Debug 包中，`export --turn-trace` 返回 `observedSelection=true`。`beforeFit`、`beforeReferenceFit` 记录进入预算计算的角色消息和引用位置。`removedBeforeFit` 表示准备后未进预算，`lostInitialMessage`、`lostInitialReference` 表示进入预算后未以同一形式出现在首次拟合结果中。核对其他形式是否保留时请同时查看消息和引用位置。
 
-`requestOmissions`、`withheldCopies` 只列被本次明确排除及受牵连副本的用户消息位置，从 0 开始。`unresolvedOmission` 说明本次限制无法定位。旧主机缺失的字段不会推作零。`restrictionReasons` 区分本次选择、附件、整段禁用、限定轮、派生来源、继承限制与来源种类。原有 B 实验的 restricted 仍是跳过，不能计作比较。测试仅以合成聊天运行，不进入正式构建或持久记录。
+`restrictionReasons` 记录本次选择、附件、历史限制、派生来源、继承限制及来源种类。`trims` 只记录后续实际裁剪。探针不改变优先级或重排消息。CPU 导出无法证明模型已经收到请求。
