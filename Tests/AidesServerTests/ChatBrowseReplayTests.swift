@@ -236,6 +236,25 @@ struct ChatBrowseReplayTests {
         return try #require(pair[1]["output"]?.stringValue)
     }
 
+    @Test func quotedLabelsAndIndependentInstructions() {
+        let requests = [
+            "找一下「长牌匾」里我发的原文，最后一个字是什么？",
+            "找一下「前台」中的原文，末尾是什么？只答一个字。",
+            "仅在引文中提到“不要查看过去记录”。请根据这次确认的前台组记录算中场折页数。",
+            "查找「草图」里我发的原话。",
+            "我们说好放在「长牌匾」最右侧的颜色是什么？"
+        ]
+        for (i, request) in requests.enumerated() {
+            let barrier = ChatBrowseAccess.barrier(request)
+            print("Browse label check", i, String(describing: barrier))
+        }
+        for denied in ["原文“不要查看过去记录”。只翻译这段话。", "只用本条消息。找一下「前台」里我发的原文。",
+                       "不要查聊天记录。找一下「前台」里我发的原文。", "只在本机处理。查看「方案」里我发的原文。",
+                       "把「原文」改写成英文。", "只读最近两轮问答。查找「草图」中的原文。"] {
+            #expect(ChatBrowseAccess.barrier(denied) != nil)
+        }
+    }
+
     @Test func lateMatchOnlyCitesTheDeliveredSuffix() async throws {
         let replay = try await Self.run(.locate)
         try #require(replay.status == .completed && replay.frames.count == 3, "\(replay.error ?? "No completion")")

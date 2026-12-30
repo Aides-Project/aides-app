@@ -8,11 +8,26 @@ enum ChatBrowseAccess {
     /// A dedicated, one-message grant narrows discovery to signed chat
     /// originals. An ordinary lookup flag never supplies these permissions.
     static func allows(_ text: String) -> Bool {
+        barrier(text) == nil
+    }
+
+    // Diagnosis is local. Never record the original message, quote, titles
+    // or grant in the error, and never infer extra rights from this result.
+    enum Barrier: Equatable {
+        case boundedRange, excludedSource, omittedTurns, delivery, recall, discovery(LookupScope), audience
+    }
+
+    static func barrier(_ text: String) -> Barrier? {
         let limits = RecallDirections(text)
-        return !limits.excludesRecall && !limits.requiresRange && !limits.exclusiveRecall &&
-            TurnOmission(text) == nil && !CloudDeliveryRestriction.applies(to: text) &&
-            CloudBoundary.classify(text) == .ordinary && !RecallPolicy(text).excludesHistory &&
-            LookupScope(text).canDiscover && TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) == nil
+        if limits.requiresRange { return .boundedRange }
+        if limits.excludesRecall || limits.exclusiveRecall { return .excludedSource }
+        if TurnOmission(text) != nil { return .omittedTurns }
+        if CloudDeliveryRestriction.applies(to: text) || CloudBoundary.classify(text) != .ordinary { return .delivery }
+        if RecallPolicy(text).excludesHistory { return .recall }
+        let scope = LookupScope(text)
+        if !scope.canDiscover { return .discovery(scope) }
+        if TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) != nil { return .audience }
+        return nil
     }
 }
 
