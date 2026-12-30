@@ -192,10 +192,9 @@ extension PlannerFailureTests {
             registry: registry, base: base, componentStore: store, componentHost: host)
         let pure = turn.catalog.operations.count == 1 && turn.catalog.operations.contains { action in
             action.explicit && action.effects == "read" && ReadConditions.pagedList(action) &&
-                ReadConditions.firstPageGoal(inquiry.request, action: action,
-                    method: nil, selected: true, returned: 0) != nil
+                ReadConditions(pin).permits(action)
         }
-        if inquiry == .restrict { #expect(turn.catalog.operations.isEmpty) }
+        #expect(pure)
         let events = Mutex<[Bool]>([])
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
@@ -233,6 +232,6 @@ extension PlannerFailureTests {
         let end = await store.snapshot()
         let calls = end.context.calls.values.filter { $0.taskID == owner.run.id && $0.dispatchedAt != nil }
         #expect(status == .completed && calls.filter { $0.purpose == .reply }.count == 1)
-        #expect(events.withLock { $0.last } == [.deadline, .stop, .malformed].contains(inquiry))
+        #expect(events.withLock { $0.last } == ![.empty,.one].contains(inquiry))
     }
 }
