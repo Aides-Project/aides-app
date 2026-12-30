@@ -165,6 +165,29 @@ enum Flagship {
         var wrongPageMarker = false
         var interrupted = false
     }
+    // Capture the fixture's actual list bindings after admission. The CLI
+    // tables record selections, not the ceiling of an ordinary v3 run.
+    static func admittedLists(_ sources: [Fixture.Enabled], claim: ClaimedReply,
+                              in state: ServerState, registry: ComponentRegistry) throws -> [UUID: Package] {
+        guard let pin = state.context.requests[claim.run.id], let basis = pin.basis,
+              pin.attemptID == claim.owner.attemptID, pin.origin == claim.origin else { throw Failure.dispatch }
+        let (_, catalog) = try OperationGateway(registry: registry).runCatalog(
+            for: pin, in: state, local: basis.target.provider.isLocal, checking: nil)
+        let conditions = ReadConditions(pin)
+        var bindings = [UUID: Package]()
+        for action in catalog.operations where action.id == "list" && conditions.permits(action) {
+            let id = action.binding.id
+            let admitted = basis.defaultTools ? pin.permitsDefaultTools && basis.permitsAreaTool(id)
+                                              : conditions.selected.contains(id)
+            guard admitted, let source = sources.first(where: { $0.connector == id }),
+                  action.binding.component == source.key, action.binding.area == pin.scope.areaID,
+                  state.components.settings[id]?["dataset"]?.uuid == source.dataset,
+                  ReadConditions.list(action), !action.mutatingAction else { throw Failure.dispatch }
+            bindings[id] = source.package
+        }
+        return bindings
+    }
+
     typealias Respond = @Sendable (Int, ContextPurpose, Frame) async throws -> String
     private final class Capture: Sendable {
         struct State {
@@ -182,7 +205,9 @@ enum Flagship {
             case .catalog(let conditions,let operations):
                 data.withLock {
                     $0.report.hostCatalog.append(operations.count)
-                    $0.report.blockedScope = conditions?.selected.isEmpty == true
+                    $0.report.blockedScope = !operations.contains {
+                        ReadConditions.list($0) && conditions?.permits($0) == true
+                    }
                 }
                 return
             case .menu(_,let operations,let ready):
@@ -328,12 +353,10 @@ enum Flagship {
             _ = try await service.message(in:f.chat.id,input:input,deviceID:f.peer)
             let claim = try #require(try await store.claimQueuedReply())
             let task = claim.run.id, capture = Capture()
-            let bindings = [item.connector:target, sibling.connector:other]
             let initial = await store.snapshot()
+            let bindings = try admittedLists([item,sibling],claim:claim,in:initial,registry:f.registry)
             let basis = try #require(initial.context.requests[task]?.basis)
             let binding = try #require(initial.bindings?.first { $0.id == item.connector })
-            let installed = try #require(initial.installed?[item.key])
-            let live = try ComponentContextRead.available(binding,package:installed,state:initial,basis:basis,offset:0)
             capture.data.withLock {
                 if otherConnector {
                     $0.report.otherConnectorFrozen = basis.selectedConnectors?.contains(sibling.connector) == true &&
@@ -346,20 +369,19 @@ enum Flagship {
                 $0.report.selected = basis.selectedConnectors?.contains(item.connector) == true
                 $0.report.frozenGrant = basis.operationGrants?[item.connector.uuidString] != nil
                 $0.report.permitsDiscovery = !basis.blocksDiscovery
-                $0.report.listCandidates = live.filter { $0.id == "list" }.count
+                $0.report.listCandidates = bindings[item.connector] == target ? 1 : 0
             }
             if let single {
                 var grants = [String:Grants]()
                 for source in [item,sibling] {
-                    let row = try #require(initial.bindings?.first { $0.id == source.connector })
-                    let package = try #require(initial.installed?[source.key])
-                    let list = try ComponentContextRead.available(row,package:package,state:initial,basis:basis,offset:0)
+                    let available = bindings[source.connector] == source.package
                     let selected = basis.selectedConnectors?.contains(source.connector) == true
                     let frozen = basis.operationGrants?[source.connector.uuidString] != nil
-                    guard !selected || single.tables.contains(source.package.rawValue),
-                          !frozen || selected else { throw Failure.dispatch }
+                    guard selected == single.tables.contains(source.package.rawValue),
+                          !selected || frozen, frozen == available,
+                          !frozen || selected || basis.defaultTools else { throw Failure.dispatch }
                     grants[source.package.rawValue] = Grants(selected:selected,frozen:frozen,
-                        listCandidates:list.filter { $0.id == "list" }.count)
+                                                              listCandidates:available ? 1 : 0)
                 }
                 let signed = try guideBytes([item,sibling],in:initial,registry:f.registry)
                 let selectedSkill = initial.context.requests[task]?.selection?.skill
@@ -419,8 +441,10 @@ enum Flagship {
             report.pairedAnswer = message?.role == .assistant
             let text = report.pairedAnswer ? (message?.text ?? "") : ""
             report.answerMatchesWire = report.pairedAnswer && capture.data.withLock { $0.answer == text }
-            if let single {
-                guard report.receipts.allSatisfy({ single.tables.contains($0.table) }) else { throw Failure.receipt }
+            if single != nil {
+                // inspect() already checked each receipt's exact binding.
+                let allowed = Set(bindings.values.map(\.rawValue))
+                guard report.receipts.allSatisfy({ allowed.contains($0.table) }) else { throw Failure.receipt }
                 report.pairedMarkers = Dictionary(uniqueKeysWithValues:Package.allCases.map {
                     ($0.rawValue,PairedMarkers(text,table:$0))
                 })
