@@ -134,6 +134,7 @@ EQ09|LOCAL Entry|command|initialize-local invite-local|Owner setup|first workspa
 EQ04|LOCAL Desktop|ui|ComponentActivationSource|Activation picker|target selection|member|OS|grant target|scope ticket|peer uses resource choice|ActivationSourceTests
 EQ05|LOCAL Desktop|ui|ChatProjectEditProposal|Proposal picker|selected project files|member|OS|grant target|one-use selection|peer uses resource choice|ProjectEditParityTests
 EQ11|LOCAL Desktop|ui|ServerClient WorkspaceConnection|Server connection|transport and retention|member|explicit|host|client session|use authorized HTTPS for a remote workspace|WorkspaceSessionTests
+EQ10|POST chats/:id/area-change-v1,threads/:id/area-change-v1|route|-|Request a change in another Area|signed source and destination chat|member|explicit action|owning Area|handoff receipt|reject legacy input and wrong submission route|AreaHandoffHTTPTests
 EQ10|POST handoffs/:id/start|route|-|Target conversation|delivered request in owner area|member|destination policy|destination|message and receipt|deny stale or foreign request|AreaHandoffDeliveryTests
 EQ02|POST chats/:id/agent-tools-v1,threads/:id/agent-tools-v1,chats/:id/agent-terminal-v2,threads/:id/agent-terminal-v2|route|-|Next message tools|one approved turn and exact recipient|local owner|desktop proof|workspace host|reviewed results|deny peer and stale grants|AgentToolReplayTests
 EQ02|GET tasks/:id/tool-review|route|-|Pending action|task and pending review|local owner|desktop proof|workspace host|single proposal|deny foreign task|AgentToolPolicyTests
