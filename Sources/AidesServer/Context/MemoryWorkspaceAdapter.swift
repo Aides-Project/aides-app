@@ -442,3 +442,33 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         return try resolve(source, state: access.state, access: access).text
     }
 }
+
+#if DEBUG
+extension MemoryWorkspaceAdapter {
+    // Test-only bridge to the ordinary message locator. No search, registry
+    // entry, transport, new grant, or preview for other chats. Callers must
+    // additionally bind their narrower, synthetic range before using this.
+    func dialogueProbePair(in state: ServerState, request: ContextRequest, chat: Chat,
+                           at index: Int, run: Run) throws -> [WorkspaceSource] {
+        guard request.basisVersion == 1, request.selection?.lookup == true,
+              request.basis?.sourceLimits?.chat == true, request.basis?.blocksDiscovery == false,
+              request.scope.chatID == chat.id, request.scope.workspaceID == state.workspaceID,
+              chat.archivedAt == nil, let frozen = request.basis?.workspaceRead?.frozen(for:self),
+              frozen["chat/\(chat.id)"] != nil, index >= 0, index + 1 < chat.messages.count,
+              permitsRecall(run, in:chat, at:index, state:state, request:request, frozen:frozen),
+              let pair = pair(run, chat:chat, index:index, scope:request.scope, state:state, access:nil),
+              state.permitsEcho(pair.reply.id, legacy:state.excludedLegacyCopies(in:chat)) else { throw unavailable }
+        let signer = try WorkspaceSourceAuth(state)
+        return try [pair.user,pair.reply].map { message in
+            let visible = state.projectedMessage(message, chatID:chat.id, deviceID:request.deviceID)
+            guard visible.privateReplyExpiry == nil, visible.text.utf8.elementsEqual(message.text.utf8)
+            else { throw unavailable }
+            let source = try messageEntry(message, pair:pair, chat:chat, showTitle:permitsTitle(chat,in:state),
+                                          scope:request.scope, state:state).source
+            let signed = try signer.issue(source)
+            try state.validateWorkspaceSource(signed, for:request)
+            return signed
+        }
+    }
+}
+#endif
