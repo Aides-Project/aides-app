@@ -1483,6 +1483,18 @@ final class Workspace {
         } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
             (status != 408 || (comparison == nil && shared == nil && agentTools == nil)) {
             pendingSends[id] = nil
+            if status == 400, input.expectedRoute.kind.isLocal,
+               message == "Review the exact turns to use, or use only this message." {
+                throw ServerError.response(status: status, message: ccText(
+                    "This host can’t isolate the requested chat text automatically. Paste just the text you need, then choose “This message only” before sending.",
+                    "当前主机无法自动限定到指定的聊天原文。请把需要的原文粘贴到草稿中，选择「仅本条消息」后再发送。"))
+            }
+            if status == 403, input.selection?.chatBrowse != nil,
+               message == "Review the selected chat messages and the receiving model before sending again." {
+                throw ServerError.response(status: status, message: ccText(
+                    "Draft kept. Check the selected chats, reading limits and receiving model. To share a single message, paste its text and choose “This message only”.",
+                    "草稿已保留。请核对所选聊天、读取范围和接收模型。若只允许读取一条消息，请粘贴该条原文并选择「仅本条消息」。"))
+            }
             if agentTools != nil, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: ChatAgentToolReview.unsupported)
             }

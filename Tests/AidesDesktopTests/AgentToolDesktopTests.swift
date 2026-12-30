@@ -411,6 +411,36 @@ extension MessageLocationTests {
         }
     }
 
+    @Test(arguments: [ProviderKind.mlx, .openAI, .chatGPT])
+    func chatBrowseRangeFailureRequiresNewUserAction(_ kind: ProviderKind) async throws {
+        try await withToolHost(kind) { workspace, peer, target, initial, offer, proofs in
+            let id = peer.chat.id
+            let text = kind.isLocal ? "只要上轮给的名称。" : "Read only the message in which I agreed."
+            var approval: ChatSubmissionApproval?
+            if kind.isLocal {
+                peer.state.supportsLocalSolo = true
+                workspace.state = peer.state
+                peer.initialRejection = 400
+                peer.conflictReason = "Review the exact turns to use, or use only this message."
+            } else {
+                let (options, _) = try browseFixture(workspace, peer, target, initial, offer)
+                approval = try reviewed(text, in: workspace, peer: peer, target: target, options: options)
+                peer.initialRejection = 403
+                peer.conflictReason = "Review the selected chat messages and the receiving model before sending again."
+            }
+            let choices = workspace.turnSelections[id]
+            let accepted = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: !kind.isLocal, approval: approval)
+            #expect(!accepted && workspace.pendingSubmission(in: id) == nil)
+            #expect(workspace.turnSelections[id]?.chatBrowse == choices?.chatBrowse)
+            #expect(workspace.error?.contains(ccText("This message only", "仅本条消息")) == true)
+            #expect(peer.initialPaths.count == 1 && peer.state.tasks.isEmpty)
+            if let approval {
+                let retry = await workspace.send(text, in: id, modelID: peer.model.id, approveCloud: true, approval: approval)
+                #expect(!retry && proofs.calls.count == 1 && peer.initialPaths.count == 1)
+            }
+        }
+    }
+
     enum BrowseChange: CaseIterable {
         case sourceEdited, labelChanged, archived, lookupMissing, newChoice, oldOptions, changedDuringProof, missingRoute
     }

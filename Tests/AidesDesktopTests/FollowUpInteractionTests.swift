@@ -969,6 +969,7 @@ struct FollowUpInteractionTests {
     var missingAgentToolsRoute = false
     var missingTerminalRoute = false
     var missingBrowseRoute = false
+    var initialRejection: Int?
     var preferredNameResponse = 200
     var holdNamePreview = false
     var resumeNamePreview: (@MainActor () throws -> Void)?
@@ -1179,6 +1180,7 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
             peer.initialSubmissions.append(input.requestID)
             peer.initialBodies.append(data)
             peer.initialPaths.append(url.path)
+            if let rejection = peer.initialRejection { status = rejection; break }
             if action == "preferred-name", peer.preferredNameResponse != 200 { status = peer.preferredNameResponse; break }
             if action == "message-only", peer.missingMessageOnlyRoute { status = 404; break }
             if action == "agent-tools-v1", peer.missingAgentToolsRoute { status = 404; break }
