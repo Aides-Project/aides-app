@@ -6,8 +6,11 @@ import Testing
 @testable import AidesServer
 
 struct HomeRevocationTests {
-    @Test(arguments: [false, true])
-    func aCommittedRevocationCancelsGenerationButUnrelatedWritesDoNot(revoking: Bool) async throws {
+    enum Change: Sendable { case unrelated, deleteChat, forgetOnly }
+
+    @Test(arguments: [Change.unrelated, .deleteChat, .forgetOnly])
+    func aCommittedRevocationCancelsGenerationButUnrelatedWritesDoNot(_ change: Change) async throws {
+        let revoking = change != .unrelated
         let approval = try await ActionFixture(cloud: false, storageOnly: true)
         let f = approval.base
         defer { f.cleanup() }
@@ -49,7 +52,11 @@ struct HomeRevocationTests {
             }
             if revoking {
                 try await store.update { state in
-                    state.app.chats.removeAll { $0.id == active.run.chatID }
+                    if change == .forgetOnly {
+                        state.context.forgotten[active.origin] = true
+                    } else {
+                        state.app.chats.removeAll { $0.id == active.run.chatID }
+                    }
                     state.revise()
                 }
             }
@@ -71,6 +78,19 @@ struct HomeRevocationTests {
             var state = await store.snapshot()
             #expect(throws: (any Error).self) { try plan.save("late result", in: &state, now: .now) }
             #expect(try await f.service.homeSnapshot(f.owner).conversations.isEmpty)
+            if change == .forgetOnly {
+                await #expect(throws: (any Error).self) {
+                    try await store.commitHomeReply(plan, text: "late result", generated: nil, now: .now)
+                }
+                let reopened = try await AidesService(host: f.service.host)
+                let persisted = await reopened.store.snapshot()
+                #expect(persisted.context.forgotten[active.origin] == true)
+                let chat = try #require(persisted.app.chats.first { $0.id == active.chatID })
+                #expect(chat.messages.contains { $0.id == active.origin })
+                let after = try await reopened.homeSnapshot(f.owner)
+                #expect(after.conversations.isEmpty && !after.items.contains { $0.version == item.version })
+                #expect(throws: (any Error).self) { try plan.check(persisted, now: .now) }
+            }
         } else {
             let text = try await plan.generate(using: inference, model: model, store: store)
             #expect(text.text == "Generated reply")
