@@ -136,7 +136,7 @@ struct ChatBrowseLoop: Sendable {
         }
         if !nav.results.isEmpty,
            let advised = try? input.appendingInstructions(
-              "Read enough to resolve the question and check revisions. In the answer, quote or report only relevant details. If the requested source is missing, ask for it without quoting unrelated chats."),
+              "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."),
            budget.accommodates(advised) {
             input = advised
         }
