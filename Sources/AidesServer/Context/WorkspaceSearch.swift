@@ -285,3 +285,13 @@ extension OperationGateway {
     }
 }
 #endif
+
+extension OperationGateway {
+    func browsingAccess(_ request: ContextRequest, state: ServerState) throws -> WorkspaceReadAccess {
+        let reader = try WorkspaceReader(.run(request), policy: policy, in: state)
+        guard !reader.local, reader.request?.selection?.permitsChatBrowse == true,
+              reader.request?.basis?.blocksDiscovery == false else { throw Denied() }
+        return try reader.access(MemoryWorkspaceAdapter(), in: state, gateway: self,
+                                 host: nil, store: nil, area: nil, kind: .message)
+    }
+}

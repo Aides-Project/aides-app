@@ -72,6 +72,7 @@ struct ContextRequest: Codable, Sendable {
     // Older hosts reject an unknown authorization version before scheduling
     // a restored task. A missing marker must never make it an ordinary reply.
     var authorizationVersion: Int {
+        if selection?.chatBrowse != nil { return 13 }
         if selection?.agentTools != nil { return 12 }
         if homeResearch?.subagents == .v2 { return homeResearch?.delivery?.separateChecks == true ? 10 : 7 }
         if homeResearch?.subagents != nil { return 6 }

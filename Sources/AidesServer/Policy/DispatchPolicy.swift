@@ -18,6 +18,7 @@ struct DispatchPolicy: Sendable {
     let plan: ContextPlan
     let registry: ComponentRegistry
     var agentToolStep: Int?
+    var browseCheck: (@Sendable (ServerState, UUID?) throws -> Void)?
     #if DEBUG
     // Injected only by the offline two-device fixture. A regular lookup
     // pin and a web/terminal approval cannot opt into this experiment.
@@ -55,7 +56,7 @@ struct DispatchPolicy: Sendable {
             plan.sideQuestionID == nil && plan.dependencies.projectTool == nil ? .directAnswer : .ordinary
     }
 
-    func validate(_ state: ServerState, verifyFiles: Bool = true) throws {
+    func validate(_ state: ServerState, verifyFiles: Bool = true, committingBrowseReply: UUID? = nil) throws {
         try Task.checkCancellation()
         do {
             // Retirement cancels the run and purges its private turn in
@@ -65,7 +66,18 @@ struct DispatchPolicy: Sendable {
                 throw StorageError("Private access expired. Select the source again.")
             }
             try claim.validate(in: state, model: model, status: status)
-            if let pin = state.context.requests[claim.run.id], pin.selection?.agentTools != nil {
+            let browsing = state.context.requests[claim.run.id]?.selection?.chatBrowse != nil
+            guard browsing == (browseCheck != nil) else { throw ObsoleteAttempt() }
+            if let browseCheck {
+                guard plan.trace.restricted, plan.trace.approved, !claim.isHomeResearch, agentToolStep == nil,
+                      subagent == nil, comparison == nil, plan.sideQuestionID == nil,
+                      plan.purpose == .reply || plan.purpose == .lookup, plan.input.history.isEmpty,
+                      plan.input.excerpts.isEmpty, plan.input.preference == nil,
+                      plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
+                      (plan.input.responseFunctions != nil) == (model.kind == .openAI)
+                else { throw ObsoleteAttempt() }
+                try browseCheck(state, committingBrowseReply)
+            } else if let pin = state.context.requests[claim.run.id], pin.selection?.agentTools != nil {
                 guard let step = agentToolStep, (0...AgentToolLoop.maxSteps).contains(step), plan.trace.restricted,
                       plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
                       plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,

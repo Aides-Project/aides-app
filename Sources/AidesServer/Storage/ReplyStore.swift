@@ -174,6 +174,17 @@ extension ServerState {
             }
             try checkHomeResearchCall(claim, purpose: purpose, modelID: modelID, reviewing: reviewing)
         }
+        if let pin = context.requests[claim.run.id], let grant = pin.selection?.chatBrowse {
+            let currentChat = pin.basis?.target.provider == .chatGPT && grant.chats.map(\.chat) == [pin.scope.chatID]
+            let operation = reviewing ?? purpose
+            let maxCount = operation == .lookup ? LookupLimits.callsPerRun : (currentChat ? 1 : LookupLimits.callsPerRun + 1)
+            guard subagent == nil, (operation == .lookup && currentChat) || operation == .reply,
+                  (purpose == .review && modelID == claim.reviewModelID) ||
+                    (reviewing == nil && modelID == claim.run.modelID),
+                  context.calls.values.filter({ $0.taskID == claim.run.id && $0.purpose == purpose }).count <
+                    (purpose == .review ? LookupLimits.callsPerRun + 1 : maxCount)
+            else { throw StorageError(ChatBrowseAccess.notice) }
+        }
         if context.requests[claim.run.id]?.selection?.agentTools != nil {
             let reviewingTool = purpose == .review && reviewing == .reply && modelID == claim.reviewModelID
             guard subagent == nil, reviewingTool || (purpose == .reply && reviewing == nil && modelID == claim.run.modelID),
@@ -364,7 +375,7 @@ extension ServerState {
             guard context.mail[id]?.active(id,in:self) == true else { throw ObsoleteAttempt() }
         }
         var saved = trace
-        if context.requests[id]?.selection?.agentTools != nil || claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
+        if context.requests[id]?.selection?.chatBrowse != nil || context.requests[id]?.selection?.agentTools != nil || claim.isHomeResearch || context.requests[id]?.selection?.delivery != nil ||
             context.requests[id]?.usesPreferredName == true ||
             context.requests[id]?.sensitiveReply != nil ||
             CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
@@ -441,7 +452,7 @@ extension ServerState {
             saved.localMemory = nil
         }
         context.traces[id] = saved
-        if !claim.isHomeResearch, context.requests[id]?.selection?.agentTools == nil, context.requests[id]?.selection?.delivery == nil,
+        if !claim.isHomeResearch, context.requests[id]?.selection?.chatBrowse == nil, context.requests[id]?.selection?.agentTools == nil, context.requests[id]?.selection?.delivery == nil,
            context.requests[id]?.usesPreferredName != true {
             indexCompletedTurn(claim.run)
             maintainMemory(claim.run)

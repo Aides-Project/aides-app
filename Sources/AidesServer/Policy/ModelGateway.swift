@@ -190,15 +190,15 @@ struct ModelGateway: Sendable {
         try Task.checkCancellation()
         var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method,
-            requiresCompleteOutput: purpose != .reply || policy.agentToolStep != nil || input.responseFunctions != nil)
+            requiresCompleteOutput: purpose != .reply || policy.agentToolStep != nil || policy.browseCheck != nil || input.responseFunctions != nil)
         let teamLookup = purpose == .lookup && (policy.subagent != nil ||
             current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
-        request.rejectsProviderRefusal = ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
+        request.rejectsProviderRefusal = policy.browseCheck != nil || ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
             (teamLookup && (model.kind == .chatGPT || model.kind == .openAI))
         #if DEBUG
         if policy.checkSyntheticWalk != nil { request.rejectsProviderRefusal = true }
         #endif
-        request.requiresSingleToolMessage = policy.agentToolStep != nil && purpose == .reply && model.kind == .chatGPT
+        request.requiresSingleToolMessage = model.kind == .chatGPT && (policy.browseCheck != nil || (policy.agentToolStep != nil && purpose == .reply))
         return request
     }
 

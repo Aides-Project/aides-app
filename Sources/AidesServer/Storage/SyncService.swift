@@ -151,6 +151,7 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
+                if context.requests[task.id]?.selection?.chatBrowse != nil { metadata.chatBrowse = true }
                 if let tools = context.requests[task.id]?.selection?.agentTools {
                     metadata.agentWeb = tools.web
                     metadata.agentTerminal = tools.terminal

@@ -157,6 +157,11 @@ struct WorkspaceReadBasis: Codable, Sendable {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
+    init(browse grant: ChatBrowseGrant, state: ServerState, revision: Int) throws {
+        let adapter = MemoryWorkspaceAdapter()
+        grants = [Self.name(adapter): try adapter.freezeBrowse(grant, in: state, revision: revision)]
+    }
+
     /// No note catalog, chat-wide grant, or capability to search. A
     /// shorter or wider selection cannot reuse these signed originals.
     init(reviewedMessages sources: [WorkspaceSource], revision: Int) throws {

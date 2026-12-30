@@ -177,6 +177,7 @@ extension ServerState {
 
     func runSummary(_ run: Run) -> RunSummary {
         var summary = run.summary()
+        if context.requests[run.id]?.selection?.chatBrowse != nil { summary.chatBrowse = true }
         if let tools = context.requests[run.id]?.selection?.agentTools {
             summary.agentWeb = tools.web
             summary.agentTerminal = tools.terminal

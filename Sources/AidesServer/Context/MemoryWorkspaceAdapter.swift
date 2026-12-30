@@ -121,6 +121,7 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
             return expected == source.fingerprint
         case .message:
             guard source.version <= cutoff, let id = source.chat else { return false }
+            if frozen["browse"] != nil && frozen["reviewed/\(source.id)"] != id.uuidString { return false }
             if !source.signature.isEmpty, let selected = frozen[Self.selectedKey(source)],
                selected == (try? TaskBasis.fingerprint(source)) { return true }
             guard let expected = frozen["chat/\(id)"] else { return false }
@@ -513,3 +514,65 @@ extension MemoryWorkspaceAdapter {
     }
 }
 #endif
+
+extension MemoryWorkspaceAdapter {
+    /// Freeze only selected message identities and their original scope
+    /// epochs. No automatic notes, adjacent turns, or title-only grants.
+    func freezeBrowse(_ grant: ChatBrowseGrant, in state: ServerState, revision: Int) throws -> [String:String] {
+        guard grant.valid else { throw unavailable }
+        var result = ["cutoff": String(revision), "browse": grant.id.uuidString]
+        for chosen in grant.chats {
+            guard let chat = state.app.chats.first(where: { $0.id == chosen.chat }),
+                  ChatBrowseSelection(chat: chat, firstUser: chosen.firstUser, lastReply: chosen.lastReply,
+                                      in: state.app) == chosen,
+                  let lo = chat.messages.firstIndex(where: { $0.id == chosen.firstUser }),
+                  let hi = chat.messages.firstIndex(where: { $0.id == chosen.lastReply }),
+                  let stamp = try automaticStamp(state.resolve(chat).path, in: state)
+            else { throw unavailable }
+            result["chat/\(chat.id)"] = stamp
+            for row in chat.messages[lo...hi] {
+                guard state.context.forgotten[row.id] == nil,
+                      state.includesOriginal(row.id, through: revision),
+                      result.updateValue(chat.id.uuidString, forKey: "reviewed/\(row.id)") == nil
+                else { throw unavailable }
+            }
+        }
+        return result
+    }
+
+    func browseAddresses(_ chosen: ChatBrowseSelection, access: WorkspaceReadAccess) throws -> [WorkspaceSource] {
+        let state = access.state
+        let id = chosen.chat
+        guard !access.local, let pin = access.request, pin.selection?.chatBrowse?.chats.contains(chosen) == true,
+              !access.handoff, access.research == nil, access.kind == .message,
+              access.frozen?["chat/\(id)"] != nil,
+              let chat = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil }),
+              let low = chat.messages.firstIndex(where: { $0.id == chosen.firstUser }),
+              let high = chat.messages.firstIndex(where: { $0.id == chosen.lastReply }),
+              high - low + 1 == chosen.turns * 2, permitsTitle(chat, in: state) else { throw unavailable }
+        let scope = try state.resolve(chat)
+        let legacy = state.excludedLegacyCopies(in: chat)
+        let signer = try WorkspaceSourceAuth(state)
+        var result = [WorkspaceSource]()
+        var previous = [UUID:Int]()
+        for i in stride(from:low,to:high,by:2) {
+            try Task.checkCancellation()
+            guard let run = state.runs.first(where: { $0.id == chat.messages[i+1].id }),
+                  let pair = pair(run,chat:chat,index:i,scope:scope,state:state,access:access),
+                  !pair.localOnly, state.includesOriginal(pair.user.id, through:pin.cutoff),
+                  state.permitsEcho(pair.reply.id,replayed:previous,legacy:legacy) else { throw unavailable }
+            for message in [pair.user,pair.reply] {
+                let visible = state.projectedMessage(message,chatID:id,deviceID:access.device)
+                guard message.text.utf8.count <= 20000, state.context.forgotten[message.id] == nil, visible.privateReplyExpiry == nil,
+                      visible.text.utf8.elementsEqual(message.text.utf8) else { throw unavailable }
+                let raw = try messageEntry(message,pair:pair,chat:chat,showTitle:true,scope:scope,state:state).source
+                guard permits(raw,access) else { throw unavailable }
+                let signed = try signer.issue(raw)
+                try state.validateWorkspaceSource(signed,for:pin)
+                result.append(signed)
+            }
+            previous[pair.reply.id] = i
+        }
+        return result
+    }
+}

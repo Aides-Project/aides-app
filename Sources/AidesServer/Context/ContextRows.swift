@@ -312,6 +312,9 @@ extension ServerState: WorkspaceRowDelta {
               request.acceptsPreferenceRevision(app.settings.preferenceRevision) else {
             throw StorageError("Context or authorization changed. Send a new message.")
         }
+        if request.selection?.chatBrowse != nil {
+            try validateChatBrowse(request, text: origin.text)
+        }
         if request.selection?.agentTools != nil {
             try validateAgentTools(request, text: origin.text)
         }

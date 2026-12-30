@@ -450,6 +450,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
             options.supportsSeparateChecks = true
         }
         options.agentTools = state.agentToolOffer(for: device)
+        options.chatBrowse = options.agentTools
         options.supportsShortInterval = options.supportsReviewedInterval
         options.supportsConfirmedStart = options.supportsReviewedInterval
         if draft.reviewInterval != nil {

@@ -90,6 +90,12 @@ enum ChatReadAccess {
                   let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
                   let original = chat.messages.last, original.id == pin.origin, run.matches(original)
             else { throw Failure.unavailable }
+            if let grant = selection.chatBrowse {
+                guard selection.permitsChatBrowse, pin.basisVersion == 13,
+                      grant.chats.map(\.chat) == [chat.id], grant.chats[0].firstUser == firstUser,
+                      grant.chats[0].lastReply == lastReply else { throw Failure.unavailable }
+                selection.chatBrowse = nil
+            }
             selection.lookup = false
             guard selection.compatibleWithMessageOnly, TurnOmission(original.text) == nil,
                   !RecallDirections(original.text).excludeChat,

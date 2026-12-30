@@ -1,0 +1,92 @@
+import AidesCore
+import Foundation
+import Vapor
+
+enum ChatBrowseAccess {
+    static let notice = "Review the selected chat messages and the receiving model before sending again."
+
+    /// A dedicated, one-message grant narrows discovery to signed chat
+    /// originals. An ordinary lookup flag never supplies these permissions.
+    static func allows(_ text: String) -> Bool {
+        let limits = RecallDirections(text)
+        return !limits.excludesRecall && !limits.requiresRange && !limits.exclusiveRecall &&
+            TurnOmission(text) == nil && !CloudDeliveryRestriction.applies(to: text) &&
+            CloudBoundary.classify(text) == .ordinary && !RecallPolicy(text).excludesHistory &&
+            LookupScope(text).canDiscover && TurnOmission.cloudIssue(text, prior: [], audience: .ordinary) == nil
+    }
+}
+
+extension AidesService {
+    func checkBrowseSubmission(_ input: NewMessage, device: UUID) throws {
+        guard let selection = input.selection, selection.permitsChatBrowse,
+              let grant = selection.chatBrowse, grant.offer.host == device,
+              let proof = input.agentToolProof, input.requestID != nil,
+              let route = input.expectedRoute, route.kind == .openAI || route.kind == .chatGPT,
+              route.modelID == selection.modelID, route.modelID == input.modelID,
+              input.approveCloud == true, input.cloudPreferenceRevision == nil,
+              input.operation == nil, input.targetDevice == nil, input.attachments?.isEmpty != false,
+              input.sensitiveReply == nil, ChatBrowseAccess.allows(input.text),
+              host.consumeDesktopProof(proof, workspace: grant.offer.workspace, device: device)
+        else { throw Abort(.forbidden, reason: ChatBrowseAccess.notice) }
+    }
+}
+
+extension ContextRequest {
+    mutating func freezeChatBrowse(_ work: Run, message: Message, model: ModelProfile, in state: ServerState) throws {
+        guard let grant = selection?.chatBrowse, grant.offer == state.agentToolOffer(for: deviceID),
+              work.submissionID != nil, work.submissionDigest != nil,
+              work.approvedCloud, work.cloudPreferenceRevision == nil, state.pendingChatAttachments?[work.id] == nil,
+              work.matches(message), work.chatID == scope.chatID, work.id == taskID,
+              ChatBrowseAccess.allows(message.text)
+        else { throw Abort(.forbidden, reason: ChatBrowseAccess.notice) }
+        let reviewer = state.app.models.first { $0.id == reviewModelID }.map(TaskBasis.Model.init)
+        guard reviewer?.id == reviewModelID else { throw Abort(.conflict) }
+        basisVersion = authorizationVersion
+        basis = TaskBasis(target: .init(model), method: state.app.cloudConnection(for: model)?.method,
+            reviewer: reviewer, refiner: nil, refinementEpoch: nil,
+            automaticEpochs: scope.path.map { state.automaticEpochs?[$0] },
+            approvedCloud: true, cloudPreferenceRevision: nil,
+            selectionDigest: try TaskBasis.fingerprint(selection), originDigest: try TaskBasis.fingerprint(message),
+            attachmentDigest: nil, reference: nil, notes: [:], bindings: [:], packages: [:], documents: [:],
+            operationGrants: nil, agentVersion: 1)
+        basis?.lookupScope = .standard
+        basis?.recall = .standard
+        basis?.scopedRecall = true
+        do {
+            basis?.workspaceRead = try WorkspaceReadBasis(browse: grant, state: state, revision: cutoff)
+            try validateFormat()
+            try state.validateChatBrowse(self, text: message.text)
+        } catch { throw Abort(.conflict, reason: ChatBrowseAccess.notice) }
+    }
+
+    func checkChatBrowseFormat() throws {
+        let denied = StorageError(ChatBrowseAccess.notice)
+        guard (basisVersion == 13) == (selection?.chatBrowse != nil) else { throw denied }
+        guard let selection, let grant = selection.chatBrowse else { return }
+        guard selection.permitsChatBrowse, grant.offer.workspace == scope.workspaceID, grant.offer.host == deviceID,
+              selection.revision == scope.revision, selection.modelID == modelID,
+              connectionID != nil, credentialRevision != nil,
+              selection.connectionID == connectionID, selection.credentialRevision == credentialRevision,
+              let basis, basis.approvedCloud, basis.target.provider == .chatGPT || basis.target.provider == .openAI,
+              basis.lookupScope == .standard, basis.recall == .standard, basis.scopedRecall == true,
+              basis.workspaceRead != nil, basis.notes.isEmpty, basis.bindings.isEmpty,
+              basis.packages.isEmpty, basis.documents.isEmpty, basis.reference == nil,
+              basis.attachmentDigest == nil, basis.operationGrants == nil, basis.subagentVersion == nil,
+              basis.cloudPreferenceRevision == nil, basis.deviceDigest == nil, deviceTurn == nil,
+              sensitiveReply == nil, queuedAfter == nil, followUps?.isEmpty != false,
+              editIntent == nil, projectWork == nil, homeResearch == nil, handoffDigest == nil
+        else { throw denied }
+    }
+}
+
+extension ServerState {
+    func validateChatBrowse(_ pin: ContextRequest, text: String) throws {
+        try pin.checkChatBrowseFormat()
+        guard let grant = pin.selection?.chatBrowse, grant.offer == agentToolOffer(for: pin.deviceID),
+              pin.needsNewApproval != true, context.mail[pin.taskID] == nil,
+              ChatBrowseAccess.allows(text), let frozen = pin.basis?.workspaceRead,
+              try TaskBasis.fingerprint(frozen) == TaskBasis.fingerprint(
+                WorkspaceReadBasis(browse: grant, state: self, revision: pin.cutoff))
+        else { throw StorageError(ChatBrowseAccess.notice) }
+    }
+}
