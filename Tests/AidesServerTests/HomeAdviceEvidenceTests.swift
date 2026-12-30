@@ -89,9 +89,21 @@ struct HomeAdviceEvidenceTests {
         #expect(unbound.items.isEmpty && unbound.tasks.isEmpty)
         #expect(resolve(unbound, task: target.run.id, device: device, in: waiting) == nil)
         // A generated claim and the host receipt remain separate.
-        #expect(why.answer(interpretation: "I already paused it.") == "I already paused it.")
-        #expect(waiting.homeDependencyFacts(for: device, now: .now).isEmpty)
-        let details = try await service.operationDetails(target.run.id, device: f.manager.id)
+        let claim = "已暂停。I already paused it."
+        let generated = HomeInference.Answer(output: ModelOutput(text: claim, inputTokens: 50, outputTokens: 8),
+                                             retained: 0, omitted: 0)
+        try await store.commitHomeReply(why, text: why.answer(interpretation: generated.text),
+                                        generated: generated, now: .now)
+        let reopened = try await AidesService(host: service.host)
+        let shown = try await reopened.homeSnapshot(device)
+        let turn = try #require(shown.conversations.first { $0.id == why.conversation.id }?.turns.last)
+        #expect(turn.answer == claim && turn.itemVersions == [approval.version])
+        #expect(shown.items.contains { $0.version == approval.version && !$0.isRead })
+        let reopenedState = await reopened.store.snapshot()
+        #expect(reopenedState.components.rules[ruleID] == waiting.components.rules[ruleID])
+        #expect(reopenedState.runs.first { $0.id == target.run.id }?.status == .waiting)
+        #expect(reopenedState.homeDependencyFacts(for: device, now: .now).isEmpty)
+        let details = try await reopened.operationDetails(target.run.id, device: f.manager.id)
         let review = try #require(details.componentReview)
         let vote = OperationDecision(id: try review.identifier("operationID"), fingerprint: try review.field("digest"),
                                      sequence: try #require(details.sequence), approve: true)
@@ -101,15 +113,26 @@ struct HomeAdviceEvidenceTests {
         #expect(resolve(why, task: target.run.id, device: device, in: waiting, hint: .returnToSource) == nil)
 
         // A separate, explicit decision changes the fixture. Approval is not execution.
-        _ = try await service.decide(target.run.id, input: vote, device: f.manager.id)
-        let resumed = try #require(try await store.claimQueuedReply())
-        let approved = await store.snapshot()
+        _ = try await reopened.decide(target.run.id, input: vote, device: f.manager.id)
+        let resumed = try #require(try await reopened.store.claimQueuedReply())
+        let approved = await reopened.store.snapshot()
+        #expect(approved.components.rules[ruleID] == waiting.components.rules[ruleID])
         #expect(resolve(why, task: target.run.id, device: device, in: approved) == nil)
         #expect(approved.homeDependencyFacts(for: device, now: .now).isEmpty)
-        try #require(await AreaHandoffExecution.run(resumed, gateway: gateway, registry: registry) == .completed)
+        let runner = ModelGateway(host: reopened.host, store: reopened.store, chatGPT: reopened.chatGPT,
+                                  localModels: reopened.localModels, client: .init())
+        try #require(await AreaHandoffExecution.run(resumed, gateway: runner, registry: registry) == .completed)
+        await #expect(throws: (any Error).self) {
+            try await reopened.decide(target.run.id, input: vote, device: f.manager.id)
+        }
+        #expect(try await reopened.store.claimQueuedReply() == nil)
+        var live = await reopened.store.snapshot()
+        let rule = try live.automation(#require(live.components.rules[ruleID]))
+        #expect(rule.version == 2 && rule.status == .paused && !rule.enabled && rule.editedBy == f.manager.id)
+        #expect(live.agentReceipts(target.run.id).count == 1)
+        #expect(live.components.receipts[vote.id]?["status"] == .string("ok"))
 
         // Simulate an already surfaced suggestion in a copy. No model is loaded.
-        var live = await store.snapshot()
         let now = Date.now
         let local = ModelProfile(name: "Offline", kind: .mlx, endpoint: "", model: "synthetic", downloadAvailable: true)
         live.app.models.append(local)
