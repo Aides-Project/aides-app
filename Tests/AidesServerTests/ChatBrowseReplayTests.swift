@@ -315,7 +315,7 @@ struct ChatBrowseReplayTests {
             "在已选的聊天里搜一下“不要看别的聊天”这句话。"
         ] {
             let barrier = ChatBrowseAccess.barrier(text)
-            #expect(barrier == nil, "Blocked independent output: \(text)")
+            #expect(barrier == nil, "Blocked independent output: \(String(describing: barrier)) \(text)")
             if barrier == nil {
                 let result = try await Self.run(.browse, question: text)
                 #expect(result.status == .completed)

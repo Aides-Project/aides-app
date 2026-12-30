@@ -45,7 +45,29 @@ enum ChatBrowseAccess {
         case boundedRange, excludedSource, omittedTurns, delivery, recall, discovery(LookupScope), audience
     }
 
+    // A signed directory describes the maximum set of readable pairs. It
+    // cannot prove which *one* message, project or speaker a further textual
+    // limit denotes. Do not issue even a directory in that case. This check
+    // only restricts access, and it never inspects quoted search terms.
+    private static func narrowerSource(_ text: String) -> Bool {
+        let direct = RecallPolicy.direct(text, quoteMarker: "\u{fffc}").lowercased()
+        let chineseRead = #"(?:查(?:看|阅|找|询)?|阅读|读取?|翻阅?|访问|打开|检索|参考|使用|看)"#
+        let chineseSource = #"(?:[一这那某]条|发言|消息|记录|原话|原文|对话|聊天|项目|领域|其[他它]|别的|\x{FFFC})"#
+        let chineseLimit = #"(?:[只仅](?:允许|能|许|准|可|限于?)?|不要|请勿|不得|不[许准能可]|禁止|(?<![特分别])别)"#
+        let read = #"(?:read|open|consult|access|check|search|inspect|look (?:in|at)|refer to|use)"#
+        let source = #"(?:\b(?:messages?|chats?|conversations?|projects?|areas?|posts?|repl(?:y|ies)|records?|turns?|others?)\b|\x{FFFC})"#
+        let limit = #"(?:only|exclusively|solely|never|do not|don['’]t|cannot|must not)"#
+        let zh = #"\#(chineseLimit)\s*\#(chineseRead)|\#(chineseRead)\s*仅限"#
+        let en = #"\b(?:\#(limit)\s+\#(read)|\#(read)\s+(?:only|solely|exclusively))\b"#
+        for clause in direct.split(whereSeparator: { "，。！？；,.;!?\n".contains($0) }) {
+            func has(_ pattern: String) -> Bool { clause.range(of: pattern, options: .regularExpression) != nil }
+            if (has(zh) && has(chineseSource)) || (has(en) && has(source)) { return true }
+        }
+        return false
+    }
+
     static func barrier(_ text: String) -> Barrier? {
+        if narrowerSource(text) { return .boundedRange }
         let limits = RecallDirections(text)
         if limits.requiresRange { return .boundedRange }
         if limits.excludesRecall || limits.exclusiveRecall { return .excludedSource }

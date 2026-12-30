@@ -930,6 +930,25 @@ enum LookupScope: String, Codable, Sendable {
                 actions = actions.replacingOccurrences(of: #"在引文(?=中|里|内)"#, with: "在", options: .regularExpression)
             }
         }
+        if reviewedChat, quoted, !original.contains("\u{fffc}") {
+            // Only title labels, no passage supplied for transformation.
+            // Resolve the object of "quote" and negated requests for an
+            // explanation in the transformation view alone. The entire
+            // original still goes through every scope and transfer veto.
+            let marked = RecallPolicy.direct(original, quoteMarker: "\u{fffc}").lowercased()
+            let labels = #"\x{FFFC}\s*(?:聊天|对话|项目|领域|(?:chat|conversation|project|area)\b)"#
+            let outside = marked.replacingOccurrences(of: labels, with: " ", options: .regularExpression)
+            if !outside.contains("\u{fffc}") {
+                if has(marked, #"\x{FFFC}\s*(?:聊天|对话)"#) {
+                    let format = #"(?:不要|请勿|无需)(?:附带|附上|添加|包含|给出)(?:(?:前后|相邻)(?:的)?(?:消息|发言|对话)(?:和|或|及))?解释(?=[。！？；\n]|$)"#
+                    actions = actions.replacingOccurrences(of: format, with: " ", options: .regularExpression)
+                }
+                if has(marked, #"\b(?:in|from)\s+(?:(?:the|my|our)\s+)?\x{FFFC}\s+(?:chat|conversation)\b"#) {
+                    let quoteSource = #"^\s*(?:please\s+)?quote\s+(?:my|the|our)\s+(?:(?:entire|whole|full)\s+)?(?:message|answer|question|reply|record)\b"#
+                    actions = actions.replacingOccurrences(of: quoteSource, with: " ", options: .regularExpression)
+                }
+            }
+        }
         let quotedTask = quoted && (has(actions,Self.transform) || actions.contains(/\btranslations?\b/))
         let past = quotedTask && !hasMaterial ? Self.priorTextClause(in:original) : nil
         var read = false, files = false, methods = false, toolsOff = false
