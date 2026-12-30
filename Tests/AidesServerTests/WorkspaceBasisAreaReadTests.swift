@@ -181,7 +181,6 @@ struct WorkspaceBasisAreaReadTests {
         let next = ContextRequest(scope: pin.scope, deviceID: pin.deviceID, taskID: UUID(), origin: UUID(),
             modelID: pin.modelID, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 1)
         #expect(!f.state.canReplay(prior, for: next, local: true))
-        f.state.indexCompletedTurn(prior)
         #expect(f.state.context.summaries[prior.id] == nil)
         f.state.context.traces[prior.id]?.restricted = false
         #expect(f.state.canReplay(prior, for: next, local: true))

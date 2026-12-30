@@ -171,7 +171,6 @@ struct MemoryWorkspaceAreaReadTests {
         let source = try #require(hits.first?.source)
         #expect(source.chat == f.task.chatID && source.localOnly)
         try f.state.editMemory(.init(0, .forget(note.id)), device: f.owner.id)
-        f.state.indexCompletedTurn(f.task)
         #expect(f.state.context.summaries.isEmpty && f.state.context.notes.isEmpty)
         #expect(try await f.search(.memory).isEmpty)
         await #expect(throws: (any Error).self) { try await f.read(source) }
@@ -208,10 +207,9 @@ struct MemoryWorkspaceAreaReadTests {
         var derived = ContextNote(scope: .chat(f.task.chatID), value: "摘要", source: f.user.id)
         derived.automatic = true
         f.state.context.notes = [saved.id: saved, derived.id: derived]
-        f.state.indexCompletedTurn(f.task)
-        #expect(f.state.context.summaries[f.task.id] != nil)
+        f.state.context.summaries[f.task.id] = .init(chatID: f.task.chatID, user: f.user.id, reply: f.task.id,
+                                                   excerpt: derived.value, revision: 5)
         try f.state.editMemory(.init(0, .forget(saved.id)), device: f.owner.id)
-        f.state.indexCompletedTurn(f.task)
         #expect(f.state.context.notes.isEmpty && f.state.context.summaries.isEmpty)
         #expect(f.state.context.forgotten[f.user.id] == true)
         #expect(f.state.app.chats[0].messages[0] == f.user)

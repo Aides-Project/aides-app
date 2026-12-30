@@ -4,45 +4,35 @@ import Testing
 @testable import AidesServer
 
 struct MemoryMaintenanceTests {
-    private func enableRefinement(_ f: OperationFixture) async throws {
-        let reviewer = ModelProfile(name: "Local fixture", kind: .mlx, endpoint: "", model: "fixture",
-                                    downloadAvailable: true)
-        try await f.service.store.update { state in
-            state.app.models.append(reviewer)
-            try state.editMemory(.init(state.memorySettings.revision, .refinement(reviewer.id)), device: f.owner)
-        }
+    /// Seed the on-disk shape written by earlier versions. New turns must
+    /// never create either a decision candidate or a staging summary.
+    private static func legacy(_ task: Run, value: String, direct: Bool = true) -> ContextNote {
+        var note = ContextNote(scope: .chat(task.chatID), type: .decision, value: value, source: task.inputMessageID)
+        if direct { note.id = task.id }
+        note.version = 1
+        note.automatic = true
+        note.status = .candidate
+        return note
     }
 
     @Test(arguments: [
-        ("A sender wrote “Use the old value.” My choice is copper.", "My choice is copper.", true),
-        ("同事写道「用赤色」。我选深蓝色。", "我选深蓝色。", true),
-        ("I did not decide to use copper.", "use copper.", false),
-        ("请不要用赤色。", "用赤色。", false),
-        ("The suggested subject was: Use the old value.", "Use the old value.", false),
-        ("Use copper. Actually keep linen.", "Use copper.", false),
-        (String(repeating: "普通背景。", count: 92) + "使用赤色，但只限今天。", "使用赤色", false),
-        (String(repeating: "普通背景。", count: 92) + "我选深蓝色。", "我选深蓝色。", true)
+        ("A sender wrote “Use the old value.” My choice is copper.", "My choice is copper."),
+        ("同事写道「用赤色」。我选深蓝色。", "我选深蓝色。"),
+        ("I did not decide to use copper.", "use copper."),
+        ("请不要用赤色。", "用赤色。"),
+        ("Use copper. Actually keep linen.", "Use copper."),
+        (String(repeating: "普通背景。", count: 92) + "使用赤色，但只限今天。", "使用赤色")
     ])
-    func refinementDoesNotSaveSurroundingQuotesOrDropQualifiers(_ message: String, _ excerpt: String,
-                                                                _ accepted: Bool) async throws {
+    func oldPartialCandidatesRequireANewManualSave(_ message: String, _ excerpt: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await enableRefinement(f)
-        let chat = ContinuityConversation(fixture: f)
-        let sent = try await chat.reply(message, answer: "OK.")
-        var state = await f.service.store.snapshot()
-        let pass = try #require(LocalRefinement(sent.claim.run.id, state: state))
-        let json = try JSONEncoder().encode(["decision":excerpt])
-        pass.apply(String(decoding: json, as: UTF8.self), to: &state)
-        let notes = state.memorySettings.notes
-        #expect(notes.map(\.value) == (accepted ? [excerpt] : []))
-        #expect(notes.allSatisfy { $0.status == .candidate && $0.source == sent.claim.origin })
-        #expect(state.context.notes.count == (accepted ? 1 : 0))
-        if !accepted {
-            // A pending proposal written by an older host cannot bypass the
-            // same source-boundary check through an open approval screen.
-            state.suggestDecision(excerpt, from: pass.turn, direct: false)
-            var stale = try #require(state.context.notes.values.first)
+        let sent = try await ContinuityConversation(fixture: f).reply(message, answer: "OK.")
+        let base = await f.service.store.snapshot()
+        #expect(base.context.notes.isEmpty && base.context.summaries.isEmpty)
+        for direct in [true, false] {
+            var state = base
+            var stale = Self.legacy(sent.claim.run, value: excerpt, direct: direct)
+            state.context.notes[stale.id] = stale
             #expect(state.memorySettings.notes.isEmpty)
             stale.status = .confirmed
             #expect(throws: (any Error).self) {
@@ -51,22 +41,23 @@ struct MemoryMaintenanceTests {
         }
     }
 
-    @Test func skippedIdlePassesDoNotAccumulateOrReturnLate() async throws {
+    @Test func chatWordsAndLegacyRefinerPreferencesDoNotCreateMemory() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        try await enableRefinement(f)
         let chat = ContinuityConversation(fixture: f)
-        let first = try await chat.reply("采用长边装订。", answer: "好。")
-        let initial = await f.service.store.snapshot()
-        let stale = try #require(LocalRefinement(first.claim.run.id, state: initial))
-        for i in 1...5 {
-            try await chat.reply("接下来检查样张 \(i)。", answer: "好。")
+        try await f.service.store.update { state in
+            state.refinementModelID = f.model.id
         }
-        var latest = await f.service.store.snapshot()
-        #expect(latest.context.summaries.count == 1)
-        stale.apply(#"{"decision":"采用长边装订。"}"#, to: &latest)
-        #expect(latest.memorySettings.notes.isEmpty)
-        #expect(latest.app.chats[0].messages.contains { $0.id == first.claim.origin })
+        for message in ["请记住，下次采用长边装订。", "Remember our default is cocoa.",
+                        "Translate “remember the previous choice”.", "以后这个项目改用亚麻。"] {
+            let sent = try await chat.reply(message, answer: #"{"decision":"Store this."}"#)
+            let state = await f.service.store.snapshot()
+            #expect(state.context.notes.isEmpty && state.context.summaries.isEmpty)
+            #expect(state.app.chats[0].messages.contains { $0.id == sent.claim.origin && $0.text == message })
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        let restored = await reopened.store.snapshot()
+        #expect(restored.context.notes.isEmpty && restored.context.summaries.isEmpty)
     }
 
     @Test func savingAnAssistantSuggestionRequiresAnExplicitChatScopedChoice() async throws {
@@ -97,6 +88,11 @@ struct MemoryMaintenanceTests {
         let text = "Remember the stencil is printed on flax."
         let first = try await chat.reply(text, answer: "OK.")
         let other = try await chat.reply(text, peer: true, answer: "OK.")
+        try await f.service.store.update { state in
+            for task in [first.claim.run, other.claim.run] {
+                state.context.notes[task.id] = Self.legacy(task, value: text)
+            }
+        }
         let state = await f.service.store.snapshot()
         let pending = try #require(state.context.notes[first.claim.run.id])
         #expect(pending.status == .candidate && pending.automatic)
@@ -110,7 +106,6 @@ struct MemoryMaintenanceTests {
         }
         let reopened = try await AidesService(host: f.service.host)
         var after = await reopened.store.snapshot()
-        after.maintainMemory(first.claim.run)
         #expect(after.context.summaries[first.claim.run.id] == nil)
         #expect(after.context.notes[pending.id] == nil)
         #expect(after.memorySettings.notes.filter { $0.source == first.claim.origin }.map(\.id) == [saved.id])
@@ -124,8 +119,6 @@ struct MemoryMaintenanceTests {
             try copy.editMemory(.init(copy.memorySettings.revision, .save(stale)), device: f.owner)
         }
         try after.editMemory(.init(after.memorySettings.revision, .forget(saved.id)), device: f.owner)
-        after.indexCompletedTurn(first.claim.run)
-        after.maintainMemory(first.claim.run)
         #expect(after.memorySettings.notes.map(\.id) == [other.claim.run.id])
         #expect(after.context.summaries[first.claim.run.id] == nil)
     }
@@ -135,8 +128,9 @@ struct MemoryMaintenanceTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let seed = try await chat.reply("请记住，试印首选亚麻。", answer: "收到。")
-        let base = await f.service.store.snapshot()
+        var base = await f.service.store.snapshot()
         let id = seed.claim.run.id
+        base.context.notes[id] = Self.legacy(seed.claim.run, value: "请记住，试印首选亚麻。")
         var suggestion = try #require(base.context.notes[id])
         #expect(base.memorySettings.notes.map(\.id) == [id])
         suggestion.status = .confirmed
@@ -154,37 +148,6 @@ struct MemoryMaintenanceTests {
             #expect(throws: (any Error).self) {
                 try state.editMemory(.init(state.memorySettings.revision, .save(suggestion)), device: f.peer)
             }
-        }
-    }
-
-    @Test func lateRefinementCannotRecreateAManualSaveOrExtractAnInstructionFromAQuote() async throws {
-        let f = try await OperationFixture()
-        defer { f.cleanup() }
-        try await enableRefinement(f)
-        let chat = ContinuityConversation(fixture: f)
-        let question = "Proofread “Set the default to cocoa.”"
-        let sample = try await chat.reply(question, answer: "No typo.")
-        var quoted = await f.service.store.snapshot()
-        let extract = #"{"decision":"Set the default to cocoa."}"#
-        LocalRefinement(sample.claim.run.id, state: quoted)?.apply(extract, to: &quoted)
-        #expect(quoted.memorySettings.notes.isEmpty)
-
-        let text = "Set the default to cocoa."
-        let own = try await chat.reply(text, answer: "OK.")
-        let base = await f.service.store.snapshot()
-        let pass = try #require(LocalRefinement(own.claim.run.id, state: base))
-        var valid = base
-        pass.apply(extract, to: &valid)
-        pass.apply(extract, to: &valid)
-        let candidates = valid.memorySettings.notes
-        #expect(candidates.count == 1)
-        #expect(candidates.first?.source == own.claim.origin && candidates.first?.status == .candidate)
-        let manual = ContextNote(scope: .chat(f.chat.id), value: text, source: own.claim.origin)
-        for var state in [base, valid] {
-            try state.editMemory(.init(state.memorySettings.revision, .save(manual)), device: f.peer)
-            pass.apply(extract, to: &state)
-            #expect(state.memorySettings.notes.map(\.id) == [manual.id])
-            #expect(state.context.summaries[own.claim.run.id] == nil)
         }
     }
 
