@@ -195,10 +195,39 @@ struct PresentationProposal: Sendable {
         if answer.matches(of: /(?i)AIDES-[a-z-]*/).contains(where: {
             PresentationOffer.marker.hasPrefix($0.output.uppercased())
         }) { return true }
+        // Inspect complete objects, including fenced examples, only to
+        // withhold protocol data. Never render the decoded value.
+        if answer.contains("{") {
+            var candidate = answer.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+            let fence = candidate.prefix(3)
+            if (fence == "```" || fence == "~~~"), candidate.hasSuffix(fence),
+               let newline = candidate.firstIndex(where: \.isNewline) {
+                candidate = candidate[newline...].dropLast(3)
+            }
+            if let data = try? ComponentJSONDocument.decode(
+                Data(candidate.utf8), path: "text", maxDepth: MessagePresentationLimits.maxDepth
+            ) {
+                return containsDisplayData(data)
+            }
+        }
+        // Outside complete JSON, protect incomplete keys and leaked display
+        // fields, not every object literal in a code sample.
         return answer.range(
-            of: #"(?i)\{\s*(?:\\?"|$)|"(?:blocks|summary|payload|initialState|script)"\s*:"#,
+            of: #"(?i)\{\s*(?:\\?"[^"\r\n]*(?:"\s*)?)?$|"(?:blocks|summary|payload|initialState|script|fileDrafts|points)"\s*:"#,
             options: .regularExpression
         ) != nil
+    }
+
+    private static func containsDisplayData(_ value: ComponentJSON) -> Bool {
+        switch value {
+        case .object(let fields):
+            let keys = Set(fields.keys.map { $0.lowercased() })
+            if !keys.isDisjoint(with: ["script", "initialstate", "filedrafts", "blocks"]) { return true }
+            if keys.contains("kind"), !keys.isDisjoint(with: ["payload", "source", "points"]) { return true }
+            return fields.values.contains(where: containsDisplayData)
+        case .array(let items): return items.contains(where: containsDisplayData)
+        default: return false
+        }
     }
 
     fileprivate static func isBareDisplay(_ text: String) -> Bool {
@@ -220,17 +249,7 @@ struct PresentationProposal: Sendable {
             // Some providers omit the negotiated first line. Never try to
             // repair a missing token by activating a bare object or code fence.
             guard let offer else { return Self(text: answer, isPlainAnswer: true) }
-            guard !offer.containsNonce(answer) else { return invalid }
-            if offer.allowsTextPreview {
-                // Preserve arbitrary JSON and code in ordinary text. Never activate
-                // unframed proposals or publish a leaked canvas script as prose.
-                if Self.isBareDisplay(answer) {
-                    guard let object = try? ComponentJSONDocument.decode(
-                        Data(answer.utf8), path: "text", maxDepth: MessagePresentationLimits.maxDepth
-                    ).objectValue, Set(object.keys).isDisjoint(with: ["blocks", "script", "payload", "initialState", "fileDrafts"])
-                    else { return invalid }
-                }
-            } else if resemblesUnframedProposal(answer) { return invalid }
+            guard !offer.containsNonce(answer), !resemblesUnframedProposal(answer) else { return invalid }
             // Plain text cannot bind a source or create a block. A token
             // shaped like a citation may itself be a literal in the answer.
             if offer.kinds.contains("canvas"), offer.hasInternalText(answer) ||
