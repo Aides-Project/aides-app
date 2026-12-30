@@ -39,6 +39,16 @@ struct ChatCardDocumentTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_CHAT_LIBRARY_ZIP"] != nil))
     func installedSearchPinsCopiesAndKeepsReferencesExplicit() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AIDES_CHAT_LIBRARY_ZIP"])
+        try await checkInstalledSearch(path: path, expectsCard: true)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_LEGACY_LIBRARY_ZIP"] != nil))
+    func library130SearchCannotCreateAnUndeclaredChatCard() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["AIDES_LEGACY_LIBRARY_ZIP"])
+        try await checkInstalledSearch(path: path, expectsCard: false)
+    }
+
+    private func checkInstalledSearch(path: String, expectsCard: Bool) async throws {
         let package = try ComponentArchive.unpack(Data(contentsOf: URL(fileURLWithPath: path)))
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -86,6 +96,16 @@ struct ChatCardDocumentTests {
         let before = await latest()
         let connector = try before.activeBinding(binding)
         let view = try before.activeBinding(page)
+        let installed = try #require(before.installed?[view.component])
+        let definition = try #require(installed.definition(view))
+        let summaries = try ChatSummaryDeclaration.parse(definition)
+        if expectsCard {
+            try #require(summaries.contains {
+                $0.mode == "summary" && $0.connector == connector.entry && $0.operation == "search"
+            }, "AIDES_CHAT_LIBRARY_ZIP must declare a Library chat summary for document search.")
+        } else {
+            try #require(installed.manifest.version == "1.3.0" && summaries.isEmpty)
+        }
         let response = try await service.invokePage(.object([
             "action": .string("invoke"), "area": .id(area), "binding": .id(page), "source": .string("find"),
             "version": .int(view.version), "requestID": .id(UUID()), "operation": .string("search"),
@@ -116,7 +136,7 @@ struct ChatCardDocumentTests {
         let context = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
         var turn = try await TurnSession(request, latest: latest, work: claim.run, model: f.model, registry: registry,
             base: context, componentStore: service.store, componentHost: service.host)
-        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let prompt = try turn.plan(.lookup, model: f.model).input
         let op = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == "search" })
         let execution = try #require(op.descriptor["execution"])
         let copies = try #require(try ChatCardDocuments(execution: execution, binding: connector, state: initial))
@@ -126,11 +146,28 @@ struct ChatCardDocumentTests {
             let hit = CJ.object(["id": .id(invalid.id), "version": .int(invalid.version), "name": .string(invalid.name)])
             #expect(throws: ComponentAdapterError.self) { try copies.validate(.object(["items": .array([hit])])) }
         }
-        let range = try #require(prompt.range(of: op.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
-        let command = #"{"requests":[{"op":"invoke_operation","handle":"\#(prompt[range])","input":{"query":"prism"}}]}"#
+        let offers = prompt.blocks.flatMap { $0.offers ?? [] }.filter { $0.handle.hasPrefix(op.handle + "-") }
+        try #require(offers.count == 1)
+        let offer = try #require(offers.first)
+        try #require(offer.op == "read_operation" && offer.name.hasPrefix(op.title + " ["))
+        let wrong = #"{"requests":[{"op":"invoke_operation","handle":"\#(offer.handle)","input":{"query":"prism"}}]}"#
+        await #expect(throws: LookupFailure.invalidResponse) { try await turn.evaluate(wrong, latest: latest) }
+        #expect(turn.reads == 0 && turn.verifiedIDs.isEmpty)
+        let untouched = await latest()
+        #expect(untouched.agentReceipts(task).isEmpty && untouched.context.pendingChatCards[task] == nil)
+        let command = #"{"requests":[{"op":"\#(offer.op)","handle":"\#(offer.handle)","input":{"query":"prism"}}]}"#
         let observation = try await turn.evaluate(command, latest: latest)
-        #expect(observation.verified == 1)
+        try #require(observation.verified == 1 && turn.reads == 1)
+        let checked = await latest()
+        let pendingCards = checked.context.pendingChatCards[task] ?? []
+        try #require(pendingCards.count == (expectsCard ? 1 : 0))
         let plan = try turn.plan(.reply, model: f.model)
+        let source = try #require(plan.trace.sources.first {
+            $0.location.id == binding && $0.location.position.hasPrefix("operation/search/")
+        })
+        let delivered = try plan.input.reviewableText()
+        #expect(delivered.contains("prism 光") && delivered.contains("prism 谱"))
+        #expect(!delivered.contains("prism forbidden") && !delivered.contains(hidden.id.uuidString))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
         let model = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
             localModels: service.localModels, client: ModelClient())
@@ -139,7 +176,29 @@ struct ChatCardDocumentTests {
             try state.completeReply(policy.claim, model: f.model, result: answer, trace: plan.trace)
         }
         let state = await latest()
+        #expect(state.context.pendingChatCards[task] == nil)
+        let selection = try #require(state.context.requests[task]?.selection)
+        #expect(selection.documents.isEmpty && selection.reference == nil && selection.record == nil)
+        let key = try #require(state.context.traces[task]?.sources.first { $0.location == source.location }?.id)
+        _ = try state.citation(task, key: key)
+        let original = try #require(state.app.chats.first { $0.id == f.chat.id }?.messages.first { $0.id == task })
+        for device in [f.owner, f.peer] {
+            let projected = state.projectChatCards(original, device: device)
+            let ids = projected.presentation?.blocks.compactMap(\.componentChatID) ?? []
+            #expect(ids == pendingCards.map { $0.card.id })
+            #expect(try state.temporaryChatCardIDs(task: task, device: device).isEmpty)
+        }
+        if !expectsCard {
+            #expect(state.context.chatCards[task] == nil)
+            try await upload(dataset.id, "prism replacement")
+            let replaced = await latest()
+            #expect(throws: (any Error).self) { try replaced.citation(task, key: key) }
+            return
+        }
+        let pending = try #require(pendingCards.first)
+        #expect(pending.source == source.location)
         let record = try #require(state.context.chatCards[task]?.first)
+        #expect(record.card.id == pending.card.id)
         let id = record.card.id
         let card = try state.chatCard(task: task, id: id, device: f.peer)
         #expect(record.revision == 1 && record.records.allSatisfy { $0 == nil })
@@ -149,10 +208,7 @@ struct ChatCardDocumentTests {
         #expect(card.rows.contains { $0["items.text"]?.stringValue?.hasSuffix("…") == true })
         #expect(!card.rows.contains { $0["items.text"]?.stringValue?.contains("forbidden") == true })
         #expect(try state.chatCardDestination(task: task, id: id, device: f.peer, index: 1) == .object(["view": .id(page)]))
-        let selection = try #require(state.context.requests[task]?.selection)
-        #expect(selection.documents.isEmpty && selection.reference == nil && selection.record == nil)
-        let key = try #require(state.context.traces[task]?.sources.first { $0.location == record.source }?.id)
-        _ = try state.citation(task, key: key)
+        #expect(record.source == source.location)
         for permission in ["search", "reference"] {
             var revoked = state
             var settings = try #require(revoked.components.settings[binding]?.objectValue)
