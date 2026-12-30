@@ -34,7 +34,7 @@ struct WorkspaceBasisAreaReadTests {
             return result.hits.map(\.source)
         }
 
-        mutating func run(selecting source: WorkspaceSource? = nil, lookup: Bool = false) throws -> ContextRequest {
+        mutating func run(selecting source: WorkspaceSource? = nil, lookup: Bool = false, messageOnly: Bool = false) throws -> ContextRequest {
             let model = ModelProfile(name: "Synthetic", kind: .mock, endpoint: "", model: "fixture")
             state.app.models = [model]
             let message = Message("Find expenses for this trip", role: .user)
@@ -45,10 +45,11 @@ struct WorkspaceBasisAreaReadTests {
             var pin = ContextRequest(scope: try state.resolve(chat), deviceID: device.id, taskID: task.id,
                 origin: message.id, modelID: model.id, connectionID: nil, credentialRevision: nil,
                 preferenceRevision: 0, cutoff: 0)
-            if source != nil || lookup {
+            if source != nil || lookup || messageOnly {
                 var choice = TurnSelection(revision: 0)
                 choice.modelID = model.id
                 choice.lookup = lookup
+                if messageOnly { choice.messageOnly = true; choice.preferenceRevision = 0 }
                 choice.workspaceSources = source.map { [$0] }
                 try state.validateSelection(choice, chat: chat, model: model)
                 pin.selection = choice
@@ -65,18 +66,40 @@ struct WorkspaceBasisAreaReadTests {
     }
 
     @Test(arguments: [false, true])
-    func aPageSignatureCannotEnableDiscoveryOrAuthorizeAnotherAreaItem(_ selected: Bool) async throws {
+    func ordinaryDiscoveryUsesTheFrozenAreaWhetherOrNotOneSourceWasPicked(_ selected: Bool) async throws {
         var f = Fixture()
         let page = try await f.search()
         try #require(page.count == 2)
         #expect(page.allSatisfy { $0.area == f.area.id && $0.area != f.chat.areaID })
         let pin = try f.run(selecting: selected ? page[0] : nil)
-        await #expect(throws: (any Error).self) { try await f.search(for: pin) }
-        if selected {
-            let body = try await f.gateway.readWorkspace(page[0], caller: .run(pin), in: f.state)
-            #expect(body == f.state.context.notes[page[0].id]?.value)
+        #expect(pin.basis?.defaultTools == true)
+        #expect((pin.selection?.workspaceSources ?? []) == (selected ? [page[0]] : []))
+        let matches = try await f.search(for: pin)
+        #expect(Set(matches) == Set(page))
+        for source in matches {
+            let body = try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state)
+            #expect(body == f.state.context.notes[source.id]?.value)
+            var used = f.plan(pin)
+            used.lookup = [.workspace(source)]
+            try used.validate(pin, state: f.state, registry: f.gateway.registry)
+            var revoked = f.state
+            revoked.context.notes[source.id]?.status = .superseded
+            await #expect(throws: (any Error).self) {
+                try await f.gateway.readWorkspace(source, caller: .run(pin), in: revoked)
+            }
+            #expect(throws: (any Error).self) {
+                try used.validate(pin, state: revoked, registry: f.gateway.registry)
+            }
         }
-        for source in page.dropFirst(selected ? 1 : 0) {
+    }
+
+    @Test func pageSignaturesCannotEnableDiscoveryForAnIsolatedTurn() async throws {
+        var f = Fixture()
+        let page = try await f.search()
+        try #require(page.count == 2)
+        let pin = try f.run(messageOnly: true)
+        await #expect(throws: (any Error).self) { try await f.search(for: pin) }
+        for source in page {
             await #expect(throws: (any Error).self) {
                 try await f.gateway.readWorkspace(source, caller: .run(pin), in: f.state)
             }

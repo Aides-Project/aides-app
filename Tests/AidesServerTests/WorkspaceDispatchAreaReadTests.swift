@@ -171,10 +171,11 @@ struct WorkspaceDispatchAreaReadTests {
         #expect(final.components.shares?.isEmpty != false)
         #expect(final.context.notes[old.id]?.eligible == false)
         let lookupBodies = bodies.filter { $0.contains("search_workspace(query)") }
-        #expect(lookupBodies.count == (isolated ? 0 : 2))
+        let invalidated = mode == "revoke" || mode == "changedModel"
+        #expect(lookupBodies.count == (isolated ? 0 : invalidated ? 2 : 3))
         let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") || $0.contains("medical record 888") }
         #expect(!leakedBeforeRead)
-        if mode == "revoke" || mode == "changedModel" {
+        if invalidated {
             #expect(outcome == .waiting)
             #expect(bodies.count == 2 && final.app.chats[0].messages.count == 1)
             await #expect(throws: (any Error).self) { try await current.resumeTask(task, deviceID: peer) }
