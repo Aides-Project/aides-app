@@ -1,0 +1,5 @@
+{
+  "presentationVersion": 3,
+  "title": "@l10n:guide.title",
+  "layout": [{"type":"text","text":"@l10n:guide.body"}]
+}

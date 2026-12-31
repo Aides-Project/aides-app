@@ -1,0 +1,34 @@
+{
+  "configuration": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["libraryID"],
+    "properties": {
+      "libraryID": {"title":"@l10n:field.library","description":"@l10n:hint.library","type":"string","minLength":1,"maxLength":24},
+      "showNotes": {"title":"@l10n:field.notes","type":"boolean","default":false},
+      "threshold": {"title":"@l10n:field.threshold","type":"integer","minimum":-30,"maximum":30,"default":0},
+      "ratio": {"title":"@l10n:field.ratio","type":"number","minimum":0,"maximum":1,"default":0.5},
+      "price": {"title":"@l10n:field.price","type":"string","format":"decimal","scale":2},
+      "style": {"title":"@l10n:field.style","type":"string","enum":["A4","A5"],"default":"A5"},
+      "labels": {"title":"@l10n:field.labels","type":"array","items":{"type":"string","minLength":1},"maxItems":10},
+      "columns": {"title":"@l10n:field.columns","type":"array","items":{"type":"string","enum":["ISBN","ISSN","DOI"]},"default":["ISBN"]},
+      "onDay": {"title":"@l10n:field.day","type":"string","format":"date"},
+      "atTime": {"title":"@l10n:field.instant","type":"string","format":"date-time"},
+      "collection": {"title":"@l10n:field.collection","type":"string","format":"dataset"},
+      "related": {"title":"@l10n:field.related","type":"array","items":{"type":"string","format":"dataset"},"maxItems":3}
+    }
+  },
+  "datasets": [
+    {"id":"library","name":"Library","version":1,"collections":[
+      {"id":"books","schema":{"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"}},"required":["id","title"]}}
+    ]}
+  ],
+  "operations": [
+    {
+      "id":"list","name":"List books","effects":["read"],"availability":["automation"],
+      "input":{"type":"object","properties":{"limit":{"type":"integer","title":"Books per run","minimum":1,"maximum":50,"default":5}}},
+      "output":{"type":"object"},
+      "execution":{"adapter":"storage","action":"list","collection":"books"}
+    }
+  ]
+}

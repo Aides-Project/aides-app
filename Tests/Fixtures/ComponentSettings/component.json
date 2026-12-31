@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "minAidesVersion": "0.8.6",
+  "id": "reading-log",
+  "name": "Reading log",
+  "version": "1.0.0",
+  "connectors": [
+    {"id":"reading","name":"Reading log","entry":"connectors/reading.json"}
+  ],
+  "views": [
+    {"id":"guide","name":"Guide","entry":"views/guide.json"}
+  ]
+}

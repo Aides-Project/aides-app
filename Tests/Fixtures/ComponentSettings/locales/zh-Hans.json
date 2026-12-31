@@ -1,0 +1,17 @@
+{
+  "guide.title": "阅读记录",
+  "guide.body": "打开阅读记录的来源即可编辑设置。",
+  "field.library": "图书馆编号",
+  "hint.library": "保留开头的零，例如 007。",
+  "field.notes": "包含笔记",
+  "field.threshold": "提醒偏移天数",
+  "field.ratio": "阅读目标比例",
+  "field.price": "价格上限",
+  "field.style": "纸张大小",
+  "field.labels": "标签",
+  "field.columns": "标识符",
+  "field.day": "开始日期",
+  "field.instant": "截止时间",
+  "field.collection": "阅读清单",
+  "field.related": "相关集合"
+}

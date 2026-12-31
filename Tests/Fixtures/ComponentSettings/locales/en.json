@@ -1,0 +1,17 @@
+{
+  "guide.title": "Reading log",
+  "guide.body": "Open the reading log source to edit its settings.",
+  "field.library": "Library code",
+  "hint.library": "Keep leading zeros, as in 007.",
+  "field.notes": "Include notes",
+  "field.threshold": "Reminder offset (days)",
+  "field.ratio": "Reading goal",
+  "field.price": "Price limit",
+  "field.style": "Paper size",
+  "field.labels": "Tags",
+  "field.columns": "Identifiers",
+  "field.day": "Start date",
+  "field.instant": "Closing time",
+  "field.collection": "Reading list",
+  "field.related": "Related collections"
+}

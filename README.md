@@ -87,6 +87,8 @@ To remove a member from one Area, choose **Remove** on its card and review the a
 
 New installations, updates and repairs require the official signed catalog. Previously installed local and community packages retain their own identities and data. You can turn off individual features or remove these packages. An official component with a matching name cannot adopt their access. Developers can validate and package their checkouts with the [component CLI](https://github.com/Aides-Project/components).
 
+For activation, binding edits and automation inputs, see [Declare settings on a component entry](Tests/Fixtures/ComponentSettings.md).
+
 See the [Writing template](https://github.com/Aides-Project/template-comp-repo) and the source projects for [Library](https://github.com/Aides-Project/comp-library), [GitHub](https://github.com/Aides-Project/comp-github), [Finance](https://github.com/Aides-Project/comp-finance) and [Calendar](https://github.com/Aides-Project/comp-calendar).
 
 ## Build and test
