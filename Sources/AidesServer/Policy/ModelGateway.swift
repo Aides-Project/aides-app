@@ -199,7 +199,11 @@ struct ModelGateway: Sendable {
             requiresCompleteOutput: purpose != .reply || policy.agentToolStep != nil || policy.browseCheck != nil || input.responseFunctions != nil)
         let teamLookup = purpose == .lookup && (policy.subagent != nil ||
             current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
-        request.rejectsProviderRefusal = policy.browseCheck != nil || ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
+        // A planner or worker channel consumes decisions, not display text.
+        // Never reinterpret a refusal or flatten mixed provider items into one.
+        let deciding = purpose == .lookup && current.context.requests[policy.claim.run.id]?.permitsContinuedPlanning == true
+        request.requiresSingleDecision = deciding && (model.kind == .chatGPT || model.kind == .openAI)
+        request.rejectsProviderRefusal = request.requiresSingleDecision || policy.browseCheck != nil || ((policy.claim.isHomeResearch || policy.agentToolStep != nil) && purpose == .reply) ||
             (teamLookup && (model.kind == .chatGPT || model.kind == .openAI))
         #if DEBUG
         if policy.checkSyntheticWalk != nil { request.rejectsProviderRefusal = true }

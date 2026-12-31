@@ -107,6 +107,9 @@ public struct ModelRequest: Sendable {
     // Subscription tool turns currently have only the single-message
     // contract. Unnegotiated provider tools must never be flattened into it.
     package var requiresSingleToolMessage = false
+    // Text planners also get one complete message. Older providers may omit
+    // the item status when the enclosing response already says completed.
+    package var requiresSingleDecision = false
 
     public init(
         provider: ModelProvider, endpoint: URL, model: String, apiKey: String? = nil, context: ModelContext,

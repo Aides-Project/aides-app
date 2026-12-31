@@ -11,7 +11,7 @@ extension ModelClient {
         if let functions = request.context.responseFunctions {
             return try await generateWithFunctions(request, endpoint: endpoint, functions: functions)
         }
-        let (response, networkBytes) = try await post(
+        let http = try modelPOST(
             endpoint,
             payload: OpenAIInput(
                 model: request.model,
@@ -19,9 +19,18 @@ extension ModelClient {
                 input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
                 maxOutputTokens: request.maxOutputTokens
             ),
-            headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())],
-            expecting: OpenAIOutput.self
+            headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())]
         )
+        let payload = try await exchange(http)
+        try Task.checkCancellation()
+        let response = try ModelTransport.decode(OpenAIOutput.self, from: payload)
+        if request.requiresSingleDecision && response.status == "completed" {
+            guard let frame = try? ComponentJSONDocument.decode(payload.body, path: "decision") else {
+                throw ModelExecutionError.rejected
+            }
+            try validateSingleMessage(frame, requireItemStatus: false)
+        }
+        let networkBytes = (http.httpBody?.count ?? 0) + payload.body.count
         // Never flatten a typed refusal into a possible JSON instruction
         // or evidence report, even if another content item looks valid.
         if request.rejectsProviderRefusal && response.output?.contains(where: \.refused) == true {
@@ -44,12 +53,34 @@ extension ModelClient {
             input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
             maxOutputTokens: nil, stream: true
         ))
-        let events = OpenAIStream(onText: onText, singleMessage: request.requiresSingleToolMessage)
+        let events = OpenAIStream(onText: onText,
+                                  singleMessage: request.requiresSingleToolMessage || request.requiresSingleDecision,
+                                  requireItemStatus: request.requiresSingleToolMessage)
         let bytes = try await exchangeLines(http) { line in
             try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
         }
         return try await events.result(networkBytes: bytes + (http.httpBody?.count ?? 0))
     }
+}
+
+/// A text command has exactly one author and one content part. Provider
+/// tools, typed refusals and partial siblings are not text to concatenate.
+private func validateSingleMessage(_ response: ComponentJSON, requireItemStatus: Bool,
+                                   accumulated: String = "") throws {
+    guard response["status"]?.stringValue == "completed",
+          response["error"] ?? .null == .null, response["refusal"] ?? .null == .null,
+          response["incomplete_details"] ?? .null == .null,
+          let output = response["output"]?.arrayValue else { throw ModelExecutionError.rejected }
+    let visible = output.filter { $0["type"]?.stringValue != "reasoning" }
+    guard visible.count == 1, let item = visible.first,
+          item["type"]?.stringValue == "message", item["role"]?.stringValue == "assistant",
+          item["refusal"] ?? .null == .null,
+          item["status"]?.stringValue == "completed" || (!requireItemStatus && item["status"] == nil),
+          let parts = item["content"]?.arrayValue, parts.count == 1,
+          let part = parts.first, part["type"]?.stringValue == "output_text",
+          let text = part["text"]?.stringValue,
+          accumulated.isEmpty || accumulated.utf8.elementsEqual(text.utf8)
+    else { throw ModelExecutionError.rejected }
 }
 
 private actor OpenAIStream {
@@ -62,10 +93,12 @@ private actor OpenAIStream {
 
     let onText: @Sendable (String) async -> Void
     let singleMessage: Bool
+    let requireItemStatus: Bool
     private var completed: OpenAIOutput?
     private var accumulated = ""
 
-    init(onText: @escaping @Sendable (String) async -> Void, singleMessage: Bool) {
+    init(onText: @escaping @Sendable (String) async -> Void, singleMessage: Bool, requireItemStatus: Bool) {
+        self.requireItemStatus = requireItemStatus
         self.onText = onText
         self.singleMessage = singleMessage
     }
@@ -88,17 +121,8 @@ private actor OpenAIStream {
             if event.type == "response.completed" {
                 // No implicit switch to provider functions, even if the
                 // same stream also contains a valid-looking text command.
-                guard let response = frame["response"], response["error"] ?? .null == .null,
-                      response["incomplete_details"] ?? .null == .null,
-                      let output = response["output"]?.arrayValue else { throw ModelExecutionError.rejected }
-                let visible = output.filter { $0["type"]?.stringValue != "reasoning" }
-                guard visible.count == 1, let item = visible.first, item["type"]?.stringValue == "message",
-                      item["role"]?.stringValue == "assistant", item["status"]?.stringValue == "completed",
-                      let parts = item["content"]?.arrayValue, parts.count == 1,
-                      let part = parts.first, part["type"]?.stringValue == "output_text",
-                      let text = part["text"]?.stringValue,
-                      accumulated.isEmpty || accumulated.utf8.elementsEqual(text.utf8)
-                else { throw ModelExecutionError.rejected }
+                guard let response = frame["response"] else { throw ModelExecutionError.rejected }
+                try validateSingleMessage(response, requireItemStatus: requireItemStatus, accumulated: accumulated)
             }
         }
         if rejectRefusal {
