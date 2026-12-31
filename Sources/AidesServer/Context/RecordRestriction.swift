@@ -51,6 +51,7 @@ struct RecordRestriction: Sendable, Equatable {
     let cloudKey: String?
     private let filtered: Bool
     private let exactTitle: String?
+    private let filterFields: [String]
 
     // Run the structural checks for every selector while resolving the
     // entire batch. In particular an open "filter": object in an operation
@@ -128,6 +129,14 @@ struct RecordRestriction: Sendable, Equatable {
         // An additional predicate (including ids) changes the meaning of an
         // empty result. Never describe such a query as a title-only check.
         filtered = input["filter"] != nil || input["where"] != nil || input["ids"] != nil
+        // Keep only schema names already visible in the matching menu.
+        // Never echo model-provided values, host row ids or query fragments.
+        if input["ids"] == nil, input["where"] == nil, let pairs = input["filter"]?.objectValue,
+           Set(pairs.keys).isSubset(of: action.listFilterNames.sorted().prefix(16)) {
+            filterFields = pairs.keys.sorted()
+        } else {
+            filterFields = []
+        }
         if input["ids"] == nil, input["where"] == nil, input["filter"]?.objectValue?.count == 1 {
             exactTitle = input["filter"]?["title"]?.stringValue
         } else if input["ids"] == nil, input["filter"] == nil, let terms = input["where"]?.arrayValue,
@@ -177,6 +186,10 @@ struct RecordRestriction: Sendable, Equatable {
             // In particular total == 0 and an empty later page are distinct.
             var applied: [String:CJ] = ["filtered":.bool(filtered), "offset":.int(offset), "limit":.int(limit)]
             if let title = titleLiteral(in:question) { applied["titleEquals"] = .string(title) }
+            if total == 0, !filterFields.isEmpty {
+                applied["filterFields"] = .array(filterFields.map(CJ.string))
+                if let field { applied["returnColumn"] = .string(field) }
+            }
             output["applied"] = .object(applied)
         }
         if field != nil || keepingRowIDs {

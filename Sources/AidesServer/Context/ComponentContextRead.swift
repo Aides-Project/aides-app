@@ -60,11 +60,18 @@ struct ComponentContextRead: Sendable {
         }
         return filter["additionalProperties"] == .bool(false) ? [] : listFieldNames
     }
+    // "title" is the same display field the storage projection uses.
+    // A column that cannot be matched here must not become an example.
+    var canMatchTitle: Bool {
+        listSelectors["title"]?["type"] == .string("string") &&
+            listFilterNames.sorted().prefix(16).contains("title")
+    }
     var listMenuFields: String {
         let filters = listFilterNames.sorted().prefix(16)
         let columns = listFieldNames.sorted().prefix(16)
         let selectors = filters.isEmpty ? "" : " input.filter {" + filters.joined(separator: ",") + "}"
-        return selectors + (columns.isEmpty ? " counts only" : " output column {" + columns.joined(separator: ",") + "}")
+        let title = canMatchTitle ? " row name = input.filter.title" : ""
+        return title + selectors + (columns.isEmpty ? " counts only" : " output column {" + columns.joined(separator: ",") + "}")
     }
     var localAreaList = false
     var workspaceSafeList = false

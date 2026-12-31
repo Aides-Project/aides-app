@@ -589,8 +589,17 @@ struct TurnSession: Sendable {
             if !lists.isEmpty, !request.permitsSubagents, request.basis?.defaultTools == true {
                 lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
             }
-            if lists.contains(where: { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }) {
-                lines.append(#"For a named row in a paged list use {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"<filter field>":"<exact value>"},"limit":1},"column":"<output field>"}]}. For independent rows or tables put one such object per lookup in the same requests array. Each needs its own handle, input and column."#)
+            let searchable = lists.filter { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }
+            if !searchable.isEmpty {
+                let named = searchable.contains(where: \.canMatchTitle)
+                let key = named ? "title" : "<filter field>"
+                if named {
+                    lines.append("For the value of a column on a named row, match the row name using title where listed. Filter by another field only if the user gives a condition on that field. The column to return does not identify the row.")
+                }
+                lines.append(#"Example: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"\#(key)":"<exact value>"},"limit":1},"column":"<output field>"}]}. For multiple reads include each object once, separated by commas in one requests array."#)
+                if checked.contains(where: { $0.operation == .read_operation && $0.outcome == .noMatch }) {
+                    lines.append("A zero total means no match under the applied conditions. Compare filterFields with the question. If you used the wrong field, request only the missing check with the intended constraints. Keep successful results.")
+                }
             } else if lists.contains(where: ReadConditions.pagedList) {
                 lines.append(#"Paged read shape: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":1},"column":"<listed column>"}]}. Include required input fields. A ? marks optional fields."#)
             } else {
@@ -1452,15 +1461,71 @@ struct TurnSession: Sendable {
             }
         }
 
-        let scopes: [String: Scope]
+        enum Restriction: Sendable {
+            case sameReads([String: Scope])
+            case fresh(Set<String>)
+        }
+        let restriction: Restriction
         let feedback: String
         var description: String { feedback }
 
-        func accepts(_ batch: [Lookup]) -> Bool {
-            if batch.isEmpty { return true } // The model may always decline.
-            guard batch.count == scopes.count, Set(batch.compactMap(\.handle)).count == scopes.count else { return false }
-            return batch.allSatisfy { scopes[$0.handle ?? ""]?.accepts($0) == true }
+        func accepts(_ batch: [Lookup], in turn: TurnSession) -> Bool {
+            if batch.isEmpty { return true }
+            guard Set(batch.compactMap(\.handle)).count == batch.count else { return false }
+            switch restriction {
+            case .sameReads(let scopes):
+                return batch.count == scopes.count &&
+                    batch.allSatisfy { scopes[$0.handle ?? ""]?.accepts($0) == true }
+            case .fresh(let handles):
+                let message = turn.base.currentMessage
+                guard message.role == .user, message.sourceMessageID == turn.request.origin else { return false }
+                return batch.allSatisfy { op in
+                    guard op.op == .read_operation, let handle = op.handle, handles.contains(handle),
+                          let action = turn.catalog.operations.first(where: { $0.handle + turn.actionSuffix == handle }),
+                          let column = op.column, action.listFieldNames.sorted().prefix(16).contains(column),
+                          let input = op.input?.objectValue, Set(input.keys) == ["filter","limit"],
+                          input["limit"]?.intValue == 1, let pairs = input["filter"]?.objectValue,
+                          pairs.count == 1, let (key, value) = pairs.first,
+                          action.listFilterNames.sorted().prefix(16).contains(key),
+                          let literal = value.stringValue, (1...96).contains(literal.utf8.count),
+                          !literal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          Data(message.text.utf8).range(of: Data(literal.utf8)) != nil else { return false }
+                    return true
+                }
+            }
         }
+    }
+
+    private func safeList(_ handle: String, access: TurnAccess) -> ComponentContextRead? {
+        guard advertised.contains(handle),
+              let action = catalog.operations.first(where: { $0.handle + actionSuffix == handle }),
+              action.workspaceSafeList, ReadConditions.pagedList(action), !action.mutatingAction,
+              permitted(action), catalog.unambiguous(action),
+              let live = try? access.catalog.operation(action.location), live.workspaceSafeList,
+              live.dependency == action.dependency, access.catalog.unambiguous(live), permitted(live) else { return nil }
+        return action
+    }
+
+    // Never interpret pieces of a malformed frame. A new decision starts
+    // from the live read menu and original question, never the broken text.
+    private func syntaxCorrection(_ output: String, latest: @Sendable () async -> ServerState) async throws -> ListCorrection? {
+        guard listCorrection == nil, request.basis?.defaultTools == true, !request.permitsSubagents,
+              totalLookups == 1, reads == 0, checked.isEmpty, withdrawn.isEmpty, mailSources.isEmpty,
+              request.steering.sequence == 0, readBarrier == .ready, output.utf8.count <= 4096,
+              output.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
+              (try? JSONSerialization.jsonObject(with: Data(output.utf8), options: .fragmentsAllowed)) == nil
+        else { return nil }
+        let access = try beforeLookup(await latest())
+        let handles = Set(offers.compactMap { offer -> String? in
+            guard offer.op == "read_operation", let action = safeList(offer.handle, access: access),
+                  !action.listFilterNames.isEmpty else { return nil }
+            return offer.handle
+        })
+        guard !handles.isEmpty else { return nil }
+        let feedback = "Invalid JSON. No operation ran. Propose one new JSON object or answer. " +
+            "Only these read_operation handles can be used once each: " + handles.sorted().joined(separator: ", ") +
+            ". Each needs one exact string filter from the question, limit 1 and one output column."
+        return .init(restriction: .fresh(handles), feedback: feedback)
     }
 
     private func correction(for batch: [Lookup], access: TurnAccess) -> ListCorrection? {
@@ -1469,12 +1534,8 @@ struct TurnSession: Sendable {
         var scopes = [String:ListCorrection.Scope]()
         var problems = [String]()
         for op in batch {
-            guard op.op == .read_operation, let handle = op.handle, scopes[handle] == nil, advertised.contains(handle),
-                  let action = catalog.operations.first(where: { $0.handle + actionSuffix == handle }),
-                  action.workspaceSafeList, ReadConditions.pagedList(action), !action.mutatingAction,
-                  permitted(action), catalog.unambiguous(action),
-                  let live = try? access.catalog.operation(action.location), live.workspaceSafeList,
-                  live.dependency == action.dependency, access.catalog.unambiguous(live), permitted(live),
+            guard op.op == .read_operation, let handle = op.handle, scopes[handle] == nil,
+                  let action = safeList(handle, access: access),
                   let fields = op.input?.objectValue, Set(fields.keys).isSubset(of: ["limit", "filter", "column"]),
                   fields["limit"] == nil || (1...RecordRestriction.maximumRows).contains(fields["limit"]?.intValue ?? 0),
                   fields["column"] == nil || (op.column == nil && fields["column"]?.stringValue != nil)
@@ -1507,7 +1568,7 @@ struct TurnSession: Sendable {
         let feedback = problems.joined(separator: " ") +
             " No operation ran. Reissue all requests with the same handles, matches and restrictions or answer without reading." +
             " Supply input.limit (integer 1...\(RecordRestriction.maximumRows)). Put column beside input, never inside it."
-        return .init(scopes: scopes, feedback: feedback)
+        return .init(restriction: .sameReads(scopes), feedback: feedback)
     }
 
     mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
@@ -1521,7 +1582,10 @@ struct TurnSession: Sendable {
         // Both modes may fall back on malformed output. Only legacy callers treat
         // an invalid handle in an otherwise valid batch as a hard error.
         let batch: [Lookup]
-        do { batch = try Lookup.parse(output) } catch { throw LookupFailure.invalidResponse }
+        do { batch = try Lookup.parse(output) } catch {
+            if correctingLists, let correction = try await syntaxCorrection(output, latest: latest) { throw correction }
+            throw LookupFailure.invalidResponse
+        }
         do { return try await runBatch(batch, latest: latest, correctingLists: correctingLists) }
         catch is LookupFailure where mode == .legacy {
             throw StorageError("Unknown or expired lookup handle.")
@@ -1550,7 +1614,12 @@ struct TurnSession: Sendable {
                ($0.op == .read_resource && supplements[$0.handle ?? ""] != nil) }) {
             throw LookupFailure.mixedPrerequisite
         }
-        if let listCorrection, !listCorrection.accepts(batch) { throw LookupFailure.invalidResponse }
+        if let listCorrection {
+            guard listCorrection.accepts(batch, in: self),
+                  batch.allSatisfy({ safeList($0.handle ?? "", access: access) != nil }) else {
+                throw LookupFailure.invalidResponse
+            }
+        }
         let targets: [SourceLocation?]
         do {
             targets = try batch.map(resolve)

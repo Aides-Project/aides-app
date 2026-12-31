@@ -113,6 +113,78 @@ struct OrdinaryListContractTests {
         #expect(page["items"] == .array([.object(["title": .string("North")])]))
     }
 
+    @Test func hiddenTitleAndDiscardedFramesCannotBecomeSelectors() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        var (turn, claim) = try await RecordBindingTests().prepare(f, "Look for a note matching Blue.",
+                                                                  ordinary: true, readerFields: ["note"])
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("No directory")
+            return
+        }
+        let reads = turn.offers.filter { $0.op == "read_operation" }
+        try #require(reads.count == 2)
+        #expect(reads.allSatisfy { $0.name.contains("filter {note}") && !$0.name.contains("title") })
+        #expect(!plan.input.applicationInstructions.contains(#""title":"<exact value>""#))
+        let invalid = [#"{"action":"answer","action":"answer"}"#, #"{"requests":[]}"#,
+                       #"{"requests":[{"op":"invoke_operation","input":{}}]}"#,
+                       "{" + String(repeating: "x", count: 4096)]
+        for raw in invalid {
+            await #expect(throws: LookupFailure.self) {
+                try await turn.evaluate(raw, latest: latest, correctingLists: true)
+            }
+        }
+        turn.retainOffers([])
+        await #expect(throws: LookupFailure.self) {
+            try await turn.evaluate(#"{"requests":[}"#, latest: latest, correctingLists: true)
+        }
+        #expect((await latest()).agentReceipts(claim.run.id).isEmpty)
+    }
+
+    @Test func filterRoleAndOutputRoleRemainIndependent() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let helper = RecordBindingTests()
+        var (turn, claim) = try await helper.prepare(f, "Read North's note in Harbor Index. Which title has note Harbor-old?",
+                                                     ordinary: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        _ = try turn.prepareLookup(model: f.model)
+        let list = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.contains("Harbor") })
+        #expect(list.name.contains("row name = input.filter.title"))
+        let empty = helper.read(list.handle, #"{"filter":{"note":"North"},"limit":1}"#, column: "note")
+        _ = try await turn.evaluate(empty, latest: latest)
+        let rows = await latest().agentReceipts(claim.run.id)
+        try #require(rows.count == 1)
+        let receipt = try #require(rows.first?.1["preview"]?.stringValue)
+        let page = try ComponentJSONDocument.decode(Data(receipt.utf8), path: "empty")
+        #expect(page["total"] == .int(0) && page["items"] == .array([]))
+        #expect(page["applied"]?["filterFields"] == .array([.string("note")]))
+        #expect(page["applied"]?["returnColumn"] == .string("note"))
+        #expect(page["applied"]?["titleEquals"] == nil && !receipt.contains("North"))
+        guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Missing planner receipt")
+            return
+        }
+        let frame = try plan.input.reviewableText()
+        #expect(frame.contains("zero total"))
+        // The wire encodes a progress block as JSON, including any literal
+        // quotes and list brackets inside the receipt string.
+        let blocks = frame.split(separator: "\n").compactMap {
+            try? JSONDecoder().decode(ContextBlock.self, from: Data($0.utf8))
+        }
+        #expect(blocks.contains { $0.kind == .progress && $0.text.contains(receipt) })
+        // This is the inverse query: the condition is on the note itself.
+        let inverse = helper.read(list.handle, #"{"filter":{"note":"Harbor-old"},"limit":1}"#, column: "title")
+        _ = try await turn.evaluate(inverse, latest: latest)
+        let refs = try turn.plan(.reply, model: f.model).input.blocks.filter { $0.kind == .reference }
+        #expect(refs.contains { $0.text.contains(#""title":"East""#) })
+        #expect(!refs.contains { $0.text.contains("Harbor-new") || $0.text.contains("Q17") })
+        #expect(await latest().agentReceipts(claim.run.id).count == 2)
+    }
+
     enum Retry: CaseIterable, Sendable {
         case both, second, repeatInvalid, broaden, substitute, decline, revoked
         var succeeds: Bool { self == .both || self == .second }
@@ -120,8 +192,8 @@ struct OrdinaryListContractTests {
 
     // Both connectors have identical row keys and titles, but different answers.
     // The first proposal must have no effects, even when its first item is valid.
-    @Test(arguments: Retry.allCases)
-    func correctedBatchIsANewBoundedProposal(_ retry: Retry) async throws {
+    @Test(arguments: Retry.allCases, [false, true])
+    func correctedBatchIsANewBoundedProposal(_ retry: Retry, _ malformed: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let (turn, claim) = try await RecordBindingTests().prepare(f, "Compare North's note in Harbor Index and Studio Index.", ordinary: true)
@@ -148,6 +220,7 @@ struct OrdinaryListContractTests {
                     let input = request.context
                     let text = try input.reviewableText()
                     let planning = Flagship.Frame.isLookup(input.applicationInstructions)
+                    #expect(!text.contains("discarded-fragment"))
                     let delivered = n >= 3 && retry.succeeds
                     #expect(invokes.withLock { $0 } == (delivered ? 2 : 0))
                     #expect(received.withLock { $0.count } == (delivered ? 2 : 0))
@@ -162,6 +235,7 @@ struct OrdinaryListContractTests {
                     }
                     if n == 2 {
                         #expect(text.contains("No operation ran."))
+                        #expect(text.contains("Invalid JSON.") == malformed)
                         if retry == .revoked { try await store.update { $0.detach([revoke]) } }
                     }
                     let reads = input.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
@@ -173,7 +247,9 @@ struct OrdinaryListContractTests {
                         let filter = retry == .broaden ? "" : #","filter":{"title":"\#(retry == .substitute ? "East" : "North")"}"#
                         return #"{"op":"read_operation","handle":"\#(read.handle)","input":{"limit":1\#(filter)},"column":"note"}"#
                     }
-                    let output = #"{"requests":[\#(requests.joined(separator: ","))]}"#
+                    let output = malformed && (n == 1 || retry == .repeatInvalid)
+                        ? #"{"requests":[\#(requests[0]) {"handle":"discarded-fragment"}]}"#
+                        : #"{"requests":[\#(requests.joined(separator: ","))]}"#
                     return ModelOutput(text: output, inputTokens: 12, outputTokens: 4)
                 }) { await runtime.run() }
             }
