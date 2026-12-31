@@ -6,6 +6,53 @@ import Foundation
 import Synchronization
 import Testing
 
+/// Use the same pairing token digest that workspace middleware pins. A
+/// fixture must never authorize a review by passing a device UUID alone.
+struct PairedReviewClient: Sendable {
+    let service: AidesService
+    let session: WorkspaceSession
+    var id: UUID { session.device }
+
+    init(_ service: AidesService, workspace: UUID, pairing: PairingResult) {
+        self.service = service
+        session = WorkspaceSession(workspace: workspace, device: pairing.deviceID,
+                                   credential: AidesServer.Host.digest(pairing.token))
+    }
+
+    func review(_ task: UUID, decision: AgentActionReviews.Decision? = nil) async throws -> AgentActionReviewState {
+        try await WorkspaceSession.$current.withValue(session) {
+            try await service.reviewToolAction(task: task, device: id, decision: decision)
+        }
+    }
+
+    func pending(_ task: UUID) async throws -> (prompt: AgentActionPrompt, proof: String) {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let response = try await review(task)
+            if let prompt = response.pending {
+                let proof = try #require(response.proof)
+                try #require(proof.utf8.count == 64 && proof.allSatisfy(\.isHexDigit))
+                return (prompt, proof)
+            }
+            #expect(response.proof == nil)
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        throw ModelExecutionError.unexpectedResponse
+    }
+
+    func reject(_ task: UUID, prompt: UUID, proof: String, allow: Bool = true) async {
+        await #expect(throws: (any Error).self) {
+            try await review(task, decision: .init(id: prompt, allow: allow, proof: proof))
+        }
+    }
+
+    func decide(_ prompt: AgentActionPrompt, proof: String, allow: Bool) async throws {
+        let reply = try await review(prompt.task, decision: .init(id: prompt.id, allow: allow, proof: proof))
+        #expect(reply.pending == nil && reply.proof == nil)
+        await reject(prompt.task, prompt: prompt.id, proof: proof, allow: allow)
+    }
+}
+
 /// Fixed provider frames exercise the ordinary message route, including
 /// pending reviews and the actual ledger. Neither adapter can do real I/O.
 struct OrdinaryHostToolTests {
@@ -36,6 +83,8 @@ struct OrdinaryHostToolTests {
     private static let paper = "Swatch P843 · 雾蓝"
     private static let filename = "Palette.md"
     private static let previous = ["Earlier question Q83", "Earlier answer A94"]
+    private static let translation = "请把「只在本机」翻译成英文，保留引号。"
+    private static let translated = "“Only on this Mac”"
 
     private actor Probe: WebAccess, TerminalAccess {
         private let withDocument: Bool
@@ -108,8 +157,13 @@ struct OrdinaryHostToolTests {
 
         func local(_ request: ModelRequest) throws -> ModelOutput {
             try #require(request.provider == .stub && request.apiKey == nil)
+            try #require(request.model == "context-fixture")
+            if script.isEmpty {
+                #expect(request.context.currentMessage.text.utf8.elementsEqual(translation.utf8))
+            }
             let action = try next(request.context.reviewableText())
-            return ModelOutput(text: try action?.arguments(textProtocol: true) ?? "FINAL74", inputTokens: 22, outputTokens: 8)
+            let answer = script.isEmpty ? translated : "FINAL74"
+            return ModelOutput(text: try action?.arguments(textProtocol: true) ?? answer, inputTokens: 22, outputTokens: 8)
         }
 
         // Inspect the provider payload itself on every answer step, including
@@ -149,6 +203,16 @@ struct OrdinaryHostToolTests {
         func reply(_ request: URLRequest, stream: Bool) throws -> Data {
             let data = try #require(request.httpBody)
             let body = try ComponentJSONDocument.decode(data, path: "request")
+            let expected = stream ? "Bearer demo-plan" : "Bearer demo-key"
+            let correctAccount = request.value(forHTTPHeaderField: "Authorization") == expected
+            try #require(correctAccount && body["model"]?.stringValue == "gpt-example")
+            if script.isEmpty {
+                let user = try #require(body["input"]?.arrayValue?.last)
+                try #require(user["role"]?.stringValue == "user")
+                let content = user["content"]
+                let text = try #require(content?.stringValue ?? content?.arrayValue?.last?["text"]?.stringValue)
+                #expect(text.utf8.elementsEqual(translation.utf8))
+            }
             let functions = body["tools"]?.arrayValue?.compactMap { $0["name"]?.stringValue } ?? []
             let planning = withDocument && Flagship.Frame.isLookup(body["instructions"]?.stringValue ?? "")
             let action: Action?
@@ -168,7 +232,8 @@ struct OrdinaryHostToolTests {
                         "id": "fc_fixture_\(frames)", "call_id": "call_fixture_\(frames)",
                         "arguments": try action.arguments(textProtocol: false)]
             } else {
-                let text = try action?.arguments(textProtocol: true) ?? (planning ? #"{"action":"answer"}"# : "FINAL74")
+                let answer = script.isEmpty ? translated : "FINAL74"
+                let text = try action?.arguments(textProtocol: true) ?? (planning ? #"{"action":"answer"}"# : answer)
                 item = ["type": "message", "role": "assistant", "status": "completed",
                         "content": [["type": "output_text", "text": text]]]
             }
@@ -200,18 +265,8 @@ struct OrdinaryHostToolTests {
         }
     }
 
-    private func pending(_ service: AidesService, task: UUID, owner: UUID) async throws -> AgentActionPrompt {
-        let deadline = ContinuousClock.now + .seconds(8)
-        repeat {
-            if let prompt = try await service.reviewToolAction(task: task, device: owner, decision: nil).pending {
-                return prompt
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        } while ContinuousClock.now < deadline
-        throw ModelExecutionError.unexpectedResponse
-    }
-
-    private func check(_ route: Route, _ scope: Scope, _ actions: [Action], end: End = .approve) async throws {
+    private func check(_ route: Route, _ scope: Scope, _ actions: [Action], end: End = .approve,
+                       peerInitiates: Bool = false) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -233,14 +288,19 @@ struct OrdinaryHostToolTests {
         let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) {
             #","context_window":32768"#
         }
-        let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
-        let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
         let workspace = try #require(await service.store.snapshot().workspaceID)
+        let studio = PairedReviewClient(service, workspace: workspace,
+            pairing: try await service.pair(code: host.createInvite(), name: "Fixture"))
+        let laptop = PairedReviewClient(service, workspace: workspace,
+            pairing: try await service.pair(code: host.createInvite(), name: "Peer"))
+        let requester = peerInitiates ? laptop : studio
+        let other = peerInitiates ? studio : laptop
+        let owner = requester.id
         var registration = DeviceCall(.register, workspace: workspace)
-        registration.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
-        registration.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
-        _ = try await service.deviceCall(registration, device: owner)
-        let model = try await install(route, service: service, owner: owner)
+        registration.profile = .init(studio.id, alias: "Studio", description: host.deviceDescription)
+        registration.localProof = try host.createDesktopProof(workspace: workspace, device: studio.id)
+        _ = try await service.deviceCall(registration, device: studio.id)
+        let model = try await install(route, service: service, owner: studio.id)
         let area = scope == .document ? Area(name: "Studio", icon: .book, sortOrder: 0) : nil
         if let area {
             try await service.store.update { $0.app.areas.append(area); $0.revise() }
@@ -270,6 +330,8 @@ struct OrdinaryHostToolTests {
         } else { document = nil }
         let state = await service.store.snapshot()
         let offer = try #require(state.agentToolOffer(for: owner))
+        try #require(offer.version == 4 && offer.host == studio.id && offer.workspace == workspace)
+        #expect(state.agentToolOffer(for: other.id) == offer)
         var selection = TurnSelection(revision: state.contextRevision ?? 0)
         selection.modelID = model.id
         selection.connectionID = target.connectionID
@@ -284,74 +346,87 @@ struct OrdinaryHostToolTests {
             selection.documents = [option.id]
             #expect(!selection.lookup)
         }
-        let request = NewMessage(text: "Pick a colour.", modelID: model.id, approveCloud: !model.kind.isLocal,
+        let request = NewMessage(text: actions.isEmpty ? Self.translation : "Pick a colour.",
+            modelID: model.id, approveCloud: !model.kind.isLocal,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: scope == .plain ? nil : selection, expectedRoute: target, requestID: UUID())
-        try #require(request.inputPolicyVersion == 3 && request.selection?.agentTools == nil && request.agentToolProof == nil)
-        let queued = try await service.message(in: chat, input: request, deviceID: owner)
+        try #require(request.inputPolicyVersion == 4 && request.selection?.agentTools == nil && request.agentToolProof == nil)
+        let queued = try await WorkspaceSession.$current.withValue(requester.session) {
+            try await service.message(in: chat, input: request, deviceID: owner)
+        }
         let claim = try #require(try await service.store.claimQueuedReply())
         let task = claim.run.id
         let queuedSummary = try #require(queued.tasks.first { $0.id == task })
         #expect(queuedSummary.status == .queued && queuedSummary.agentActionReview != true)
-        let live = await service.store.snapshot().chatState(for: owner)
-        let running = try #require(live.tasks.first { $0.id == task })
         let ordinary = scope != .messageOnly
-        #expect(running.status == .running && (running.agentActionReview == true) == ordinary)
+        let live = await service.store.snapshot()
+        let pin = try #require(live.context.requests[task])
+        #expect(pin.deviceID == owner && pin.modelID == target.modelID)
+        #expect(pin.connectionID == target.connectionID && pin.credentialRevision == target.credentialRevision)
         if ordinary {
-            #expect(try await service.reviewToolAction(task: task, device: owner, decision: nil).pending == nil)
+            #expect(pin.ordinaryHostOffer == offer)
+            #expect(pin.basis?.ordinaryToolsVersion == 2)
+        }
+        for client in [studio, laptop] {
+            let running = try #require(live.chatState(for: client.id).tasks.first { $0.id == task })
+            #expect(running.status == .running && (running.agentActionReview == true) == ordinary)
+            if ordinary {
+                let idle = try await client.review(task)
+                #expect(idle.pending == nil && idle.proof == nil)
+            } else {
+                await #expect(throws: (any Error).self) { try await client.review(task) }
+            }
         }
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
             registry: registry, useLoop: true, web: probe, terminal: probe)
         let job = Task {
-            await ModelClient.$stubReceiver.withValue({ try await probe.local($0) }) { await runtime.run() }
+            await ModelClient.$stubReceiver.withValue({ request in
+                try #require(route == .local)
+                return try await probe.local(request)
+            }) { await runtime.run() }
         }
         var accepted = [Action]()
         var previousProof: String?
         var seen = Set<UUID>()
         do {
             for (i, action) in actions.enumerated() {
-                let prompt = try await pending(service, task: task, owner: owner)
+                let approver = i.isMultiple(of: 2) ? other : requester
+                let observer = i.isMultiple(of: 2) ? requester : other
+                let (prompt, first) = try await approver.pending(task)
+                let (same, second) = try await observer.pending(task)
+                try #require(same == prompt && first != second)
                 let isNew = seen.insert(prompt.id).inserted
                 try #require(isNew)
                 try #require(prompt.task == task && prompt.modelID == model.id && prompt.offer == offer)
+                try #require(prompt.requester == owner && prompt.attempt == claim.owner.attemptID)
                 if document != nil && i > 0 {
                     let pin = try #require(await service.store.snapshot().context.requests[task])
                     #expect(pin.hostActionAttempt == claim.owner.attemptID)
-                    #expect(pin.deviceID == owner && prompt.offer.host == owner && prompt.offer.workspace == workspace)
+                    #expect(pin.deviceID == owner && pin.ordinaryHostOffer == offer)
                 }
                 try #require(prompt.action == action.rawValue && prompt.value.utf8.elementsEqual(action.field.value.utf8))
                 try #require(prompt.offset == (action == .open ? 0 : nil))
                 try #require(prompt.session == (action == .write ? "T1" : nil))
                 try #require(await probe.effects == accepted)
-                await #expect(throws: (any Error).self) {
-                    try await service.reviewToolAction(task: task, device: peer, decision: nil)
-                }
-                let stale = try previousProof ?? host.createDesktopProof(workspace: workspace, device: peer)
-                await #expect(throws: (any Error).self) {
-                    try await service.reviewToolAction(task: task, device: owner,
-                        decision: .init(id: prompt.id, allow: true, proof: stale))
-                }
-                // Even a fresh local proof cannot be spent on another prompt.
-                let wrong = try host.createDesktopProof(workspace: workspace, device: owner)
-                await #expect(throws: (any Error).self) {
-                    try await service.reviewToolAction(task: task, device: owner,
-                        decision: .init(id: UUID(), allow: true, proof: wrong))
-                }
-                let proof = try host.createDesktopProof(workspace: workspace, device: owner)
+                await approver.reject(task, prompt: prompt.id, proof: second)
+                await approver.reject(task, prompt: UUID(), proof: first)
+                if let previousProof { await approver.reject(task, prompt: prompt.id, proof: previousProof) }
+                let legacy = try host.createDesktopProof(workspace: workspace, device: studio.id)
+                await studio.reject(task, prompt: prompt.id, proof: legacy)
+                let (reopened, proof) = try await approver.pending(task)
+                try #require(reopened == prompt)
                 if end == .revoke {
-                    _ = try await service.revoke(owner, deviceID: peer)
-                    await #expect(throws: (any Error).self) {
-                        try await service.reviewToolAction(task: task, device: owner,
-                            decision: .init(id: prompt.id, allow: true, proof: proof))
-                    }
+                    _ = try await service.revoke(owner, deviceID: other.id)
+                    await requester.reject(task, prompt: prompt.id, proof: second)
+                    await approver.reject(task, prompt: prompt.id, proof: proof)
                     break
                 }
                 let allow = end != .declineLast || i + 1 < actions.count
                 try #require(await probe.effects == accepted)
-                _ = try await service.reviewToolAction(task: task, device: owner,
-                    decision: .init(id: prompt.id, allow: allow, proof: proof))
+                try await approver.decide(prompt, proof: proof, allow: allow)
+                await observer.reject(task, prompt: prompt.id, proof: second, allow: !allow)
                 if allow { accepted.append(action) }
                 previousProof = proof
             }
@@ -377,18 +452,43 @@ struct OrdinaryHostToolTests {
         #expect(status == .completed && calls.count == actions.count + 1 + plans)
         #expect(calls.filter { $0.purpose == .reply }.count == actions.count + 1)
         #expect(calls.allSatisfy { $0.receivedAt != nil && $0.modelID == model.id && $0.attemptID == claim.owner.attemptID })
+        let run = try #require(final.runs.first { $0.id == task })
+        let records = (run.hostActionHistory ?? []) + [run.hostReview].compactMap { $0 }
+        try #require(records.count == actions.count)
+        #expect(Set(records.map(\.id)) == seen)
+        #expect(Set(records.map(\.call)).count == actions.count)
+        for (i, record) in records.enumerated() {
+            let approved = i < accepted.count
+            #expect(record.requester == owner && record.executor == studio.id)
+            #expect(record.reviewer == (i.isMultiple(of: 2) ? other.id : owner))
+            #expect(record.action.rawValue == actions[i].rawValue && record.attempt == claim.owner.attemptID)
+            #expect(record.decision == approved && record.status == (approved ? .returned : .declined))
+            #expect((record.resultDigest != nil) == approved)
+            #expect(final.context.calls[record.call]?.taskID == task)
+        }
         if let document {
             #expect(reads.withLock { !$0.isEmpty && Set($0) == [document.id] })
             let sources = try #require(final.context.traces[task]?.sources)
             #expect(sources.filter { $0.kind == .reference }.map(\.location.id) == [document.id])
             #expect(seen.count == actions.count)
         }
-        let view = final.chatState(for: owner)
-        #expect(view.tasks.first { $0.id == task }?.agentActionReview != true)
-        let messages = try #require(view.chats.first { $0.id == chat }?.messages)
-        let text = try #require(messages.first { $0.role == .assistant && $0.id == task }?.text)
-        #expect(text.contains("FINAL74"))
-        if document != nil { #expect(text.contains(Action.open.field.value)) }
+        // Simulate a lost submission response. A retry must not create
+        // another task, send the translation twice, or rerun a host action.
+        let retried = try await WorkspaceSession.$current.withValue(requester.session) {
+            try await service.message(in: chat, input: request, deviceID: owner)
+        }
+        #expect(retried.tasks.contains { $0.id == task && $0.status == .completed })
+        let afterRetry = await service.store.snapshot()
+        #expect(afterRetry.runs.count == final.runs.count && afterRetry.context.calls.count == final.context.calls.count)
+        for client in [studio, laptop] {
+            let view = final.chatState(for: client.id)
+            #expect(view.tasks.first { $0.id == task }?.agentActionReview != true)
+            let messages = try #require(view.chats.first { $0.id == chat }?.messages)
+            let text = try #require(messages.first { $0.role == .assistant && $0.id == task }?.text)
+            if actions.isEmpty { #expect(text == Self.translated) }
+            else { #expect(text.contains("FINAL74")) }
+            if document != nil { #expect(text.contains(Action.open.field.value)) }
+        }
         if actions.contains(.start) { #expect(await probe.closed) }
     }
 
@@ -424,9 +524,14 @@ struct OrdinaryHostToolTests {
     }
 
     @Test(arguments: [Route.api, .subscription, .local])
-    func confirmsEachExactAction(_ route: Route) async throws {
+    func peerTranslationUsesTheSelectedModelOnce(_ route: Route) async throws {
+        try await check(route, .plain, [], peerInitiates: true)
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local], [false, true])
+    func confirmsEachExactAction(_ route: Route, peerInitiates: Bool) async throws {
         try await check(route, route == .subscription ? .emptySelection : .plain,
-                        [.search, .open, .start, .write])
+                        [.search, .open, .start, .write], peerInitiates: peerInitiates)
     }
 
     @Test(arguments: [Route.api, .subscription], [End.approve, .declineLast])
@@ -439,9 +544,9 @@ struct OrdinaryHostToolTests {
         try await check(.api, .emptySelection, action == .write ? [.start, .write] : [action], end: .declineLast)
     }
 
-    @Test(arguments: [Action.search, .start])
-    func revokingOwnerVoidsPendingReview(_ action: Action) async throws {
-        try await check(.local, .plain, [action], end: .revoke)
+    @Test(arguments: [Action.search, .start], [false, true])
+    func revokingOwnerVoidsPendingReview(_ action: Action, peerInitiates: Bool) async throws {
+        try await check(.local, .plain, [action], end: .revoke, peerInitiates: peerInitiates)
     }
 }
 #endif

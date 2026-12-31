@@ -40,6 +40,8 @@ struct Run: Codable, Identifiable, Sendable {
     var status: WorkStatus = .queued
     var error: String?
     var hadComponentReview: Bool?
+    var hostReview: HostActionRecord?
+    var hostActionHistory: [HostActionRecord]?
     let createdAt: Date
     var updatedAt: Date
 
@@ -131,6 +133,19 @@ extension Run {
             result.error = RunSummary.reselectForNewMessage
         }
         if requiresFreshSelection { result.requestFreshSelection() }
+        if status == .waiting || status == .failed, let hostReview {
+            switch hostReview.status {
+            case .unknown, .dispatching: result.hostRecovery = .resultUnknown
+            case .expired where hostActionHistory?.contains(where: { $0.resultDigest != nil }) != true:
+                result.hostRecovery = .approvalExpired
+            default:
+                if let saved = hostReview.resultDigest == nil
+                    ? hostActionHistory?.last(where: { $0.resultDigest != nil }) : hostReview {
+                    result.hostRecovery = .receiptSaved
+                    result.hostExitCode = saved.exitCode
+                }
+            }
+        }
         if weeklySave != nil && status == .failed {
             result.error = "Save could not be verified. Check the destination before trying again."
         }
@@ -184,6 +199,7 @@ extension ServerState {
 
     func runSummary(_ run: Run) -> RunSummary {
         var summary = run.summary()
+        projectReviewedContinuation(&summary)
         if run.status == .running, let pin = context.requests[run.id],
            let offer = pin.ordinaryHostOffer, offer == agentToolOffer(for: pin.deviceID) {
             summary.agentActionReview = true
@@ -197,6 +213,35 @@ extension ServerState {
             summary.error = reason == .deliveryUnknown ? RunSummary.researchOutcomeUnknown : RunSummary.researchNoReport
         }
         return summary
+    }
+
+    /// Only the current host can say that a waiting reply with a stored
+    /// action receipt can be continued. Never replay this hint from a patch.
+    func projectReviewedContinuation(_ summary: inout RunSummary, event: TaskProgress? = nil) {
+        guard summary.hostRecovery == .receiptSaved, summary.status == .waiting,
+              summary.reselectForNewMessage != true, summary.hasOperations != true,
+              let pin = context.requests[summary.id], pin.hostActionAttempt != nil,
+              pin.attemptID == pin.hostActionAttempt, pin.homeResearch == nil,
+              event == nil || (event?.attemptID == pin.attemptID && event?.workspaceID == workspaceID),
+              runs.contains(where: { $0.id == summary.id && $0.status == .waiting &&
+                  $0.chatID == summary.chatID && $0.inputMessageID == summary.inputMessageID &&
+                  $0.modelID == summary.modelID && $0.hostReview?.attempt == pin.attemptID }),
+              !retryRequiresNewMessage(summary.id) else { return }
+        summary.reselectForNewMessage = false
+    }
+
+    /// Rebuild this hint for the visible answer. A journal entry alone can
+    /// outlive its permissions, and an empty progress row proves nothing.
+    func projectedNoSubtasks(_ task: RunSummary, in chat: Chat, original: Message, answer: Message) -> Bool? {
+        guard task.status == .completed, task.isChatReply, chat.archivedAt == nil, task.chatID == chat.id,
+              answer.role == .assistant, answer.id == task.id, answer.handoff == nil,
+              let turn = answer.turnIdentity, turn.taskID == task.id, turn.chatID == chat.id,
+              turn.originMessageID == task.inputMessageID, turn.workspaceID == workspaceID,
+              let pin = context.requests[task.id], pin.continuingTeam, pin.modelID == task.modelID,
+              pin.attemptID == turn.attemptID, original.privateReplyExpiry == nil,
+              original.text.utf8.elementsEqual(answer.text.utf8),
+              confirmedNoSubtasksDispatched(task.id) == true else { return nil }
+        return true
     }
 }
 
@@ -227,6 +272,8 @@ extension RunSummary {
                           created: createdAt, updated: updatedAt, status: status)
         if !status.isTerminal { result.followUpAttemptID = event.attemptID }
         result.hasOperations = hasOperations
+        result.hostRecovery = hostRecovery
+        result.hostExitCode = hostExitCode
         result.hasOperationDetails = hasOperationDetails
         result.projectEditReview = projectEditReview
         if let issue = projectEditPlanningIssue { result.error = issue.rawValue }

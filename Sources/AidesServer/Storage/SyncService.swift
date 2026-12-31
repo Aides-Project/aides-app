@@ -151,13 +151,14 @@ private extension ServerState {
                     invalidate = true
                     continue
                 }
+                projectReviewedContinuation(&metadata, event: event)
                 if context.requests[task.id]?.selection?.chatBrowse != nil { metadata.chatBrowse = true }
                 if let tools = context.requests[task.id]?.selection?.agentTools {
                     metadata.agentWeb = tools.web
                     metadata.agentTerminal = tools.terminal
                 }
                 if metadata.status == .running, let pin = context.requests[task.id],
-                   pin.deviceID == deviceID, let offer = pin.ordinaryHostOffer, offer == agentToolOffer(for: deviceID) {
+                   let offer = pin.ordinaryHostOffer, offer == agentToolOffer(for: pin.deviceID) {
                     metadata.agentActionReview = true
                 }
                 if !metadata.status.isTerminal {
@@ -167,13 +168,16 @@ private extension ServerState {
             }
             var body: Message?
             if let id = change.messageID {
-                guard let summary, let message = chat.messages.first(where: { $0.id == id }),
-                      (id == change.origin && message.role == .user && summary.status == .queued) ||
-                        (id == summary.id && message.role == .assistant && summary.status == .completed) else {
+                guard var metadata = summary, let message = chat.messages.first(where: { $0.id == id }),
+                      (id == change.origin && message.role == .user && metadata.status == .queued) ||
+                        (id == metadata.id && message.role == .assistant && metadata.status == .completed) else {
                     invalidate = true
                     continue
                 }
-                body = projectedMessage(message, chatID: chat.id, deviceID: deviceID, handoff: displays[id])
+                let answer = projectedMessage(message, chatID: chat.id, deviceID: deviceID, handoff: displays[id])
+                metadata.noSubtasksDispatched = projectedNoSubtasks(metadata, in: chat, original: message, answer: answer)
+                summary = metadata
+                body = answer
             }
             patches.append(.init(task: summary, chatID: change.chatID, originMessageID: change.origin,
                                  message: body, title: change.title, modelID: change.modelID))

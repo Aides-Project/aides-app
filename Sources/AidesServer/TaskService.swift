@@ -21,10 +21,11 @@ extension AidesService {
         try await store.checkedUpdate(check: { state, tx in
             if let deviceID { try state.requirePairedDevice(deviceID) }
             guard !state.retryRequiresNewMessage(id),
+                  !state.runs.contains(where: { $0.id == id && $0.hostReview?.status == .unknown }),
                   state.context.requests[id]?.homeResearch == nil else { throw Abort(.conflict) }
             let ledger = TaskLedger(tx)
             let summary = try ledger.summary(id)
-            if state.context.requests[id]?.hasReviewedTeamInput == true, summary?.subagentAttempt != nil {
+            if state.context.requests[id]?.requiresFreshTeamReview == true, summary?.subagentAttempt != nil {
                 throw Abort(.conflict)
             }
             guard !state.runs.contains(where: { $0.id == id && ["componentApproval","componentUnknown"].contains($0.error) }) else {

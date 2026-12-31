@@ -2,13 +2,39 @@ import AidesCore
 import Foundation
 import Vapor
 
-/// An action lives only in its owning, running attempt. No request transports
-/// a command to execute. The decision is consumed once, including on denial.
+/// Commands only live in the active attempt. Each authenticated client
+/// can inspect the proposal, but only one decision can win across all clients.
 actor AgentActionReviews {
     static let shared = AgentActionReviews()
+#if DEBUG
+    @TaskLocal static var elapsed: (@Sendable () -> Int)?
+#endif
+    static var now: ContinuousClock.Instant {
+#if DEBUG
+        if let elapsed { return .now + .seconds(elapsed()) }
+#endif
+        return .now
+    }
+    static var wallNow: Date {
+#if DEBUG
+        if let elapsed { return Date.now.addingTimeInterval(Double(elapsed())) }
+#endif
+        return .now
+    }
+    private struct Ticket {
+        let session: WorkspaceSession
+        let proof = Host.token()
+        let expires = AgentActionReviews.now + .seconds(60)
+    }
     private struct Pending {
         let owner: AttemptToken
         let prompt: AgentActionPrompt
+        // The model call and its durable action stay fixed, but a window
+        // showing a previous review cannot spend a fresh session ticket.
+        let presentation: AgentActionPrompt
+        let deadline = AgentActionReviews.now + .seconds(120)
+        var tickets = [UUID: Ticket]()
+        var deciding = false
         var decision: Bool?
     }
     private var requests = [UUID: Pending]()
@@ -16,31 +42,78 @@ actor AgentActionReviews {
     func ask(_ prompt: AgentActionPrompt, owner: AttemptToken,
              stillActive: @Sendable () async throws -> Void) async throws -> Bool {
         guard prompt.task == owner.taskID, prompt.offer.workspace == owner.workspaceID,
-              requests[prompt.task] == nil else { throw ObsoleteAttempt() }
+              prompt.attempt == owner.attemptID, requests[prompt.task] == nil else { throw ObsoleteAttempt() }
         try Task.checkCancellation()
-        requests[prompt.task] = Pending(owner: owner, prompt: prompt)
         defer { requests.removeValue(forKey: prompt.task) }
-        let deadline = ContinuousClock.now + .seconds(120)
-        while ContinuousClock.now < deadline {
+        let runner = prompt.requester == nil ? nil : JobRunner.current
+        var presentation = prompt
+        while true {
+            let pending = Pending(owner: owner, prompt: prompt, presentation: presentation)
+            requests[prompt.task] = pending
+            try await runner?.parkForReview(owner)
+            do {
+                while Self.now < pending.deadline || requests[prompt.task]?.deciding == true {
+                    try await stillActive()
+                    if requests[prompt.task]?.decision != nil { break }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+            } catch is SteeringChanged {
+                try await runner?.resumeAfterReview(owner)
+                throw SteeringChanged()
+            }
+            try await runner?.resumeAfterReview(owner)
             try await stillActive()
-            if let decision = requests[prompt.task]?.decision { return decision }
-            try await Task.sleep(for: .milliseconds(250))
+            guard requests[prompt.task]?.decision == true else { return false }
+            let elapsed = Self.now >= pending.deadline
+            guard let runner else { return !elapsed }
+            guard try await runner.renewExpiredApproval(prompt, owner: owner, elapsed: elapsed) else { return true }
+            try await stillActive()
+            presentation = AgentActionPrompt(task: prompt.task, action: prompt.action, value: prompt.value,
+                offset: prompt.offset, session: prompt.session, offer: prompt.offer, modelID: prompt.modelID,
+                requester: prompt.requester, attempt: prompt.attempt)
         }
-        return false
     }
 
-    func respond(task: UUID, attempt: UUID, offer: AgentToolOffer, decision: Decision?) throws -> AgentActionReviewState {
-        guard let request = requests[task], request.owner.attemptID == attempt,
-              request.prompt.offer == offer, request.decision == nil else {
+    func respond(owner: AttemptToken, offer: AgentToolOffer, session: WorkspaceSession?,
+                 decision: Decision?, validate: @Sendable (AgentActionPrompt) async throws -> Void,
+                 record: @Sendable (AgentActionPrompt) async throws -> Void) async throws
+                 -> AgentActionReviewState {
+        let task = owner.taskID
+        guard let request = requests[task], request.owner == owner,
+              request.prompt.offer == offer, request.decision == nil, !request.deciding,
+              (request.prompt.requester != nil) == (session != nil), Self.now < request.deadline else {
             if decision != nil { throw Abort(.conflict) }
             return .init(pending: nil)
         }
         if let decision {
-            guard decision.id == request.prompt.id else { throw Abort(.conflict) }
+            guard decision.id == request.presentation.id else { throw Abort(.conflict) }
+            if let session {
+                guard let ticket = request.tickets[session.device], ticket.session == session,
+                      Self.now < ticket.expires, ticket.proof == decision.proof else { throw Abort(.forbidden) }
+            }
+            requests[task]?.deciding = true
+            do {
+                try await record(request.prompt)
+            } catch {
+                if requests[task]?.presentation.id == decision.id { requests[task]?.deciding = false }
+                throw error
+            }
+            guard requests[task]?.presentation.id == decision.id else { throw Abort(.conflict) }
+            requests[task]?.deciding = false
             requests[task]?.decision = decision.allow
+            requests[task]?.tickets.removeAll()
             return .init(pending: nil)
         }
-        return .init(pending: request.prompt)
+        guard let session else { return .init(pending: request.prompt) }
+        try await validate(request.prompt)
+        guard let live = requests[task], live.presentation.id == request.presentation.id,
+              !live.deciding, live.decision == nil, Self.now < live.deadline else { return .init(pending: nil) }
+        if let ticket = live.tickets[session.device], ticket.session == session, Self.now < ticket.expires {
+            return .init(pending: live.presentation, proof: ticket.proof)
+        }
+        let ticket = Ticket(session: session)
+        requests[task]?.tickets[session.device] = ticket
+        return .init(pending: live.presentation, proof: ticket.proof)
     }
 
     struct Decision: Decodable {
@@ -54,15 +127,37 @@ extension AidesService {
     func reviewToolAction(task: UUID, device: UUID, decision: AgentActionReviews.Decision?) async throws -> AgentActionReviewState {
         let state = await store.snapshot()
         guard let pin = state.context.requests[task], let offer = pin.actionReviewOffer,
-              let attempt = pin.attemptID, pin.deviceID == device,
-              offer == state.agentToolOffer(for: device),
+              let attempt = pin.attemptID, offer == state.agentToolOffer(for: pin.deviceID),
               let run = state.runs.first(where: { $0.id == task && $0.status == .running }),
               let model = state.replyProfile(for: run) else { throw Abort(.forbidden) }
         try state.validateRequest(run, model: model)
-        if let decision {
-            guard host.consumeDesktopProof(decision.proof, workspace: offer.workspace, device: device)
-            else { throw Abort(.forbidden) }
+        let owner = AttemptToken(workspaceID: offer.workspace, taskID: task, attemptID: attempt)
+        let session: WorkspaceSession?
+        if pin.ordinaryHostOffer != nil {
+            guard let current = WorkspaceSession.current, current.device == device else { throw Abort(.forbidden) }
+            try current.validate(in: state)
+            session = current
+        } else {
+            // Dedicated explicit submissions keep their original local proof.
+            guard pin.deviceID == device, offer.host == device else { throw Abort(.forbidden) }
+            if let decision {
+                guard host.consumeDesktopProof(decision.proof, workspace: offer.workspace, device: device)
+                else { throw Abort(.forbidden) }
+            }
+            session = nil
         }
-        return try await AgentActionReviews.shared.respond(task: task, attempt: attempt, offer: offer, decision: decision)
+        return try await AgentActionReviews.shared.respond(owner: owner, offer: offer, session: session,
+                                                            decision: decision, validate: { prompt in
+            guard let session else { throw Abort(.forbidden) }
+            let live = await store.snapshot()
+            try session.validate(in: live)
+            _ = try live.checkedHostReview(prompt, owner: owner)
+        }) { prompt in
+            if let session, let decision {
+                try await store.update { live in
+                    try live.recordHostDecision(prompt, owner: owner, reviewer: session, allow: decision.allow)
+                }
+            }
+        }
     }
 }

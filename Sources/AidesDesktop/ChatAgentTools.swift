@@ -19,17 +19,31 @@ extension RunSummary {
     }
 }
 
+extension Workspace {
+    /// The host designation is registered separately from the device viewing
+    /// the review. Wait for both snapshots, including after a reconnect.
+    var verifiedAgentHost: UUID? {
+        guard !isPreview, acceptsCurrentInput, currentWorkspaceID != nil,
+              let client = try? authenticated(), client.requests != nil,
+              let viewer = deviceID, client.credential?.deviceID == viewer,
+              !isLocalMode || client.endpoint.isLoopback,
+              let host = files.board.host,
+              let executor = files.board.uniqueProfile(host), executor.verifiedHost == true, executor.version == 1,
+              state.devices.contains(where: { $0.id == host }),
+              state.devices.contains(where: { $0.id == viewer }) else { return nil }
+        return host
+    }
+}
+
 extension ChatTurnTarget {
-    /// A remotely paired Mac can be on loopback (e.g. a tunnel). Check both
-    /// the pairing mode and the authenticated lease, including the local user.
+    /// A paired endpoint can be on loopback. Its execution account belongs
+    /// to the workspace host, even when the reviewer signs in as another user.
     @MainActor func verifiesAgentToolOffer(_ offer: AgentToolOffer, in workspace: Workspace) -> Bool {
         guard offer.version == AgentToolOffer.currentVersion,
-              workspace.state.inputPolicyVersion == AppState.currentInputPolicy, !workspace.isPreview,
-              workspace.isLocalMode, session == ChatSession(workspace),
-              let client = try? workspace.authenticated(), client.endpoint.isLoopback,
-              client.credential?.deviceID == offer.host, offer.host == session.device,
+              session == ChatSession(workspace), offer.host == workspace.verifiedAgentHost,
               offer.workspace == workspaceID, workspace.currentWorkspaceID == workspaceID,
-              offer.account == NSUserName(), !offer.account.isEmpty, !offer.searchProvider.trimmed.isEmpty,
+              !offer.account.trimmed.isEmpty, !offer.searchProvider.trimmed.isEmpty,
+              !workspace.isLocalMode || offer.host != session.device || offer.account.utf8.elementsEqual(NSUserName().utf8),
               route.available(in: workspace.state), route.kind.isLocal
                 ? route.kind == .mlx && route.connectionID == nil && route.credentialRevision == nil
                 : route.method?.kind == route.kind && route.connectionID != nil && route.credentialRevision != nil

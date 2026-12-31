@@ -1,6 +1,9 @@
-# Offline ordinary agent tool replay
+# Offline agent tool replay
 
-This DEBUG receiver creates an empty temporary workspace, pairs a host and a peer, registers the host using a single-use desktop proof and submits one ordinary turn with its own proof, selection and model route. The real admission, claim, AgentRuntime, dispatch ledger and reply commit run. HTTP exchanges stop inside the injected receiver. No model, account, network or live shell is needed for `run`.
+This DEBUG receiver creates an empty temporary workspace, pairs two simulated clients and registers the execution host using a single-use desktop proof. It runs one turn through admission, claim, AgentRuntime, the dispatch ledger and reply commit. HTTP exchanges stop inside the injected receiver. No model, account, network or live shell is needed for `run`.
+
+- For an ordinary chat, set both `web` and `terminal` to false. Use `"requester":"host"` (default) or `"requester":"peer"`. Either client can request actions on the same host. Each review uses a fresh proof from the requesting client's authenticated session. The receiver declines by default. Set `"event":"approve"` to accept each pending action in this synthetic trial.
+- Setting either flag to true exercises a separate compatibility route. It requires a host-local submission proof and a one-message grant for the selected tools. It excludes ordinary workspace discovery. A peer cannot submit this grant.
 
 Use only synthetic text. The output directory retains the question, raw request bodies, injected replies and task report. Keep it private. The subscription and API files contain the exact encoded HTTP body without headers. The local route uses the stub receiver and records a JSON view of `ModelContext.reviewableText()`. It does not measure MLX inference or its chat template.
 
@@ -16,7 +19,9 @@ cat > "$D/case.json" <<'JSON'
 {
   "route": "subscription",
   "ask": "Find the palette and read its two colours.",
-  "web": true,
+  "requester": "peer",
+  "event": "approve",
+  "web": false,
   "terminal": false,
   "scripts": [
     "{\"action\":\"search_web\",\"query\":\"palette\"}",
@@ -29,9 +34,11 @@ JSON
 python3 -B "$T" run --case "$D/case.json" --bundle "$B" --sha256 "$H" --out "$D/search"
 ```
 
-Choose `subscription`, `api` or `local`. The booleans select web and terminal independently. The fake web provider returns one search hit with only a snippet. Opening its exact URL at zero yields the first passage and the next UTF-8 byte offset. The second passage requires the same provider instance and offset 15. No other URL can return a page. Search and open never contact a site.
+Choose `subscription`, `api` or `local`. Repeat the same case with `"requester":"host"` in a new output directory. Compare `requester`, `executor`, `reviews`, `actions`, `answer` and `peerAnswer`. The executor identifies the host in the tool offer. Only entries in `actions` reached a fixture. This is a two-client simulation in one process.
 
-A terminal case can use the following input.
+The fake web provider returns one search hit with only a snippet. Opening its exact URL at zero yields the first passage and the next UTF-8 byte offset. The second passage requires the same provider instance and offset 15. No other URL can return a page. Search and open never contact a site.
+
+For the dedicated terminal route use the following input.
 
 ```json
 {
@@ -65,13 +72,13 @@ The CLI exits nonzero for a mismatch. Check `terminalChecked` in `result.json` a
 
 ## Native Responses calls
 
-Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes the remaining arguments. Only in the script adapter, a legacy terminal read without a wait maps to a null wait. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only the seven known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.
+Inspect the top-level `tools` field in each captured cloud request. When present, the adapter converts a single complete scripted action object into a completed `function_call`. It uses the action value as the function name and serializes the remaining arguments. Only in the script adapter, a legacy terminal read without a wait maps to a null wait. For example, the first open needs an explicit `offset` of zero. IDs are `fc_000` and `call_000` for step zero, advancing with each frame. Only known web, terminal and result-reading actions use this conversion. Text, unrelated business JSON and concatenated messages remain assistant content. A body without `tools` keeps the legacy message format, including on subscriptions. The host checks the actual grants and current catalog.
 
 Each simulated cloud frame also writes `NN.response.json` with its provider response before stream wrapping. For a replayable approved call, inspect the next request's `input` array. A `function_call` and its `function_call_output` must share the same `call_id`. Check `parallel_tool_calls` is false, function schemas are strict and the terminal input and stop actions become available only while the session is live.
 
 The API route offers native functions for eligible ordinary turns and explicit tool grants. The subscription route uses its pre-existing single-text-message stream. Unexpected provider functions in a subscription tool turn fail closed. Non-tool turns have no function catalog. No request is retried in a different protocol.
 
-On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. The final answer request has an empty catalog. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input. A trusted host line identifies accepted writes by session alias and result number, without reproducing the input. Only program output or status can establish what the command did.
+On the API route, only one completed typed function call can start an operation. An assistant message containing JSON is an answer. To test the distinction, pass a real message item in a response array with `responseScripts:true` or `--response-file`. A direct answer can finish the turn while tools are available. Approved pairs retain the call ID across the current turn. The host does not replay rejected arguments or terminal input as function arguments. It sends the receipt as marked data instead. Terminal output can itself include echoed input. A trusted host line identifies accepted writes by session alias and result number, without reproducing the input. Only program output or status can establish what the command did.
 
 An opened HTTPS page reports `offset` and `endOffsetExclusive` in UTF-8 bytes of the extracted text. Follow its `nextOffset` on the returned URL while `endOfPage` is false. The end of a snapshot does not fill an earlier gap. Search snippets are separate from opened pages.
 
@@ -79,20 +86,20 @@ Only `terminal_read` accepts `waitSeconds`. Native calls must include the key. U
 
 ## Permission and cancellation controls
 
-Use `web:false` and `terminal:false` to exercise an ordinary turn with no dedicated grant. The registered host still offers web and terminal proposals. This replay declines any such proposal at the first owner review. A direct answer on this empty chat costs one call. The separate message-only test checks that neither tool is offered. Try asking for an unapproved action while only the other capability is enabled. No provider action should run.
+In ordinary mode a direct answer on this empty chat costs one call. Try a search with no approval event and check for a declined review and zero provider actions. The separate message-only test checks that neither tool is offered. On a dedicated single-tool turn, try requesting the other capability. No provider action should run.
 
 One optional `event` can be added to a synthetic case.
 
 | Event | Intervention | Expected result |
 | --- | --- | --- |
-| `approve` | The synthetic host owner approves each pending cross-tool action using a fresh proof | Each approved call can reach its fake provider |
-| `deny` | The owner declines each pending cross-tool action | A decline ends all tool use, closes active sessions and permits only a final summary |
+| `approve` | The simulated requester accepts each review on an ordinary or dedicated dual-tool turn | Each approved call can reach its fake provider |
+| `deny` | The requester declines the first pending action | A decline ends all tool use, closes active sessions and permits only a final summary |
 | `spentProof` | Reuse the proof consumed by host registration | No task or request |
 | `peerProof` | Bind the proof to a different paired device | No task or request |
 | `revokeFirst` | The peer revokes the host device while the first proposal is in flight | No action or later frame |
-| `cancelSecond` | The owner cancels the task while its second proposal is in flight | The first action may have run. No second action or later frame |
+| `cancelSecond` | The requester cancels the task while its second proposal is in flight | The first action may have run. No second action or later frame |
 
-With both grants selected, approval applies to an individual requested action. For example, follow the search with a terminal start and then a terminal write. `event:"approve"` simulates two decisions, each with its own host-issued ID. With `event:"deny"`, supply a direct reply after the declined action. Omitting the event also declines any pending cross-tool action. Denial and approval timeout both close tools for the rest of this turn. A synthetic repeated function call after denial cannot execute or open a second review. Compare `reviews` with `actions` in the report. Each review records the action, the SHA-256 of the proposed value, any offset and the owner's decision.
+On the dedicated dual-tool route, a search followed by a terminal start and a terminal write triggers two cross-tool decisions. Each requires its own host-issued ID and local proof. An ordinary turn also requires approval for the initial search. With `event:"deny"`, supply a direct reply after the declined action. Omitting the event also declines any pending action. A repeated function call after denial cannot execute or open a second review. Compare `reviews` with `actions` in the report. Each review records the action, the SHA-256 of the proposed value, any offset and the decision.
 
 The in-flight controls use the real service methods. Compare `committedStatus` in the paired task ledger with `status` from the runner. The two proof controls apply to turns with a tool selection. The cancellation control needs two dispatched frames. The terminal example supplies both.
 
@@ -101,7 +108,7 @@ The in-flight controls use the real service methods. Compare `committedStatus` i
 Omit the entire `scripts` field, start `run` with a fresh output directory such as `"$D/live"`, and leave the process running. From another shell, inspect `00.request.json` and hash those exact bytes. Keep the original request unchanged. The exchange waits for up to ten minutes, subject to the runtime's own deadlines.
 
 ```sh
-shasum -a 256 "$D/live/00.request.json"
+REQUEST_HASH=$(shasum -a 256 "$D/live/00.request.json" | cut -d' ' -f1)
 printf '%s' '{"action":"search_web","query":"palette"}' > "$D/proposal.txt"
 python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH" \
   --text-file "$D/proposal.txt" --input-tokens 20 --output-tokens 8
@@ -121,7 +128,9 @@ python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$REQUEST_HASH
 
 An output array gets a completed response envelope and the supplied token counts. A whole response retains its own completion status and usage. Both preserve all items, order, IDs and argument strings. A native assistant message containing an action example stays text. To test mixed messages, unfinished calls, refusals or invalid arguments, inject those provider items intact. Never extract the first item or a JSON prefix. To replay the same format in batch, add `"responseScripts":true` and supply one array or body encoded as a JSON string for each entry in `scripts`.
 
-Repeat for each new request. Steps start at zero. Each accepts one answer bound to its request digest. The original ceiling is six actions followed by one answer. To exercise the desktop’s extended one-turn PTY route, set both "terminal":true and "terminalVersion":2. This allows up to 24 tool actions in total followed by one answer. Each wait is a single action. Observe elapsedMilliseconds, remainingSteps, newOutputBytes and running on each read. A running process has unknown input state. The CLI never executes submitted commands. Real PTY testing is confined to fixed Swift fixtures. Default scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage for text or arrays comes from the reviewer.
+Repeat for each new request. Steps start at zero. Each accepts one answer bound to its request digest. The replay has no cumulative frame count limit. The case file is limited to 256 KiB. Model capacity, authorization and runtime checks still apply. Default scripted usage is 11 input and 7 output tokens per frame. Hand-entered usage for text or arrays comes from the reviewer.
+
+Ordinary turns offer extended PTY controls. To request them on the dedicated route, set both `"terminal":true` and `"terminalVersion":2`. Each wait is a single action. Observe `elapsedMilliseconds`, `newOutputBytes` and `running` on each read. The current offer omits `remainingSteps`. A running process has unknown input state. The CLI never executes submitted commands. Real PTY testing is confined to fixed Swift fixtures.
 
 For v2 on a capable host, the model can start a command with a literal working directory, resize a live PTY, and read retained output independently of the sequential stream. The following inert case exercises all three. A new directory launch and a resize after web use each require a separate decision, as does sending new terminal input.
 
@@ -174,9 +183,7 @@ AIDES_AGENT_TOOL_PUBLIC=example.org /Users/yijiang/Desktop/aides/with-aides-lock
 
 ## Receipt and context checks
 
-On the workspace host, send an ordinary message to the chosen chat model. The model can answer directly or propose a public search, a URL, or an interactive terminal action. Review the exact outbound terms or URL, command, working directory, input or window change before allowing that step. Declining ends further tool use for this reply. A shell command can access the account's files and network. Stopping closes owned sessions. It cannot reverse prior effects or guarantee termination of detached processes.
-
-The dedicated single-message grants used by the compatibility CLI below retain their original source and step limits. They do not describe the ordinary desktop flow.
+For a desktop check, use either paired device and select the chat model in the lower-right corner. The model can answer directly or propose a public search, a URL, or an interactive terminal action. Check the receiving model, execution host and account. Review the exact outbound terms or URL, command, working directory, input or window change before allowing that step. Declining ends further tool use for this reply. A shell command can access the host account's files and network. Stopping closes owned sessions. It cannot reverse prior effects or guarantee termination of detached processes.
 
 The host opens public HTTPS pages only, using anonymous requests. Mwmbl receives search terms. Search hits are snippets. A page receipt uses UTF-8 offsets into the extracted text. Search coverage varies by language. Further requests consume the chosen model's allowance. Service terms and deployment-specific quotas still need review before distribution.
 

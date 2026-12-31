@@ -51,8 +51,22 @@ struct ResourceChoice: Sendable {
     static func host(_ id: UUID, in state: ServerState) throws {
         try state.requirePairedDevice(id)
         guard state.devices?.host == id,
-              state.devices?.profiles.contains(where: { $0.id == id && $0.verifiedHost == true }) == true
+              state.devices?.uniqueProfile(id)?.verifiedHost == true
         else { throw Abort(.forbidden) }
+    }
+
+    /// Resolve the running App Server's identity for an ordinary tool proposal.
+    /// Desktop heartbeats and file sharing govern client-side operations only.
+    /// A requester never acquires the host's picker or local handoff privileges.
+    static func executionHost(for requester: UUID, in state: ServerState) throws -> UUID {
+        try state.requirePairedDevice(requester)
+        guard state.workspaceID != nil, let board = state.devices, let executor = board.host
+        else { throw Abort(.serviceUnavailable) }
+        try host(executor, in: state)
+        guard state.tokenOwners.values.contains(requester), state.tokenOwners.values.contains(executor)
+        else { throw Abort(.forbidden) }
+        guard board.uniqueProfile(executor)?.version == 1 else { throw Abort(.serviceUnavailable) }
+        return executor
     }
 
     func check(_ state: ServerState) throws {

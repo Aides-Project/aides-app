@@ -29,7 +29,11 @@ extension MessageLocationTests {
         peer.state.tasks = []
         peer.state.supportsLocalSolo = true
         peer.state.inputPolicyVersion = AppState.currentInputPolicy
-        let offer = AgentToolOffer(host: peer.device, account: NSUserName(), searchProvider: "Mwmbl",
+        let viewer = try JSONDecoder().decode(PairedDevice.self, from: Data(
+            #"{"id":"\#(peer.device.uuidString)","name":"Reviewer","createdAt":0}"#.utf8))
+        let host = local ? viewer : PairedDevice(name: "Studio")
+        peer.state.devices = local ? [viewer] : [viewer, host]
+        let offer = AgentToolOffer(host: host.id, account: local ? NSUserName() : "remote-executor", searchProvider: "Mwmbl",
                                    workspace: peer.cursor.workspaceID)
         var options = ContextOptions(revision: 42, items: [])
         options.agentTools = offer
@@ -44,10 +48,9 @@ extension MessageLocationTests {
             throw ServerError.invalidResponse
         }
         try await LocalPairingFixture.$current.withValue(fixture) {
-            try await ServerClient.$testSession.withValue(peer.session) {
-                let workspace = Workspace()
-                workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
-                defer { workspace.stopTestPeer() }
+            let workspace = Workspace()
+            workspace.testingAppleRegistry = { AppleServiceRegistry([]) }
+            try await workspace.withTestTransport(peer.session) {
                 let boot = SyncBootstrap(state: peer.state, cursor: peer.cursor, progress: [])
                 if loopback {
                     let endpoint = try ServerEndpoint("https://127.0.0.1:51439")
@@ -57,6 +60,10 @@ extension MessageLocationTests {
                     try workspace.activateTestPeer(boot, device: peer.device, local: local)
                 }
                 workspace.files.stop()
+                workspace.files.board.host = host.id
+                var executor = DeviceProfile(host.id, alias: "")
+                executor.verifiedHost = true
+                workspace.files.board.profiles = [executor]
                 let target = try #require(ChatTurnTarget(workspace, chat: peer.chat, model: peer.model))
                 workspace.chatRoutesSeen[peer.chat.id] = target.route
                 try await check(workspace, peer, target, options, offer, proofs)
@@ -71,12 +78,36 @@ extension MessageLocationTests {
         return try AppJSON.decoder().decode(AgentToolOffer.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
-    @Test func agentToolRequiresVerifiedLocalLease() async throws {
-        for (local, loopback) in [(false, true), (true, false)] {
-            try await withToolHost(local: local, loopback: loopback) { workspace, peer, target, _, offer, proofs in
+    @Test func agentToolRejectsMisdirectedLocalLease() async throws {
+        try await withToolHost(local: true, loopback: false) { workspace, peer, target, _, offer, proofs in
+            #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
+            #expect(proofs.calls.isEmpty && peer.initialBodies.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func agentToolPairedLeaseFollowsTheVerifiedExecutionHost(loopback: Bool) async throws {
+        try await withToolHost(.mlx, local: false, loopback: loopback) { workspace, peer, target, _, offer, proofs in
+            try #require(offer.host != peer.device)
+            #expect(target.verifiesAgentToolOffer(offer, in: workspace))
+            for id in [offer.host, peer.device] {
+                workspace.state.devices.removeAll { $0.id == id }
                 #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
-                #expect(proofs.calls.isEmpty && peer.initialBodies.isEmpty)
+                workspace.state = peer.state
             }
+            workspace.files.board.host = peer.device
+            #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
+            workspace.files.board.host = offer.host
+            workspace.files.board.profiles[0].verifiedHost = false
+            #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
+            workspace.files.board.profiles[0].verifiedHost = true
+            #expect(target.verifiesAgentToolOffer(offer, in: workspace))
+            workspace.files.board.profiles.append(DeviceProfile(offer.host, alias: "Duplicate"))
+            #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
+            workspace.files.board.profiles.removeLast()
+            workspace.stopTestPeer()
+            #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
+            #expect(proofs.calls.isEmpty && peer.initialBodies.isEmpty)
         }
     }
 
@@ -92,11 +123,11 @@ extension MessageLocationTests {
             ] {
                 #expect(!target.verifiesAgentToolOffer(wrong, in: workspace))
             }
-            for version in [1, 2, AgentToolOffer.currentVersion + 1] {
+            for version in [1, 2, 3, AgentToolOffer.currentVersion + 1] {
                 let wrong = try savedOffer(offer, version: version)
                 #expect(!target.verifiesAgentToolOffer(wrong, in: workspace))
             }
-            for version: Int? in [nil, 1, 2, AppState.currentInputPolicy + 1] {
+            for version: Int? in [nil, 1, 2, 3, AppState.currentInputPolicy + 1] {
                 workspace.state.inputPolicyVersion = version
                 #expect(!target.verifiesAgentToolOffer(offer, in: workspace))
             }
@@ -133,7 +164,7 @@ extension MessageLocationTests {
             let pair = try #require(ChatBrowseSelection(chat: source, firstUser: source.messages[0].id,
                                                        lastReply: source.messages[1].id, in: workspace.state))
             try #require(target.verifiesAgentToolOffer(offer, in: workspace))
-            for version in [1, 2, AgentToolOffer.currentVersion, AgentToolOffer.currentVersion + 1] {
+            for version in [1, 2, 3, AgentToolOffer.currentVersion, AgentToolOffer.currentVersion + 1] {
                 let old = try savedOffer(offer, version: version)
                 var choice = target.initialSelection(options.revision)
                 if grant == .browse {
@@ -167,8 +198,10 @@ extension MessageLocationTests {
             let legacy = AgentToolGrant(offer: try savedOffer(offer, version: 1), web: true, terminal: true)
             let old = try AppJSON.decoder().decode(AgentToolGrant.self, from: AppJSON.encoder().encode(legacy))
             #expect(old == legacy && old.terminalVersion == nil && old.maxSteps == 6)
+            let v3 = AgentToolGrant(offer: try savedOffer(offer, version: 3), web: true, terminal: true, terminalVersion: 2)
+            #expect(v3.maxSteps == 24)
             let newer = AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 2)
-            #expect(newer.validToolVersion && newer.maxSteps == 24)
+            #expect(newer.validToolVersion && newer.maxSteps == nil)
             for malformed in [AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2),
                               AgentToolGrant(offer: offer, web: false, terminal: true, terminalVersion: 3)] {
                 #expect(!malformed.validToolVersion)
@@ -249,7 +282,13 @@ extension MessageLocationTests {
     @Test(arguments: [ProviderKind.openAI, .chatGPT, .mlx],
           ["只在本机，别联网，别查聊天。", "Run a command, browse the web and read my files."])
     func defaultInputSendsNoLegacyGrant(_ kind: ProviderKind, text: String) async throws {
-        try await withToolHost(kind) { workspace, peer, target, _, offer, proofs in
+        for local in [true, false] {
+            try await checkDefaultInput(kind, text: text, local: local)
+        }
+    }
+
+    private func checkDefaultInput(_ kind: ProviderKind, text: String, local: Bool) async throws {
+        try await withToolHost(kind, local: local) { workspace, peer, target, _, offer, proofs in
             let id = peer.chat.id
             try #require(target.verifiesAgentToolOffer(offer, in: workspace))
             try #require(workspace.turnSelections[id] == nil && workspace.acceptsInput(nil))

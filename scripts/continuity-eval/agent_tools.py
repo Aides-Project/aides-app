@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay one synthetic ordinary agent turn with offline receiver and tool fixtures."""
+"""Replay one synthetic ordinary or dedicated turn with an offline receiver and inert tools."""
 import argparse
 from hashlib import sha256
 import json
@@ -56,7 +56,7 @@ def handoff(args):
 def load_case(path, *, expected_command=None, expected_input=None):
     data = read(path, 256 * 1024)
     case = json.loads(data, object_pairs_hook=unique_keys)
-    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event",
+    if (not isinstance(case, dict) or set(case) - {"ask", "route", "web", "terminal", "scripts", "event", "requester",
                                                     "pageWindow", "responseScripts", "expectedCommand", "expectedInput", "terminalVersion"}
             or ("event" in case and case["event"] not in ("peerProof", "spentProof", "revokeFirst", "cancelSecond", "approve", "deny", "refusal", "mixedRefusal"))
             or case.get("route") not in ("local", "api", "subscription")
@@ -66,8 +66,14 @@ def load_case(path, *, expected_command=None, expected_input=None):
         raise SystemExit("Expected a synthetic question, route, web and terminal flags.")
     if "terminalVersion" in case and (not case["terminal"] or type(case["terminalVersion"]) is not int or case["terminalVersion"] != 2):
         raise SystemExit("Version 2 requires explicit terminal permission.")
-    if case.get("event") in ("approve", "deny") and not (case["web"] and case["terminal"]):
-        raise SystemExit("A cross-tool review needs both synthetic grants.")
+    ordinary = not (case["web"] or case["terminal"])
+    requester = case.get("requester", "host")
+    if requester not in ("host", "peer") or (requester == "peer" and not ordinary):
+        raise SystemExit("Use host or peer for ordinary turns. Dedicated grants require host.")
+    if case.get("event") in ("approve", "deny") and case["web"] != case["terminal"]:
+        raise SystemExit("Review an ordinary turn or select both dedicated tools.")
+    if ordinary and case.get("event") in ("spentProof", "peerProof"):
+        raise SystemExit("Desktop proof controls require a dedicated tool grant.")
     if "pageWindow" in case:
         if (type(case["pageWindow"]) is not int or case["pageWindow"] not in (16384, 32768)
                 or case["route"] != "subscription"):
@@ -76,7 +82,7 @@ def load_case(path, *, expected_command=None, expected_input=None):
         raise SystemExit("Provider refusal controls require a simulated cloud route.")
     if "scripts" in case:
         scripts = case["scripts"]
-        if (not isinstance(scripts, list) or not 1 <= len(scripts) <= (25 if case.get("terminalVersion") == 2 else 7)
+        if (not isinstance(scripts, list) or not scripts
                 or not all(isinstance(t, str) and t.strip() and len(t.encode()) <= 32768 for t in scripts)):
             raise SystemExit("Provide one raw string per frame within the approved budget, or omit scripts to pause.")
     if "responseScripts" in case:
@@ -110,7 +116,8 @@ def launch(args):
     command[command.index("--filter") + 1] = "AgentToolReplayTests/replay"
     data = load_case(args.case, expected_command=getattr(args, "expected_command", None),
                      expected_input=getattr(args, "expected_input", None))
-    strict = bool({"expectedCommand", "expectedInput"} & json.loads(data).keys())
+    case = json.loads(data)
+    strict = bool({"expectedCommand", "expectedInput"} & case.keys())
     args.out.mkdir(mode=0o700)
     folder = args.out.resolve(strict=True)
     with (folder / "story.json").open("xb") as stream:
@@ -131,12 +138,16 @@ def launch(args):
                 child.terminate()
                 child.wait()
     result = json.loads(read(folder / "result.json", 512 * 1024))
+    if not case["web"] and not case["terminal"] and (
+            result.get("requester") != case.get("requester", "host") or result.get("executor") != "host"):
+        raise SystemExit("Use a matching bundle with paired requester support.")
     for i, expected in enumerate(result["frames"]):
         actual = read(folder / f"{i:02d}.request.json", 2 * 1024 * 1024)
         response = json.loads(read(folder / f"{i:02d}.proposal.json", 131072))
         if expected != sha256(actual).hexdigest() or response["requestSHA256"] != expected:
             raise SystemExit("A request or corresponding proposal changed.")
     summary = dict(stage=result["stage"], status=result.get("status"), rejection=result.get("rejection"),
+                   requester=result.get("requester"), executor=result.get("executor"),
                    actions=result["actions"], reviews=len(result["reviews"]), frames=len(result["frames"]),
                    received=result["received"], tasks=result["tasks"])
     if strict:
@@ -146,6 +157,12 @@ def launch(args):
     print(json.dumps(summary, sort_keys=True))
     if strict and summary["terminalMismatch"] is not None:
         raise SystemExit(1)
+
+
+def frame_index(value):
+    if not value.isascii() or not value.isdecimal():
+        raise argparse.ArgumentTypeError("Use a nonnegative frame number.")
+    return int(value)
 
 
 def main():
@@ -163,7 +180,7 @@ def main():
     reply = modes.add_parser("respond", help="Submit assistant text or a Responses payload bound to a paused request.")
     reply.set_defaults(action=handoff)
     reply.add_argument("--out", required=True, type=Path)
-    reply.add_argument("--step", required=True, choices=[str(n) for n in range(25)])
+    reply.add_argument("--step", required=True, type=frame_index)
     reply.add_argument("--request-sha256", required=True)
     source = reply.add_mutually_exclusive_group(required=True)
     source.add_argument("--text-file", type=Path)

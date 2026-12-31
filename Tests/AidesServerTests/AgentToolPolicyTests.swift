@@ -18,18 +18,27 @@ struct AgentToolPolicyTests {
         #expect((start != nil) == !web)
     }
 
-    @Test func onlyFreshTerminalApprovalCanRaiseTheBudget() throws {
+    @Test func terminalProtocolAndTurnBudgetAreIndependent() throws {
         let old = AgentToolGrant(offer: offer, web: true, terminal: true)
         let current = AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 2)
         let oldBytes = try JSONEncoder().encode(old)
         #expect(!String(decoding: oldBytes, as: UTF8.self).contains("terminalVersion"))
         let restored = try JSONDecoder().decode(AgentToolGrant.self, from: oldBytes)
-        #expect(restored.maxSteps == 6 && current.maxSteps == 24)
+        #expect(restored.maxSteps == nil && current.maxSteps == nil)
+        for grant in [old, current] {
+            var data = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(grant)) as? [String: Any])
+            var prior = try #require(data["offer"] as? [String: Any])
+            prior["version"] = 3
+            data["offer"] = prior
+            let legacy = try JSONDecoder().decode(AgentToolGrant.self, from: JSONSerialization.data(withJSONObject: data))
+            #expect(legacy.maxSteps == (grant.terminalVersion == nil ? 6 : 24))
+            #expect(AgentToolAccess(grant: legacy) == nil)
+        }
         let first = try #require(AgentToolAccess(grant: restored))
         let next = try #require(AgentToolAccess(grant: current))
         let onlyWeb = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: false)))
-        #expect(first.stepLimit == 6 && next.stepLimit == 24)
-        #expect(!onlyWeb.terminal && onlyWeb.stepLimit == 6)
+        #expect(first.stepLimit == nil && next.stepLimit == nil)
+        #expect(!onlyWeb.terminal && onlyWeb.stepLimit == nil)
         for grant in [AgentToolGrant(offer: offer, web: false, terminal: false),
                       AgentToolGrant(offer: offer, web: true, terminal: false, terminalVersion: 2),
                       AgentToolGrant(offer: offer, web: true, terminal: true, terminalVersion: 3)] {

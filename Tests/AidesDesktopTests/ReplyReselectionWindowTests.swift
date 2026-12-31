@@ -49,6 +49,9 @@ struct ReplyReselectionWindowTests {
             ("required", current, true, .waiting, nil, "reply-new-message-required"),
             ("required-legacy", legacy, true, .waiting, nil, "reply-new-message-required"),
             ("false", current, false, .waiting, nil, "reply-retry"),
+            ("verified-host-receipt", current, false, .waiting, nil, "reply-retry"),
+            ("later-request-host-receipt", current, false, .waiting, .deliveryUnknown, "reply-retry"),
+            ("unconfirmed-host-receipt", current, nil, .waiting, nil, "reply-recorded-result"),
             ("omitted", current, nil, .waiting, nil, "reply-retry"),
             ("omitted-legacy", legacy, nil, .waiting, nil, "reply-rebind"),
             ("permission", current, nil, .waiting, .approvalChanged, "reply-review-required"),
@@ -61,6 +64,10 @@ struct ReplyReselectionWindowTests {
             var task = RunSummary(title: "Reply", chatID: chat, modelID: model.id, inputMessageID: origin)
             task.status = status
             task.reselectForNewMessage = hint
+            if label.hasSuffix("-host-receipt") {
+                task.hostRecovery = .receiptSaved
+                task.hostExitCode = 0
+            }
             // A display string alone must not decide which actions appear.
             if hint != nil { task.error = RunSummary.reselectModelAndSources }
             if status == .failed { task.error = RunSummary.reselectForNewMessage }

@@ -3,12 +3,13 @@ import Foundation
 import Vapor
 
 extension ServerState {
-    /// A paired endpoint alone cannot obtain a tool grant. The verified host
-    /// must also mint a fresh, single-use local proof when the user sends.
+    /// Any paired requester can ask the current host for a proposal. A
+    /// proposal grants no command execution or output delivery by itself.
     func agentToolOffer(for device: UUID) -> AgentToolOffer? {
         guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
-              let workspaceID, (try? ResourceChoice.host(device, in: self)) != nil else { return nil }
-        return .init(host: device, account: NSUserName(), searchProvider: "Mwmbl", workspace: workspaceID)
+              let workspaceID, let executor = try? ResourceChoice.executionHost(for: device, in: self) else { return nil }
+        return .init(host: executor, account: NSUserName(), searchProvider: "Mwmbl",
+                     workspace: workspaceID, executionRevision: hostToolRevision)
     }
 
     func validateAgentTools(_ pin: ContextRequest) throws {
@@ -37,7 +38,7 @@ struct AgentToolAccess: Sendable {
     var web: Bool { grant.web }
     var terminal: Bool { grant.terminal }
     var extended: Bool { grant.terminalVersion == 2 }
-    var stepLimit: Int { grant.maxSteps }
+    var stepLimit: Int? { grant.maxSteps }
     var inputLimit: Int { extended ? 16 * 1024 : 3072 }
     var argumentLimit: Int { extended ? 32 * 1024 : 4096 }
 
@@ -70,10 +71,10 @@ extension AidesService {
 
 extension ContextRequest {
     var ordinaryHostOffer: AgentToolOffer? {
-        guard permitsDefaultTools, basis?.defaultTools == true, steering.sequence == 0,
+        guard permitsDefaultTools, basis?.defaultTools == true,
               hostActionAttempt == nil || hostActionAttempt == attemptID,
               !hasQuestion, needsNewApproval != true, let offer = basis?.hostToolOffer,
-              offer.host == deviceID, offer.version == AgentToolOffer.currentVersion else { return nil }
+              offer.workspace == scope.workspaceID, offer.version == AgentToolOffer.currentVersion else { return nil }
         return offer
     }
 

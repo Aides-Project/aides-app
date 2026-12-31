@@ -250,7 +250,7 @@ import Synchronization
             let peer = try await reopened.pair(code: host.createInvite(), name: "Other Mac").deviceID
             let workspace = try #require(await reopened.store.snapshot().workspaceID)
             var registration = DeviceCall(.register, workspace: workspace)
-            registration.profile = .init(peer, alias: "SECRET_ALIAS", enabled: false, description: .init(family: .mini))
+            registration.profile = .init(peer, alias: "SECRET_ALIAS", description: .init(family: .mini))
             registration.localProof = try host.createDesktopProof(workspace: workspace, device: peer)
             _ = try await reopened.deviceCall(registration, device: peer)
             _ = try await reopened.resumeTask(work.id, after: before.summary?.sequence, deviceID: peer)
@@ -341,7 +341,7 @@ extension CloudContextTests {
         let proof = try host.createDesktopProof(workspace:workspace,device:studio.deviceID)
         for member in [studio,book] {
             var call = DeviceCall(.register,workspace:workspace)
-            call.profile = .init(member.deviceID,alias:"SECRET_ALIAS",enabled:false,
+            call.profile = .init(member.deviceID,alias:"SECRET_ALIAS",
                                  description:.init(family:member.deviceID == studio.deviceID ? .studio : .book))
             if member.deviceID == studio.deviceID { call.localProof = proof }
             _ = try await service.deviceCall(call,device:member.deviceID)
@@ -397,14 +397,16 @@ extension CloudContextTests {
             try #require(sent.count == i + 1)
             let body = sent[i]
             let wire = try ComponentJSONDocument.decode(Data(body.utf8), path: "request")
-            if local {
-                let functions = try #require(wire["tools"]?.arrayValue)
-                #expect(Set(functions.compactMap { $0["name"]?.stringValue }) ==
-                        ["search_web", "open_url", "terminal_start", "terminal_start_in"])
-            } else {
-                #expect(wire["tools"] == nil)
-            }
-            #expect((pin.ordinaryHostOffer != nil) == local)
+            // Both paired initiators reach the same host. Discovery and a
+            // direct answer must leave no command, approval or execution.
+            let functions = try #require(wire["tools"]?.arrayValue)
+            #expect(functions.count == 4)
+            #expect(Set(functions.compactMap { $0["name"]?.stringValue }) ==
+                    ["search_web", "open_url", "terminal_start", "terminal_start_in"])
+            let host = try #require(pin.ordinaryHostOffer)
+            #expect(host.host == studio.deviceID && host.workspace == workspace && host.version == AgentToolOffer.currentVersion)
+            #expect(state.runs.first { $0.id == claim.run.id }?.hostReview == nil)
+            #expect(state.agentReceipts(claim.run.id).isEmpty)
             let calls = state.context.calls.values.filter { $0.taskID == claim.run.id }
             #expect(calls.map(\.purpose) == [.reply] && calls.first?.receivedAt != nil)
             #expect(body.components(separatedBy:"Initiator D1 (").count == 2)

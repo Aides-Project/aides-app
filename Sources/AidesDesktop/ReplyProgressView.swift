@@ -303,7 +303,41 @@ struct ReplyRecovery: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let guidance = task.researchFailure {
+            if task.hostRecovery == .resultUnknown {
+                Text(ccText("The host action may have run. Check the target before making another request. Aides won’t repeat it.",
+                            "主机上的操作可能已经执行。请先核对目标，再决定是否另发请求。Aides 不会重复执行。"))
+                    .foregroundStyle(DesktopWarning())
+                checkOutcome
+            } else if task.hostRecovery == .receiptSaved {
+                let mayContinue = task.status == .waiting && task.reselectForNewMessage == false &&
+                    !archived && task.hasOperations != true && event?.requiresReview != true &&
+                    event?.operation == nil
+                if let code = task.hostExitCode {
+                    if mayContinue {
+                        Text(ccText("Terminal exit code \(code). Verify the result before continuing.",
+                                    "终端退出码为 \(code)。请核实结果再继续。"))
+                    } else {
+                        Text(ccText("Terminal exit code \(code). Check the recorded result.",
+                                    "终端退出码为 \(code)。请核对已记录的结果。"))
+                            .accessibilityIdentifier("reply-recorded-result")
+                    }
+                } else if mayContinue {
+                    Text(ccText("Check the recorded result before continuing. New actions require approval.",
+                                "请先核实已记录的结果。继续后仍需审批新操作。"))
+                } else {
+                    Text(ccText("The host recorded a response. Check the target before making another request.",
+                                "主机已记录回执。请核对目标，再决定是否另发请求。"))
+                }
+                if mayContinue {
+                    if event?.unresolvedDelivery == true {
+                        Text(ccText("The last model request may already count toward usage. Continuing may use another request.",
+                                    "上次模型请求可能已计入用量。继续可能会再消耗一次请求。"))
+                            .foregroundStyle(DesktopWarning())
+                    }
+                    retry
+                }
+                checkOutcome
+            } else if let guidance = task.researchFailure {
                 Text(L10n.error(guidance)).foregroundStyle(DesktopWarning())
                 checkOutcome
             } else if task.hasOperations == true || event?.operation != nil {
@@ -322,6 +356,10 @@ struct ReplyRecovery: View {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                         .accessibilityIdentifier("reply-review-required")
                 } else if !archived {
+                    if task.hostRecovery == .approvalExpired {
+                        Text(ccText("The pending action wasn’t sent. Continuing requires a new review.",
+                                    "待审批的操作没有发出。继续后需要重新核对操作。"))
+                    }
                     retry
                 }
             } else if task.status == .failed {

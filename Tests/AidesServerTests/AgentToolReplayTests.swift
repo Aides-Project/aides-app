@@ -10,6 +10,7 @@ import Vapor
 /// Never turn the fixture's free-form responses into network or shell requests.
 struct AgentToolReplayTests {
     enum Route: String, Codable, Sendable { case subscription, api, local }
+    enum Requester: String, Codable, Sendable { case host, peer }
     enum Event: String, Codable, Sendable { case peerProof, spentProof, revokeFirst, cancelSecond, approve, deny, refusal, mixedRefusal }
     private enum Invalid: Error { case fixture, route, grant, transport, script, ledger }
     private struct Story: Codable, Sendable {
@@ -24,6 +25,7 @@ struct AgentToolReplayTests {
         var expectedCommand: String? = nil
         var expectedInput: String? = nil
         var terminalVersion: Int? = nil
+        var requester: Requester? = nil
     }
 
     private enum TerminalMismatch: String, Encodable, Sendable {
@@ -38,6 +40,8 @@ struct AgentToolReplayTests {
     }
 
     private struct Report: Encodable {
+        var requester: Requester = .host
+        var executor: Requester?
         var stage = "fixture"
         var status: String?
         var committedStatus: String?
@@ -288,12 +292,10 @@ struct AgentToolReplayTests {
         private var interrupt: (@Sendable (Int) async throws -> Void)?
         let event: Event?
         let responseScripts: Bool
-        let frameLimit: Int
         init(_ io: ProbeExchange, story: Story) {
             self.io = io
             event = story.event
             responseScripts = story.responseScripts == true
-            frameLimit = story.terminal && story.terminalVersion == 2 ? 25 : 7
         }
 
         func onProposal(_ callback: (@Sendable (Int) async throws -> Void)?) {
@@ -302,7 +304,6 @@ struct AgentToolReplayTests {
 
         func next(_ body: Data) async throws -> ProbeExchange.Proposal {
             let step = frames.count
-            guard step < frameLimit else { throw Invalid.transport }
             frames.append(LocalImport.digest(body))
             if let scripts = io.scripts, !scripts.indices.contains(step) { throw Invalid.script }
             let proposal = try await ProbeExchange.exchange(data: body, request: io.file(step, "request"),
@@ -427,32 +428,40 @@ struct AgentToolReplayTests {
         }
     }
 
-    // No model-supplied proof. Drive the same pending action and one-shot
-    // host decision as the desktop. Record only the action and value digest.
-    private static func review(_ story: Story, service: AidesService, task: UUID, owner: UUID,
+    // Keep the one-shot session proof inside this simulated desktop.
+    private static func review(_ story: Story, reviewer: PairedReviewClient, owner: AttemptToken,
                                offer: AgentToolOffer, model: UUID) async throws -> [Review] {
         var decisions = [Review]()
         var seen = Set<UUID>()
-        // The ordinary v3 route can propose either tool. No script or CLI
-        // flag may silently turn that proposal into a whole-turn grant.
-        let allow = story.web && story.terminal && story.event == .approve
+        let service = reviewer.service
+        let task = owner.taskID
+        let ordinary = !story.web && !story.terminal
+        let allow = story.event == .approve
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { break }
             do {
-                let state = try await service.reviewToolAction(task: task, device: owner, decision: nil)
+                let state = try await reviewer.review(task)
                 guard let pending = state.pending else { continue }
-                guard pending.task == task, pending.offer == offer, pending.modelID == model,
+                guard pending.task == task, pending.attempt == owner.attemptID,
+                      pending.offer == offer, pending.modelID == model,
                       seen.insert(pending.id).inserted else { throw Invalid.grant }
-                let proof = try service.host.createDesktopProof(workspace: offer.workspace, device: owner)
-                _ = try await service.reviewToolAction(task: task, device: owner,
-                    decision: .init(id: pending.id, allow: allow, proof: proof))
+                let proof: String
+                if ordinary {
+                    guard let issued = state.proof, pending.requester == reviewer.id else { throw Invalid.grant }
+                    proof = issued
+                } else {
+                    guard reviewer.id == offer.host, story.web && story.terminal,
+                          state.proof == nil, pending.requester == nil else { throw Invalid.grant }
+                    proof = try service.host.createDesktopProof(workspace: offer.workspace, device: reviewer.id)
+                }
+                _ = try await reviewer.review(task, decision: .init(id: pending.id, allow: allow, proof: proof))
                 decisions.append(Review(action: pending.action,
                     valueSHA256: LocalImport.digest(Data(pending.value.utf8)), offset: pending.offset, allow: allow))
             } catch {
                 let status = await service.store.snapshot().runs.first { $0.id == task }?.status
                 if status?.isTerminal == true || Task.isCancelled { break }
-                _ = try? await service.cancelTask(task, deviceID: owner)
+                _ = try? await service.cancelTask(task, deviceID: reviewer.id)
                 throw error
             }
         }
@@ -484,24 +493,30 @@ struct AgentToolReplayTests {
         let service = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: client) {
             story.pageWindow == 16384 ? #","context_window":16384"# : #","context_window":32768"#
         }
-        let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
-        let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
+        let registered = try await service.pair(code: host.createInvite(), name: "Fixture")
+        let laptop = try await service.pair(code: host.createInvite(), name: "Peer")
+        let owner = registered.deviceID, peer = laptop.deviceID
         guard let workspace = await service.store.snapshot().workspaceID else { throw Invalid.fixture }
+        let enabled = story.web || story.terminal
+        report.requester = story.requester ?? .host
+        guard report.requester == .host || !enabled else { throw Invalid.fixture }
+        let requester = PairedReviewClient(service, workspace: workspace,
+            pairing: report.requester == .peer ? laptop : registered)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Studio", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(register, device: owner)
         let profile = try await model(story.route, service: service, owner: owner)
         let created = try await service.createChat(
-            .init(title: "Tool fixture", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
+            .init(title: "Tool fixture", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: requester.id)
         let snapshot = await service.store.snapshot()
         guard let chat = created.chats.first?.id, let route = ChatModelRoute(profile, in: snapshot.app),
-              let offer = snapshot.agentToolOffer(for: owner) else { throw Invalid.grant }
+              let offer = snapshot.agentToolOffer(for: requester.id), offer.host == owner else { throw Invalid.grant }
+        report.executor = .host
         var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
         selection.modelID = route.modelID
         selection.connectionID = route.connectionID
         selection.credentialRevision = route.credentialRevision
-        let enabled = story.web || story.terminal
         if messageOnly {
             guard !enabled else { throw Invalid.fixture }
             selection.messageOnly = true
@@ -518,7 +533,10 @@ struct AgentToolReplayTests {
         }
         report.stage = "admission"
         do {
-            _ = try await service.message(in: chat, input: input, deviceID: owner, agentToolRoute: enabled, terminalVersion: story.terminalVersion)
+            _ = try await WorkspaceSession.$current.withValue(requester.session) {
+                try await service.message(in: chat, input: input, deviceID: requester.id,
+                                          agentToolRoute: enabled, terminalVersion: story.terminalVersion)
+            }
         } catch let error as Abort {
             report.rejection = Int(error.status.code)
             report.tasks = await service.store.snapshot().runs.count
@@ -532,7 +550,7 @@ struct AgentToolReplayTests {
         if let event = story.event {
             await receiver.onProposal { step in
                 if step == 0 && event == .revokeFirst { _ = try await service.revoke(owner, deviceID: peer) }
-                if step == 1 && event == .cancelSecond { _ = try await service.cancelTask(task, deviceID: owner) }
+                if step == 1 && event == .cancelSecond { _ = try await service.cancelTask(task, deviceID: requester.id) }
             }
         }
         if fixed == .revokeWaiting || fixed == .cancelWaiting {
@@ -549,7 +567,7 @@ struct AgentToolReplayTests {
         let review = Task {
             guard let reviewOffer else { return [Review]() }
             guard reviewOffer == offer else { throw Invalid.grant }
-            return try await Self.review(story, service: service, task: task, owner: owner, offer: offer, model: profile.id)
+            return try await Self.review(story, reviewer: requester, owner: claim.owner, offer: offer, model: profile.id)
         }
         let status = await ModelClient.$stubReceiver.withValue({ request in
             guard story.route == .local else { throw Invalid.transport }
@@ -995,45 +1013,61 @@ struct AgentToolReplayTests {
     }
 
     @Test(arguments: [Route.api, .subscription])
-    func approvedTerminalHasRoomForACompleteSession(_ route: Route) async throws {
+    func approvedTerminalCanContinuePastTwentyFourDistinctChanges(_ route: Route) async throws {
         let start = #"{"action":"terminal_start","command":"read colour"}"#
         let read = #"{"action":"terminal_read","session":"T1","waitSeconds":5}"#
         let stop = #"{"action":"terminal_stop","session":"T1"}"#
+        let changes = (81...103).map { #"{"action":"terminal_resize","session":"T1","columns":\#($0),"rows":24}"# }
+        let steps = [start, read] + changes + [stop, "Done."]
         let story = Story(route: route, ask: "Use the terminal to inspect the sample.", web: false, terminal: true,
-            scripts: [start] + Array(repeating: read, count: 22) + [stop, "Done."], terminalVersion: 2)
+            scripts: steps, terminalVersion: 2)
         try await check(story) { result, bodies in
-            try #require(result.stage == "complete" && bodies.count == 25)
-            #expect(result.actions.count == 24 && result.actions.first == "terminal_start")
-            #expect(result.actions.last == "terminal_stop" && result.received == 25)
-            #expect(bodies[2].contains("remainingSteps") && bodies[2].contains("elapsedMilliseconds"))
+            try #require(result.stage == "complete" && bodies.count == steps.count)
+            let expected = ["terminal_start", "terminal_read"] + Array(repeating: "terminal_resize", count: changes.count)
+            #expect(result.actions == expected + ["terminal_stop"])
+            #expect(result.received == steps.count && result.terminalClosed)
+            #expect(!bodies[2].contains("remainingSteps") && bodies[2].contains("elapsedMilliseconds"))
             #expect(bodies[2].contains("newOutputBytes") && bodies[2].contains("awaitingInput"))
             if route == .api {
-                let last = try Self.wire(bodies[24])
-                #expect(last["tools"] == nil || last["tools"]?.arrayValue?.isEmpty == true)
+                let afterChanges = try Self.wire(bodies[expected.count])
+                #expect(try Self.nativeNames(afterChanges).contains("terminal_stop"))
             } else {
-                #expect(bodies[24].contains("Final answer now"))
+                #expect(bodies[expected.count].contains("terminal_stop"))
             }
         }
     }
 
     @Test(arguments: [Route.api, .subscription])
-    func maximumStepsLeaveAReplyAndNeverReplayAnOperation(_ route: Route) async throws {
-        let request = #"{"action":"search_web","query":"palette"}"#
+    func distinctSearchesCanContinuePastSixActions(_ route: Route) async throws {
+        let searches = (1...8).map { #"{"action":"search_web","query":"palette-\#($0)"}"# }
         let story = Story(route: route, ask: "Check the synthetic sample.", web: true, terminal: false,
-                          scripts: Array(repeating: request, count: 6) + ["Done."])
+                          scripts: searches + ["Done."])
         try await check(story) { result, bodies in
-            try #require(result.stage == "complete" && bodies.count == 7)
-            #expect(result.actions.count == 6)
-            let first = try Self.wire(bodies[0])
-            if route == .api || first["tools"] != nil {
-                let last = try Self.wire(bodies[6])
-                #expect(last["tools"] == nil || last["tools"]?.arrayValue?.isEmpty == true)
-                try Self.verifyPair(last, id: "call_005", name: "search_web",
-                                    arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
-            } else {
-                #expect(bodies[6].contains("Final answer now"))
+            try #require(result.stage == "complete" && bodies.count == searches.count + 1)
+            #expect(result.actions == Array(repeating: "search_web", count: searches.count))
+            for index in searches.indices { #expect(bodies[index + 1].contains("palette-\(index + 1)")) }
+            if route == .api {
+                try Self.verifyPair(Self.wire(bodies[8]), id: "call_007", name: "search_web",
+                                    arguments: .object(["query": .string("palette-8")]), marker: "SNIPPET-A")
             }
-            #expect(result.received == 7)
+            #expect(result.received == searches.count + 1)
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local], [Requester.host, .peer])
+    func ordinaryReviewUsesTheRequestingSession(_ route: Route, _ requester: Requester) async throws {
+        let story = Story(route: route, ask: "Find the sample and check the test terminal.", web: false, terminal: false,
+            scripts: [#"{"action":"search_web","query":"palette"}"#,
+                      #"{"action":"terminal_start","command":"read colour"}"#,
+                      #"{"action":"terminal_stop","session":"T1"}"#, "Done."],
+            event: .approve, requester: requester)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 4)
+            #expect(result.requester == requester && result.executor == .host)
+            #expect(result.actions == ["search_web", "terminal_start", "terminal_stop"])
+            #expect(result.reviews.map(\.action) == result.actions && result.reviews.allSatisfy(\.allow))
+            #expect(bodies[3].contains("FAKE-STOPPED") && result.terminalClosed)
+            #expect(result.answer == result.peerAnswer && result.answer?.contains("Done.") == true)
         }
     }
 

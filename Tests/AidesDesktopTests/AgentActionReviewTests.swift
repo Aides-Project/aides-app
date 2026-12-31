@@ -59,6 +59,10 @@ struct AgentActionReviewTests {
         #expect(prompt("open_url", offset: 512).reviewableAction)
         #expect(prompt("terminal_start").reviewableAction)
         #expect(prompt("terminal_write", value: "\r", session: "T12").reviewableAction)
+        #expect(prompt("terminal_stop", value: "T101", session: "T101").reviewableAction)
+        #expect(!prompt("terminal_stop", value: "T2", session: "T1").reviewableAction)
+        #expect(!prompt("terminal_stop", value: "T0", session: "T0").reviewableAction)
+        #expect(!prompt("terminal_stop", value: "T1", session: "T1", offset: 1).reviewableAction)
         #expect(!prompt("terminal_write").reviewableAction)
         #expect(!prompt("terminal_write", session: "T1\nT2").reviewableAction)
         #expect(!prompt("terminal_start", session: "T2").reviewableAction)
@@ -92,7 +96,8 @@ struct AgentActionReviewTests {
         let data = try JSONEncoder().encode(shown)
         let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let changes = ["session": "T2", "value": "e\u{301}\n", "id": UUID().uuidString,
-                       "task": UUID().uuidString, "modelID": UUID().uuidString]
+                       "task": UUID().uuidString, "modelID": UUID().uuidString,
+                       "requester": UUID().uuidString, "attempt": UUID().uuidString]
         #expect(shown.matchesReview(shown))
         #expect(!shown.matchesReview(nil))
         for (key, value) in changes {
@@ -101,6 +106,16 @@ struct AgentActionReviewTests {
             let encoded = try JSONSerialization.data(withJSONObject: changed)
             let other = try JSONDecoder().decode(AgentActionPrompt.self, from: encoded)
             if key == "value" { #expect(shown.value == other.value) }
+            #expect(!shown.matchesReview(other))
+        }
+        let offer = try #require(fields["offer"] as? [String: Any])
+        for key in ["host", "account", "workspace", "searchProvider", "executionRevision"] {
+            var changed = fields
+            var newOffer = offer
+            newOffer[key] = UUID().uuidString
+            changed["offer"] = newOffer
+            let data = try JSONSerialization.data(withJSONObject: changed)
+            let other = try JSONDecoder().decode(AgentActionPrompt.self, from: data)
             #expect(!shown.matchesReview(other))
         }
     }

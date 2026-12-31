@@ -9,36 +9,45 @@ extension RunSummary {
     }
 }
 
-/// Poll only the active conversation on the owner's Mac. Progress metadata
+/// Poll only the active conversation on a paired Mac. Progress metadata
 /// enables polling but cannot supply an action or approve one.
 private struct ActionReviewTarget: Equatable {
     let task: UUID
     let input: UUID
-    let attempt: UUID?
+    let attempt: UUID
+    let host: UUID
     let turn: ChatTurnTarget
     let recipient: String
 
     @MainActor init?(_ workspace: Workspace, chatID: UUID) {
         guard let run = ChatFollowUpTarget.active(in: chatID, state: workspace.state),
               run.shouldMonitorAgentActions,
-              let input = run.inputMessageID, let model = run.modelID,
-              workspace.isLocalMode, !workspace.isPreview,
-              let client = try? workspace.authenticated(), client.endpoint.isLoopback,
-              let device = client.credential?.deviceID, device == workspace.deviceID,
+              let input = run.inputMessageID, let model = run.modelID, let attempt = run.followUpAttemptID,
+              let host = workspace.verifiedAgentHost,
               let chat = workspace.state.chats.first(where: { $0.id == chatID }),
               chat.role == .task, chat.archivedAt == nil, chat.modelID == model,
+              chat.messages.contains(where: { $0.id == input && $0.role == .user }),
               let profile = workspace.state.chatModels.first(where: { $0.id == model }),
-              let turn = ChatTurnTarget(workspace, chat: chat, model: profile),
-              turn.workspaceID != nil, turn.session.device == device else { return nil }
+              let turn = ChatTurnTarget(workspace, chat: chat, model: profile) else { return nil }
         task = run.id
         self.input = input
-        attempt = run.followUpAttemptID
+        self.attempt = attempt
+        self.host = host
         self.turn = turn
-        recipient = workspace.modelDestination(profile) + " · " + profile.localPickerName
+        let name = profile.localPickerName
+        let modelLabel = name == turn.route.model ? name : "\(name) (\(turn.route.model))"
+        if let connection = workspace.state.cloudConnection(for: profile) {
+            let service = connection.method.chatBillingLabel(in: DesktopLocalization.shared.language)
+            recipient = [service, connection.account?.trimmed, modelLabel]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        } else {
+            guard turn.route.kind == .mlx else { return nil }
+            recipient = ccText("MLX on the execution host", "执行主机上的 MLX") + "\n" + modelLabel
+        }
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.task == rhs.task && lhs.input == rhs.input && lhs.attempt == rhs.attempt &&
+        lhs.task == rhs.task && lhs.input == rhs.input && lhs.attempt == rhs.attempt && lhs.host == rhs.host &&
             lhs.recipient == rhs.recipient && lhs.turn.sameReview(as: rhs.turn)
     }
 }
@@ -53,7 +62,9 @@ extension AgentActionPrompt {
     // Swift String equality alone equates canonically equivalent byte sequences.
     func matchesReview(_ other: AgentActionPrompt?) -> Bool {
         guard let other else { return false }
-        return self == other && value.utf8.elementsEqual(other.value.utf8)
+        return self == other && value.utf8.elementsEqual(other.value.utf8) &&
+            offer.account.utf8.elementsEqual(other.offer.account.utf8) &&
+            offer.searchProvider.utf8.elementsEqual(other.offer.searchProvider.utf8)
     }
 
     struct TerminalWindow: Decodable {
@@ -77,10 +88,10 @@ extension AgentActionPrompt {
         case "search_web", "terminal_start": return offset == nil && session == nil
         case "open_url": return (offset ?? 0) >= 0 && session == nil
         case "terminal_start_in": return offset == nil && session == nil && terminalWindow != nil
-        case "terminal_write", "terminal_resize":
+        case "terminal_write", "terminal_resize", "terminal_stop":
             guard action != "terminal_resize" || terminalWindow != nil else { return false }
-            guard let session, session.count > 1, session.first == "T" else { return false }
-            return offset == nil && session.utf8.dropFirst().allSatisfy { (48...57).contains($0) }
+            guard let session, session.wholeMatch(of: /T[1-9][0-9]*/) != nil else { return false }
+            return offset == nil && (action != "terminal_stop" || value == session)
         default: return false
         }
     }
@@ -114,13 +125,18 @@ private final class ActionReviewMonitor {
     let target: ActionReviewTarget
     private let workspace: Workspace
     private let client: ServerClient
-    private(set) var pending: AgentActionPrompt?
+    private var received: AgentActionPrompt?
+    var pending: AgentActionPrompt? {
+        guard let received, valid(received) else { return nil }
+        return received
+    }
     private var consumed = Set<UUID>()
     private var submitting = false
     private var active = true
 
     init?(workspace: Workspace, target: ActionReviewTarget) {
-        guard let client = try? workspace.authenticated(), client.endpoint.isLoopback else { return nil }
+        guard let client = try? workspace.authenticated(),
+              ActionReviewTarget(workspace, chatID: target.turn.chatID) == target else { return nil }
         self.workspace = workspace
         self.client = client
         self.target = target
@@ -133,13 +149,15 @@ private final class ActionReviewMonitor {
     }
 
     private func valid(_ prompt: AgentActionPrompt) -> Bool {
-        current && prompt.task == target.task && prompt.modelID == target.turn.route.modelID &&
-            prompt.reviewableAction && target.turn.verifiesAgentToolOffer(prompt.offer, in: workspace)
+        guard let requester = prompt.requester, prompt.attempt == target.attempt,
+              prompt.task == target.task, prompt.modelID == target.turn.route.modelID,
+              workspace.state.devices.contains(where: { $0.id == requester }) else { return false }
+        return current && prompt.reviewableAction && target.turn.verifiesAgentToolOffer(prompt.offer, in: workspace)
     }
 
     func discard() {
         active = false
-        pending = nil
+        received = nil
     }
 
     func watch() async {
@@ -153,14 +171,14 @@ private final class ActionReviewMonitor {
                     // A late GET must never revive the question just answered.
                     if before == consumed.count {
                         if let next = state.pending, !consumed.contains(next.id) {
-                            guard valid(next), pending?.id != next.id || next.matchesReview(pending) else { return }
-                            if pending != next { pending = next }
+                            guard valid(next), received?.id != next.id || next.matchesReview(received) else { return }
+                            if received != next { received = next }
                         } else {
-                            pending = nil
+                            received = nil
                         }
                     }
                 } catch {
-                    pending = nil
+                    received = nil
                     if case ServerError.response(let code, _) = error, (400...499).contains(code) { return }
                 }
             }
@@ -169,21 +187,21 @@ private final class ActionReviewMonitor {
     }
 
     func decide(_ shown: AgentActionPrompt, allow: Bool) {
-        guard !submitting, shown.matchesReview(pending), valid(shown),
+        guard !submitting, shown.matchesReview(pending),
               consumed.insert(shown.id).inserted else { return }
-        pending = nil
+        received = nil
         submitting = true
         Task {
             defer { submitting = false }
             do {
-                let offer = shown.offer
-                let proof = try await LocalService.run("desktop-proof",
-                    arguments: [offer.workspace.uuidString, offer.host.uuidString])
+                // Obtain a fresh ticket on the reviewer's authenticated lease.
+                // A local host-registration proof must never authorize a step.
                 guard valid(shown), !Task.isCancelled else { return }
-                guard proof.utf8.count == 64, proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-                else { throw ServerError.invalidResponse }
                 let live: AgentActionReviewState = try await client.get(route)
                 guard shown.matchesReview(live.pending), valid(shown), !Task.isCancelled else { return }
+                guard let proof = live.proof, proof.utf8.count == 64,
+                      proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+                else { throw ServerError.invalidResponse }
                 let answer = ActionDecision(id: shown.id, allow: allow, proof: proof)
                 let _: AgentActionReviewState = try await client.post(route, body: answer)
             } catch {
@@ -195,7 +213,7 @@ private final class ActionReviewMonitor {
     }
 
     func stop(_ shown: AgentActionPrompt) {
-        guard shown.matchesReview(pending), current, !workspace.isWorking else { return }
+        guard shown.matchesReview(pending), !workspace.isWorking else { return }
         discard()
         Task {
             guard ActionReviewTarget(workspace, chatID: target.turn.chatID) == target else { return }
@@ -225,11 +243,12 @@ struct AgentActionReview: ViewModifier {
                 await next.watch()
             }
             .onDisappear { monitor?.discard() }
-            .sheet(item: Binding(get: { shown }, set: { value in
-                if value == nil, let shown { live?.decide(shown, allow: false) }
-            })) { prompt in
-                if let live, prompt.matchesReview(live.pending) {
-                    ActionReviewSheet(prompt: prompt, host: workspace.deviceName,
+            // Unmounting this chat or revoking another device must not deny
+            // a request that is still being reviewed on a different Mac.
+            .sheet(item: .constant(shown)) { prompt in
+                if let live, let requester = prompt.requester, prompt.matchesReview(live.pending) {
+                    ActionReviewSheet(prompt: prompt, requester: workspace.deviceLabel(requester, includeHost: false),
+                                      host: workspace.deviceLabel(prompt.offer.host, includeHost: false),
                                       recipient: live.target.recipient, canStop: !workspace.isWorking,
                                       decide: { live.decide(prompt, allow: $0) },
                                       stop: { live.stop(prompt) })
@@ -242,6 +261,7 @@ struct AgentActionReview: ViewModifier {
 
 private struct ActionReviewSheet: View {
     let prompt: AgentActionPrompt
+    let requester: String
     let host: String
     let recipient: String
     let canStop: Bool
@@ -255,12 +275,16 @@ private struct ActionReviewSheet: View {
         case "terminal_start_in": ccText("Review command and working directory", "核对终端命令和工作目录")
         case "terminal_resize": ccText("Review terminal window size", "核对终端窗口大小")
         case "terminal_write": ccText("Review terminal input", "核对终端输入")
+        case "terminal_stop": ccText("Review stopping a terminal session", "核对停止终端会话")
         default: ccText("Review terminal command", "核对终端命令")
         }
     }
 
     private var risk: String {
         switch prompt.action {
+        case "terminal_stop":
+            ccText("Stopping the session ends running commands. It won’t undo earlier changes.",
+                   "停止会话将终止其中运行的命令，不会撤销已执行的更改。")
         case "terminal_resize":
             ccText("Resizing notifies the running program and may change how it behaves.",
                    "调整窗口大小会通知正在运行的程序，可能改变其行为。")
@@ -283,11 +307,18 @@ private struct ActionReviewSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ReviewField(title: ccText("This Mac", "这台 Mac"), value: host)
-                    ReviewField(title: ccText("Account", "账户"), value: prompt.offer.account)
-                    ReviewField(title: ccText("Results go to", "结果接收方"), value: recipient)
+                    ReviewField(title: ccText("Requested from", "发起设备"), value: requester)
+                    ReviewField(title: ccText("Execution host", "执行主机"), value: host)
+                    ReviewField(title: ccText("Host account", "主机账户"), value: prompt.offer.account)
+                    ReviewField(title: ccText("Receiving model", "接收结果的模型"), value: recipient)
                     if prompt.action == "search_web" {
                         ReviewField(title: ccText("Search service", "搜索服务"), value: prompt.offer.searchProvider)
+                    } else if prompt.action == "open_url",
+                              let domain = URL(string: prompt.value)?.host(percentEncoded: true) {
+                        ReviewField(title: ccText("Website", "目标网站"), value: domain)
+                    } else if prompt.action == "terminal_start" {
+                        ReviewField(title: ccText("Working directory", "工作目录"),
+                                    value: ccText("Home folder of the host account", "执行主机上该账户的个人文件夹"))
                     }
                     if let session = prompt.session {
                         ReviewField(title: ccText("Terminal session", "终端会话"), value: session)
