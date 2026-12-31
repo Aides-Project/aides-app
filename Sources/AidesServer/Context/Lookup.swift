@@ -18,9 +18,17 @@ struct Lookup: Codable, Sendable {
     var offset: Int?
     // A host projection only. Never passed to the component as an input.
     var column: String?
+    // Search eligible pairs only. This flag is never forwarded to a connector.
+    var pairs: Bool?
 
     func key(for target: SourceLocation?) throws -> String {
         let key = try VerifiedEvidence.Read.key(self, target: target)
+        if op == .search_workspace || op == .search_history, let query {
+            // Cursor ownership is byte-exact. Normalizing two user literals
+            // into one fingerprint could suppress a corrected search.
+            return try TaskBasis.fingerprint([key, LocalImport.digest(Data(query.utf8)), pairs == true ? "pairs" : "hits"])
+        }
+        if op == .read_history, offset == 0 { return try TaskBasis.fingerprint([key, "from-start"]) }
         guard let column else { return key }
         return try TaskBasis.fingerprint([key, column])
     }
@@ -46,14 +54,26 @@ struct Lookup: Codable, Sendable {
                 guard let query = item.query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       !query.contains("/"), !query.contains("\\"),
                       !query.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw invalid }
-                keys = ["op", "query"]
+                var fields: Set<String> = ["op", "query"]
+                if let offset = item.offset {
+                    guard offset >= 0, offset.isMultiple(of: TurnReadingPages.pageSize) else { throw invalid }
+                    fields.insert("offset")
+                }
+                if item.pairs != nil { fields.insert("pairs") }
+                keys = fields
             case .read_workspace:
                 guard let handle = item.handle, handle.utf8.count == 13, handle.first == "w",
                       handle.dropFirst().allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw invalid }
-                keys = ["op", "handle"]
-            case .search_skills, .search_history, .search_memory: keys = ["op", "query"]
+                guard (0...1_048_576).contains(item.offset ?? 0) else { throw invalid }
+                keys = item.offset == nil ? ["op", "handle"] : ["op", "handle", "offset"]
+            case .search_history, .read_history:
+                guard item.offset ?? 0 >= 0 else { throw invalid }
+                var fields: Set<String> = ["op", item.op == .search_history ? "query" : "handle"]
+                if item.offset != nil { fields.insert("offset") }
+                keys = fields
+            case .search_skills, .search_memory: keys = ["op", "query"]
             case .list_resources: keys = item.query == nil ? ["op"] : ["op", "query"]
-            case .load_skill, .read_history, .read_resource: keys = ["op", "handle"]
+            case .load_skill, .read_resource: keys = ["op", "handle"]
             case .search_resources: keys = ["op", "handle", "query"]
             case .search_components, .search_operations:
                 guard (0...1_000_000).contains(item.offset ?? 0), item.op != .search_components || item.handle == nil else { throw invalid }

@@ -292,6 +292,10 @@ struct ChatReaderTests {
                     #expect(hits.hits == [41] && hits.positions == [41,42])
                     let more = try await f.command(#"{"action":"around","positions":[42],"precedingPairs":0,"followingPairs":2}"#,reader)
                     #expect(more.positions == [42,43,44])
+                    let next = try await reader.menu()
+                    #expect(next.plan.trace.calls == 4 && next.plan.trace.sources.count == 8)
+                    let answer = try await f.command(#"{"action":"answer"}"#, reader)
+                    #expect(answer.finished && answer.result == .answer)
                     await #expect(throws: (any Error).self) { try await reader.plan(.lookup) }
                 } else {
                     #expect(all.result == .originals && all.positions.count == 48)
@@ -302,6 +306,74 @@ struct ChatReaderTests {
                 #expect(references.contains { $0.text == "改成靛蓝。" })
                 #expect(ContextBudget(model:f.model,purpose:.reply).accommodates(final.input))
                 _ = try await f.send(final,reader:reader,answer:"靛蓝 [R85]")
+            }
+        }
+    }
+
+    @Test(arguments: [16_384, 32_768])
+    func rollingWindowReopensWholePairsAndLimitsTheFinalDelivery(_ size: Int) async throws {
+        let rows = (1...10).map { n in
+            ["Direction \(n) " + String(repeating: "白鹭", count: 490),
+             "Reply \(n) " + String(repeating: "倾听", count: 490)]
+        }
+        try await fixture(rows, window: size) { f in
+            try await f.approve(1...10)
+            let reader = try await f.bind()
+            let tooLarge = try await f.command(#"{"action":"all"}"#, reader)
+            #expect(tooLarge.result == .tooLarge && !tooLarge.finished && tooLarge.positions.isEmpty)
+            for n in 1...10 {
+                let receipt = try await f.command(#"{"action":"range","start":\#(n),"end":\#(n)}"#, reader)
+                try #require(receipt.result == .originals && receipt.positions == [n] && !receipt.finished)
+                let step = try await reader.menu().plan
+                #expect(ContextBudget(model: f.model, purpose: .lookup).accommodates(step.input))
+                let texts = step.input.blocks.filter { $0.kind == .reference }
+                #expect(texts.count.isMultiple(of: 2))
+                #expect(texts.suffix(2).map(\.text) == rows[n - 1])
+                #expect(step.trace.sources.map(\.id) == texts.map(\.citation))
+            }
+            let clipped = try await reader.menu()
+            #expect(!clipped.plan.trace.sources.contains { $0.id == "R1" })
+            #expect(clipped.plan.input.applicationInstructions.contains("Folded pairs: 1"))
+            #expect(!clipped.plan.trace.omissions.isEmpty)
+            var revoked = await f.snapshot().state
+            let first = try #require(revoked.app.chats.first(where: { $0.id == f.claim.chatID })?.messages.first?.id)
+            try revoked.editMemory(.init(revoked.memorySettings.revision, .exclude(first, true)), device: f.owner)
+            let changed = f.live(revoked)
+            await #expect(throws: (any Error).self) { try await reader.validate(clipped.plan, in: changed) }
+
+            let again = try await f.command(#"{"action":"answer","positions":[10,1]}"#, reader)
+            #expect(again.result == .answer && again.finished && again.positions == [1,10])
+            let final = try await reader.plan(.reply)
+            #expect(final.trace.sources.map(\.id) == ["R1","R2","R19","R20"])
+            #expect(final.dependencies.mandatory.count == 4 && final.dependencies.lookup.count == 16)
+            #expect(final.input.blocks.filter { $0.kind == .reference }.map(\.text) == rows[0] + rows[9])
+            #expect(ContextBudget(model: f.model, purpose: .reply).accommodates(final.input))
+            #expect(final.input.blocks.contains { $0.citation == "R19" && $0.label.contains("after a gap") })
+            // Once the host has accepted an answer selection, it cannot be
+            // expanded again using another lookup or by rebinding the reader.
+            await #expect(throws: (any Error).self) { try await reader.menu() }
+            await #expect(throws: (any Error).self) { try await f.bind() }
+            _ = try await f.send(final, reader: reader, answer: "Direction 1 and Direction 10 [R1] [R19]")
+            let stored = await f.snapshot().state
+            #expect(stored.consumedLookups(for: f.claim.run.id) == 12)
+            #expect(stored.context.traces[f.claim.run.id]?.sources.map(\.id) == ["R1","R2","R19","R20"])
+        }
+    }
+
+    @Test func answerSelectionNeverPromotesPreviewsOrUnopenedNumbers() throws {
+        let approved: Set<Int> = [1,3,5]
+        func selection(_ text: String) throws -> [[Int]] {
+            let choice = try ChatReadCommand.parse(text)
+            return try choice.select(count: 6, breaks: [], listed: [1,2,4], opened: approved) { _,_ in
+                Issue.record("Answer selection performed a search.")
+                return true
+            }.groups
+        }
+        #expect(try selection(#"{"action":"answer"}"#).isEmpty)
+        #expect(try selection(#"{"action":"answer","positions":[5,1]}"#) == [[1,5]])
+        for invalid in ["[1,2]", "[1,6]", "[7]", "[0]", "[1,1]", "[]", "null"] {
+            #expect(throws: (any Error).self) {
+                try selection(#"{"action":"answer","positions":\#(invalid)}"#)
             }
         }
     }

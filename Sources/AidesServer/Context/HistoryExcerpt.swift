@@ -1,8 +1,8 @@
 import AidesCore
 import Foundation
 
-/// Non-textual, zero-based Character offsets into one checked original.
-/// Checkpoints contain only these offsets and the existing evidence digest.
+/// Legacy excerpts retain Character positions. Explicit page locations use
+/// half-open UTF-8 byte ranges in the original, not the rendered excerpt.
 struct HistoryExcerpt: Sendable {
     let message: Message
     let location: SourceLocation
@@ -11,6 +11,32 @@ struct HistoryExcerpt: Sendable {
     private let focus: Int
     private static let closingLimit = 64
     private let closing: Range<Int>?
+    private let spans: [Range<Int>]
+    private let previewSpan: Range<Int>
+    private static let pageBytes = ReviewedInterval.messageBytes
+
+    private func bytes(_ ranges: [Range<Int>]) -> String {
+        ranges.map { "[\($0.lowerBound),\($0.upperBound))" }.joined(separator: ",") +
+            " of \(message.text.utf8.count) UTF-8 bytes"
+    }
+
+    /// A listing displays just the preview, even when a longer hit has been
+    /// verified for a possible final answer.
+    var navigation: String { "preview " + bytes([previewSpan]) }
+    var pageLabel: String { location.position.hasPrefix("bytes/") ? " · " + bytes(spans) : "" }
+    var nextOffset: Int? {
+        guard let end = spans.first?.upperBound, end < message.text.utf8.count else { return nil }
+        return end
+    }
+
+    var coverage: String {
+        var status = bytes(spans)
+        if let first = spans.first, first.lowerBound > 0 { status += ", start offset 0" }
+        if let end = nextOffset {
+            status += ", next offset \(end)"
+        }
+        return status
+    }
 
     static func label(for message: Message, partial: Bool, dated: Bool) -> String {
         var label = message.role == .user ? "Earlier user" : "Earlier assistant proposal (unverified)"
@@ -25,16 +51,69 @@ struct HistoryExcerpt: Sendable {
         self.init(message, version: version, chars: chars, ranges: match.ranges, focus: match.focus)
     }
 
+    init(_ message: Message, version: Int, matching query: String) {
+        if query == "*" {
+            let chars = Array(message.text)
+            self.init(message, version: version, chars: chars, ranges: [0..<min(96, chars.count)], focus: 0)
+        } else {
+            self.init(message, version: version, query: HistoryQuery(query))
+        }
+    }
+
     private init(_ message: Message, version: Int, chars: [Character], ranges: [Range<Int>], focus: Int) {
-        let spans = ranges.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",")
+        let coordinates = ranges.map { "\($0.lowerBound)-\($0.upperBound)" }.joined(separator: ",")
         self.message = message
         self.focus = focus
         closing = ranges.count == 2 && ranges[0].contains(focus) && ranges[1].count <= Self.closingLimit
             ? ranges[1] : nil
-        location = .init(message.id, version: version, position: "chars/\(focus)/\(spans)")
+        location = .init(message.id, version: version, position: "chars/\(focus)/\(coordinates)")
         text = Self.render(chars, ranges)
         let range = ranges.first(where: { $0.contains(focus) }) ?? 0..<chars.count
-        preview = Self.render(chars, [Self.around(focus, in: range, limit: 96)])
+        let previewRange = Self.around(focus, in: range, limit: 96)
+        preview = Self.render(chars, [previewRange])
+        let source = message.text
+        func byteSpan(_ range: Range<Int>) -> Range<Int> {
+            let start = source.index(source.startIndex, offsetBy: range.lowerBound)
+            let end = source.index(start, offsetBy: range.count)
+            let lower = source.utf8.distance(from: source.startIndex, to: start)
+            return lower..<(lower + source.utf8.distance(from: start, to: end))
+        }
+        spans = ranges.map(byteSpan)
+        previewSpan = byteSpan(previewRange)
+    }
+
+    func expanded(offset: Int?) throws -> Self {
+        guard let offset else { return expanded() }
+        return try Self(message, version: location.version, offset: offset)
+    }
+
+    private init(_ message: Message, version: Int, offset: Int) throws {
+        let source = message.text
+        let bytes = source.utf8
+        guard offset >= 0, offset < bytes.count else { throw LookupFailure.invalidResponse }
+        let start = bytes.index(bytes.startIndex, offsetBy: offset)
+        guard bytes[start] & 0xc0 != 0x80 else { throw LookupFailure.invalidResponse }
+        var end = bytes.index(start, offsetBy: Self.pageBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        // Prefer complete graphemes. For a grapheme larger than one page,
+        // fall back to scalar boundaries without dropping or replacing bytes.
+        if end != bytes.endIndex {
+            while bytes[end] & 0xc0 == 0x80 { end = bytes.index(before: end) }
+            if String.Index(end, within: source) == nil {
+                let boundary = source[..<end].index(before: end)
+                if boundary > start, String.Index(boundary, within: source) != nil { end = boundary }
+            }
+        }
+        let upper = bytes.distance(from: bytes.startIndex, to: end)
+        guard let page = String(bytes: bytes[start..<end], encoding: .utf8) else { throw LookupFailure.invalidResponse }
+        self.message = message
+        text = page
+        preview = String(page.prefix(96))
+        focus = source[..<start].count
+        spans = [offset..<upper]
+        previewSpan = offset..<(offset + preview.utf8.count)
+        closing = nil
+        let digest = LocalImport.digest(Data(bytes))
+        location = .init(message.id, version: version, position: "bytes/\(offset)-\(upper)/\(digest)")
     }
 
     func expanded() -> Self {
@@ -49,9 +128,17 @@ struct HistoryExcerpt: Sendable {
     }
 
     init?(restoring message: Message, version: Int, at saved: SourceLocation) {
+        guard message.id == saved.id, version == saved.version, saved.position.utf8.count <= 160 else { return nil }
         let parts = saved.position.split(separator: "/")
-        guard message.id == saved.id, version == saved.version, parts.count == 3, parts[0] == "chars",
-              let focus = Int(parts[1]), saved.position.utf8.count <= 160 else { return nil }
+        guard parts.count == 3 else { return nil }
+        if parts[0] == "bytes" {
+            guard let start = parts[1].split(separator: "-").first.flatMap({ Int($0) }),
+                  let page = try? Self(message, version: version, offset: start),
+                  page.location == saved else { return nil }
+            self = page
+            return
+        }
+        guard parts[0] == "chars", let focus = Int(parts[1]) else { return nil }
         let chars = Array(message.text)
         var ranges = [Range<Int>]()
         for raw in parts[2].split(separator: ",") {

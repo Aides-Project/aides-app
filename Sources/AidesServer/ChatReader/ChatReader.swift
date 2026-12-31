@@ -16,7 +16,6 @@ actor ChatReader {
     #if DEBUG
     @TaskLocal static var beforeReadingSide: (@Sendable (UUID) async throws -> Void)?
     #endif
-    private let deadline: ContinuousClock.Instant
     private var reading = ChatReading()
     private var busy = false
 
@@ -28,8 +27,8 @@ actor ChatReader {
         // Never turn a restart into a fresh lookup allowance or replay a
         // provider response that the original host may already have used.
         guard initial.state.consumedLookups(for: window.request.taskID) == 0,
-              !initial.state.context.calls.values.contains(where: { $0.taskID == window.request.taskID &&
-                  ($0.purpose == .lookup || $0.purpose == .reply) }) else { throw Failure.changed }
+              !initial.state.context.calls.values.contains(where: { $0.taskID == window.request.taskID })
+        else { throw Failure.changed }
         return ChatReader(window: window, gateway: gateway, store: store, current: current)
     }
 
@@ -39,7 +38,6 @@ actor ChatReader {
         self.window = window
         self.gateway = gateway
         self.current = current
-        deadline = .now.advanced(by: LookupLimits.attemptDuration)
     }
 
     private func checked(_ snapshot: Snapshot, adding: ChatReadFrame.Account? = nil) throws {
@@ -47,9 +45,7 @@ actor ChatReader {
     }
 
     private func available() -> Bool {
-        LookupLimits.permitsCall(after: reading.receipts.count) &&
-            LookupLimits.permitsRead(after: reading.receipts.count) &&
-            reading.receipts.last?.result != .answer && ContinuousClock.now < deadline
+        reading.receipts.last?.finished != true
     }
 
     /// An explicit lookup frame carries the menu. Merely constructing a
@@ -65,14 +61,14 @@ actor ChatReader {
         let snapshot = try await current()
         try checked(snapshot)
         if purpose == .lookup && !available() { throw Failure.exhausted }
-        let frame = try ChatReadFrame(purpose, window: window, reading: reading, deadline: deadline)
+        let frame = try ChatReadFrame(purpose, window: window, reading: reading)
         try frame.plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
         return frame
     }
 
     func validate(_ plan: ContextPlan, in snapshot: Snapshot) throws {
         guard !busy else { throw Failure.changed }
-        let frame = try ChatReadFrame(plan.purpose, window: window, reading: reading, deadline: deadline)
+        let frame = try ChatReadFrame(plan.purpose, window: window, reading: reading)
         try frame.validate(plan, in: snapshot)
         try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
     }
@@ -85,7 +81,7 @@ actor ChatReader {
         busy = true
         defer { busy = false }
         let snapshot = try await current()
-        let stamp = try ChatReadFrame(.lookup, window: window, reading: reading, deadline: deadline).account(call)
+        let stamp = try ChatReadFrame(.lookup, window: window, reading: reading).account(call)
         try checked(snapshot, adding: stamp)
         guard let issued = snapshot.state.context.calls[call.id], let start = issued.dispatchedAt,
               let end = issued.receivedAt, end >= start,
@@ -93,7 +89,7 @@ actor ChatReader {
         else { throw Failure.exhausted }
         let updated = try await apply(call, stamp: stamp, in: snapshot.state)
         try checked(try await current(), adding: stamp)
-        guard ContinuousClock.now < deadline, let receipt = updated.receipts.last else { throw Failure.exhausted }
+        guard let receipt = updated.receipts.last else { throw Failure.exhausted }
         try Task.checkCancellation()
         reading = updated
         return receipt
@@ -114,101 +110,135 @@ actor ChatReader {
     }
 
     private func apply(_ call: CallResult, stamp: ChatReadFrame.Account, in state: ServerState) async throws -> ChatReading {
-        func record(_ result: ChatReadReceipt.Result, positions: [Int] = [], hits: [Int] = [],
-                    next: Int? = nil) -> ChatReading {
-            var candidate = reading
-            candidate.preview = [:]
-            candidate.previewWidth = nil
-            candidate.receipts.append(.init(account: stamp, result: result,
-                positions: positions, hits: hits, nextStartAt: next))
-            return candidate
+        var base = reading
+        base.preview = [:]
+        base.previewWidth = nil
+        let command = try? ChatReadCommand.parse(call.output.text, compact: window.usesCompactDirectory)
+        func withoutNewText(_ result: ChatReadReceipt.Result) throws -> ChatReading {
+            var copy = base
+            copy.record(result, account: stamp, command: command, positions: [], hits: [], next: nil)
+            return try copy.fitted(window, preserving: [])
         }
-        guard let action = try? ChatReadCommand.parse(call.output.text, compact: window.usesCompactDirectory)
-        else { return record(.invalid) }
-        if action == .answer { return record(.answer) }
+        guard let action = command else { return try withoutNewText(.invalid) }
+        if action == .answer { return try withoutNewText(.answer) }
         let directory: Bool
-        if case .browse = action {
-            guard LookupLimits.permitsCall(after: reading.receipts.count + 1) else { return record(.invalid) }
-            directory = true
-        } else { directory = false }
+        if case .browse = action { directory = true } else { directory = false }
+        let selecting: Bool
+        if case .answerUsing = action { selecting = true } else { selecting = false }
         let search: Bool
         if case .search = action { search = true } else { search = false }
         let gaps = Set(window.pairs.indices.filter { window.pairs[$0].gapBefore }.map { $0 + 1 })
         var pages = reading.originals
         func fetch(_ n: Int) async throws -> ChatReading.Text {
             try Task.checkCancellation()
-            guard ContinuousClock.now < deadline else { throw Failure.exhausted }
             let pair = window.pairs[n-1]
             let user = try await gateway.readWorkspace(pair.user, caller: .run(window.request), in: state)
+            try Task.checkCancellation()
             let assistant = try await gateway.readWorkspace(pair.assistant, caller: .run(window.request), in: state)
             return .init(user: user, assistant: assistant)
         }
         func load(_ needed: [Int]) async throws -> [Int: ChatReading.Text] {
             guard !needed.isEmpty else { return [:] }
-            if CurrentChatPositions.applies(window.request), let store {
-                return try await gateway.readCurrentChat(CheckedBatch(window, state, store),
-                                                         positions: needed, deadline: deadline)
-            }
             var result = [Int: ChatReading.Text]()
+            if CurrentChatPositions.applies(window.request), let store {
+                // Each gateway batch has its own I/O deadline. Never charge
+                // a later page for earlier reads or time spent on the model.
+                let batch = CheckedBatch(window, state, store)
+                let size = 64
+                for offset in stride(from: 0, to: needed.count, by: size) {
+                    try Task.checkCancellation()
+                    let positions = Array(needed[offset..<min(needed.count, offset + size)])
+                    let page = try await gateway.readCurrentChat(batch, positions: positions,
+                                                                 deadline: .now + LookupLimits.callDuration)
+                    result.merge(page) { prior, _ in prior }
+                }
+                return result
+            }
             for n in needed { result[n] = try await fetch(n) }
             return result
         }
-        if case let .search(_, start, _, _, _) = action {
-            guard window.pairs.indices.contains(start - 1) else { return record(.invalid) }
-            let needed = (start...window.pairs.count).filter { pages[$0] == nil }
-            pages.merge(try await load(needed)) { prior, _ in prior }
-        }
-        let available = pages
-        guard let picks = try? action.select(count: window.pairs.count, breaks: gaps, listed: reading.listed,
-                                            opened: Set(reading.originals.keys), compact: window.usesCompactDirectory,
-                                            matches: { position, terms in
-            guard let text = available[position] else { return false }
-            return terms.contains { term in
-                text.user.range(of: term, options: [.literal, .caseInsensitive]) != nil ||
-                text.assistant.range(of: term, options: [.literal, .caseInsensitive]) != nil
+        if case let .search(terms, start, _, _, _) = action {
+            guard window.pairs.indices.contains(start - 1) else { return try withoutNewText(.invalid) }
+            let keys = terms.map { Data($0.utf8) }
+            if base.searchIndex?.terms != keys || (base.searchIndex?.start ?? Int.max) > start {
+                let range = start...window.pairs.count
+                let needed = range.filter { pages[$0] == nil }
+                pages.merge(try await load(needed)) { prior, _ in prior }
+                var matches = Set<Int>()
+                for n in range {
+                    try Task.checkCancellation()
+                    guard let text = pages[n] else { throw Failure.changed }
+                    if terms.contains(where: { term in
+                        text.user.range(of: term, options: [.literal, .caseInsensitive]) != nil ||
+                        text.assistant.range(of: term, options: [.literal, .caseInsensitive]) != nil
+                    }) { matches.insert(n) }
+                }
+                base.searchIndex = .init(terms: keys, start: start, hits: matches)
             }
-        }) else { return record(.invalid) }
-        guard !picks.groups.isEmpty else { return record(.empty) }
+        }
+        let picks: ChatReadCommand.Selection
+        do {
+            picks = try action.select(count: window.pairs.count, breaks: gaps, listed: reading.listed,
+                                      opened: reading.opened, compact: window.usesCompactDirectory,
+                                      matches: { n, _ in base.searchIndex?.hits.contains(n) == true })
+        } catch is ChatReadCommand.Invalid { return try withoutNewText(.invalid) }
+        guard !picks.groups.isEmpty else { return try withoutNewText(.empty) }
         let needed = Set(picks.groups.joined()).filter { pages[$0] == nil }.sorted()
         pages.merge(try await load(needed)) { prior, _ in prior }
-        func candidate(_ count: Int, width: Int? = nil) throws -> ChatReading {
-            let positions = Set(picks.groups.prefix(count).joined()).sorted()
+        // The fit probe must only capture immutable values after all awaits.
+        let frozen = base, loaded = pages, scope = window
+        @Sendable func candidate(_ count: Int, width: Int? = nil, fold: Bool = true) throws -> ChatReading {
+            let selected = Set(picks.groups.prefix(count).joined())
+            let positions = selected.sorted()
             let hits = search ? Array(picks.starts.prefix(count)) : []
             let next = count < picks.groups.count ? picks.starts[count-1] + 1 : picks.nextStartAt
-            var value = record(directory ? .directory : .originals, positions: positions, hits: hits, next: next)
+            var value = frozen
+            if selecting {
+                value.originals.removeAll()
+                value.recency.removeAll()
+            }
             value.previewWidth = width
             for n in positions {
-                if directory {
-                    value.preview[n] = pages[n]
-                    value.listed.insert(n)
-                } else { value.originals[n] = pages[n] }
+                guard let pair = loaded[n] else { throw Failure.changed }
+                if directory { value.preview[n] = pair }
+                else { value.originals[n] = pair }
             }
-            _ = try value.plan(.reply, window: window)
-            if LookupLimits.permitsCall(after: value.receipts.count) {
-                _ = try value.plan(.lookup, window: window)
+            if !directory {
+                value.recency.removeAll { selected.contains($0) }
+                value.recency.append(contentsOf: positions)
             }
-            return value
+            value.record(selecting ? .answer : directory ? .directory : .originals,
+                         account: stamp, command: action, positions: positions, hits: hits, next: next)
+            return try value.fitted(scope, preserving: directory ? [] : selected, mayFold: fold)
         }
         // Shrink only a paged operation, at complete hit boundaries. A
         // requested range or an all-read either fits in full or stays out.
         if directory && window.usesCompactDirectory {
-            let page = try ChatDirectory.fit(count: picks.groups.count) { try candidate($0, width: $1) }
-            return page ?? record(.tooLarge)
+            // First try smaller previews without displacing any originals.
+            if let page = try ChatDirectory.fit(count: picks.groups.count, build: {
+                try candidate($0, width: $1, fold: false)
+            }) { return page }
+            do { return try candidate(1, width: ChatDirectory.minWidth) }
+            catch Failure.tooLarge { return try withoutNewText(.tooLarge) }
         }
-        do { return try candidate(picks.groups.count) }
+        do { return try candidate(picks.groups.count, fold: !directory) }
         catch Failure.tooLarge {
-            guard directory || search else { return record(.tooLarge) }
+            guard directory || search else { return try withoutNewText(.tooLarge) }
             var low = 1, high = picks.groups.count - 1
-            var best = record(.tooLarge)
+            var best: ChatReading?
             while low <= high {
                 try Task.checkCancellation()
                 let mid = low + (high-low)/2
                 do {
-                    best = try candidate(mid)
+                    best = try candidate(mid, fold: !directory)
                     low = mid + 1
                 } catch Failure.tooLarge { high = mid - 1 }
             }
-            return best
+            if let best { return best }
+            if directory {
+                do { return try candidate(1) } catch Failure.tooLarge {}
+            }
+            return try withoutNewText(.tooLarge)
         }
     }
 }

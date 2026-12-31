@@ -429,6 +429,7 @@ struct SubscriptionHistoryReplayTests {
             #endif
             result["lookupAuthorized"] = pin.selection?.lookup == true
             result["lookupNeeded"] = session.needsLookup
+            let beforeLookup = session
             result["excludedHistory"] = pin.basis?.recall?.excludesHistory == true
             result["messageOnly"] = pin.basis?.lookupScope == .messageOnly
             result["gap"] = session.history.previousUnavailable
@@ -593,11 +594,12 @@ struct SubscriptionHistoryReplayTests {
             result["fittedBytes"] = try plan.input.inputBytes()
             result["omissions"] = plan.trace.omissions.count
             result["withinBudget"] = reply.accommodates(plan.input)
-            let received = Mutex<[Data]>([])
+            let received = Mutex<[(purpose: ContextPurpose, data: Data)]>([])
             let client = ModelClient(exchange: { _ in throw Invalid.payload }, exchangeLines: { request, receive in
                 guard let data = request.httpBody else { throw Invalid.payload }
-                received.withLock { $0.append(data) }
-                let event = Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture complete."}]}]}}"#.utf8)
+                let proposal = try SubscriptionBudgetTests.declineLookup(data)
+                received.withLock { $0.append((proposal == nil ? .reply : .lookup, data)) }
+                let event = proposal ?? Data(#"data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture complete."}]}]}}"#.utf8)
                 try await receive(event)
                 return event.count
             })
@@ -619,9 +621,19 @@ struct SubscriptionHistoryReplayTests {
             result["titleCalls"] = attempts.filter { $0.purpose == .title }.count
             result["lookups"] = attempts.filter { $0.purpose == .lookup }.count
             result["status"] = status.rawValue
-            guard status == .completed, bodies.count == 1, let data = bodies.first,
-                  attempts.count == 1, attempts.first?.purpose == .reply, attempts.first?.receivedAt != nil
+            let purposes: [ContextPurpose] = beforeLookup.needsLookup ? [.lookup, .reply] : [.reply]
+            result["callOrder"] = bodies.map { $0.purpose.rawValue }
+            guard status == .completed, bodies.map(\.purpose) == purposes, let data = bodies.last?.data,
+                  attempts.count == purposes.count, attempts.filter({ $0.purpose == .reply }).count == 1,
+                  attempts.allSatisfy({ $0.receivedAt != nil && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id })
             else { throw Invalid.payload }
+            if beforeLookup.needsLookup {
+                stage = "planningWire"
+                guard let call = attempts.first(where: { $0.purpose == .lookup }),
+                      call.inputTokens == 41, call.outputTokens == 12, let first = bodies.first else { throw Invalid.payload }
+                try SubscriptionBudgetTests.checkLookup(first.data, session: beforeLookup, model: model)
+                result["planningWireMatches"] = true
+            }
             guard let saved = end.context.traces[claim.run.id],
                   saved.omissions.filter({ $0 == PlanDependencies.olderChatNotice }).count ==
                       (plan.dependencies.decisionGroup.isEmpty ? 0 : 1) else { throw Invalid.route }
@@ -784,7 +796,7 @@ struct SubscriptionHistoryReplayTests {
                 #expect(result["executionWireMatches"] as? Bool == true)
                 let expected = hasChat ? Array(max(0,2*count-12)..<(2*count)) : []
                 #expect(result["sent"] as? [Int] == expected)
-                #expect(result["lookups"] as? Int == 0)
+                #expect(result["lookups"] as? Int == (count > 6 ? 1 : 0))
             }
         }
         let seed = Story(id:.label("explicit"),turns:[["Start","Here."],["Second","There."]],
@@ -825,8 +837,9 @@ struct SubscriptionHistoryReplayTests {
                     #expect(result["selectedReferenceOrder"] as? [Int] == Array(4..<10))
                     #expect(result["reviewedOriginalsMatch"] as? Bool == true)
                 }
-                #expect(result["calls"] as? Int == 1)
-                #expect(result["lookups"] as? Int == 0)
+                #expect(result["calls"] as? Int == (mode == 0 ? 2 : 1))
+                #expect(result["lookups"] as? Int == (mode == 0 ? 1 : 0))
+                #expect(result["messageOnly"] as? Bool == (mode == 2))
             }
         }
     }
@@ -915,8 +928,9 @@ struct SubscriptionHistoryReplayTests {
         #expect(result["ok"] as? Bool == true)
         #expect(result["lookupAuthorized"] as? Bool == lookup)
         #expect(result["recallStatus"] as? String == "recent")
-        #expect(result["calls"] as? Int == 1)
-        #expect(result["lookups"] as? Int == 0)
+        #expect(result["calls"] as? Int == 2)
+        #expect(result["lookups"] as? Int == 1)
+        #expect(result["planningWireMatches"] as? Bool == true)
         #expect(result["executionWireMatches"] as? Bool == true)
         let sent = try #require(result["sent"] as? [Int])
         #expect(sent == Array(28...39))
@@ -957,7 +971,8 @@ struct SubscriptionHistoryReplayTests {
                 let row = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
                 #expect(row["ok"] as? Bool == true && row["executionWireMatches"] as? Bool == true)
                 #expect(row["selectedReferenceOrder"] as? [Int] == positions)
-                #expect(row["calls"] as? Int == 1 && row["lookupNeeded"] as? Bool == false)
+                #expect(row["calls"] as? Int == 2 && row["lookupNeeded"] as? Bool == true)
+                #expect(row["planningWireMatches"] as? Bool == true)
                 let instructions = try #require(row["instructions"] as? String)
                 #expect(instructions.contains("Never count selected messages"))
                 let input = try #require(row["input"] as? [[String:Any]])

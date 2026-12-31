@@ -25,6 +25,17 @@ extension TurnSelection {
 }
 
 struct ChatHistory {
+    /// Only identifies the live view. This is never an independent read grant.
+    struct SearchScope: Equatable, Sendable {
+        let scope: ResolvedScope
+        let task: UUID
+        let attempt: UUID?
+        let model: UUID
+        let device: UUID
+        let sequence: Int
+        let paged: Bool
+    }
+    let searchScope: SearchScope?
     let order: [UUID: Int]
     let recent: [Message]
     let earlier: [Message]
@@ -198,6 +209,15 @@ struct ChatHistory {
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool,
          validatingRecent: Set<UUID>? = nil) {
         let request = state.context.requests[work.id]
+        if local, let request, request.scope.chatID == chat.id, request.taskID == work.id,
+           request.permitsWorkspaceDiscovery, request.basis?.blocksDiscovery != true,
+           !request.steering.noLookup, request.needsNewApproval != true {
+            searchScope = SearchScope(scope: request.scope, task: work.id, attempt: request.attemptID,
+                model: request.modelID, device: request.deviceID, sequence: request.steering.sequence,
+                paged: request.permitsContinuedPlanning)
+        } else {
+            searchScope = nil
+        }
         let prior = chat.messages.prefix(index)
         // A legacy adjacent-only grant must never reopen as ordinary history.
         let messages = request?.basis?.adjacentReplyDigest == nil && request?.basis?.blocksEarlierChat != true
@@ -347,10 +367,13 @@ struct ChatHistory {
         // but outside the automatic suffix. Only a signed search may find
         // those originals. Keep the original eligibility and pair checks.
         let visiblePairs = request?.permitsWorkspaceDiscovery == true ? (recentSinceGap.map { $0 / 2 } ?? count) : count
-        earlier = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(visiblePairs).filter { pair in
+        let eligible: [Message] = local ? legacy.filter { state.context.forgotten[$0.id] == nil } + turns.dropLast(visiblePairs).filter { pair in
             guard let answer = pair.last, !pair.contains(where: { state.context.forgotten[$0.id] != nil }) else { return false }
             return pairs[answer.id]?.derived != true
         }.flatMap { $0 } : []
+        // Imported single messages can sit between pairs. Keep the original
+        // sequence when a directory page crosses one of those boundaries.
+        earlier = legacy.isEmpty ? eligible : eligible.sorted { positions[$0.id, default: 0] < positions[$1.id, default: 0] }
     }
 
     /// Only ordinary committed originals in the uninterrupted recent tail.
@@ -369,13 +392,26 @@ struct ChatHistory {
     /// Only an explicit search action supplies text here. Search the eligible
     /// older originals, with a stable newest-first limit and no inferred topics.
     func search(_ query: String) -> [Message] {
+        searchPage(query, before: earlier.endIndex, excluding: nil, directory: false).messages
+    }
+
+    /// The continuation is a host-only index in this eligible array. The
+    /// model only sees ranks among matches, never positions of hidden turns.
+    func searchPage(_ query: String, before end: Int, excluding reference: UUID?, directory: Bool)
+        -> (messages: [Message], next: Int?) {
         let match = HistoryQuery(query)
         let id = UUID(uuidString: query)
         let dated = query.utf8.count == 10 && query.contains("-")
-        return Array(earlier.reversed().lazy.filter { message in
-            message.id == id || (dated && query == message.createdAt.ISO8601Format().prefix(10)) ||
-                match.score(message.text) > 0
-        }.prefix(8))
+        var page = [Message]()
+        for i in earlier[..<end].indices.reversed() {
+            let message = earlier[i]
+            guard message.id != reference, !message.text.isEmpty,
+                  directory || message.id == id || (dated && query == message.createdAt.ISO8601Format().prefix(10)) ||
+                    match.score(message.text) > 0 else { continue }
+            if page.count == 8 { return (page, i + 1) }
+            page.append(message)
+        }
+        return (page, nil)
     }
 }
 

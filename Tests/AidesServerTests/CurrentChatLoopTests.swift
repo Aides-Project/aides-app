@@ -44,7 +44,7 @@ struct CurrentChatLoopTests {
     }
 
     enum Scenario: CaseIterable, Sendable {
-        case open, answer, limit, revokeDuringLookup, revokeDuringReply, differentChat
+        case open, answer, repeatedMiss, continuous, lateRevoke, revokeDuringLookup, revokeDuringReply, differentChat
     }
 
     @Test(arguments: Scenario.allCases)
@@ -58,7 +58,7 @@ struct CurrentChatLoopTests {
         let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
         let workspace = try #require(await service.store.snapshot().workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Fixture", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Fixture", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(register, device: owner)
         let model = try await SubscriptionBudgetTests.authorize(service, device: owner)
@@ -68,8 +68,19 @@ struct CurrentChatLoopTests {
         let created = try await service.createChat(
             .init(title: "Prints", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: owner)
         let id = try #require(created.chats.first?.id)
-        let turns = [["Outside HG17", "Outside ST72"], ["The print label was PQ83.", "Noted PQ83."],
-                     ["印样改成 VK61。", "已记录 VK61。"], ["Outside MC90", "Outside ND88"]]
+        let paged = scenario == .continuous || scenario == .lateRevoke
+        var turns = [["Outside HG17", "Outside ST72"], ["The print label was PQ83.", "Noted PQ83."],
+                     ["印样改成 VK61。", "已记录 VK61。"]]
+        if paged {
+            for n in 1...6 {
+                let mention = "Shelf-\(n) · aside \(n)"
+                let other = "Unrelated print run \(n)."
+                turns.append(n.isMultiple(of: 2) ? [mention, other] : [other, mention])
+            }
+            turns.append(["这款的印样暂时先别印。", "Shelf-7. Print run paused."])
+            turns.append(["换成青色，记作 JZ27。", "Updated the label to cyan."])
+        }
+        turns.append(["Outside MC90", "Outside ND88"])
         try await SubscriptionHistoryReplayTests.seed(turns, in: service, chat: id, owner: owner,
                                                       route: route, model: model)
         let target: UUID
@@ -81,7 +92,7 @@ struct CurrentChatLoopTests {
         let state = await service.store.snapshot()
         let chat = try #require(state.app.chats.first { $0.id == id })
         let approved = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[2].id,
-                                                        lastReply: chat.messages[5].id, in: state.app))
+                                                        lastReply: chat.messages[turns.count * 2 - 3].id, in: state.app))
         let offer = try #require(state.agentToolOffer(for: owner))
         var selection = TurnSelection(revision: state.contextRevision ?? 0)
         selection.lookup = true
@@ -102,12 +113,31 @@ struct CurrentChatLoopTests {
             commands = [#"{"action":"catalog"}"#, #"{"action":"read","chat":"C1","at":"C1.1","limit":16,"bytes":4096}"#]
         case .open: commands = [#"{"action":"browse"}"#, #"{"action":"open","positions":[2,1]}"#]
         case .answer: commands = [#"{"action":"answer"}"#]
-        case .limit: commands = Array(repeating: #"{"action":"search","terms":["absent"]}"#, count: LookupLimits.callsPerRun)
+        case .repeatedMiss:
+            commands = [#"{"action":"search","terms":["absent"]}"#,
+                        #"{"startAt":1,"terms":["ABSENT","absent"],"action":"search"}"#]
+        case .continuous, .lateRevoke:
+            // A malformed action can be corrected. Directory positions can
+            // guide a read, but cannot authorize a citation in the answer.
+            var pages = [#"{"action":"browse"}{"action":"browse"}"#, #"{"action":"browse"}"#,
+                         #"{"action":"answer","positions":[9]}"#]
+            for start in [1,4,5,6,7,8,9] {
+                pages.append(#"{"action":"search","terms":["Shelf-"],"maxHits":1,"startAt":\#(start)}"#)
+            }
+            if scenario == .continuous {
+                pages.append(#"{"action":"around","positions":[9],"precedingPairs":0,"followingPairs":1}"#)
+                pages.append(#"{"action":"answer","positions":[10,9]}"#)
+            }
+            commands = pages
         case .revokeDuringLookup, .revokeDuringReply: commands = [#"{"action":"all"}"#]
         }
-        let answer = scenario == .answer || scenario == .limit ? "Insufficient evidence." :
-            (scenario == .differentChat ? "VK61." : "VK61 [R3]")
+        let answer = scenario == .answer || scenario == .repeatedMiss ? "Insufficient evidence." :
+            (paged ? "JZ27 [R19]" : (scenario == .differentChat ? "VK61." : "VK61 [R3]"))
         let bodies = Mutex<[String]>([])
+        let start = ContinuousClock.now
+        let elapsed = Mutex(Duration.zero)
+        let measure = scenario == .continuous && ProcessInfo.processInfo.environment["AIDES_MEASURE_CURRENT_CHAT"] == "1"
+        let clock = measure ? LookupClock() : LookupClock(now: { start + elapsed.withLock { $0 } })
         let client = ModelClient(exchange: { _ in throw ProbeFailure.payload }, exchangeLines: { request, receive in
             let data = try #require(request.httpBody)
             let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -115,7 +145,20 @@ struct CurrentChatLoopTests {
                   json["previous_response_id"] == nil else { throw ProbeFailure.payload }
             let step = bodies.withLock { $0.append(String(decoding: data, as: UTF8.self)); return $0.count - 1 }
             guard step <= commands.count else { throw ProbeFailure.payload }
-            if (scenario == .revokeDuringLookup && step == 0) || (scenario == .revokeDuringReply && step == 1) {
+            if measure {
+                // Leave the production clock and each request's timeout intact.
+                // The last navigation request must start after the old cutoff.
+                if step < commands.count - 1 { try await Task.sleep(for: .milliseconds(3300)) }
+                if step == commands.count - 1 {
+                    let wall = start.duration(to: .now)
+                    #expect(wall > .seconds(35))
+                    print("currentChat navigation=\(step + 1) elapsed=\(wall)")
+                }
+            } else if scenario == .continuous {
+                elapsed.withLock { $0 += .seconds(5) }
+            }
+            if (scenario == .revokeDuringLookup && step == 0) || (scenario == .revokeDuringReply && step == 1) ||
+                (scenario == .lateRevoke && step == commands.count - 1) {
                 try await service.store.update { live in
                     try live.editMemory(.init(live.memorySettings.revision, .exclude(approved.firstUser, true)), device: peer)
                 }
@@ -133,11 +176,39 @@ struct CurrentChatLoopTests {
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let registry = ComponentRegistry(workspace: host.directory)
-        let status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-            registry: registry, useLoop: true).run()
+        let status: WorkStatus
+        if scenario == .continuous {
+            let live = await service.store.snapshot()
+            let pin = try #require(live.context.requests[claim.run.id])
+            let grant = try #require(pin.selection?.chatBrowse)
+            let loop = ChatBrowseLoop(claim: claim, model: model, gateway: gateway, registry: registry)
+            var old = pin
+            old.basis?.selectionPolicy = AppState.currentInputPolicy - 1
+            await #expect(throws: (any Error).self) { try await loop.currentChat(old, in: live, grant: grant) }
+            let offer = try ChatReadAccess.offer(task: pin.taskID, firstUser: approved.firstUser,
+                                                 lastReply: approved.lastReply, in: live)
+            let staleID = ChatReadAccess.Approval(version: 1, id: UUID(), offer: offer)
+            #expect(throws: (any Error).self) {
+                try ChatReadAccess.resolve(staleID, in: .init(state: live, approval: staleID))
+            }
+            #expect(bodies.withLock { $0.isEmpty })
+            try await loop.currentChat(pin, in: live, grant: grant, clock: clock)
+            let finished = await service.store.snapshot()
+            status = try #require(finished.runs.first(where: { $0.id == claim.run.id })?.status)
+            if measure {
+                #expect(start.duration(to: .now) > .seconds(35))
+            } else {
+                #expect(elapsed.withLock { $0 } > .seconds(35))
+            }
+            // A second invocation cannot replay a charged or completed run.
+            await #expect(throws: (any Error).self) { try await loop.currentChat(pin, in: live, grant: grant) }
+        } else {
+            status = await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                registry: registry, useLoop: true).run()
+        }
         let end = await service.store.snapshot()
         let sent = bodies.withLock { $0 }
-        let expected = commands.count + (scenario == .revokeDuringLookup ? 0 : 1)
+        let expected = commands.count + (scenario == .revokeDuringLookup || scenario == .lateRevoke ? 0 : 1)
         try #require(sent.count == expected)
         #expect(!sent[0].contains("PQ83") && !sent[0].contains("VK61"))
         for marker in ["HG17", "ST72", "MC90", "ND88"] {
@@ -151,8 +222,9 @@ struct CurrentChatLoopTests {
         } else { #expect(end.consumedLookups(for: task) == commands.count) }
         #expect(records.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 27 && $0.outputTokens == 4 })
         let message = end.app.chats.first { $0.id == target }?.messages.first { $0.id == task }
-        if scenario == .revokeDuringLookup || scenario == .revokeDuringReply {
+        if scenario == .revokeDuringLookup || scenario == .revokeDuringReply || scenario == .lateRevoke {
             #expect(status != .completed && message == nil)
+            if scenario == .lateRevoke { #expect(records.allSatisfy { $0.purpose == .lookup }) }
             return
         }
         #expect(status == .completed && message?.text == answer)
@@ -166,6 +238,21 @@ struct CurrentChatLoopTests {
             #expect(!sent[1].contains("PQ83") && !sent[1].contains("VK61"))
             #expect(sent[2].contains("PQ83") && sent[2].contains("VK61"))
             #expect(trace.sources.map(\.location.id) == chat.messages[2...5].map(\.id))
+        } else if scenario == .continuous {
+            #expect(sent.count == 13 && records.filter { $0.purpose == .lookup }.count == 12)
+            #expect(sent[1].contains("invalid") && sent[2].contains("Navigation only"))
+            #expect(sent[3].contains("invalid") && !sent[3].contains("Shelf-7"))
+            for n in 1...7 {
+                let after = sent[3+n]
+                #expect(after.contains("Shelf-\(n)"))
+                if n < 7 { #expect(after.contains("startAt=\(n+3)")) }
+            }
+            let body = try #require(sent.last)
+            #expect(body.contains("JZ27") && body.contains("Shelf-7") && !body.contains("aside"))
+            #expect(!body.contains("PQ83") && !body.contains("VK61") && !body.contains("Navigation only"))
+            #expect(trace.sources.map(\.id) == ["R17","R18","R19","R20"])
+            #expect(trace.sources.map(\.location.id) == chat.messages[18...21].map(\.id))
+            #expect(!sent.contains { $0.contains("lookup calls left") })
         } else if scenario == .open {
             #expect(!sent[1].contains(note) && !sent[1].contains(ChatBrowseLoop.finalGuidance))
             #expect(sent[2].contains(ChatBrowseLoop.finalGuidance))
@@ -181,6 +268,7 @@ struct CurrentChatLoopTests {
                 #expect(original == chat.messages[2 + index].text)
             }
         } else {
+            if scenario == .repeatedMiss { #expect(sent.last?.contains("no new evidence") == true) }
             #expect(!sent.contains { $0.contains(note) })
             #expect(trace.sources.isEmpty && !sent.contains { $0.contains("VK61") || $0.contains("PQ83") })
         }

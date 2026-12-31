@@ -79,6 +79,9 @@ struct WorkspaceReadAccess: Sendable {
     let kind: WorkspaceSourceKind?
     let frozen: [String: String]?
     var research: HomeResearchReader?
+    // Only the ordinary, signed run gateway can request conversation pairs.
+    // No client page or other adapter receives this option.
+    var conversationPairs = false
 
     func includes(_ kind: WorkspaceSourceKind, area: UUID?) -> Bool {
         (self.kind == nil || self.kind == kind) && (self.area == nil || self.area == area)
@@ -160,7 +163,8 @@ struct WorkspaceReadBasis: Codable, Sendable {
 
     init(in state: ServerState, scope: ResolvedScope? = nil, local: Bool = true, cloudLookup: Bool = false,
          recall: Bool = true, selectedKinds: Set<WorkspaceSourceKind>? = nil,
-         selectedSources: [WorkspaceSource] = [], automaticDocuments: Bool = true) throws {
+         selectedSources: [WorkspaceSource] = [], automaticDocuments: Bool = true,
+         activeRequest: ContextRequest? = nil) throws {
         var entries: [String: [String: String]] = [:]
         for adapter in WorkspaceAdapters.all {
             if let selectedKinds, adapter.kinds.isDisjoint(with: selectedKinds) { continue }
@@ -202,6 +206,35 @@ struct WorkspaceReadBasis: Codable, Sendable {
             state.context.traces[run.id]?.restricted == false
         }
         searchable = business || searchableNote || otherChats
+        // A cloud conversation can be the only chat in the workspace.
+        // Its automatic suffix is at most six pairs. Advertise discovery
+        // when there are older eligible pairs, without adding them to the
+        // prompt, exposing a count, or overriding a paused source.
+        if searchable != true, !local, recall, let request = activeRequest,
+           request.permitsContinuedPlanning, request.permitsWorkspaceDiscovery,
+           request.scope.chatID == scope?.chatID, let memory,
+           memory["chat/\(request.scope.chatID)"] != nil,
+           let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }) {
+            let adapter = MemoryWorkspaceAdapter()
+            var byID = [UUID: Int]()
+            for index in state.runs.indices where state.runs[index].chatID == chat.id {
+                byID[state.runs[index].id] = index
+            }
+            let legacy = state.excludedLegacyCopies(in: chat)
+            var visibleReplies = [UUID: Int]()
+            for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
+                let id = chat.messages[index + 1].id
+                guard let run = byID[id],
+                      adapter.permitsRecall(state.runs[run], in: chat, at: index, state: state,
+                                            request: request, frozen: memory),
+                      state.permitsEcho(id, replayed: visibleReplies, legacy: legacy) else { continue }
+                visibleReplies[id] = index
+                if visibleReplies.count > 6 {
+                    searchable = true
+                    break
+                }
+            }
+        }
     }
 
     func frozen(for adapter: any WorkspaceSearchAdapter) -> [String: String]? {

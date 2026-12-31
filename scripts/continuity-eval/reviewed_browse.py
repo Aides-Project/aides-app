@@ -61,8 +61,8 @@ def load_case(path):
         raise SystemExit("Invalid window or non-boolean lookup/reopen control.")
     if "scripts" in story:
         scripts = story["scripts"]
-        if not isinstance(scripts, list) or not 1 <= len(scripts) <= 4:
-            raise SystemExit("Supply one to four Responses JSON strings, or omit scripts for manual steps.")
+        if not isinstance(scripts, list) or not scripts:
+            raise SystemExit("Supply one or more Responses JSON strings, or omit scripts for manual steps.")
         for text in scripts:
             if not isinstance(text, str) or not 1 <= len(text.encode()) <= 32768:
                 raise SystemExit("Each scripted response must contain 1 to 32768 UTF-8 bytes.")
@@ -134,6 +134,8 @@ def respond(args):
     folder = sessions[0]
     check_folder(folder, cpu)
     cpu.check_private((folder / "manual").lstat(), stat.S_IFREG | 0o600)
+    if args.step < 0:
+        raise SystemExit("Expected a nonnegative step.")
     prefix = f"{args.step:02d}"
     request = read(args.out / (prefix + ".request.json"), 2 * 1024 * 1024)
     digest = sha256(request).hexdigest()
@@ -162,7 +164,7 @@ def main():
     submit = commands.add_parser("respond")
     submit.set_defaults(handler=respond)
     submit.add_argument("--out", type=Path, required=True)
-    submit.add_argument("--step", type=int, choices=range(4), required=True)
+    submit.add_argument("--step", type=int, required=True)
     submit.add_argument("--request-sha256", required=True)
     submit.add_argument("--response-file", "--text-file", type=Path, required=True)
     submit.add_argument("--input-tokens", type=int, default=0)

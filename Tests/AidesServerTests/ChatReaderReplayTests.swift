@@ -43,9 +43,10 @@ extension ChatReaderTests {
             if grant.approved { try await f.approve(grant.first...grant.last) }
             let reader = try await f.bind()
             var finish = scene.direct == true
-            for step in 0...LookupLimits.callsPerRun {
+            while true {
+                let step = steps.count
                 stage = "plan"
-                let reply = finish || !LookupLimits.permitsCall(after:step)
+                let reply = finish
                 let plan = try await reader.handoff(reply ? .reply : .lookup).plan
                 stage = "dispatch"
                 let call = try await f.send(plan,reader:reader,answer:"",exchange:exchange,step:step)
@@ -73,7 +74,7 @@ extension ChatReaderTests {
                     fields["positions"] = receipt.positions
                     fields["hits"] = receipt.hits
                     fields["nextStartAt"] = receipt.nextStartAt
-                    finish = receipt.result == .answer || (receipt.result == .originals && receipt.positions.count == grant.last-grant.first+1)
+                    finish = receipt.finished
                 }
                 steps.append(fields)
                 try JSONSerialization.data(withJSONObject:fields,options:.sortedKeys)

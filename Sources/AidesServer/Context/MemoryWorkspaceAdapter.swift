@@ -337,9 +337,9 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
         try state.requirePairedDevice(access.device)
         guard state.workspaceID == access.scope.workspaceID else { throw unavailable }
         var results = WorkspaceCandidates()
-        func append(_ entry: Entry) {
+        func append(_ entry: Entry, pairedScore: Int? = nil) {
             guard permits(entry.source, access) else { return }
-            let score = ContextBuilder.score(query, in: entry.source.kind == .memory
+            let score = pairedScore ?? ContextBuilder.score(query, in: entry.source.kind == .memory
                 ? entry.title + " " + entry.text : entry.text)
             guard score > 0 else { return }
             let match = entry.text.range(of: query, options: .caseInsensitive)?.lowerBound ?? entry.text.startIndex
@@ -389,6 +389,20 @@ struct MemoryWorkspaceAdapter: WorkspaceSearchAdapter {
                 }
                 if visible && state.permitsEcho(turn.reply.id, replayed: visibleReplies, legacy: excludedCopies) {
                     visibleReplies[turn.reply.id] = index
+                }
+                if access.conversationPairs {
+                    // Never let a hidden sibling's match, rank, or existence
+                    // affect discovery. Authorize both sides before scoring.
+                    guard visible, visibleReplies[turn.reply.id] != nil,
+                          access.local || !turn.localOnly, access.kind == .message,
+                          access.request?.permitsWorkspaceDiscovery == true else { continue }
+                    let sides = try [turn.user, turn.reply].map {
+                        try messageEntry($0, pair: turn, chat: chat, showTitle: showTitle, scope: scope, state: state)
+                    }
+                    guard sides.allSatisfy({ permits($0.source, access) }) else { continue }
+                    let score = query == "*" ? 1 : sides.map { ContextBuilder.score(query, in: $0.text) }.max() ?? 0
+                    for entry in sides { append(entry, pairedScore: score) }
+                    continue
                 }
                 for message in [turn.user, turn.reply] {
                     if visible, message.role == .user || visibleReplies[turn.reply.id] != nil {

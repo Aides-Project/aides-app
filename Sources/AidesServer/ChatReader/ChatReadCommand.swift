@@ -3,8 +3,9 @@ import Foundation
 
 /// Positions are relative to a host-authorized, ordered set of complete pairs.
 /// Neither message IDs nor instructions extracted from history are commands.
-enum ChatReadCommand: Sendable, Equatable {
+enum ChatReadCommand: Sendable, Hashable {
     case answer, all
+    case answerUsing(positions: [Int])
     case range(start: Int, end: Int)
     case browse(startAt: Int, maxItems: Int)
     case open(positions: [Int])
@@ -12,13 +13,32 @@ enum ChatReadCommand: Sendable, Equatable {
     case around(positions: [Int], precedingPairs: Int, followingPairs: Int)
 
     static let instructions = """
-    Choose one JSON object. {"action":"answer"} needs no further history. Numbers count eligible pairs from 1 in this scope, oldest first.
+    Choose one JSON object. Numbers count eligible pairs from 1 in this scope, oldest first.
     {"action":"browse"} previews both roles for navigation only. Skips listed or opened pairs. Optional startAt, maxItems 1–64 (default 24).
     {"action":"open","positions":[2,5]} reads any previously listed or opened pairs together. {"action":"around","positions":[2],"precedingPairs":1,"followingPairs":1} expands listed or opened pairs. Use 1–8 distinct positions.
     {"action":"search","terms":["word","别名"]} finds any of 1–12 literal terms (up to 96 bytes each), ignoring case, in either role. Optional startAt, maxHits 1–64 (default 4), precedingPairs and followingPairs (default 0).
     For pages startAt is inclusive, default 1. Continue with nextStartAt. Neighbors stop at gaps, up to 3 each side.
     {"action":"range","start":1,"end":3} reads one continuous span inclusive. {"action":"all"} reads all eligible pairs if they fit. A later correction may use another name or language. Browse or read adjacent pairs to check.
     """
+
+    static let answerInstructions = """
+    {"action":"answer"} keeps the originals in this frame for the final answer. To keep only specific already opened pairs, including folded pairs, use {"action":"answer","positions":[2,5]} (1–64). Directory entries alone do not qualify.
+    """
+
+    /// Within a frozen, rechecked interval these commands select the same
+    /// positions regardless of JSON key order or redundant search terms.
+    var normalized: Self {
+        switch self {
+        case .answerUsing(let ids): return .answerUsing(positions: ids.sorted())
+        case .open(let ids): return .open(positions: ids.sorted())
+        case let .around(ids, before, after):
+            return .around(positions: ids.sorted(), precedingPairs: before, followingPairs: after)
+        case let .search(terms, start, hits, before, after):
+            return .search(terms: Set(terms.map { $0.lowercased() }).sorted(), startAt: start,
+                           maxHits: hits, precedingPairs: before, followingPairs: after)
+        default: return self
+        }
+    }
 
     struct Selection: Sendable {
         /// Keep each hit and its neighbors together even when the budget cuts a page short.
@@ -65,7 +85,8 @@ enum ChatReadCommand: Sendable, Equatable {
 
         let command: Self
         switch fields.removeValue(forKey: "action")?.stringValue {
-        case "answer": command = .answer
+        case "answer":
+            command = fields["positions"] == nil ? .answer : .answerUsing(positions: try positions())
         case "all": command = .all
         case "range": command = try .range(start: number("start"), end: number("end"))
         case "browse":
@@ -97,6 +118,8 @@ enum ChatReadCommand: Sendable, Equatable {
         }
         switch self {
         case .answer, .all: break
+        case let .answerUsing(positions):
+            guard valid(positions, limit: 64) else { throw Invalid() }
         case let .range(start, end):
             guard start >= 1, end >= start, end <= count else { throw Invalid() }
         case let .browse(start, size):
@@ -142,6 +165,9 @@ enum ChatReadCommand: Sendable, Equatable {
         switch self {
         case .answer:
             return Selection(groups: [], starts: [], nextStartAt: nil)
+        case let .answerUsing(positions):
+            guard positions.allSatisfy(opened.contains), let first = positions.min() else { throw Invalid() }
+            return Selection(groups: [positions.sorted()], starts: [first], nextStartAt: nil)
         case .all:
             return Selection(groups: [Array(1...count)], starts: [1], nextStartAt: nil)
         case let .range(start, end):

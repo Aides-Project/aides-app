@@ -118,12 +118,13 @@ struct CurrentChatReplayTests {
 
     private static func run(_ story: Story, scratch: URL, folder: URL, report: inout Report) async throws {
         guard [16384, 32768].contains(story.window), !story.ask.isEmpty, story.direct != true,
-              (1...1024).contains(story.turns.count),
+              (1...(2 * ChatBrowseGrant.maxTurns)).contains(story.turns.count),
               story.turns.allSatisfy({ $0.count == 2 && !$0[0].isEmpty && !$0[1].isEmpty })
         else { throw ProbeFailure.input }
         if let grant = story.grant {
             guard grant.version == "synthetic-current-v13", (1...story.turns.count).contains(grant.first),
-                  (grant.first...story.turns.count).contains(grant.last) else { throw ProbeFailure.approval }
+                  (grant.first...story.turns.count).contains(grant.last),
+                  grant.last - grant.first < ChatBrowseGrant.maxTurns else { throw ProbeFailure.approval }
         }
         report.stage = "seed"
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": scratch.appending(path: "data").path,
@@ -132,7 +133,7 @@ struct CurrentChatReplayTests {
         let owner = try await service.pair(code: host.createInvite(), name: "Fixture").deviceID
         let workspace = try #require(await service.store.snapshot().workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Fixture", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Fixture", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(register, device: owner)
         let model = try await SubscriptionBudgetTests.authorize(service, device: owner)

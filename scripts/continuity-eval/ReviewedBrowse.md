@@ -1,6 +1,6 @@
 # Reviewed chat browsing replay
 
-This CPU DEBUG driver uses a temporary workspace, two test devices and the production one-turn chat selection, message route, queue, AgentRuntime and OpenAI Responses encoder. Earlier turns use fixed synthetic answers. The injected receiver returns only your supplied JSON. The wrapper runs the verified bundle under the package lock and a network-denying sandbox. Do not use personal data, real credentials or private reasoning.
+This CPU DEBUG driver uses a temporary workspace and two simulated clients. It exercises the dedicated one-turn chat selection, message route, queue, AgentRuntime and OpenAI Responses encoder. Earlier turns use fixed synthetic answers. The injected receiver returns only your supplied JSON. The wrapper runs the verified bundle under the package lock and a network-denying sandbox. Do not use personal data, real credentials or private reasoning.
 
 Use the integrated checkout with the browse runtime and this test. Set `B` to a canonical absolute path to a verified copy of `AidesServerTests.xctest` in its own 0700 directory and `H` to the trusted SHA-256 of `Contents/MacOS/AidesServerTests`. The script does not compile the package.
 
@@ -44,17 +44,19 @@ python3 -B "$T" respond --out "$D/live" --step 0 --request-sha256 "$DIGEST" \
   --response-file "$D/response.json" --input-tokens 0 --output-tokens 0
 ~~~
 
-Repeat per new request through step 3, subject to runtime limits. An immediate assistant reply ends at step 0. Each step accepts one response up to 32,768 UTF-8 bytes. An output array receives a completed envelope with supplied usage (zero means unmeasured, scripted default 11/7). A full response keeps its own status, items and usage. `--text-file` accepts the same whole JSON documents.
+Repeat for each new numbered request, starting at step 0. An immediate assistant reply ends at step 0. Each step accepts one response up to 32,768 UTF-8 bytes. An output array receives a completed envelope with supplied usage (zero means unmeasured, scripted default 11/7). A full response keeps its own status, items and usage. `--text-file` accepts the same whole JSON documents.
 
 The output directory must be new, under a private 0700 directory within `/private/tmp`. Only the numbered request bodies and `result.json` remain after normal exit. Do not share the directory. Inputs and handoff files are temporary. The report records the phase, dispatch and receipt counts, cumulative page and fragment counts in each frame, and the size and SHA-256 of the committed peer-visible answer. A completed harness may record a host rejection. Check `stage`, `stopped`, and each actual request before drawing conclusions.
 
-## Production conditions
+## Dedicated grant and ordinary chat
 
-In a normal task chat on the workspace host, choose a supported cloud recipient and the one-message chat browsing option. Add a chat and choose the first exchange. The last exchange initially matches the first. Extend the range if needed, preview the originals, return to the draft, then check the question, account, host, recipient and ranges before approving. Removing the selection leaves the draft. A change to any reviewed input requires another review. The host rejects combinations with web or terminal permissions, other attached sources, or a grant from a paired device.
+In ordinary chat, choose the model in the lower-right corner on either paired client. The App Server checks access to each source and the selected recipient. For a paired-client tool replay, see [Agent tools](AgentTools.md).
+
+This driver exercises the older dedicated browse protocol. The synthetic host client supplies a single-use local proof, the reviewed question, selected model route and exact chat intervals. The peer checks the committed answer. A changed selection requires a new review. This protocol rejects another device's proof, web or terminal grants and other attached sources. It cannot restore old permissions from a draft or fall back to ordinary discovery.
 
 The API route uses OpenAI Responses with parallel calls disabled. One completed function call is paired with its returned data under the same call ID. Plain answers can finish at the first request. A catalog, filtered results, a matching position and a delivered message excerpt represent different evidence. The host lists delivered original byte spans. The model's own chat and position labels never create sources. The subscription route has separate text protocols. In the current chat only, its directory can contain previews. The directory alone is insufficient to cite original messages. Older hosts have no fallback route for these selections.
 
-The v1 limit is 32 chats and 1,024 complete exchanges in aggregate. The model has three navigation opportunities before its answer. Batch reads may consume up to six page operations in total. A read page contains at most 16 messages and 20,000 UTF-8 bytes within its approved interval. A page can end inside a message. Use the returned cursor to continue. The literal search still reports at most eight positions per page. The initial API request contains the question and function definitions. It carries no automatically selected chat messages. No directory is read until the model asks. The lookup and output budgets still apply.
+The v1 grant covers at most 32 chats and 1,024 complete exchanges in aggregate. A read page contains at most 16 messages and 20,000 UTF-8 bytes within its approved interval. A page can end inside a message. Use the returned cursor to continue. The literal search reports at most eight positions per page. The initial API request contains the question and function definitions. It carries no automatically selected chat messages. No directory is read until the model asks. The lookup and output budgets still apply.
 
 ## Broader scopes under evaluation
 
@@ -64,7 +66,7 @@ Larger authorizations require capability negotiation and bounded storage for the
 
 ## Current-chat subscription replay
 
-Run this separately from the multi-chat Responses replay. Use the same verified offline test bundle. The owner approves an inclusive interval in a synthetic conversation. The model sees eligible pairs numbered from 1 within that interval. A 16K or 32K fixture may contain up to 1,024 pairs. A current-chat subscription message is limited to 4,096 UTF-8 bytes. The first request has no automatic history. At most three lookup requests and one answer are available.
+Run this separately from the multi-chat Responses replay. Use the same verified offline test bundle. A 16K or 32K synthetic source chat may contain up to 2,048 pairs. The owner explicitly approves one inclusive interval of up to 1,024 pairs. Positions start at 1 within that interval and keep their original numbering across pages. The first request has no automatic history.
 
 ```sh
 root=$(mktemp -d /private/tmp/current-chat.XXXXXXXX)
@@ -79,20 +81,23 @@ case = dict(ask="Which paper did I choose?", window=16384,
             turns=[["Left boundary","Outside"]] + rows + [["Right boundary","Outside"]],
             scripts=['{"action":"browse","maxItems":128}',
                      '{"action":"browse","startAt":129,"maxItems":92}',
-                     '{"action":"open","positions":[2,218,219]}', "Grey."])
+                     '{"action":"open","positions":[2,218,219]}',
+                     '{"action":"answer"}', "Grey."])
 with open(sys.argv[1], "x") as f:
     json.dump(case, f)
 PY
-python3 -B scripts/continuity-eval/dialogue_probe.py current --bundle "$bundle" --sha256 "$sha" \
+python3 -B scripts/continuity-eval/dialogue_probe.py current --bundle "$B" --sha256 "$H" \
   --case "$root/case.json" --out "$root/out"
 ```
 
-Check that the final request contains the six originals, no directory and neither boundary. The supplied answer is scripted. The real host verifies the sources through paired readback. Use `approved:false` to check rejection before the first request. Omit scripts to hand back proposed text via `dialogue_probe.py respond` and the raw request digest. The new private output folder retains the synthetic case, requests, proposals and result for inspection. Never use real conversations or credentials.
+After `open`, explicitly send `{"action":"answer"}` to keep the originals in the current frame and finish browsing. To select specific originals, use `{"action":"answer","positions":[2,218,219]}`. This accepts 1–64 distinct whole pairs already opened, including folded pairs. A directory listing alone does not qualify.
+
+In this example, positions 2, 218 and 219 correspond to source pairs 3, 219 and 220. Check that the final request contains the six originals, no directory and neither boundary. The supplied answer is scripted. The real host verifies the sources through paired readback. Use `approved:false` to check rejection before the first request. Omit scripts to hand back proposed text via `dialogue_probe.py respond` and the raw request digest. The new private output folder retains the synthetic case, requests, proposals and result for inspection. Never use real conversations or credentials.
 
 For longer, continuous v13 selections, a requested directory fits previews from both speakers into the remaining planning budget. A shorter page can show longer openings. A tilde marks clipped text. Only the current directory page is shown, and previously listed numbers remain available for a combined open of up to 64 distinct pairs across pages. A directory does not establish the contents of a full message. The answer uses only opened originals. Reads that cannot fit return a limit signal without silently shortening the originals.
 
 ## Grouped API search
 
-After a directory shows at least two approved chats and two page operations remain, the Responses menu offers `find_message_pages`. Its strict arguments are one literal substring and two or three distinct displayed handles. With three remaining pages, an example is `{"text":"revised","chats":["C1","C2","C4"]}`. Use `find_message` to search a single chat. The subscription text protocol keeps the single-chat action.
+When the Responses menu offers `find_message_pages`, pass one literal substring and two or three distinct displayed handles. One example is `{"text":"revised","chats":["C1","C2","C4"]}`. Use `find_message` to search a single chat. The subscription text protocol keeps the single-chat action.
 
 Each selected chat consumes a page even without a hit. The receipt associates all pages with the same provider call ID. For each page, `searched` is the inclusive range inspected in the approved chat, `matches` lists up to eight positions, and only the first match supplies an excerpt. Use `next` or `next_pages` with the matching owner and step for further matches. Use `read` or `read_pages` for actual originals. Unread spans remain in `gaps`. Empty hits cover only the searched wording and interval.

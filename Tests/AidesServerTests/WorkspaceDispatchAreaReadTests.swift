@@ -9,24 +9,56 @@ import Testing
 struct WorkspaceDispatchAreaReadTests {
     private actor Model {
         var payloads = [String]()
+        var lookupCount = 0
         private var dropped = false
 
         func receive(_ request: URLRequest, mode: String) throws -> (Int, HTTPPayload) {
-            let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
-            payloads.append(body)
+            let data = try #require(request.httpBody)
+            let frame = try ComponentJSONDocument.decode(data, path: "responses")
+            try #require(frame["model"] == .string("gpt-test") && frame["store"] == .bool(false))
+            let instructions = try #require(frame["instructions"]?.stringValue)
+            payloads.append(String(decoding: data, as: UTF8.self))
             let text: String
-            if body.contains("search_workspace(query)") {
-                switch payloads.count {
+            if instructions.contains(#"{"action":"answer"}"#) {
+                // Only the lookup frame may issue a workspace handle. Text
+                // inside a question or result cannot stand in for an offer.
+                #expect(frame["tools"] == nil)
+                let prefix = "Context data (use only for its stated purpose):\n"
+                let blocks = try (frame["input"]?.arrayValue ?? []).flatMap { $0["content"]?.arrayValue ?? [] }
+                    .compactMap { part -> ContextBlock? in
+                        guard let value = part["text"]?.stringValue, value.hasPrefix(prefix) else { return nil }
+                        return try JSONDecoder().decode(ContextBlock.self, from: Data(value.dropFirst(prefix.count).utf8))
+                    }
+                let menu = blocks.filter { $0.kind == .progress }
+                try #require(menu.contains { $0.text.contains("search_workspace(query)") })
+                let hits = menu.flatMap { $0.offers ?? [] }.filter { $0.op == "read_workspace" }
+                lookupCount += 1
+                switch lookupCount {
                 case 1:
+                    #expect(hits.isEmpty)
                     text = #"{"requests":[{"op":"search_workspace","query":"Airfare"}]}"#
                 case 2:
-                    let matches = body.matches(of: /w[0-9a-f]{12}/)
-                    let handle = try #require(matches.first).output
+                    try #require(hits.count == 1)
+                    let hit = try #require(hits.first)
+                    try #require(hit.name.contains("Finance") && hit.name.contains("Airfare"))
+                    let handle = hit.handle
                     text = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)"}]}"#
                 default:
                     text = #"{"action":"answer"}"#
                 }
             } else {
+                if mode == "messageOnly" || mode == "sameAreaMessageOnly" {
+                    #expect(frame["tools"] == nil && frame["tool_choice"] == nil)
+                } else {
+                    // Both the executor and its paired peer can ask for a
+                    // proposal. Neither has approved an action in this turn.
+                    let functions = try #require(frame["tools"]?.arrayValue)
+                    let names = Set(functions.compactMap { $0["name"]?.stringValue })
+                    let hostTools: Set<String> = ["search_web", "open_url", "terminal_start", "terminal_start_in"]
+                    #expect(names.count == functions.count && names.subtracting(["continue_lookup"]) == hostTools)
+                    #expect(functions.allSatisfy { $0["type"] == .string("function") && $0["strict"] == .bool(true) })
+                    #expect(frame["tool_choice"] == .string("auto") && frame["parallel_tool_calls"] == .bool(false))
+                }
                 if mode == "retry" && !dropped {
                     dropped = true
                     throw ModelExecutionError.unavailable
@@ -56,7 +88,7 @@ struct WorkspaceDispatchAreaReadTests {
         let c = try await service.pair(code: host.createInvite(), name: "Synthetic")
         let workspace = try #require(await service.store.snapshot().workspaceID)
         var registration = DeviceCall(.register, workspace: workspace)
-        registration.profile = .init(a.deviceID, alias: "Test Studio", enabled: false, description: .init(family: .studio))
+        registration.profile = .init(a.deviceID, alias: "Test Studio", description: .init(family: .studio))
         registration.localProof = try host.createDesktopProof(workspace: workspace, device: a.deviceID)
         _ = try await service.deviceCall(registration, device: a.deviceID)
         let origin = mode == "desktop" ? a.deviceID : b.deviceID
@@ -120,6 +152,18 @@ struct WorkspaceDispatchAreaReadTests {
         _ = try await service.message(in: chat.id, input: message, deviceID: origin)
         let claim = try #require(try await service.store.claimQueuedReply())
         let task = claim.run.id
+        let admitted = await service.store.snapshot()
+        let pin = try #require(admitted.context.requests[task])
+        #expect(pin.deviceID == origin && pin.modelID == model.id && pin.connectionID == connection)
+        #expect(pin.selection?.agentTools == nil && pin.selection?.lookup == message.selection?.lookup)
+        if isolated {
+            #expect(pin.ordinaryHostOffer == nil && !pin.permitsWorkspaceDiscovery)
+        } else {
+            let offer = try #require(pin.ordinaryHostOffer)
+            #expect(offer.host == a.deviceID && offer == admitted.agentToolOffer(for: origin))
+            #expect(AgentToolAccess(ordinary: offer)?.reviewEachAction == true)
+            #expect(pin.basis?.defaultTools == true && pin.basis?.workspaceRead?.hasSearchTargets == true)
+        }
         let modelHTTP = Model()
         let transport = ModelClient(exchange: { request in
             let (count, payload) = try await modelHTTP.receive(request, mode: mode)
@@ -167,12 +211,18 @@ struct WorkspaceDispatchAreaReadTests {
             #expect(!leaked)
         }
         for body in bodies { #expect(!blocked.contains { body.contains($0) }) }
-        #expect(final.context.calls.values.filter { $0.taskID == task }.count == bodies.count)
+        let calls = final.context.calls.values.filter { $0.taskID == task }
+        #expect(calls.count == bodies.count)
+        let taskRecord = try #require(final.runs.first { $0.id == task })
+        #expect(taskRecord.hostReview == nil && taskRecord.hostActionHistory?.isEmpty != false)
+        #expect(final.context.requests[task]?.hostActionAttempt == nil)
         #expect(final.components.shares?.isEmpty != false)
         #expect(final.context.notes[old.id]?.eligible == false)
-        let lookupBodies = bodies.filter { $0.contains("search_workspace(query)") }
+        let lookupCount = await modelHTTP.lookupCount
         let invalidated = mode == "revoke" || mode == "changedModel"
-        #expect(lookupBodies.count == (isolated ? 0 : invalidated ? 2 : 3))
+        #expect(lookupCount == (isolated ? 0 : invalidated ? 2 : 3))
+        #expect(calls.filter { $0.purpose == .lookup }.count == lookupCount)
+        #expect(calls.filter { $0.purpose == .reply }.count == (invalidated ? 0 : mode == "retry" ? 2 : 1))
         let leakedBeforeRead = bodies.prefix(2).contains { $0.contains("Lena") || $0.contains("medical record 888") }
         #expect(!leakedBeforeRead)
         if invalidated {
@@ -182,12 +232,6 @@ struct WorkspaceDispatchAreaReadTests {
             return
         }
         try #require(outcome == .completed)
-        let finalBody = try #require(bodies.last)
-        if mode == "desktop" {
-            #expect(finalBody.contains("search_web") && finalBody.contains("terminal_start"))
-        } else {
-            #expect(!finalBody.contains("terminal_start"))
-        }
         if isolated {
             #expect(bodies.count == 1 && bodies.first?.contains("search_workspace") == false)
             return

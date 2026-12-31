@@ -248,4 +248,71 @@ struct WorkspaceLookupTests {
         await #expect(throws: (any Error).self) { try await turn.evaluate(self.read(selected), latest: f.latest) }
         #expect(turn.reads == 1)
     }
+
+    @Test func anEmptyDirectoryDoesNotIssueAContinuationOrCountRepeatedMissesAsProgress() async throws {
+        let f = try await Fixture(lookup: true, count: 25)
+        var turn = try await f.turn()
+        _ = try turn.plan(.lookup, model: f.model)
+        let empty = #"{"requests":[{"op":"search_workspace","query":"MissingLampstand"}]}"#
+        let first = try await turn.evaluate(empty, latest: f.latest)
+        #expect(!first.gained && !first.duplicateOnly && first.verified == 0 && turn.reads == 1)
+        let menu = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(menu.contains("End of these results.") && !menu.contains("Next offset"))
+        #expect(handles(in: menu).isEmpty)
+        let repeatPage = #"{"requests":[{"op":"search_workspace","query":"MissingLampstand","offset":0}]}"#
+        let second = try await turn.evaluate(repeatPage, latest: f.latest)
+        #expect(second.duplicateOnly && !second.gained && !second.narrowedSearch && turn.reads == 1)
+        let afterEnd = #"{"requests":[{"op":"search_workspace","query":"MissingLampstand","offset":6}]}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(afterEnd, latest: f.latest) }
+        #expect(turn.reads == 1 && turn.verifiedCount == 0)
+    }
+
+    @Test func pagingRequiresTheExactIssuedSearchAndLiveAuthorization() async throws {
+        func search(_ offset: Int, literal: String = "报销") -> String {
+            #"{"requests":[{"op":"search_workspace","query":"\#(literal)","offset":\#(offset)}]}"#
+        }
+        var f = try await Fixture(lookup: true, count: 25)
+        var turn = try await f.turn()
+        _ = try turn.plan(.lookup, model: f.model)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(search(6), latest: f.latest) }
+        #expect(turn.reads == 0)
+        _ = try await turn.evaluate(query, latest: f.latest)
+        let first = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let firstSet = Set(handles(in: first))
+        let early = try #require(firstSet.first)
+        #expect(firstSet.count == 6 && first.contains("Next offset 6"))
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(search(6, literal: "交通"), latest: f.latest) }
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(search(12), latest: f.latest) }
+        #expect(turn.reads == 1)
+        var all = firstSet
+        var secondSet = Set<String>()
+        for offset in [6,12,18,24] {
+            let result = try await turn.evaluate(search(offset), latest: f.latest)
+            #expect(result.gained && result.verified == 0)
+            let catalog = try turn.plan(.lookup, model: f.model).input.reviewableText()
+            let next = Set(handles(in: catalog))
+            if offset == 6 { secondSet = next }
+            #expect(catalog.contains("Previous offset \(offset - 6)"))
+            #expect(catalog.contains("End of these results.") == (offset == 24))
+            #expect(next.count == min(25 - offset,6) && next.isDisjoint(with: all))
+            all.formUnion(next)
+        }
+        #expect(all.count == 25)
+        for offset in [25, 30] {
+            await #expect(throws: LookupFailure.self) { try await turn.evaluate(search(offset), latest: f.latest) }
+        }
+        #expect(turn.reads == 5)
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(self.read(early), latest: f.latest) }
+        _ = try await turn.evaluate(search(6), latest: f.latest)
+        let back = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(Set(handles(in: back)) == secondSet)
+        let chosen = try #require(secondSet.first)
+        let read = try await turn.evaluate(self.read(chosen), latest: f.latest)
+        #expect(read.verified == 1 && turn.reads == 7)
+        let final = try turn.plan(.reply, model: f.model)
+        #expect(final.trace.sources.count == 1 && !final.input.blocks.contains { $0.text.contains("synthetic 报销") })
+        f.state.app.devices = []
+        await #expect(throws: (any Error).self) { try await turn.evaluate(search(12), latest: f.latest) }
+        #expect(turn.reads == 7)
+    }
 }

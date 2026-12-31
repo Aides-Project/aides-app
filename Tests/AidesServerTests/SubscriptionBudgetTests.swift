@@ -295,10 +295,43 @@ struct SubscriptionBudgetTests {
 }
 
 extension SubscriptionBudgetTests {
+    // Ordinary chat can offer earlier messages even without an explicit lookup.
+    // Respond to the host protocol, never to a phrase in the user's message.
+    static func declineLookup(_ data: Data) throws -> Data? {
+        guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let instructions = body["instructions"] as? String else { throw ModelExecutionError.unexpectedResponse }
+        guard instructions.hasPrefix(Lookup.rules), instructions.contains(#"{"action":"answer"}"#) else { return nil }
+        return try HomeResearchReceiverTests.ProviderReply.text.events(answer: #"{"action":"answer"}"#).first
+    }
+
+    // This is a separate input budget. Verify its entire menu, current message
+    // and lack of historical roles before checking the actual reply frame.
+    static func checkLookup(_ data: Data, session: TurnSession, model: ModelProfile) throws {
+        var copy = session
+        guard case let .request(plan) = try copy.prepareLookup(model: model),
+              plan.input.history.isEmpty, plan.input.blocks.allSatisfy({ $0.kind == .progress }),
+              ContextBudget(model: model, purpose: .lookup).accommodates(plan.input),
+              let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              body["stream"] as? Bool == true, body["store"] as? Bool == false,
+              body["model"] as? String == model.model, body["tools"] == nil,
+              body["previous_response_id"] == nil, body["context_management"] == nil,
+              body["max_output_tokens"] == nil,
+              let instructions = body["instructions"] as? String,
+              instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8),
+              let input = body["input"] as? [[String: Any]], input.count == 1,
+              input[0]["role"] as? String == "user",
+              let parts = input[0]["content"] as? [[String: String]] else { throw ModelExecutionError.unexpectedResponse }
+        let expected = try plan.input.referenceBlocks() + [plan.input.currentUserText()]
+        guard parts.count == expected.count, zip(parts, expected).allSatisfy({ part, text in
+            part["type"] == "input_text" && part["text"]?.utf8.elementsEqual(text.utf8) == true
+        }) else { throw ModelExecutionError.unexpectedResponse }
+    }
+
     private actor Receiver {
         struct Batch: Sendable {
             let bytes: Int
             let pairs: [Int]
+            let lookup: Data?
         }
         private(set) var seen = [Batch]()
         func accept(_ request: URLRequest) throws -> Data {
@@ -310,13 +343,17 @@ extension SubscriptionBudgetTests {
             #expect(body["previous_response_id"] == nil && body["context_management"] == nil)
             #expect(body["tools"] == nil && body["max_output_tokens"] == nil)
             let raw = String(decoding:data, as:UTF8.self)
-            let n = seen.count
+            if let event = try SubscriptionBudgetTests.declineLookup(data) {
+                seen.append(.init(bytes:data.count, pairs:[], lookup:data))
+                return event
+            }
+            let n = seen.filter { $0.lookup == nil }.count
             let pairs = (0..<n).filter { raw.contains("SourceRow\($0)End") }
             let replies = (0..<n).filter { raw.contains("AnswerRow\($0)End") }
             #expect(pairs == replies)
             #expect(roles == pairs.flatMap { _ in ["user","assistant"] } + ["user"])
             #expect(raw.contains("SourceRow\(n)End"))
-            seen.append(.init(bytes:data.count, pairs:pairs))
+            seen.append(.init(bytes:data.count, pairs:pairs, lookup:nil))
             if n == 9 {
                 return Data(#"data: {"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":117,"output_tokens":31}}}"#.utf8)
             }
@@ -369,15 +406,28 @@ extension SubscriptionBudgetTests {
             let base = try ChatContextPreparation.prepare(work:claim.run,model:plan,snapshot:snapshot)
             var turn = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,
                                              model:plan,registry:registry,base:base)
+            let beforeLookup = turn
+            let expectedLookup = i == 7
+            #expect(turn.needsLookup == expectedLookup)
             let projected = try turn.plan(.reply,model:plan)
+            let previous = await receiver.seen.count
             let status = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),
                                             registry:registry,useLoop:true).run()
             let final = await service.store.snapshot()
             let attempts = final.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
-            let sent = await receiver.seen
-            try #require(sent.count == i+1 && attempts.count == 1)
+            let sent = await receiver.seen.dropFirst(previous)
+            try #require(sent.count == (expectedLookup ? 2 : 1) && attempts.count == sent.count)
             let last = try #require(sent.last)
-            let call = try #require(attempts.first)
+            try #require(last.lookup == nil)
+            let call = try #require(attempts.first { $0.purpose == .reply })
+            if expectedLookup {
+                let body = try #require(sent.first?.lookup)
+                try Self.checkLookup(body, session: beforeLookup, model: plan)
+                let lookup = try #require(attempts.first { $0.purpose == .lookup })
+                #expect(lookup.receivedAt != nil && lookup.inputTokens == 41 && lookup.outputTokens == 12)
+                #expect(lookup.attemptID == claim.owner.attemptID && lookup.modelID == plan.id)
+            }
+            #expect(call.attemptID == claim.owner.attemptID && call.modelID == plan.id)
             #expect(last.pairs.count*2 == projected.input.history.count)
             #expect(last.pairs == Array((0..<i).suffix(last.pairs.count)))
             if i >= 8 { #expect(last.pairs.isEmpty) }

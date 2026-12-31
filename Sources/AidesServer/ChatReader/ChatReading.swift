@@ -12,6 +12,11 @@ struct ChatReadReceipt: Equatable, Sendable {
     let positions: [Int]
     let hits: [Int]
     let nextStartAt: Int?
+    var finished: Bool
+
+    /// Keep caller-visible result and stop reason distinct. Only the host
+    /// can decide that the same receipt would not add any evidence.
+    let repeated: Bool
 }
 
 struct ChatReading: Sendable {
@@ -24,7 +29,97 @@ struct ChatReading: Sendable {
     var preview = [Int: Text]()
     var previewWidth: Int?
     var listed = Set<Int>()
+    var opened = Set<Int>()
+    var recency = [Int]()
     var receipts = [ChatReadReceipt]()
+    /// A single, ephemeral hit list for paging through this immutable span.
+    /// It never supplies text or makes a hit eligible for a citation.
+    struct SearchIndex: Sendable {
+        let terms: [Data]
+        let start: Int
+        let hits: Set<Int>
+    }
+    var searchIndex: SearchIndex?
+
+    // Attempt-local only. Raw terms are never written to a durable trace.
+    private struct Observation: Hashable, Sendable {
+        let command: ChatReadCommand?
+        let result: ChatReadReceipt.Result
+        let positions: [Int]
+        let hits: [Int]
+        let next: Int?
+    }
+    private var unchanged = Set<Observation>()
+
+    /// A different cursor, corrected command or newly opened position can
+    /// advance even after a failed request. Reopening a folded pair is useful
+    /// once. Repeating the same walk through a frozen set cannot run forever.
+    mutating func record(_ result: ChatReadReceipt.Result, account: ChatReadFrame.Account,
+                         command: ChatReadCommand?, positions: [Int], hits: [Int], next: Int?) {
+        let gained: Bool
+        switch result {
+        case .directory:
+            gained = !Set(positions).isSubset(of: listed)
+            listed.formUnion(positions)
+        case .originals:
+            gained = !Set(positions).isSubset(of: opened)
+            opened.formUnion(positions)
+        default: gained = false
+        }
+        if gained { unchanged.removeAll(keepingCapacity: true) }
+        let observation = Observation(command: command?.normalized, result: result,
+                                      positions: positions, hits: hits, next: next)
+        let repeated = !unchanged.insert(observation).inserted
+        let finished = result == .answer || repeated
+        receipts.append(.init(account: account, result: result, positions: positions, hits: hits,
+                              nextStartAt: next, finished: finished, repeated: repeated))
+    }
+
+    /// Never split a requested group or discard one speaker. Older pairs
+    /// can leave the frame as a unit. Their signed positions stay bound,
+    /// and an explicit reopen must read and revalidate the original again.
+    func fitted(_ window: Window, preserving current: Set<Int>, mayFold: Bool = true) throws -> Self {
+        func checked(_ candidate: Self) throws -> Self {
+            try Task.checkCancellation()
+            var value = candidate
+            if value.receipts.last?.result == .originals, value.originals.count == window.pairs.count {
+                let last = value.receipts.count - 1
+                value.receipts[last].finished = true
+            }
+            _ = try value.plan(.reply, window: window)
+            if value.receipts.last?.finished != true { _ = try value.plan(.lookup, window: window) }
+            return value
+        }
+        do { return try checked(self) }
+        catch ChatReadAccess.Failure.tooLarge {
+            guard mayFold else { throw ChatReadAccess.Failure.tooLarge }
+        }
+        let older = recency.filter { !current.contains($0) }
+        guard !older.isEmpty else { throw ChatReadAccess.Failure.tooLarge }
+        func removing(_ count: Int) throws -> Self {
+            var copy = self
+            let removed = Set(older.prefix(count))
+            copy.recency.removeAll { removed.contains($0) }
+            for n in removed { copy.originals[n] = nil }
+            return try checked(copy)
+        }
+        var lo = 0, hi = older.count
+        var best = try removing(hi)
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            do { best = try removing(mid); hi = mid }
+            catch ChatReadAccess.Failure.tooLarge { lo = mid }
+        }
+        return best
+    }
+
+    private var folded: Set<Int> { opened.subtracting(originals.keys) }
+
+    private static func positions(_ numbers: Set<Int>) -> String {
+        let ranges = IndexSet(numbers).rangeView
+        return ranges.map { $0.count == 1 ? String($0.lowerBound) : "\($0.lowerBound)–\($0.upperBound - 1)" }
+            .joined(separator: ",")
+    }
 
     private static func excerpt(_ text: String) -> String {
         guard text.utf8.count > 160 else { return text }
@@ -78,9 +173,10 @@ struct ChatReading: Sendable {
                 """ + "\n"
                 instructions += ChatReadCommand.instructions
             }
-            let remaining = LookupLimits.callsPerRun - receipts.count
-            instructions += "\n\(remaining) lookup calls left including this one."
-            if remaining == 1 { instructions += " No browse now. Request originals or answer." }
+            instructions += "\n" + ChatReadCommand.answerInstructions
+            if !folded.isEmpty {
+                instructions += "\nFolded pairs: \(Self.positions(folded)). Reopen for evidence."
+            }
         } else {
             instructions += "\nUse only supplied originals as conversation evidence. Cite [R#] for relevant statements. Explain missing evidence instead of guessing."
             if originals.count < window.pairs.count { instructions += " Only part or none of the approved history was supplied." }
@@ -89,6 +185,14 @@ struct ChatReading: Sendable {
             instructions += "\nLast host result: \(last.result.rawValue)."
             if last.result == .tooLarge { instructions += " Nothing added. A smaller range may fit." }
             if last.result == .empty { instructions += " No items for that request. Different wording may still match." }
+            if last.result == .invalid {
+                instructions += " No originals added."
+                if planning { instructions += " Use one valid request within the listed scope." }
+            }
+            if last.repeated { instructions += " The repeated request yielded no new evidence." }
+            if planning, !last.hits.isEmpty {
+                instructions += " Matches at pair numbers \(Self.positions(Set(last.hits)))."
+            }
             if planning, let next = last.nextStartAt { instructions += " Continue at startAt=\(next)." }
         }
         return instructions
@@ -114,7 +218,10 @@ struct ChatReading: Sendable {
             blocks.append(.init(.progress, citation: DeviceTurn.citation, label: "Device scope",
                                 text: device.modelFacts(available: false)))
         }
-        for n in listed {
+        if !folded.isEmpty {
+            trace.omissions.append("Some opened pairs are not included in this frame.")
+        }
+        for n in listed.union(folded) {
             for source in window.pairs[n-1].sources { deps.lookup.insert(.workspace(source)) }
         }
         if planning && !preview.isEmpty {

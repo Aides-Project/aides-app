@@ -44,7 +44,7 @@ struct ReviewedBrowseDriverTests {
                   (1...ChatBrowseGrant.maxChats).contains(checked.count), checked.count == grant.chats.count,
                   checked.isSubset(of: keys), grant.ranges?.keys.allSatisfy(checked.contains) != false,
                   [8192, 16384, 32768, 65536, 131072].contains(window ?? 32768),
-                  scripts.map({ (1...(LookupLimits.callsPerRun + 1)).contains($0.count) &&
+                  scripts.map({ !$0.isEmpty &&
                       $0.allSatisfy { (1...32768).contains($0.utf8.count) } }) != false else { throw Stop.input }
             for chat in chats {
                 guard !chat.turns.isEmpty, chat.project == nil || chat.area != nil,
@@ -104,33 +104,39 @@ struct ReviewedBrowseDriverTests {
                   let items = doc["input"]?.arrayValue, items.first?["role"]?.stringValue == "user",
                   items.first?["content"]?.stringValue?.utf8.elementsEqual(question.utf8) == true,
                   doc["parallel_tool_calls"]?.boolValue == false, doc["store"]?.boolValue == false,
-                  doc["tools"]?.arrayValue != nil, items.count == 1 + frames.count * 2 else { throw Stop.frame }
+                  doc["tools"]?.arrayValue != nil, items.count <= 1 + frames.count * 2,
+                  (items.count - 1).isMultiple(of: 2) else { throw Stop.frame }
             let text = String(decoding: body, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
             guard !privateValues.contains(where: { text.contains($0) }) else { throw Stop.frame }
             var pages = 0, parts = 0
             var covered: Bool?
+            var seen = Set<String>()
+            var step: Int?
             for i in stride(from: 1, to: items.count, by: 2) {
                 let call = items[i], receipt = items[i + 1]
                 guard call["type"]?.stringValue == "function_call", let id = call["call_id"]?.stringValue,
-                      receipt["type"]?.stringValue == "function_call_output", receipt["call_id"]?.stringValue == id,
+                      seen.insert(id).inserted, receipt["type"]?.stringValue == "function_call_output", receipt["call_id"]?.stringValue == id,
                       let output = receipt["output"]?.stringValue else { throw Stop.frame }
                 let pageSet = try ComponentJSONDocument.decode(Data(output.utf8), path: "receipt")
                 guard let rows = pageSet["pages"]?.arrayValue else { throw Stop.frame }
                 pages += rows.count
                 for row in rows {
-                    guard let originals = row["originals"]?.arrayValue else { throw Stop.frame }
+                    guard let originals = row["originals"]?.arrayValue,
+                          let navigation = row["navigation"], let index = navigation["step"]?.intValue,
+                          index > 0, step.map({ $0 + 1 == index }) != false,
+                          navigation["parts"]?.arrayValue?.count == originals.count else { throw Stop.frame }
+                    step = index
                     parts += originals.count
                     covered = row["navigation"]?["allVisibleRead"]?.boolValue
                 }
             }
             return .init(requestSHA256: LocalImport.digest(body), requestBytes: body.count,
-                         receipts: frames.count, pages: pages, parts: parts, allVisibleRead: covered)
+                         receipts: seen.count, pages: pages, parts: parts, allVisibleRead: covered)
         }
 
         func exchange(_ data: Data) async throws -> HTTPPayload {
             do {
                 let step = frames.count
-                guard step <= LookupLimits.callsPerRun else { throw Stop.frame }
                 let frame = try statistics(data)
                 let request = out.appending(path: io.file(step, "request").lastPathComponent)
                 frames.append(frame)
@@ -217,7 +223,7 @@ struct ReviewedBrowseDriverTests {
         let peer = try await original.pair(code: host.createInvite(), name: "Peer").deviceID
         guard let workspace = await original.store.snapshot().workspaceID else { throw Stop.route }
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Studio", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await original.deviceCall(register, device: owner)
         let saved = try await original.saveCloudKey(.init(apiKey: "demo-key", replace: false),

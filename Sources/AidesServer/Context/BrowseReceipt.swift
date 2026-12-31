@@ -10,10 +10,13 @@ enum BrowseReceipt {
     }
 
     static func excerpt(_ original: String, citation: ContextCitation, position: String,
-                        role: String, index: Int) throws -> String {
+                        role: String, index: Int, offerVersion: Int) throws -> String {
         let unavailable = OperationGateway.Denied()
         guard let key = citation.id.wholeMatch(of: /W([1-9][0-9]*)-([1-9][0-9]*)/),
-              let step = Int(key.1), LookupLimits.permitsRead(after: step - 1), Int(key.2) == index,
+              let step = Int(key.1), Int(key.2) == index,
+              // Historical offers could issue at most six pages. A newer
+              // reader must not make a previously invalid old locator valid.
+              (1...AgentToolOffer.currentVersion).contains(offerVersion), offerVersion >= 4 || step <= 6,
               let range = citation.label.firstMatch(of: /UTF-8 \[([0-9]+),([0-9]+)\)$/),
               let start = Int(range.1), let end = Int(range.2),
               start < end, end <= original.utf8.count,
@@ -29,7 +32,9 @@ extension ServerState {
     /// still-authorized original through the page gateway. A partial read
     /// must not turn into a whole-message preview on a paired device.
     func receivedWorkspaceText(task: UUID, key: String, original: String) throws -> String {
-        guard let pin = context.requests[task], let grant = pin.selection?.chatBrowse else { return original }
+        guard let pin = context.requests[task], let grant = pin.selection?.chatBrowse else {
+            return try receivedOrdinaryPage(task: task, key: key, original: original)
+        }
         let unavailable = OperationGateway.Denied()
         guard let entries = context.traces[task]?.sources.filter({ $0.id == key }),
               entries.count == 1, let citation = entries.first, citation.kind == .reference,
@@ -48,6 +53,6 @@ extension ServerState {
             return original
         }
         return try BrowseReceipt.excerpt(original, citation: citation, position: "C\(group+1).\(n)",
-                                         role: source.position, index: n)
+                                         role: source.position, index: n, offerVersion: grant.offer.version)
     }
 }

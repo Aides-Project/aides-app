@@ -57,6 +57,11 @@ enum ChatReadAccess {
         let target = try Target(task: expected.task, firstUser: expected.firstUser,
                                 lastReply: expected.lastReply, in: state)
         guard target.offer == expected else { throw Failure.changed }
+        if let grant = target.request.selection?.chatBrowse {
+            guard grant.id == approved.id, target.request.permitsContinuedPlanning,
+                  grant.offer == state.agentToolOffer(for: target.request.deviceID)
+            else { throw Failure.changed }
+        }
         let index = CurrentChatPositions.applies(target.request)
             ? CurrentChatPositions(state, chat: target.chat.id, count: target.bounds.count) : nil
         return try CurrentChatPositions.$current.withValue(index) {
@@ -76,7 +81,7 @@ enum ChatReadAccess {
 
         init(task: UUID, firstUser: UUID, lastReply: UUID, in state: ServerState) throws {
             guard let pin = state.context.requests[task], let attempt = pin.attemptID,
-                  pin.taskID == task, pin.basisVersion == pin.authorizationVersion,
+                  pin.taskID == task, pin.basisVersion == pin.authorizationVersion, pin.needsNewApproval != true,
                   let basis = pin.basis, basis.approvedCloud, !basis.blocksDiscovery,
                   basis.scopedRecall == true, basis.sourceLimits?.chat != false,
                   basis.recall?.excludesHistory == false, basis.attachmentDigest == nil,
@@ -88,7 +93,7 @@ enum ChatReadAccess {
                   pin.handoffDigest == nil, pin.queuedAfter == nil, !pin.permitsSubagents,
                   pin.steering.sequence == 0, !pin.steering.noLookup, pin.followUps?.isEmpty != false,
                   pin.deviceTurn?.action == nil, pin.deviceTurn?.target == nil, pin.deviceTurn?.clarify != true,
-                  let run = state.runs.first(where: { $0.id == task }),
+                  let run = state.runs.first(where: { $0.id == task }), run.status == .running,
                   let model = state.replyProfile(for: run), model.kind == .chatGPT,
                   let route = ChatModelRoute(model, in: state.app), route.method == .chatGPTSubscription,
                   let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
@@ -108,7 +113,7 @@ enum ChatReadAccess {
             try pin.validateRecall(of: original.text, state: state)
             guard let a = chat.messages.firstIndex(where: { $0.id == firstUser }),
                   let b = chat.messages.firstIndex(where: { $0.id == lastReply }),
-                  a < b, b < chat.messages.count - 1, b - a < 2048,
+                  a < b, b < chat.messages.count - 1, b - a < ChatBrowseGrant.maxTurns * 2,
                   chat.messages[a].role == .user, chat.messages[b].role == .assistant
             else { throw Failure.unavailable }
             bounds = a..<(b + 1)

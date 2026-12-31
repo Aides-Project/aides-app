@@ -6,9 +6,11 @@ import Synchronization
 extension ChatBrowseLoop {
     /// A reviewed slice of this chat replaces ordinary discovery for the
     /// entire turn. Never fall back to automatic history or another reader.
-    func currentChat(_ pin: ContextRequest, in state: ServerState, grant: ChatBrowseGrant) async throws {
+    func currentChat(_ pin: ContextRequest, in state: ServerState, grant: ChatBrowseGrant,
+                     clock: LookupClock = LookupClock()) async throws {
         guard model.kind == .chatGPT, claim.run.approvedCloud, !claim.isHomeResearch,
               pin.taskID == claim.run.id, pin.attemptID == claim.owner.attemptID,
+              pin.permitsContinuedPlanning,
               pin.selection?.permitsChatBrowse == true, pin.selection?.chatBrowse == grant,
               grant.chats.count == 1, let selected = grant.chats.first, selected.chat == claim.chatID
         else { throw ObsoleteAttempt() }
@@ -17,12 +19,12 @@ extension ChatBrowseLoop {
         try await HistoryClassification.$current.withValue(HistoryClassification()) {
             guard let question = state.app.chats.first(where: { $0.id == claim.chatID })?.messages.last,
                   question.id == pin.origin, claim.run.matches(question) else { throw ObsoleteAttempt() }
-            try await readCurrentChat(pin, in: state, grant: grant, selected: selected)
+            try await readCurrentChat(pin, in: state, grant: grant, selected: selected, clock: clock)
         }
     }
 
     private func readCurrentChat(_ pin: ContextRequest, in state: ServerState,
-                                 grant: ChatBrowseGrant, selected: ChatBrowseSelection) async throws {
+                                 grant: ChatBrowseGrant, selected: ChatBrowseSelection, clock: LookupClock) async throws {
         let offer = try ChatReadAccess.offer(task: pin.taskID, firstUser: selected.firstUser,
                                              lastReply: selected.lastReply, in: state)
         let approval = ChatReadAccess.Approval(version: 1, id: grant.id, offer: offer)
@@ -53,28 +55,21 @@ extension ChatBrowseLoop {
             })
         }
 
-        let clock = LookupClock()
         let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: true)
-        let deadline = clock.now() + LookupLimits.attemptDuration
-        var opened = Set<Int>()
-        for _ in 0..<LookupLimits.callsPerRun {
+        while true {
             try Task.checkCancellation()
             let frame = try await reader.menu()
-            let until = min(deadline, clock.now() + LookupLimits.callDuration)
+            let until = clock.now() + LookupLimits.callDuration
             var dispatch = policy(for: frame)
             dispatch.lookupDeadline = until
+            dispatch.clock = clock
             let call = try await preparation.lookup(dispatch, deadline: until)
             try await gateway.account(call, owner: claim.owner)
             try dispatch.checkDeadline()
             let account = try frame.account(call)
             accounts.withLock { $0[call.id] = account }
             let receipt = try await reader.read(call)
-            if receipt.result == .answer { break }
-            if receipt.result == .invalid { throw ModelExecutionError.unexpectedResponse }
-            if receipt.result == .originals {
-                opened.formUnion(receipt.positions)
-                if opened.count == selected.turns { break }
-            }
+            if receipt.finished { break }
         }
 
         let answer = try await reader.handoff(.reply)

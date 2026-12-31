@@ -18,23 +18,20 @@ struct ChatReadFrame: Sendable {
     let plan: ContextPlan
     private let window: ChatReadAccess.Window
     private let prior: [ChatReadReceipt]
-    private let deadline: ContinuousClock.Instant
     private let digest: String
 
-    init(_ purpose: ContextPurpose, window: ChatReadAccess.Window, reading: ChatReading,
-         deadline: ContinuousClock.Instant) throws {
+    init(_ purpose: ContextPurpose, window: ChatReadAccess.Window, reading: ChatReading) throws {
         let plan = try reading.plan(purpose, window: window)
         self.plan = plan
         self.window = window
         self.prior = reading.receipts
-        self.deadline = deadline
         self.digest = try TaskBasis.fingerprint([purpose.rawValue, plan.input.reviewableText(),
             TaskBasis.fingerprint(plan.trace.sources), window.approval.offer.historyDigest] +
             reading.receipts.map { $0.call.uuidString })
     }
 
     func account(_ result: CallResult) throws -> Account {
-        guard plan.purpose == .lookup else { throw Failure.invalid }
+        guard plan.purpose == .lookup, result.output.functionCall == nil else { throw Failure.invalid }
         let scope = window.approval.offer
         return Account(task: scope.task, attempt: scope.attempt, grant: window.approval.id, call: result.id,
                        frameDigest: digest, commandDigest: LocalImport.digest(Data(result.output.text.utf8)))
@@ -45,13 +42,12 @@ struct ChatReadFrame: Sendable {
     func validate(_ actual: ContextPlan, in snapshot: ChatReadAccess.Snapshot,
                   committingReply: UUID? = nil) throws {
         if plan.purpose == .lookup {
-            guard committingReply == nil, ContinuousClock.now < deadline,
-                  LookupLimits.permitsCall(after: prior.count), prior.last?.result != .answer else { throw Failure.exhausted }
+            guard committingReply == nil, prior.last?.finished != true else { throw Failure.exhausted }
         }
         guard actual.purpose == plan.purpose,
               actual.input.currentMessage.sourceMessageID == window.request.origin,
               actual.input.history.isEmpty, actual.input.excerpts.isEmpty, actual.input.userUpdates.isEmpty,
-              actual.input.preference == nil, actual.input.attachments.isEmpty,
+              actual.input.preference == nil, actual.input.attachments.isEmpty, actual.input.responseFunctions == nil,
               actual.input.blocks == plan.input.blocks,
               try actual.input.reviewableText().utf8.elementsEqual(plan.input.reviewableText().utf8),
               actual.dependencies.blocks == plan.dependencies.blocks,
@@ -61,6 +57,7 @@ struct ChatReadFrame: Sendable {
               actual.dependencies.taskID == window.request.taskID,
               actual.dependencies.attemptID == window.request.attemptID,
               actual.trace.calls == plan.trace.calls, actual.trace.restricted, actual.trace.approved,
+              actual.trace.omissions == plan.trace.omissions,
               try TaskBasis.fingerprint(actual.trace.sources) == TaskBasis.fingerprint(plan.trace.sources)
         else { throw Failure.changed }
         try Self.check(snapshot, window: window, prior: prior, committingReply: committingReply)

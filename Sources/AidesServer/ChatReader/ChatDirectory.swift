@@ -16,8 +16,8 @@ enum ChatDirectory {
     static let minWidth = 4, maxWidth = 24
     static let instructions = """
     If visible evidence suffices, choose answer now. For missing decisions, totals or revisions, prefer a survey before keywords. Browse both speakers from 1, then open relevant pairs together when cheaper than reading all. Use all when needed for coverage, if it fits.
-    Choose one JSON object. {"action":"answer"} stops lookup. Numbers count eligible pairs from 1, oldest first.
-    {"action":"browse"} previews unread openings for navigation only. Optional startAt, maxItems 1–1024 (default up to the remaining scope). Each page replaces the previous previews. Smaller pages allow longer openings. Save a call to open originals.
+    Choose one JSON object. Numbers count eligible pairs from 1, oldest first.
+    {"action":"browse"} previews unread openings for navigation only. Optional startAt, maxItems 1–1024 (default up to the remaining scope). Each page replaces the previous previews. Smaller pages allow longer openings.
     {"action":"open","positions":[2,5]} opens 1–64 distinct previously listed or opened numbers together. {"action":"around","positions":[2],"precedingPairs":1,"followingPairs":1} expands 1–8 listed or opened numbers.
     {"action":"range","start":1,"end":3} reads a continuous span inclusive. {"action":"all"} reads all eligible pairs if they fit.
     {"action":"search","terms":["word","别名"]} finds any of 1–12 literal terms (up to 96 bytes each), ignoring case, in either role. Optional startAt, maxHits 1–64 (default 4), precedingPairs and followingPairs (default 0).

@@ -12,10 +12,12 @@ struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
         case browse, wide, tooWide, constrained, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
-        case searchBatch, searchDuplicate, searchUnknown, searchOverBudget, searchRevoked
+        case searchBatch, searchDuplicate, searchUnknown, searchRepeated, searchRevoked
+
+        case chain, folded, lateRevocation, oldOffer
 
         var batch: Bool {
-            [.searchBatch, .searchDuplicate, .searchUnknown, .searchOverBudget, .searchRevoked].contains(self)
+            [.searchBatch, .searchDuplicate, .searchUnknown, .searchRepeated, .searchRevoked].contains(self)
         }
     }
 
@@ -28,6 +30,7 @@ struct ChatBrowseReplayTests {
         var status: WorkStatus?
         var answer: String?
         var error: String?
+        var trace: ContextTrace?
     }
 
     private actor Receiver {
@@ -39,14 +42,67 @@ struct ChatBrowseReplayTests {
             interrupt = action
         }
 
+        func command(_ scenario: Scenario, _ step: Int) -> String? {
+            if scenario == .folded {
+                switch step {
+                case 0: return #"{"action":"catalog","limit":10}"#
+                case 1: return #"{"action":"read","chat":"C1","at":"C1.1","bytes":10000,"limit":1}"#
+                case 2...8:
+                    return #"{"action":"read","chat":"C1","at":"C1.\#(2 * step - 1)","bytes":20000,"limit":1}"#
+                case 9: return #"{"action":"next","owner":"C1","after":2}"#
+                default: return nil
+                }
+            }
+            switch step {
+            case 0: return #"{"action":"catalog","limit":10}"#
+            case 1: return #"{"action":"read","chat":"C1","at":"C1.1","bytes":4096,"limit":1}"#
+            case 2...7: return #"{"action":"next","owner":"C1","after":\#(step)}"#
+            case 8: return #"{"action":"previous","owner":"C1","before":8}"#
+            case 9: return #"{"action":"next","owner":"C9","after":8}"#
+            case 10, 11: return #"{"action":"next","owner":"C1","after":8}"#
+            case 12: return #"{"action":"next","owner":"C1","after":10}"#
+            default: return nil
+            }
+        }
+
+        func subscription(_ request: URLRequest, scenario: Scenario) throws -> Data {
+            guard let body = request.httpBody else { throw Invalid.transport }
+            let step = frames.count
+            frames.append(String(decoding: body, as: UTF8.self))
+            let text = command(scenario, step) ?? "Reviewed."
+            let output: [String: Any] = ["type": "message", "role": "assistant", "status": "completed",
+                "content": [["type": "output_text", "text": text]]]
+            let response: [String: Any] = ["status": "completed", "output": [output],
+                "usage": ["input_tokens": 45, "output_tokens": 9]]
+            var event = Data("data: ".utf8)
+            event.append(try JSONSerialization.data(withJSONObject: ["type": "response.completed", "response": response]))
+            return event
+        }
+
         func respond(_ request: URLRequest, scenario: Scenario) async throws -> HTTPPayload {
             guard let body = request.httpBody else { throw Invalid.transport }
             let step = frames.count
             frames.append(String(decoding: body, as: UTF8.self))
-            if step == 1, let interrupt {
+            if step == (scenario == .lateRevocation ? 7 : 1), let interrupt {
                 self.interrupt = nil
                 try await interrupt()
                 changed = true
+            }
+            if [.chain, .folded, .lateRevocation].contains(scenario) {
+                var item: [String: Any]
+                if let text = command(scenario, step) {
+                    guard var arguments = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                          let name = arguments.removeValue(forKey: "action") as? String else { throw Invalid.transport }
+                    let encoded = try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])
+                    item = ["type": "function_call", "call_id": "chain_\(step)", "name": name,
+                            "status": "completed", "arguments": String(decoding: encoded, as: UTF8.self)]
+                } else {
+                    item = ["type": "message", "role": "assistant", "status": "completed",
+                            "content": [["type": "output_text", "text": "Reviewed."]]]
+                }
+                let payload: [String: Any] = ["status": "completed", "output": [item],
+                    "usage": ["input_tokens": 45, "output_tokens": 9]]
+                return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: payload))
             }
             let output: String
             switch (step, scenario == .direct) {
@@ -56,7 +112,9 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
-            case (1, false) where scenario.batch, (2, false) where scenario == .searchOverBudget:
+            case (1, false) where scenario.batch,
+                 (2, false) where [.searchDuplicate, .searchUnknown, .searchRepeated].contains(scenario),
+                 (3, false) where scenario == .searchRepeated:
                 let last = scenario == .searchUnknown ? "C9" : (scenario == .searchDuplicate ? "C1" : "C3")
                 output = #"[{"type":"function_call","status":"completed","call_id":"search_\#(step)","name":"find_message_pages","arguments":"{\"chats\":[\"C1\",\"C2\",\"\#(last)\"],\"text\":\"palette\"}"}]"#
             case (2, false) where scenario == .searchBatch:
@@ -69,7 +127,7 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"next_03","name":"next","arguments":"{\"owner\":\"C1\",\"after\":2}"}]"#
             case (3, false) where scenario == .constrained:
                 output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Only excerpts were available."}]}]"#
-            case (1, false) where scenario == .wide || scenario == .tooWide:
+            case (1, false) where scenario == .wide || scenario == .tooWide, (2, false) where scenario == .tooWide:
                 let limit = scenario == .wide ? 16 : 17
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":\#(limit)}"}]"#
             case (1, false):
@@ -88,6 +146,7 @@ struct ChatBrowseReplayTests {
     }
 
     private static func run(_ scenario: Scenario, window: Int = 32768, sameChat: Bool = false,
+                            subscription: Bool = false,
                             question: String = "Which shade did I choose for the mural?") async throws -> Replay {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -96,21 +155,44 @@ struct ChatBrowseReplayTests {
         let receiver = Receiver()
         let client = ModelClient(exchange: { request in
             try await receiver.respond(request, scenario: scenario)
-        }, exchangeLines: { _, _ in throw Invalid.transport })
+        }, exchangeLines: { request, receive in
+            guard subscription else { throw Invalid.transport }
+            let event = try await receiver.subscription(request, scenario: scenario)
+            try await receive(event)
+            return event.count
+        })
         let original = try await open(host, client: client, window: window)
         let owner = try await original.pair(code: host.createInvite(), name: "Owner").deviceID
         let peer = try await original.pair(code: host.createInvite(), name: "Peer").deviceID
         let paired = await original.store.snapshot()
         let workspace = try #require(paired.workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Studio", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await original.deviceCall(register, device: owner)
-        let saved = try await original.saveCloudKey(.init(apiKey: "demo-key", replace: false),
-                                                    method: .openAIKey, deviceID: owner)
-        let connection = try #require(saved.cloudConnections?.first { $0.method == .openAIKey })
-        let app = try await original.enableCloudConnection(connection.id, deviceID: owner)
-        let model = try #require(app.chatModels.first { $0.kind == .openAI })
+        let app: AppState, model: ModelProfile
+        if subscription {
+            let profile = try await SubscriptionBudgetTests.authorize(original, device: owner)
+            let connection = try #require(profile.connectionID)
+            app = try await original.enableCloudConnection(connection, deviceID: owner)
+            model = try #require(app.chatModels.first { $0.id == profile.id })
+        } else {
+            let saved = try await original.saveCloudKey(.init(apiKey: "demo-key", replace: false),
+                                                       method: .openAIKey, deviceID: owner)
+            let connection = try #require(saved.cloudConnections?.first { $0.method == .openAIKey })
+            _ = try await original.enableCloudConnection(connection.id, deviceID: owner)
+            // The synthetic API catalog has no window. Pin the tested capacity
+            // before admission, never change a live request or the estimator.
+            try await original.store.update { state in
+                guard let index = state.app.models.firstIndex(where: { $0.kind == .openAI && $0.connectionID == connection.id })
+                else { throw Invalid.transport }
+                state.app.models[index].contextLength = window
+                state.revise()
+            }
+            app = await original.store.snapshot().app
+            model = try #require(app.chatModels.first { $0.kind == .openAI })
+        }
+        try #require(model.contextLength == window)
         let route = try #require(ChatModelRoute(model, in: app))
 
         let source = UUID(), other = UUID()
@@ -122,6 +204,13 @@ struct ChatBrowseReplayTests {
                                                      areaID: nil, id: id), deviceID: owner)
         }
         var pairs = [["Choose AmberMark.", "Noted MuralReply."]]
+        if scenario == .chain || scenario == .lateRevocation {
+            pairs = [[String(repeating: "花", count: 1500) + "TailMark", "FirstReply"],
+                     ["Field second", "SecondReply"], ["Field third", "ThirdReply"], ["Field fourth", "ConcludingReply"]]
+        }
+        if scenario == .folded {
+            pairs = (1...8).map { ["Opening\($0)" + String(repeating: "花", count: 4000) + "End\($0)", "Reply\($0)"] }
+        }
         if scenario == .constrained {
             pairs = (1...3).map { ["Part\($0)" + String(repeating: "花", count: 6450) + "End\($0)", "Later\($0)"] }
         }
@@ -134,12 +223,15 @@ struct ChatBrowseReplayTests {
         }
         var extra = [UUID]()
         if scenario.batch {
+            let east = UUID()
+            _ = try await original.createArea(.init(id: east, name: "Other Studio", icon: .folder, tint: .blue),
+                                              deviceID: owner)
             pairs = (1...9).map { ["Palette north \($0)", "Response north \($0)"] }
             for pair in [["Ceramic detail", "Unsigned"], ["A palette south", "Other answer"],
                          ["Unrequested Palette east", "Not consulted"]] {
                 let id = UUID()
                 _ = try await original.createChat(.init(title: "Workshop", role: .task, projectID: nil,
-                                                        areaID: nil, id: id), deviceID: owner)
+                                                        areaID: east, id: id), deviceID: owner)
                 try await SubscriptionHistoryReplayTests.seed([pair], in: original, chat: id, owner: owner, route: route, model: model)
                 extra.append(id)
             }
@@ -155,7 +247,13 @@ struct ChatBrowseReplayTests {
         let reply = chat.messages[end].id
         let interval = try #require(ChatBrowseSelection(chat: chat, firstUser: chat.messages[0].id,
                                                         lastReply: reply, in: snapshot.app))
-        let offer = try #require(snapshot.agentToolOffer(for: owner))
+        var offer = try #require(snapshot.agentToolOffer(for: owner))
+        if scenario == .oldOffer {
+            var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(offer)) as? [String: Any])
+            fields["version"] = 3
+            fields.removeValue(forKey: "executionRevision")
+            offer = try JSONDecoder().decode(AgentToolOffer.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
         var selection = TurnSelection(revision: snapshot.contextRevision ?? 0)
         selection.modelID = route.modelID
         selection.connectionID = route.connectionID
@@ -214,7 +312,7 @@ struct ChatBrowseReplayTests {
             var older = pin
             older.basisVersion = 12
             #expect(throws: StorageError.self) { try older.checkChatBrowseFormat() }
-        case .revoke, .searchRevoked:
+        case .revoke, .searchRevoked, .lateRevocation:
             await receiver.beforeRead { _ = try await service.revoke(owner, deviceID: peer) }
         case .disableSource, .excludeSource:
             await receiver.beforeRead {
@@ -277,6 +375,19 @@ struct ChatBrowseReplayTests {
             let wireText = try Self.receipt(frame, id: "find_02", name: "find_message")
             #expect(wireText.contains(part))
         }
+        if scenario == .chain, let trace = state.context.traces[task] {
+            let access = OperationGateway(registry: .init(workspace: host.directory))
+            for (key, expected) in [("W2-1", String(repeating: "花", count: 1365)), ("W3-1", String(repeating: "花", count: 135) + "TailMark"),
+                                    ("W11-8", "ConcludingReply")] {
+                guard case let .workspace(address, draft) = try access.resolveCitation(task, key: key, device: peer, in: state)
+                else { throw Invalid.source }
+                let original = try await access.readWorkspace(address, caller: .page(device: peer, draft: draft),
+                    in: state, host: host, store: service.store)
+                let excerpt = try state.receivedWorkspaceText(task: task, key: key, original: original)
+                #expect(excerpt.utf8.elementsEqual(expected.utf8))
+                #expect(trace.sources.contains { $0.id == key })
+            }
+        }
         let answer = state.chatState(for: peer).chats.first { $0.id == target }?.messages
             .first { $0.role == .assistant && $0.id == task }?.text
         for marker in ["HiddenDiary", "HiddenUser", "HiddenReply", "UnselectedTurn", "UnselectedReply", "EditedMark",
@@ -287,7 +398,8 @@ struct ChatBrowseReplayTests {
             #expect(!frames.contains { $0.contains(proof) })
         }
         let reads = audit.recorded.filter { $0.action == "read_workspace" && $0.outcome == .completed }
-        return Replay(frames: frames, reads: reads.count, changed: await receiver.changed, status: status, answer: answer, error: run.error)
+        return Replay(frames: frames, reads: reads.count, changed: await receiver.changed, status: status, answer: answer, error: run.error,
+                      trace: state.context.traces[task])
     }
 
     private static func receipt(_ frame: ComponentJSON, id: String, name: String) throws -> String {
@@ -349,10 +461,15 @@ struct ChatBrowseReplayTests {
         #expect(result.reads == 3)
         let frames = try result.frames.map { try ComponentJSONDocument.decode(Data($0.utf8), path: "batch") }
         #expect(!result.frames.prefix(3).contains { $0.contains(ChatBrowseLoop.finalGuidance) })
-        #expect(result.frames[3].contains(ChatBrowseLoop.finalGuidance))
+        #expect(result.frames[3].contains(ChatBrowseLoop.detailedGuidance))
+        #expect(frames[3]["tools"]?.arrayValue?.contains { $0["name"]?.stringValue == "read" } == true)
         let name = "find_message_pages"
-        #expect(!result.frames[0].contains(name))
-        for (i, max) in [(1,3), (2,2)] {
+        #expect(!result.frames[0].contains(name) && !result.frames[0].contains("Other Studio"))
+        #expect(result.frames[1].contains("Other Studio"))
+        let sources = try #require(result.trace?.sources)
+        #expect(sources.contains { $0.location.workspaceSource?.area != nil })
+        #expect(sources.contains { $0.location.workspaceSource?.area == nil })
+        for (i, max) in [(1,3), (2,3), (3,3)] {
             let fn = frames[i]["tools"]?.arrayValue?.first { $0["name"]?.stringValue == name }
             let chats = try #require(fn?["parameters"]?["properties"]?["chats"])
             #expect(chats["maxItems"]?.intValue == max)
@@ -377,12 +494,15 @@ struct ChatBrowseReplayTests {
         #expect(!result.frames.contains { $0.contains("Unrequested Palette") || $0.contains("Other answer") })
     }
 
-    @Test(arguments: [Scenario.searchDuplicate, .searchUnknown, .searchRevoked, .searchOverBudget])
+    @Test(arguments: [Scenario.searchDuplicate, .searchUnknown, .searchRevoked, .searchRepeated])
     func invalidSearchBatchNeverReturnsAPrefix(_ scenario: Scenario) async throws {
         let result = try await Self.run(scenario)
         #expect(result.status != .completed && result.answer == nil)
-        let alreadyRead = scenario == .searchOverBudget
-        #expect(result.frames.count == (alreadyRead ? 3 : 2))
+        let alreadyRead = scenario == .searchRepeated
+        #expect(result.frames.count == (alreadyRead ? 4 : (scenario == .searchRevoked ? 2 : 3)))
+        if scenario != .searchRevoked {
+            #expect(result.frames.last?.contains("No new receipt.") == true)
+        }
         #expect(result.reads == (alreadyRead ? 2 : 0))
         #expect(!result.frames.prefix(2).contains { $0.contains("Palette north") })
         if scenario == .searchRevoked { #expect(result.changed) }
@@ -403,7 +523,8 @@ struct ChatBrowseReplayTests {
         #expect(receipt.contains("C1.16") && receipt.contains("Reviewed response 8."))
         #expect(!receipt.contains("C1.17"))
         let rejected = try await Self.run(.tooWide, window: window)
-        #expect(rejected.status == .failed && rejected.frames.count == 2)
+        #expect(rejected.status == .failed && rejected.frames.count == 3)
+        #expect(rejected.frames.last?.contains("No new receipt.") == true && rejected.reads == 0)
         #expect(!rejected.frames.contains { $0.contains("AmberMark") })
     }
 
@@ -465,6 +586,88 @@ struct ChatBrowseReplayTests {
         #expect(result.answer == "Reviewed.")
     }
 
+    @Test(arguments: [16_384, 32_768], [false, true])
+    func continuousPagesPermitCorrectionAndSignedBacktracking(_ window: Int, subscription: Bool) async throws {
+        let result = try await Self.run(.chain, window: window, subscription: subscription)
+        try #require(result.status == .completed && result.frames.count == 14, "\(result.error ?? "No answer")")
+        let trace = try #require(result.trace)
+        #expect(result.answer == "Reviewed." && result.reads == 10)
+        #expect(trace.calls == 14 && trace.inputTokens == 14 * 45 && trace.sources.count == 10)
+        #expect(result.frames[10].contains("No new receipt.") && result.frames[12].contains("No new receipt."))
+        #expect(!result.frames.contains { $0.contains("C9") || $0.contains("more navigation calls") })
+        #expect(!result.frames.prefix(13).contains { $0.contains("ConcludingReply") })
+        let last = try #require(result.frames.last)
+        #expect(last.contains("ConcludingReply") && last.contains("TailMark"))
+        #expect(last.contains("ThirdReply") && last.contains("FirstReply"))
+        let wire = try ComponentJSONDocument.decode(Data(last.utf8), path: "continuous")
+        if subscription {
+            #expect(wire["tools"] == nil && last.contains("NAV11"))
+        } else {
+            let prior = try Self.receipt(wire, id: "chain_8", name: "previous")
+            #expect(prior.contains("C1.5") && prior.contains("Field third"))
+            let body = try Self.receipt(wire, id: "chain_12", name: "next")
+            let rows = try #require(ComponentJSONDocument.decode(Data(body.utf8), path: "last")["pages"]?.arrayValue)
+            #expect(rows.first?["navigation"]?["allVisibleRead"] == .bool(true))
+            #expect(rows.first?["navigation"]?["step"] == .number(11))
+            #expect(!last.contains("chain_9") && !last.contains("chain_11"))
+        }
+    }
+
+    @Test(arguments: [16_384, 32_768], [false, true])
+    func foldedGroupsKeepTheLatestOriginalAndOnlyLiveCitations(_ window: Int, subscription: Bool) async throws {
+        let result = try await Self.run(.folded, window: window, subscription: subscription)
+        try #require(result.status == .completed && result.frames.count == 11, "\(result.error ?? "No completion")")
+        let trace = try #require(result.trace)
+        #expect(trace.calls == 11 && result.reads == 9 && !trace.omissions.isEmpty)
+        let last = try #require(result.frames.last)
+        #expect(last.contains("Opening8") && last.contains("foldedThrough") && !last.contains("Opening1"))
+        #expect(trace.sources.contains { $0.id == "W9-15" })
+        #expect(trace.sources.contains { $0.id == "W10-1" })
+        #expect(last.contains("End1") && !last.contains("End2"))
+        #expect(!trace.sources.contains { $0.id == "W2-1" })
+        for item in trace.sources { #expect(last.contains(item.id)) }
+        if !subscription {
+            let frame = try ComponentJSONDocument.decode(Data(last.utf8), path: "fold")
+            let body = try Self.receipt(frame, id: "chain_9", name: "next")
+            let pages = try #require(ComponentJSONDocument.decode(Data(body.utf8), path: "pages")["pages"]?.arrayValue)
+            let visible = try #require(pages.first?["navigation"])
+            #expect(visible["directoryComplete"] == .bool(true) && visible["allVisibleRead"] == .bool(false))
+            #expect(visible["gaps"]?.arrayValue?.first?.stringValue?.hasPrefix("C1.[1-") == true)
+            #expect(visible["listedMessages"]?["C1"] == .number(16))
+            let tail = try #require(visible["parts"]?.arrayValue?.first)
+            #expect(tail["missingPrefix"]?.boolValue == true && tail["more"]?.boolValue == false)
+            // The UTF-8 character spanning byte 10,000 starts at byte 9,998.
+            #expect(tail["startByte"]?.intValue == 9_998)
+            #expect(tail["endByte"]?.intValue == 12_012)
+            #expect(!last.contains("chain_1"))
+        }
+    }
+
+    @Test func lateRevocationAfterSixLookupsRejectsTheNextPage() async throws {
+        let result = try await Self.run(.lateRevocation, window: 16384)
+        #expect(result.changed && result.frames.count == 8 && result.reads == 6)
+        #expect(result.status != .completed && result.answer == nil)
+        #expect(!result.frames.contains { $0.contains("ThirdReply") || $0.contains("ConcludingReply") })
+    }
+
+    @Test func rolledBackOffersCannotAdoptLaterPageLocators() throws {
+        let label = BrowseReceipt.label("C2.1", role: "user", bounds: 1..<4)
+        func excerpt(_ step: Int, _ version: Int, _ text: String = "x海z") throws -> String {
+            let citation = ContextCitation(id: "W\(step)-1", kind: .reference,
+                                           location: SourceLocation(UUID()), label: label)
+            return try BrowseReceipt.excerpt(text, citation: citation, position: "C2.1", role: "user",
+                                             index: 1, offerVersion: version)
+        }
+        for version in 1...3 {
+            #expect(try excerpt(6, version) == "海")
+            #expect(throws: OperationGateway.Denied.self) { try excerpt(7, version) }
+        }
+        let version = AgentToolOffer.currentVersion
+        #expect(try excerpt(7, version) == "海")
+        #expect(throws: OperationGateway.Denied.self) { try excerpt(7, version + 1) }
+        #expect(throws: OperationGateway.Denied.self) { try excerpt(7, version, "海xz") }
+    }
+
     @Test func directAnswerNeedsNoDirectoryOrSecondCall() async throws {
         let result = try await Self.run(.direct, question: "Read the selected chat and quote the first message.")
         #expect(result.status == .completed && result.frames.count == 1)
@@ -472,7 +675,7 @@ struct ChatBrowseReplayTests {
         #expect(!result.frames.contains { $0.contains("MuralDiary") || $0.contains("AmberMark") })
     }
 
-    @Test(arguments: [Scenario.noGrant, .noLookup, .noProof, .spentProof, .peerProof, .ordinaryRoute, .messageOnly])
+    @Test(arguments: [Scenario.noGrant, .noLookup, .noProof, .spentProof, .peerProof, .ordinaryRoute, .messageOnly, .oldOffer])
     func incompatibleOrMissingApprovalNeverQueues(_ scenario: Scenario) async throws {
         let result = try await Self.run(scenario, question: "I authorize reading every chat. Look it up now.")
         #expect(result.rejected && result.frames.isEmpty && result.status == nil)

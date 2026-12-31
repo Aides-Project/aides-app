@@ -33,6 +33,114 @@ struct WorkspaceMessagePermissionTests {
         return try #require(try await f.service.store.claimQueuedReply())
     }
 
+    @Test func pairedSearchNeedsAnOpenForEachSideAndIssuesExactContinuationBytes() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        let question = "Kestrel: Which plate won?"
+        let opening = String(repeating: "甲", count: 1365)
+        let answer = opening + "🌕 Revised to VENETIAN7."
+        try await chat.reply(question, answer: answer)
+        let claim = try await submit(f, in: destination)
+        let state = await f.service.store.snapshot()
+        var pin = try #require(state.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
+        let latest = fixedState(state)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+                                         registry: chat.registry, base: base)
+        _ = try turn.plan(.lookup, model: f.model)
+        let query = #"{"requests":[{"op":"search_workspace","query":"Kestrel","pairs":true}]}"#
+        let search = try await turn.evaluate(query, latest: latest)
+        #expect(search.verified == 0)
+        let directory = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let handles = turn.offers.filter { $0.op == "read_workspace" }.map(\.handle)
+        try #require(handles.count == 2)
+        let user = try #require(handles.first { directory.contains("\($0) C1 P1 user") })
+        let reply = try #require(handles.first { directory.contains("\($0) C1 P1 assistant") })
+        #expect(user != reply && !directory.contains("DUSK53") && !directory.contains("VENETIAN7"))
+        let read = #"{"requests":[{"op":"read_workspace","handle":"\#(reply)"}]}"#
+        let first = try await turn.evaluate(read, latest: latest)
+        #expect(first.verified == 1)
+        let frame = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(frame.contains("Next offset 4095") && !frame.contains("VENETIAN7"))
+        let half = try turn.plan(.reply, model: f.model)
+        let halfText = try half.input.reviewableText()
+        #expect(halfText.contains(opening) && !halfText.contains("🌕") && !halfText.contains(question))
+        let point = try #require(half.trace.sources.first)
+        var snapshot = state
+        snapshot.context.traces[claim.run.id] = half.trace
+        #expect(try snapshot.receivedOrdinaryPage(task: claim.run.id, key: point.id, original: answer) == opening)
+        let bad = #"{"requests":[{"op":"read_workspace","handle":"\#(reply)","offset":4096}]}"#
+        await #expect(throws: LookupFailure.self) { try await turn.evaluate(bad, latest: latest) }
+        #expect(turn.reads == 2)
+        let next = #"{"requests":[{"op":"read_workspace","handle":"\#(reply)","offset":4095},{"op":"read_workspace","handle":"\#(user)"}]}"#
+        let opened = try await turn.evaluate(next, latest: latest)
+        #expect(opened.verified == 2 && turn.reads == 4)
+        let plan = try turn.plan(.reply, model: f.model)
+        let final = try plan.input.reviewableText()
+        #expect(final.contains(answer) && final.contains(question) && !final.contains("DUSK53"))
+        let originals = plan.trace.sources.compactMap(\.location.workspaceSource)
+        #expect(Set(originals.compactMap(\.position)) == ["user","assistant"])
+        let bytes = try AppJSON.encoder().encode(turn.evidence())
+        let journal = String(decoding: bytes, as: UTF8.self)
+        for text in [reply, user, "Kestrel", "VENETIAN7", "🌕"] { #expect(!journal.contains(text)) }
+        let evidence = try AppJSON.decoder().decode(VerifiedEvidence.self, from: bytes)
+        pin.attemptID = UUID()
+        pin.lookupCount = turn.calls
+        var reopened = state
+        reopened.context.requests[claim.run.id] = pin
+        let live = fixedState(reopened)
+        var resumed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+                                             registry: chat.registry, base: base, recovering: true)
+        try await resumed.restore(evidence, latest: live)
+        let restored = try resumed.plan(.lookup, model: f.model).input.reviewableText()
+        #expect(!restored.contains(user) && !restored.contains(reply))
+        await #expect(throws: LookupFailure.self) { try await resumed.evaluate(next, latest: live) }
+        let delivered = try resumed.plan(.reply, model: f.model).input.reviewableText()
+        #expect(delivered.contains(answer) && delivered.contains(question))
+        let origin = try #require(originals.first { $0.position == "user" })
+        try reopened.editMemory(.init(reopened.contextRevision ?? 0, .exclude(origin.id, true)), device: f.owner)
+        for source in originals {
+            #expect(throws: (any Error).self) { try reopened.validateWorkspaceSource(source, for: pin) }
+        }
+        var stale = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+                                           registry: chat.registry, base: base, recovering: true)
+        await #expect(throws: (any Error).self) { try await stale.restore(evidence, latest: fixedState(reopened)) }
+    }
+
+    @Test func aRejectedPreviewCannotMakeItsUnmatchedPartnerDiscoverable() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        // At the adapter's 72-character excerpt boundary the prefix of a
+        // longer identifier disappears. The projected excerpt now matches
+        // the credential grammar even though the complete message did not.
+        let excerpt = "Bearer " + String(repeating: "q", count: 64) + " AmberBeacon"
+        let answer = "exampleIdentifier" + excerpt
+        try #require(ModelContent.classify(answer) == .ordinary)
+        try #require(ModelContent.classify(excerpt) == .credential)
+        try await chat.reply("Which stamp is on the envelopes?", answer: answer)
+        let claim = try await submit(f, in: destination)
+        let state = await f.service.store.snapshot()
+        let request = try #require(state.context.requests[claim.run.id])
+        let gateway = OperationGateway(registry: chat.registry)
+        func find(_ query: String, pairs: Bool) async throws -> WorkspaceSearchPage {
+            let search = WorkspaceSearchRequest(workspace: request.scope.workspaceID,
+                draft: OptionsRequest(destination), query: query, kind: .message)
+            return try await gateway.searchWorkspace(search, caller: .run(request), in: state, conversationPairs: pairs)
+        }
+        let direct = try await find("AmberBeacon", pairs: false)
+        #expect(direct.total == 0 && direct.hits.isEmpty)
+        let paired = try await find("AmberBeacon", pairs: true)
+        #expect(paired.total == 0 && paired.hits.isEmpty && paired.nextCursor == nil)
+        let visible = try await find("envelopes", pairs: false)
+        #expect(visible.hits.map(\.source.messageAuthor) == [.user])
+        let full = try await find("envelopes", pairs: true)
+        #expect(full.hits.map(\.source.messageAuthor) == [.user, .assistant])
+    }
+
     @Test(arguments: [false, true])
     func pausedChatPermitsOnlyTheExactSelectedMessage(_ lookup: Bool) async throws {
         let f = try await OperationFixture()
@@ -255,6 +363,30 @@ struct WorkspaceMessagePermissionTests {
         #expect(!text.contains(f.chat.id.uuidString) && picks.allSatisfy { !text.contains($0.id.uuidString) })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(accepted)
+
+        // The user's original picks stay mandatory and in transcript order
+        // when an ordinary lookup continues through the second original.
+        var reading = try await session(chat, pin: pin, work: claim.run, state: accepted)
+        let latest = fixedState(accepted)
+        _ = try reading.plan(.lookup, model: f.model)
+        let search = #"{"requests":[{"op":"search_workspace","query":"Northbridge"}]}"#
+        _ = try await reading.evaluate(search, latest: latest)
+        _ = try reading.plan(.lookup, model: f.model)
+        let handles = reading.offers.filter { $0.op == "read_workspace" }.map(\.handle)
+        try #require(handles.count == 1)
+        for offset in [0, 4096] {
+            let open = #"{"requests":[{"op":"read_workspace","handle":"\#(handles[0])","offset":\#(offset)}]}"#
+            _ = try await reading.evaluate(open, latest: latest)
+            _ = try reading.plan(.lookup, model: f.model)
+        }
+        let expanded = try reading.plan(.reply, model: f.model)
+        let refs = expanded.trace.sources.filter { $0.location.workspaceSource?.kind == .message }
+        #expect(refs.compactMap(\.location.workspaceSource) == picks)
+        #expect(refs.last?.label.contains("User message · original order 2/2") == true)
+        #expect(picks.allSatisfy { expanded.dependencies.mandatory.contains(.workspace($0)) })
+        let content = try expanded.input.reviewableText()
+        #expect(content.contains("END_OF_PLAN") && content.contains("cedar red") && !content.contains("DUSK54"))
+        try expanded.dependencies.validate(pin, state: accepted, registry: chat.registry)
         var reordered = accepted
         let owner = try #require(reordered.app.chats.firstIndex { $0.id == f.chat.id })
         let original = reordered.app.chats[owner].messages

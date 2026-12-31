@@ -80,8 +80,14 @@ private struct WorkspaceReader {
 extension OperationGateway {
     func searchWorkspace(_ search: WorkspaceSearchRequest, caller: WorkspaceCaller, in state: ServerState,
                          host: Host? = nil, store: StateStore<ServerState>? = nil,
-                         research: HomeResearchReader? = nil) async throws -> WorkspaceSearchPage {
+                         research: HomeResearchReader? = nil, conversationPairs: Bool = false) async throws -> WorkspaceSearchPage {
         let reader = try WorkspaceReader(caller, policy: policy, in: state)
+        if conversationPairs {
+            guard research == nil, search.kind == .message,
+                  let pin = reader.request, pin.permitsContinuedPlanning, pin.permitsWorkspaceDiscovery,
+                  !pin.steering.noLookup, pin.basis?.recall?.excludesHistory != true,
+                  pin.basis?.workspaceRead?.hasSearchTargets == true else { throw Denied() }
+        }
         if let research {
             guard reader.request == nil, reader.device == research.device, search.kind == .message,
                   reader.scope.chatID == research.draft.id else { throw Denied() }
@@ -116,6 +122,7 @@ extension OperationGateway {
             var access = try reader.access(adapter, in: current, gateway: self, host: host, store: store,
                                            area: file?.area ?? search.area, kind: file == nil ? search.kind : .file)
             access.research = research
+            access.conversationPairs = conversationPairs
             do {
                 // A local query may itself be private. It cannot be forwarded
                 // to a third party as a search string.
@@ -143,7 +150,7 @@ extension OperationGateway {
         try reader.recheck(caller, gateway: self, in: latest)
         try latest.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
         return try observed("search_workspace", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
-            try WorkspaceResults.page(results, for: search, reader: reader, in: latest)
+            try WorkspaceResults.page(results, for: search, reader: reader, in: latest, pairs: conversationPairs)
         }
     }
 
@@ -199,7 +206,7 @@ private enum WorkspaceResults {
     }
 
     static func page(_ results: WorkspaceCandidates, for search: WorkspaceSearchRequest,
-                     reader: WorkspaceReader, in state: ServerState) throws -> WorkspaceSearchPage {
+                     reader: WorkspaceReader, in state: ServerState, pairs: Bool) throws -> WorkspaceSearchPage {
         let auth = try WorkspaceSourceAuth(state)
         var visible = [WorkspaceSource: Ranked]()
         for candidate in results.hits {
@@ -226,10 +233,36 @@ private enum WorkspaceResults {
             visible[source] = rank
         }
 
+        if pairs {
+            // Both sides inherit the best matching score. A projected
+            // excerpt can fail a check that the full message passed. Never
+            // reveal its match via the other side, page counts or a cursor.
+            let turns = Dictionary(grouping: visible.keys, by: \.fingerprint)
+            for turn in turns.values {
+                try Task.checkCancellation()
+                guard turn.count == 2, turn[0].chat == turn[1].chat,
+                      turn.contains(where: { $0.messageAuthor == .user }),
+                      turn.contains(where: { $0.messageAuthor == .assistant }) else {
+                    for source in turn { visible[source] = nil }
+                    continue
+                }
+            }
+        }
+
         // Authorization, field projection and content checks precede *all*
         // ordering, pagination and counts. A changed result set invalidates a
         // cursor instead of skipping or revealing rows after revocation.
-        let ordered = visible.values.sorted(by: Ranked.ordered)
+        let ordered = visible.values.sorted { a, b in
+            if pairs {
+                let x = a.hit.source, y = b.hit.source
+                if a.priority != b.priority { return a.priority > b.priority }
+                if a.score != b.score { return a.score > b.score }
+                if x.version != y.version { return x.version > y.version }
+                if x.fingerprint != y.fingerprint { return x.fingerprint < y.fingerprint }
+                if x.position != y.position { return x.position == MessageRole.user.rawValue }
+            }
+            return Ranked.ordered(a, b)
+        }
         var first = 0
         var next: String?
         if search.cursor != nil || ordered.count > search.limit {
@@ -237,7 +270,7 @@ private enum WorkspaceResults {
                             reader.scope.areaID?.uuidString ?? "", reader.scope.projectID?.uuidString ?? "",
                             reader.subject.run?.uuidString ?? "", reader.subject.attempt?.uuidString ?? "",
                             search.area?.uuidString ?? "", search.kind?.rawValue ?? "", search.query, String(search.limit)]
-            let digest = try TaskBasis.fingerprint(identity + ordered.map { $0.hit.source.signature })
+            let digest = try TaskBasis.fingerprint(identity + (pairs ? ["pairs"] : []) + ordered.map { $0.hit.source.signature })
             if let cursor = search.cursor {
                 guard let part = cursor.split(separator: ".").first, let offset = Int(part),
                       offset > 0, offset < ordered.count, cursor == auth.cursor(offset: offset, digest: digest)
