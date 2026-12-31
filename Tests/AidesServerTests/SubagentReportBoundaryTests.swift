@@ -162,6 +162,25 @@ struct SubagentReportBoundaryTests {
         reject(try encoded(selected), sources: [pages[0]], local: local)
     }
 
+    @Test(arguments: [true, false])
+    func aCompleteVerbatimPassageCannotAuthorizeAnAdditionalInventedQuote(_ local: Bool) throws {
+        // Model bytes from docstage01e were not retained. Reproduce the
+        // measured lengths with synthetic non-source commentary in either slot.
+        for (citation, original, byteCount) in [("R1", Self.first, 69), ("R2", Self.second, 82)] {
+            let source = [(citation, original)]
+            let explanation = "Note: " + String(repeating: "x", count: byteCount - 6)
+            let valid = try encoded([original], report: explanation)
+            let result = try SubagentProtocol.report(valid, sources: source, local: local)
+            #expect(result.quotes.map(\.text) == [original])
+            #expect(result.quotes.map(\.citation) == [citation])
+            for quotes in [[original, explanation], [explanation, original]] {
+                let invalid = try encoded(quotes)
+                reject(invalid, sources: source, local: local)
+                #expect(SubagentProtocol.reportIssue(invalid, sources: source, local: local) == "quoteMismatch")
+            }
+        }
+    }
+
     @Test func restrictedOutputDoesNotGainAccessFromALiteralMatch() throws {
         let synthetic = "证件号：TESTQXZ999"
         let sources = [("R1", synthetic)]
