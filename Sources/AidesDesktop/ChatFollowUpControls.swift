@@ -11,7 +11,8 @@ extension ChatFollowUpMode {
     }
 
     var alternateLabel: String {
-        self == .steer ? L10n.text("Queue this message instead (⌘↩)") : L10n.text("Steer with this message instead (⌘↩)")
+        Self.showingShortcut(in: self == .steer ? L10n.text("Queue this message instead (⌘↩)")
+                                                : L10n.text("Steer with this message instead (⌘↩)"))
     }
 }
 
@@ -76,7 +77,7 @@ struct ChatFollowUpButtons: View {
 
             if allowedModes?.contains(mode.other) != false {
                 Button { send(mode.other) } label: {
-                    Text(verbatim: mode.other.title + " ⌘↩")
+                    Text(verbatim: mode.other.title + " " + ChatFollowUpMode.alternateShortcut)
                         .desktopUIFont(.caption).fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
                 }
                 .buttonStyle(ChatToolbarButtonStyle())

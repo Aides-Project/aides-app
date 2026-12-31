@@ -873,7 +873,7 @@ struct ChatView: View {
         } else if target == nil {
             message = L10n.text("Follow-ups are unavailable for this task or message.")
         } else if target?.allows(mode) == false {
-            message = mode.other.sendLabel + " ⌘↩"
+            message = mode.other.sendLabel + " " + ChatFollowUpMode.alternateShortcut
         } else {
             message = mode.sendLabel + " ↩"
         }
