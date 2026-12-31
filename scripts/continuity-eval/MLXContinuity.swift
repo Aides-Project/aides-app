@@ -269,10 +269,16 @@ struct OfflineMLXContinuityProbe {
             let fenced: Bool
             let structure: String?
             let trailing: String?
+            var rawControl = false
+            var invalidEscape = false
+            var unterminatedString = false
+            var trailingComma = false
             init(_ output: String, parsed: [String:CJ]?) {
                 let allowed = ["report","quotes","quote","source","sourceID","goal","action","task",
                                "id","assignment","document","status","read","evidence","result","worker",
-                               "citation","title","text","summary","role","data","answer","ordinal","round"]
+                               "citation","title","text","summary","role","data","answer","ordinal","round",
+                               "requests","op","handle","column","input","filter","where","limit","offset",
+                               "spawn","follow","cancel","correct","body","name","fields","query"]
                 keys = parsed?.keys.map { allowed.contains($0) ? $0 : "other" }.sorted()
                 lines = output.utf8.filter { $0 == 10 }.count + 1
                 let chars = Array(output.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
@@ -293,15 +299,22 @@ struct OfflineMLXContinuityProbe {
                     if b == 34 {
                         let from = i - 1
                         while i < chars.count && chars[i] != 34 {
-                            i += chars[i] == 92 ? 2 : 1
+                            if chars[i] < 32 { rawControl = true }
+                            if chars[i] == 92 {
+                                if i + 1 >= chars.count || !"\"\\/bfnrtu".utf8.contains(chars[i + 1]) {
+                                    invalidEscape = true
+                                }
+                                i += 2
+                            } else { i += 1 }
                         }
-                        guard i < chars.count else { trace += "?"; break }
+                        guard i < chars.count else { unterminatedString = true; trace += "?"; break }
                         let word = try? JSONDecoder().decode(String.self, from: Data(chars[from...i]))
                         i += 1
                         let next = chars[i...].first { ![32,9,13,10].contains($0) }
                         if next == 58, let word, allowed.contains(word) { trace += word }
                         else { trace += "_" }
                     } else if "{}[]:,".utf8.contains(b) {
+                        if (b == 125 || b == 93) && trace.hasSuffix(",") { trailingComma = true }
                         trace += String(Unicode.Scalar(b))
                         if b == 123 { depth += 1 }
                         if b == 125 {
@@ -323,6 +336,43 @@ struct OfflineMLXContinuityProbe {
             }
         }
 
+        // Compare only the actual first line with this frame's negotiated
+        // header. Never serialize a token, user content, or generated proposal.
+        struct Display: Encodable, Sendable {
+            let offered, hasMarker, exactHeader: Bool
+            let start: String
+            let body: String?
+            init(_ output: String, rules: String) {
+                let marker = PresentationHeader.marker
+                let headers = rules.split(whereSeparator: \.isNewline).filter { $0.hasPrefix(marker) }
+                offered = headers.count == 1
+                hasMarker = output.range(of: marker, options: .caseInsensitive) != nil
+                let answer = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                let line = answer.prefix { !$0.isNewline }
+                exactHeader = offered && line.utf8.elementsEqual(headers[0].utf8)
+                switch answer.first {
+                case nil: start = "empty"
+                case "{": start = "object"
+                case "[": start = "array"
+                case let c? where c.asciiValue == 96: start = "backtick"
+                default: start = answer.hasPrefix(marker) ? "marker" : "other"
+                }
+                guard exactHeader, let split = answer.firstIndex(where: \.isNewline) else {
+                    body = nil
+                    return
+                }
+                let bytes = Data(answer[answer.index(after: split)...].utf8)
+                guard let fields = try? ComponentJSONDocument.decode(bytes, path: "presentation",
+                    maxDepth: MessagePresentationLimits.maxDepth).objectValue else {
+                    body = "notStrictObject"
+                    return
+                }
+                if fields["summary"]?.stringValue == nil { body = "noSummary" }
+                else if fields["blocks"]?.arrayValue?.isEmpty != false { body = "noBlocks" }
+                else { body = "hasSummaryAndBlocks" } // Not evidence of a validated presentation.
+            }
+        }
+
         struct Detail: Encodable, Sendable {
             let id: UUID
             let role: String
@@ -334,6 +384,8 @@ struct OfflineMLXContinuityProbe {
             let markers: [String]
             let blocks: [Source]
             var stop: String?
+            var display: Display?
+            var actionEnvelope: Envelope?
             var verifiedFinding: String?
             var replyBytes: Int?
             var strict: String?
@@ -425,11 +477,17 @@ struct OfflineMLXContinuityProbe {
             }
             frames[n].replyBytes = text.utf8.count
             frames[n].stop = "returned"
-            guard role != "reply" else { return }
+            guard role != "reply" else {
+                frames[n].display = Display(text, rules: rules)
+                return
+            }
             let json = Data(text.utf8)
             let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
             let parsed = try? SubagentProtocol.object(text)
             frames[n].strict = parsed != nil ? "object" : Self.failure(json)
+            if role != "worker" {
+                frames[n].actionEnvelope = Envelope(text, parsed: parsed)
+            }
             if role == "lookup" {
                 frames[n].proposal = Shape(text, object: object, rules: rules)
                 frames[n].reads = try? OfflineMLXContinuityProbe.reads(object?["requests"])
