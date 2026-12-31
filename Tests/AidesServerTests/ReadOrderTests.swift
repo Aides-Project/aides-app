@@ -42,7 +42,14 @@ extension RecordBindingTests {
         let store = f.service.store
         let live: @Sendable () async -> ServerState = { await store.snapshot() }
         var turn = seed
-        _ = try turn.prepareLookup(model: f.model)
+        guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Missing list proposal")
+            return
+        }
+        let frame = try plan.input.reviewableText()
+        #expect(!frame.contains("limit?:integer"))
+        #expect(frame.components(separatedBy: "limit:integer").count >= 3)
+        #expect(plan.input.applicationInstructions.contains(#""input":{"limit":1}"#))
         let handles = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
         try #require(handles.count == 2)
         let requests = handles.map { #"{"op":"read_operation","handle":"\#($0)","input":{"limit":1,"offset":2}}"# }

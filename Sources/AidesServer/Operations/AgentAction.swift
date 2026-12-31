@@ -80,6 +80,9 @@ extension Policy {
             try AreaHandoffProposal.checkLocalAction(request, in: state)
         }
         let execution = item.descriptor["execution"]
+        if item.requiresOrdinaryStorageReview(request) {
+            try item.checkStorageProposal(payload, id: id, request: request, in: state)
+        }
         // resolve() calls this at request, approval, the host transport's
         // final check, and delivery. A private tool must never relay its
         // result through a different action, even on the same binding.
@@ -261,9 +264,16 @@ extension OperationGateway {
         }
         let identity = try TaskBasis.fingerprint([request.taskID.uuidString, binding.id.uuidString, operation, TaskBasis.fingerprint(input)])
         let id = try Self.operationID(identity)
-        let payload = CJ.object(["area":.id(binding.area), "binding":.id(binding.id), "operation":.string(operation),
+        var fields: [String: CJ] = ["area":.id(binding.area), "binding":.id(binding.id), "operation":.string(operation),
             "input":input, "readOnly":.bool(!review), "actionKey":.string(requestKey ?? identity),
-            "revisions":try state.revisions(binding), "requestDigest":.string(try state.actionStamp(request))])
+            "revisions":try state.revisions(binding), "requestDigest":.string(try state.actionStamp(request))]
+        if item.requiresOrdinaryStorageReview(request) {
+            guard let attempt = request.attemptID else { throw ComponentAdapterError.denied }
+            fields["proposalAttempt"] = .id(attempt)
+            fields["proposalWorkspace"] = .id(request.scope.workspaceID)
+            fields["proposalSequence"] = .int(request.steering.sequence)
+        }
+        let payload = CJ.object(fields)
         let call = ComponentInvocation(device: request.deviceID, source: .agent(request), binding: binding,
             payload: payload, settings: settings, id: id, store: store, gateway: self, host: host,
             areaEpoch: request.basis?.epoch(for: binding), delivery: delivery)

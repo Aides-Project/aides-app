@@ -50,6 +50,10 @@ struct ComponentContextRead: Sendable {
     var listFieldNames = Set<String>()
     var localAreaList = false
     var workspaceSafeList = false
+    // Host-only identity. A binding can own multiple slots and a dataset
+    // can be visible through more than one binding.
+    var storageDataset: UUID?
+    var accountBound = false
     var managedUse: Bool {
         privateDataset || descriptor["execution"].map(DataPurposePolicy.managed) == true
     }
@@ -197,8 +201,14 @@ struct ComponentContextRead: Sendable {
             let title = String((component + " · " + (op["name"]?.text ?? id)).prefix(160))
             let schema = op["input"]
             let keys = schema?["properties"]?.objectValue ?? [:]
-            let fields = keys.keys.sorted().prefix(16).map { key in
-                let required = schema?["required"]?.strings.contains(key) == true
+            // The projection requires a page size even if the component's
+            // underlying endpoint accepts a request without one.
+            let paged = execution["adapter"] == .string("storage") &&
+                execution["action"] == .string("list") && ReadConditions.acceptsPageSize(op)
+            let inputKeys = keys.keys.sorted()
+            let ordered = paged ? ["limit"] + inputKeys.filter { $0 != "limit" } : inputKeys
+            let fields = ordered.prefix(16).map { key in
+                let required = (paged && key == "limit") || schema?["required"]?.strings.contains(key) == true
                 return key + (required ? ":" : "?:") + (keys[key]?["type"]?.text ?? "")
             }
             let extras = ["aliases","keywords","examples"].flatMap { op[$0]?.strings ?? [] }
@@ -211,10 +221,12 @@ struct ComponentContextRead: Sendable {
             }
             let searchable = ([title, entry, package.manifest.name, id, op["description"]?.text ?? ""] + extras).joined(separator: " ")
             let revision: Int?
+            var storageDataset: UUID?
             var fieldNames = Set<String>()
             if execution["adapter"] == .string("storage") {
                 let dataset = try? state.grantedDataset(binding, execution: execution)
                 revision = dataset?.revision
+                storageDataset = dataset?.id
                 if execution["action"] == .string("list"),
                    let id = execution["collection"]?.text,
                    let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
@@ -246,7 +258,8 @@ struct ComponentContextRead: Sendable {
                 workspaceSafeList: basis?.permitsAreaTool(binding.id) == true && account == nil &&
                     !privateDataset && op["effects"]?.strings == ["read"] && execution["adapter"] == .string("storage") &&
                     execution["action"] == .string("list") && !ContentUse.privateTurn(execution) &&
-                    !DataPurposePolicy.managed(execution)))
+                    !DataPurposePolicy.managed(execution),
+                storageDataset: storageDataset, accountBound: settings["connection"] != nil))
         }
         return result
     }

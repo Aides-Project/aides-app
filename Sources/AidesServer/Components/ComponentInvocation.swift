@@ -506,6 +506,17 @@ struct ComponentInvocation: Sendable {
                 var confirmation = try receipt("ok",result:result)
                 if case .agent(let request) = source {
                     try set.verifyAgentChange(execution, input: input, result: result)
+                    // Atomically retire this task's superseded private excerpts.
+                    // Recovery must never reuse the old same-key page.
+                    if request.basis?.defaultTools == true,
+                       let before = payload["revisions"]?[set.id.uuidString]?.intValue, before < set.revision {
+                        for (key, row) in current.components.receipts where
+                            row["source"] == .string("agent") && row["task"]?.uuid == request.taskID &&
+                            row["status"] == .string("excerpt") && row["previewDataset"]?.uuid == set.id &&
+                            row["previewRevision"]?.intValue == before {
+                            current.components.receipts[key] = nil
+                        }
+                    }
                     if let entry = try RecordEvidence.shared.read(request,state:current,local:request.basis?.target.provider.isLocal == true),
                        try entry.replaced(by:execution,input:input,binding:binding,updated:set,before:current),
                        var proof = confirmation.objectValue {
@@ -582,6 +593,13 @@ struct ComponentInvocation: Sendable {
             row["actionKey"] = payload["actionKey"]
             row["revisions"] = payload["revisions"]
             row["requestDigest"] = payload["requestDigest"]
+            // A resumed attempt executes the original approved proposal.
+            // Keep its provenance when replacing the waiting row atomically.
+            if let attempt = payload["proposalAttempt"] {
+                row["attempt"] = attempt
+                row["proposalWorkspace"] = payload["proposalWorkspace"]
+                row["proposalSequence"] = payload["proposalSequence"]
+            }
             if let result, status == "ok" {
                 // Private bounded recovery evidence. Never present in task events.
                 let bytes = try JSONEncoder.sortedComponent(result)
