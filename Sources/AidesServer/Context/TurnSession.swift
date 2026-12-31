@@ -65,7 +65,7 @@ struct TurnSession: Sendable {
     var deliveredDocumentMenu = false
     // Ephemeral host facts. Neither a progress row nor a document's own
     // text can create a receipt for a successful team.
-    var completedDocumentChecks: (packet: VerifiedEvidence.Point, count: Int)?
+    var documentChecks: (packet: VerifiedEvidence.Point, count: Int, verified: Int)?
     var confirmedNoAssistants = false
     var correctTeamFormat = false
     var listCorrection: ListCorrection?
@@ -2518,7 +2518,7 @@ extension TurnSession {
             let documents = delegatedDocuments.map(\.key)
             if !mappedDocuments.isEmpty {
                 let entries = documents.prefix(2).map {
-                    #""\#($0)":"Check the requested facts""#
+                    #""\#($0)":"Check this document""#
                 }.joined(separator: ",")
                 var options = """
 
@@ -2540,7 +2540,7 @@ extension TurnSession {
                 }
                 options += """
 
-                For documents use only the following form. Map each chosen ID once to its own short goal. Do not copy names, numbers or facts into the goals.
+                For documents use one map. A short generic goal like the one below is enough. Each assistant already has the question. Names, figures or guesses in a goal can prevent dispatch.
                 {"spawn":{\(entries)}}
                 """
                 return options

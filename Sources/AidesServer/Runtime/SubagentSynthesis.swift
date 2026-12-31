@@ -68,18 +68,19 @@ extension TurnSession {
                 // Bind the execution statement to this complete payload only.
                 // Previous findings are useful evidence, but cannot stand in
                 // for a successful dispatch and report in the current round.
-                staged.completedDocumentChecks = nil
+                staged.documentChecks = nil
+                let completed = jobs.filter { $0.progress.stage == .completed }
                 if model.kind == .mlx, request.continuingTeam, missing == 0, !compacted,
                    let selected = request.selection?.documents, selected.count == jobs.count,
-                   Set(jobs.compactMap(\.resultCall)).count == jobs.count,
-                   jobs.allSatisfy({ $0.progress.stage == .completed && ($0.progress.modelCalls ?? 0) > 0 &&
-                                     $0.result != nil && $0.progress.continuing }),
+                   jobs.allSatisfy({ $0.progress.isFinished && $0.progress.continuing }),
+                   Set(completed.compactMap(\.resultCall)).count == completed.count,
+                   completed.allSatisfy({ ($0.progress.modelCalls ?? 0) > 0 && $0.result != nil }),
                    Set(jobs.compactMap({ job -> UUID? in
                        if case let .document(id) = job.material { return id }
                        return nil
                    })) == Set(selected),
                    let packet = staged.items.last, packet.required, packet.source.position == "subagents" {
-                    staged.completedDocumentChecks = (.init(packet.source, packet.text), jobs.count)
+                    staged.documentChecks = (.init(packet.source, packet.text), jobs.count, completed.count)
                 }
                 self = staged
                 return

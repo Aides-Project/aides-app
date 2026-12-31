@@ -19,19 +19,20 @@ struct ContinuingTeamRuntimeTests {
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case remap, mapTwice, badMap, finishDisplay, mixedDisplay
-        case repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
+        case lateQuote, repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
             switch self {
-            case .repairReports, .repairEnvelope, .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: true
+            case .lateQuote, .repairReports, .repairEnvelope, .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: true
             default: false
             }
         }
 
-        var sendsCorrection: Bool { self == .repairReports || self == .repairEnvelope || self == .repeatBadReport }
+        var sendsCorrection: Bool { self == .repairReports || self == .repairEnvelope || self == .repeatBadReport || self == .lateQuote }
+        func corrected(_ index: Int) -> Bool { sendsCorrection && failedReport(index, round: 1) }
 
         func failedReport(_ index: Int, round: Int) -> Bool {
-            if round == 1 { return checksReportCorrection && !(self == .mixedRepair && index == 1) }
+            if round == 1 { return checksReportCorrection && !((self == .mixedRepair || self == .lateQuote) && index == 1) }
             return self == .repeatBadReport && index == 1
         }
 
@@ -93,6 +94,7 @@ struct ContinuingTeamRuntimeTests {
         let scenario: Scenario
         let count: Int
         let assignments: Int
+        let waitForPeer: @Sendable () async throws -> Void
         let verifyRetry: @Sendable () async throws -> Void
         private(set) var workers = [Int: [Int]]()
         private(set) var calls = 0
@@ -130,9 +132,10 @@ struct ContinuingTeamRuntimeTests {
             }
         }
 
-        init(_ scenario: Scenario, count: Int, verifyRetry: @escaping @Sendable () async throws -> Void) {
+        init(_ scenario: Scenario, count: Int, waitForPeer: @escaping @Sendable () async throws -> Void, verifyRetry: @escaping @Sendable () async throws -> Void) {
             self.scenario = scenario
             self.count = count
+            self.waitForPeer = waitForPeer
             self.verifyRetry = verifyRetry
             assignments = scenario == .crowded ? 20 : count
         }
@@ -190,6 +193,14 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .cancelChild {
                 try await waitForPending(1)
             }
+            if scenario == .lateQuote && index == 0 && round == 1 {
+                // Return the first document only after the second one was
+                // settled. Two additional bytes invalidate the entire quote.
+                try await waitForPeer()
+                return try SubagentProtocol.json(CJ.object([
+                    "report": .string("ForgedFinding"), "quotes": .array([.string("[" + notes[doc] + "]")])
+                ]))
+            }
             if scenario == .repairEnvelope && round == 1 {
                 // Neither a broken envelope nor an extra field is valid,
                 // even when every quoted byte matches this child's source.
@@ -221,6 +232,9 @@ struct ContinuingTeamRuntimeTests {
                     #expect(job.reason == .unverified && job.result == nil && job.previous == nil)
                 }
             }
+            if scenario == .lateQuote {
+                #expect(jobs.allSatisfy { $0.status == .completed || $0.status == .failed })
+            }
             guard jobs.allSatisfy({ $0.status == .completed || $0.status == .failed })
             else { return #"{"action":"review"}"# }
             if jobs.allSatisfy({ $0.round == 1 }) {
@@ -232,9 +246,11 @@ struct ContinuingTeamRuntimeTests {
                 correctionChoices += 1
                 // mixedRepair includes one completed job. The eligible
                 // member must not run if the second ordinal is ineligible.
-                return scenario == .repairBudget ? #"{"correct":[1]}"# : #"{"correct":[1,2]}"#
+                return scenario == .repairBudget || scenario == .lateQuote ? #"{"correct":[1]}"# : #"{"correct":[1,2]}"#
             }
-            try #require(jobs.allSatisfy { $0.round == 2 && $0.canCorrect != true })
+            try #require(jobs.allSatisfy {
+                $0.round == (scenario.corrected($0.id - 1) ? 2 : 1) && $0.canCorrect != true
+            })
             if scenario == .repeatBadReport {
                 try #require(correctionChoices == 1 && jobs[1].status == .failed)
                 correctionChoices += 1
@@ -305,6 +321,11 @@ struct ContinuingTeamRuntimeTests {
                 let packet = try #require(blocks.first { $0.citation == "job" })
                 let jobs = try JSONDecoder().decode([Packet].self, from: Data(packet.text.utf8))
                 try #require(jobs.count == assignments)
+                if scenario == .lateQuote && coordination == 1 {
+                    #expect(instructions.contains(#"{"correct":[1]}"#))
+                    #expect(jobs.map(\.status) == [.failed, .completed])
+                    #expect(jobs.compactMap { $0.canCorrect == true ? $0.id : nil } == [1])
+                }
                 if scenario.checksReportCorrection { return try correction(jobs) }
                 if scenario == .coordinatorLimit { throw ModelExecutionError.rateLimited }
                 if scenario == .finishDisplay || scenario == .mixedDisplay {
@@ -427,7 +448,7 @@ struct ContinuingTeamRuntimeTests {
                 let doc = index % count
                 let original = try #require(references.first { $0.text.contains(notes[doc]) })
                 if scenario.checksReportCorrection {
-                    #expect(row.round == (scenario.sendsCorrection ? 2 : 1))
+                    #expect(row.round == (scenario.corrected(index) ? 2 : 1))
                     #expect(row.goal == goal(index) && row.previous == nil)
                     if scenario.failedReport(index, round: row.round) {
                         #expect(row.result == nil && row.status == .failed && row.reason == .unverified)
@@ -456,7 +477,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .crowded { return partial }
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
-            if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope { return incomplete }
+            if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope && scenario != .lateQuote { return incomplete }
             return scenario == .cancelChild || scenario == .rejectedQuote || scenario == .deniedGoal ? unavailable : answer
         }
     }
@@ -541,12 +562,18 @@ struct ContinuingTeamRuntimeTests {
             let completedChecks = context.applicationInstructions.contains("independent document checks already ran")
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 switch provider.scenario {
-                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope:
+                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
-                case .crowded, .deniedGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
+                case .crowded:
+                    #expect(!completedChecks && !context.applicationInstructions.contains("Host report record:"))
+                case .deniedGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
                      .repeatBadReport, .stalled, .mixedRepair, .repairBudget:
                     #expect(!completedChecks)
+                    let missingAll = [.keepFailedReports, .stalled, .repairBudget].contains(provider.scenario)
+                    let record = "Host report record: \(missingAll ? 0 : 1) of \(provider.assignments) document checks"
+                    #expect(context.applicationInstructions.contains(record))
+                    #expect(context.applicationInstructions.contains("Independent verification is incomplete"))
                 default: break
                 }
                 #expect(request.prefersDirectLocalResponse)
@@ -720,7 +747,14 @@ struct ContinuingTeamRuntimeTests {
         try #require(pin.continuingTeam == !scenario.withoutTeam && pin.permitsSubagents == !scenario.withoutTeam)
         if !scenario.withoutTeam { #expect(pin.basisVersion == 14 && !pin.requiresFreshTeamReview) }
         #expect((pin.ordinaryHostOffer != nil) == (scenario == .solo))
-        let provider = Provider(scenario, count: count) {
+        let provider = Provider(scenario, count: count, waitForPeer: {
+            let limit = ContinuousClock.now + .seconds(5)
+            while try await service.store.subagents(claim).last?.stage != .completed {
+                try Task.checkCancellation()
+                try #require(ContinuousClock.now < limit)
+                await Task.yield()
+            }
+        }) {
             // At the correction handoff the failed decision has been
             // charged and checkpointed, but no extra read or worker ran.
             try await service.store.inspect { state, tx in
@@ -933,7 +967,7 @@ struct ContinuingTeamRuntimeTests {
                 #expect(!publicData.contains("CrossCopy-Elm-29"))
                 continue
             }
-            let rounds = scenario.sendsCorrection ? [1, 2] :
+            let rounds = scenario.corrected(index) ? [1, 2] :
                 scenario == .extended && index == 0 ? [1, 2, 3, 4] : [1]
             #expect(sent[index] == rounds)
             #expect(handoffs.compactMap { $0.subagent?.round }.sorted() == rounds)
@@ -946,7 +980,7 @@ struct ContinuingTeamRuntimeTests {
             #expect(child.stage == stage)
             if rejected { #expect(child.failure == .unverified) }
             if scenario.checksReportCorrection {
-                #expect(child.continuation == (scenario.sendsCorrection ? .followUp : nil))
+                #expect(child.continuation == (scenario.corrected(index) ? .followUp : nil))
                 if !rejected { #expect(child.failure == nil) }
                 if scenario.failedReport(index, round: 1) {
                     let events = page.events.compactMap { $0.subagents?.first { $0.id == child.id } }
@@ -979,7 +1013,11 @@ struct ContinuingTeamRuntimeTests {
             #expect(await provider.correctionChoices == choices)
             let coordinators = await provider.coordination
             #expect(coordinators > 0 && rows.allSatisfy { $0.receivedAt != nil })
-            #expect(rows.count == 2 + coordinators + assignments * (scenario.sendsCorrection ? 2 : 1))
+            let corrections = (0..<assignments).filter { scenario.corrected($0) }.count
+            #expect(rows.count == 2 + coordinators + assignments + corrections)
+            if scenario == .lateQuote {
+                #expect(coordinators == 2 && rows.count == 7)
+            }
             if scenario == .repairBudget {
                 #expect(dispatched == 4 && coordinators == 1)
                 #expect(end.app.metrics.inputTokens == 4 * 41 && end.app.metrics.outputTokens == 4 * 12)
@@ -1021,6 +1059,10 @@ struct ContinuingTeamRuntimeTests {
         }
         let checked = results.withLock { $0 }
         #expect(checked == [1:"goalDenied", 2:"accepted"])
+    }
+
+    @Test func lateReportGetsOneInformedDecisionOnTheSerialLocalModel() async throws {
+        try await exercise(.lateQuote, route: .mlx, window: 32_768)
     }
 
     @Test func displayChoiceIsAnAnswerWithoutChecks() async throws {

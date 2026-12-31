@@ -337,10 +337,17 @@ extension TurnSession {
             })
             if Set(documents).isSubset(of: originals) {
                 failedDocumentPlan = deliveredDocumentMenu && planningIncomplete && confirmedNoAssistants && !teamSummary
-                if teamSummary, let checks = completedDocumentChecks, checks.count == documents.count,
+                if teamSummary, let checks = documentChecks, checks.count == documents.count,
                    fitted.blocks.contains(where: { $0.kind == .progress && $0.citation == "checks" &&
                        checks.packet == VerifiedEvidence.Point(checks.packet.location, $0.text) }) {
-                    let fact = "Host dispatch record: \(checks.count) independent document checks already ran for this request. Each returned a report with quotations matched to its own original. You are now giving the final answer. Check the findings against those originals."
+                    let fact: String
+                    if checks.verified == checks.count {
+                        fact = "Host dispatch record: \(checks.count) independent document checks already ran for this request. Each returned a report with quotations matched to its own original. You are now giving the final answer. Check the findings against those originals."
+                    } else {
+                        // A zero here is a count of usable reports, never an
+                        // assertion that no model ran or no original exists.
+                        fact = "Host report record: \(checks.verified) of \(checks.count) document checks supplied a verified current report. Independent verification is incomplete. Say so. Give your own answer from the originals separately. Do not claim failed or cancelled checks verified anything."
+                    }
                     if let marked = try? fitted.appendingInstructions(fact), budget.accommodates(marked) {
                         fitted = marked
                     }

@@ -48,6 +48,13 @@ extension SubagentSession {
             To finish with a text answer after collecting the results, return {"action":"wait"}.
             If the final answer needs rich display, {"action":"display"} collects the same results and requests optional formatting.
             """
+            if !eligible.isEmpty {
+                instructions += """
+
+                If those missing checks matter, the only command to correct them is this single object, with no action field:
+                {"correct":[\(eligible.joined(separator: ","))]}
+                """
+            }
         }
         let plan = try await policy(job: nil, round: round, instructions: instructions,
                                     packet: SubagentProtocol.json(jobs.map(\.update)), references: [])
@@ -104,7 +111,8 @@ extension SubagentSession {
         // A missing, invalid or interrupted coordinator choice cannot request
         // a display. No new call is needed to choose text. A fresh request
         // still has to fit and pass the normal final-frame presentation gate.
-        if usesDocumentReplyChoice(initial) { turn.chosePlainDocumentReply = true }
+        let serialDocuments = usesDocumentReplyChoice(initial)
+        if serialDocuments { turn.chosePlainDocumentReply = true }
         return try await withThrowingTaskGroup(of: SubagentJob.self) { group in
             var jobs = initial
             var current = self
@@ -196,7 +204,12 @@ extension SubagentSession {
                         (continuing && $0.canCorrect)
                 }) { continue }
                 if !pending.isEmpty {
-                    guard !waiting else { continue }
+                    // MLX runs one generation at a time. A coordinator queued
+                    // behind the other workers would see a stale inbox. Keep
+                    // draining this batch before pricing and building its
+                    // decision, including the last settled failure. No wait,
+                    // cancellation, or stop command is reinterpreted.
+                    guard !serialDocuments, !waiting else { continue }
                     let live = try await store.subagents(claim)
                     guard live.count == jobs.count else { throw ObsoleteAttempt() }
                     var inTransit = false
