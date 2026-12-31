@@ -46,6 +46,7 @@ struct ComponentDataSettings: View {
                 }
             }
             .formStyle(.desktopSettings)
+            .componentSettingsStyle()
             .disabled(loading || detail != nil || scope == nil)
             .opacity(detail == nil ? 1 : 0)
             .accessibilityHidden(detail != nil)
@@ -56,7 +57,7 @@ struct ComponentDataSettings: View {
         .safeAreaInset(edge: .top) {
             if loading { ProgressView().controlSize(.small).padding(8).accessibilityLabel(L10n.text("Loading")) }
             else if error != nil || scope == nil {
-                SettingsPairLayout {
+                SettingsPairLayout(stackedSpacing: 8) {
                     Text(verbatim: error ?? L10n.text("Reload before saving."))
                         .foregroundStyle(DesktopWarning()).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -73,7 +74,7 @@ struct ComponentDataSettings: View {
                     .accessibilityIdentifier("area-data-reload")
                 }.padding(12)
             } else if let exportedFile {
-                SettingsPairLayout {
+                SettingsPairLayout(stackedSpacing: 8) {
                     Text(verbatim: ccText("Saved \(exportedFile) on this Mac.", "已将“\(exportedFile)”保存到这台 Mac。"))
                         .fixedSize(horizontal: false, vertical: true)
                     Button(L10n.text("Close")) { self.exportedFile = nil }
@@ -94,7 +95,7 @@ struct ComponentDataSettings: View {
     }
 
     private func collectionActions(empty: Bool) -> some View {
-        SettingsPairLayout {
+        SettingsPairLayout(stackedSpacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 DesktopSectionHeader(ccText("Collections", "集合"))
                 if empty {
@@ -123,11 +124,12 @@ struct ComponentDataSettings: View {
 
     private var newCollection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.text("Collection name"))
+            ComponentSettingText(L10n.text("Collection name"))
             if !workspace.isLocalMode {
                 SettingsDetail(L10n.text("Workspace host"), value: workspace.deviceLabel(workspace.files.board.host, includeHost: false))
             }
-            TextField(L10n.text("Collection name"), text: $draft.name)
+            TextField("", text: $draft.name)
+                .accessibilityLabel(L10n.text("Collection name"))
                 .labelsHidden()
                 .desktopInput(.name)
                 .focused($editingName)
@@ -191,7 +193,7 @@ struct ComponentDataSettings: View {
     private func collection(_ row: AreaCollection) -> some View {
         let dataset = row.dataset
         return VStack(alignment: .leading, spacing: 8) {
-            SettingsPairLayout {
+            SettingsPairLayout(stackedSpacing: 8) {
                 HStack(spacing: 8) {
                     if let manager = row.manager {
                         InstalledComponentIcon(item: manager, size: 24, kind: "color")
@@ -200,8 +202,8 @@ struct ComponentDataSettings: View {
                         Image(systemName: row.documents ? "folder" : "tray")
                             .desktopUIFont(.title3).foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
-                        DesktopSectionHeader(row.title)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ComponentSettingText(row.title)
                         if row.paused {
                             Text(L10n.text("Copy verification failed. Access is paused until the collection can be verified on restart."))
                                 .foregroundStyle(DesktopWarning())
@@ -236,11 +238,17 @@ struct ComponentDataSettings: View {
                 }
             }
             if !row.copies.isEmpty {
-                DisclosureGroup(ccText("View copies (\(row.copies.count))", "查看副本（\(row.copies.count)）")) {
-                    ForEach(row.copies, id: \.fieldID) { copy in
-                        copyRow(copy, dataset: dataset)
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(row.copies, id: \.fieldID) { copy in
+                            if copy.fieldID != row.copies.first?.fieldID { ComponentSettingSeparator() }
+                            copyRow(copy, dataset: dataset)
+                        }
                     }
+                } label: {
+                    ComponentDisclosureLabel(ccText("View copies", "查看副本"), summary: String(row.copies.count))
                 }
+                .componentDisclosure(identifier: "area-data-copies-" + row.id)
             }
             collectionDetails(row)
         }
@@ -249,7 +257,7 @@ struct ComponentDataSettings: View {
     }
 
     private func collectionStatus(_ row: AreaCollection) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             if let notice = row.managerNotice(in: client) { Text(verbatim: notice) }
             if row.sourceBound {
                 Text(verbatim: ccText("View this data in its source component. It can’t be exported or transferred.",
@@ -264,6 +272,7 @@ struct ComponentDataSettings: View {
                 }
             } else if let count = row.dataset["recordCount"]?.intValue, count >= 0 {
                 Text(verbatim: ccText(count == 1 ? "1 record" : "\(count) records", "\(count) 条记录"))
+                    .monospacedDigit()
             }
         }
         .desktopUIFont(.callout)
@@ -272,10 +281,10 @@ struct ComponentDataSettings: View {
 
     private func collectionDetails(_ row: AreaCollection) -> some View {
         let managers = row.managers(in: client.installations)
-        return DisclosureGroup(row.paused ? L10n.text("Details") : ccText("Manage collection", "管理集合")) {
+        return DisclosureGroup(row.paused ? ccText("View details", "查看详情") : ccText("Manage collection", "管理集合")) {
             VStack(alignment: .leading, spacing: 12) {
                 if !row.paused {
-                    SettingsPairLayout {
+                    SettingsPairLayout(stackedSpacing: 8) {
                         if !managers.isEmpty {
                             DesktopActionMenu(L10n.text("Change manager")) {
                                 ForEach(managers, id: \.fieldID) { item in
@@ -296,16 +305,16 @@ struct ComponentDataSettings: View {
                             .accessibilityIdentifier("area-data-delete-" + row.id)
                     }
                 }
-                SettingsDetail(ccText("Dataset ID", "数据集 ID"), value: row.id)
+                identifier(ccText("Dataset ID", "数据集 ID"), row.id)
                 if let revision = row.dataset["revision"]?.intValue {
-                    SettingsDetail(ccText("Revision", "修订号"), value: String(revision))
+                    SettingsDetail(ccText("Revision", "修订号"), value: String(revision)).monospacedDigit()
                 }
                 if let manager = row.manager {
                     if manager.componentName != row.dataset.fieldName {
                         SettingsDetail(ccText("Managing component", "管理组件"), value: manager.componentName)
                     }
                     if let version = manager["manifest"]?["version"]?.stringValue {
-                        SettingsDetail(L10n.text("Version"), value: version)
+                        SettingsDetail(L10n.text("Version"), value: version).monospacedDigit()
                     }
                     let source = manager.isOfficial ? L10n.text("Official") :
                         (manager.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
@@ -313,24 +322,28 @@ struct ComponentDataSettings: View {
                     if !manager.text("repository").isEmpty {
                         SettingsDetail(L10n.text("Repository"), value: manager.text("repository"))
                     }
-                    SettingsDetail(L10n.text("Installation"), value: manager.fieldID)
+                    identifier(L10n.text("Installation"), manager.fieldID)
                 }
             }
-            .padding(.vertical, 6)
         }
-        .accessibilityIdentifier("area-data-manage-" + row.id)
+        .componentDisclosure(identifier: "area-data-manage-" + row.id)
+    }
+
+    private func identifier(_ label: String, _ value: String) -> some View {
+        ComponentSettingRow(label) {
+            Text(verbatim: value).desktopCodeFont().textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }.accessibilityElement(children: .combine)
     }
 
     private func copyRow(_ row: ComponentJSON, dataset: ComponentJSON) -> some View {
-        SettingsPairLayout {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: row.fieldName)
-                if let version = row["version"]?.intValue {
-                    Text(verbatim: AreaDataReview.field(L10n.text("Version"), String(version)))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                }
+        ComponentSettingRow {
+            ComponentSettingText(row.fieldName)
+            if let version = row["version"]?.intValue {
+                ComponentSettingText(AreaDataReview.field(L10n.text("Version"), String(version)), .detail)
+                    .monospacedDigit()
             }
-            .fixedSize(horizontal: false, vertical: true)
+        } control: {
             SettingsActions {
                 Button(L10n.text("View")) { read(row, set: dataset, save: false) }
                 Button(L10n.text("Export")) { read(row, set: dataset, save: true) }
@@ -338,7 +351,6 @@ struct ComponentDataSettings: View {
                     .buttonStyle(.desktopFlat)
             }
         }
-        .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-data-copy-" + row.fieldID)
     }

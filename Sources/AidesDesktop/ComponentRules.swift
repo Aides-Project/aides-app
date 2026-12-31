@@ -53,6 +53,25 @@ enum AreaRulePolicy {
         }
     }
 
+    static func validName(_ name: String) -> Bool {
+        let trimmed = name.trimmed
+        return (1...80).contains(trimmed.count) && trimmed.utf8.count <= 320
+    }
+
+    // Match AutomationRule's encoded input limit and strict object keys.
+    // Keep rejected values visible until the author changes the selection.
+    @MainActor static func inputIssue(_ input: ComponentJSON, schema: ComponentJSON) -> String? {
+        guard let bytes = try? JSONEncoder().encode(input), bytes.count <= 16_384 else {
+            return ccText("Shorten the inputs to fit 16 KB.", "请将输入缩短至 16 KB 以内。")
+        }
+        if let fields = input.objectValue, schema["properties"] != nil || schema["additionalProperties"] == .bool(false),
+           fields.keys.contains(where: { schema["properties"]?[$0] == nil }) {
+            return ccText("This template has outdated fields. Choose another template or reselect the operation.",
+                          "模板中的部分字段已失效，请改用其他模板或重新选择操作。")
+        }
+        return nil
+    }
+
     @MainActor static func sources(in client: ComponentClient) -> [ComponentJSON] {
         guard client.areaEnabled, client.area != nil, client.project == nil else { return [] }
         return client.bindings.filter { binding in
@@ -104,7 +123,7 @@ struct ComponentRules: View {
                     }
                 }
             }
-            .formStyle(.desktopSettings)
+            .formStyle(.desktopSettings).componentSettingsStyle()
             .disabled(covered)
             .opacity(covered ? 0 : 1)
             .accessibilityHidden(covered)
@@ -161,12 +180,15 @@ struct ComponentRules: View {
 
     private func row(_ display: AutomationPresentation) -> some View {
         let rule = display.rule
-        return HStack(alignment: .top, spacing: 12) {
+        return HStack(alignment: .top, spacing: 16) {
             Button { selected = rule.fieldID; error = nil } label: {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 4) {
                     summary(display, compact: true)
-                    Label(ccText("Results and history", "结果与运行记录"), systemImage: "chevron.right")
-                        .desktopUIFont(.callout)
+                    HStack(spacing: 4) {
+                        Text(verbatim: ccText("Results and history", "结果与运行记录"))
+                        Image(systemName: "chevron.forward").accessibilityHidden(true)
+                    }
+                    .desktopUIFont(.callout).foregroundStyle(.tint)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
@@ -176,7 +198,7 @@ struct ComponentRules: View {
             .focusable(true, interactions: .activate)
             .onKeyPress(.return) { selected = rule.fieldID; error = nil; return .handled }
             toggle(display, compact: true)
-        }.padding(.vertical, 4)
+        }
     }
 
     private func toggle(_ display: AutomationPresentation, compact: Bool) -> some View {
@@ -198,8 +220,8 @@ struct ComponentRules: View {
 
     private func summary(_ display: AutomationPresentation, compact: Bool) -> some View {
         let rule = display.rule
-        return VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: title(rule)).desktopUIFont(.body, weight: .semibold)
+        return VStack(alignment: .leading, spacing: 4) {
+            ComponentSettingText(title(rule), compact ? .name : .group)
             if ["failed", "interrupted", "revoked"].contains(rule.text("status")) {
                 Label(display.status, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(DesktopWarning())
@@ -224,9 +246,9 @@ struct ComponentRules: View {
                     .foregroundStyle(DesktopSecondary())
             }
             if let next = display.next {
-                Text(verbatim: ccText("Next run: ", "下次运行：") + next)
+                Text(verbatim: ccText("Next run: ", "下次运行：") + next).monospacedDigit()
             } else if compact {
-                Text(verbatim: AreaRulePolicy.schedule(rule)).foregroundStyle(DesktopSecondary())
+                ComponentSettingText(AreaRulePolicy.schedule(rule), .detail).monospacedDigit()
             }
             if rule.flag("network") {
                 let warnings = BackgroundReadDisclosure.warnings(rule)
@@ -246,14 +268,14 @@ struct ComponentRules: View {
                 .padding(14).accessibilityIdentifier("area-automation-back")
             Form {
                 Section {
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: 16) {
                         summary(display, compact: false)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         toggle(display, compact: false)
                     }
                     if let issue = display.accountIssue { AccountAccessNotice(workspace: workspace, issue: issue) }
-                    SettingsDetail(L10n.text("Trigger"), value: AreaRulePolicy.schedule(rule))
-                    SettingsDetail(L10n.text("Runs used"), value: budget(rule))
+                    ruleValue(L10n.text("Trigger"), AreaRulePolicy.schedule(rule), .date)
+                    ruleValue(L10n.text("Runs used"), budget(rule), .number)
                     if rule.text("trigger") != "record" {
                         Button(L10n.text("Run now")) { manage(rule, "runRule", L10n.text("Run now")) }
                             .buttonStyle(.desktopFlat)
@@ -265,7 +287,16 @@ struct ComponentRules: View {
                 Section {
                     if let binding = display.binding {
                         SettingsDetail(L10n.text("Source"), value: ComponentConfiguration.choiceLabel(binding, in: client.bindings))
-                        SettingsDetail(L10n.text("Operation"), value: operationLabel(rule))
+                        if let current = reviewedOperation(rule) {
+                            ComponentSettingRow(L10n.text("Operation")) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ComponentSettingText(current.title)
+                                    if let detail = current.detail { ComponentSettingText(detail, .detail) }
+                                }.textSelection(.enabled)
+                            }
+                        } else {
+                            SettingsDetail(L10n.text("Operation"), value: rule.text("operation"))
+                        }
                     } else {
                         SettingsDetail(L10n.text("Source"), value: L10n.text("Unavailable"))
                     }
@@ -279,8 +310,14 @@ struct ComponentRules: View {
                         .buttonStyle(.desktopFlat)
                         .accessibilityIdentifier("area-automation-remove")
                 }
-            }.formStyle(.desktopSettings)
+            }.formStyle(.desktopSettings).componentSettingsStyle()
         }.onExitCommand { selected = nil }
+    }
+
+    private func ruleValue(_ title: String, _ value: String, _ role: ComponentSettingText.Role) -> some View {
+        ComponentSettingRow(title) {
+            ComponentSettingText(value, role).textSelection(.enabled)
+        }.accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func results(_ display: AutomationPresentation) -> some View {
@@ -293,8 +330,9 @@ struct ComponentRules: View {
                 if let text = result.stringValue, !text.isEmpty {
                     Text(verbatim: text).textSelection(.enabled)
                 } else {
-                    DisclosureGroup(ccText("Raw result", "原始结果")) {
-                        Text(verbatim: result.prettyJSON).textSelection(.enabled)
+                    DisclosureGroup(ccText("View raw result", "查看原始结果")) {
+                        Text(verbatim: result.prettyJSON).desktopCodeFont().textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -304,16 +342,21 @@ struct ComponentRules: View {
             }
             let runs = rule.items("recentRuns")
             if !runs.isEmpty {
-                DisclosureGroup(ccText("Run history (\(runs.count))", "运行记录（\(runs.count)）")) {
+                DisclosureGroup {
                     ForEach(runs.indices, id: \.self) { index in
                         let run = runs[index]
                         if let start = run["started"]?.intValue {
-                            SettingsDetail(AutomationPresentation.runStatus(run.text("status")),
-                                           value: AutomationPresentation.timestamp(start, zone: rule.text("timeZone")))
+                            SettingsPairLayout(stackedSpacing: 8) {
+                                ComponentSettingText(AutomationPresentation.runStatus(run.text("status")))
+                                ComponentSettingText(AutomationPresentation.timestamp(start, zone: rule.text("timeZone")), .detail)
+                                    .monospacedDigit().textSelection(.enabled)
+                            }.accessibilityElement(children: .combine)
                         }
                     }
+                } label: {
+                    ComponentDisclosureLabel(ccText("View runs", "查看运行记录"), summary: String(runs.count))
                 }
-                .accessibilityIdentifier("area-automation-history")
+                .componentDisclosure(identifier: "area-automation-history")
             } else if rule.text("trigger") != "record" {
                 Text(rule["spent"]?.intValue == 0
                     ? ccText("No runs yet.", "尚未运行。")
@@ -322,7 +365,7 @@ struct ComponentRules: View {
             }
             let diagnostics = BackgroundReadDisclosure.progress(rule)
             if !diagnostics.isEmpty {
-                DisclosureGroup(ccText("Sync details", "同步详情")) {
+                DisclosureGroup(ccText("View sync details", "查看同步详情")) {
                     ForEach(diagnostics, id: \.self) { Text(verbatim: $0).textSelection(.enabled) }
                 }
             }
@@ -333,13 +376,13 @@ struct ComponentRules: View {
         (rule["spent"]?.printable ?? "–") + "/" + (rule["budget"]?.printable ?? "–")
     }
 
-    private func operationLabel(_ rule: ComponentJSON, compact: Bool = false) -> String {
-        let id = rule.text("operation")
+    private func reviewedOperation(_ rule: ComponentJSON) -> DesktopOption<String>? {
         guard let binding = client.bindings.first(where: { $0.fieldID == rule.text("binding") }),
               binding["version"] == rule["bindingVersion"],
               let source = AreaRuleSource(binding: binding, installations: client.installations),
-              let operation = source.connector.items("operations").first(where: { $0.fieldID == id }) else { return id }
-        return source.label(operation, compact: compact)
+              let operation = source.connector.items("operations").first(where: { $0.fieldID == rule.text("operation") })
+        else { return nil }
+        return source.option(operation)
     }
 
     private func details(_ rule: ComponentJSON, includeSource: Bool = true) -> String {
@@ -352,7 +395,12 @@ struct ComponentRules: View {
             if includeSource {
                 let name = ComponentConfiguration.choiceLabel(binding, in: client.bindings)
                 lines.append(AreaDataReview.field(L10n.text("Source"), name))
-                lines.append(operationLabel(rule))
+                if let selected = reviewedOperation(rule) {
+                    lines.append(selected.title)
+                    if let detail = selected.detail { lines.append(detail) }
+                } else {
+                    lines.append(rule.text("operation"))
+                }
             }
             if let account = client.connections.first(where: { $0.fieldID == binding.text("connection") }) {
                 lines.append(AreaDataReview.field(L10n.text("Account"), client.accountLabel(account)))
@@ -585,14 +633,28 @@ struct AreaRuleSource {
         self.copy = item.componentCopy
     }
 
-    func label(_ operation: ComponentJSON, compact: Bool = false) -> String {
-        let title = copy.resolve(operation.fieldName)
-        // Keep the host's permission summary, including effects and URL.
-        return compact ? title : operation.updating("name", .string(title)).permissionLabel
+    func option(_ operation: ComponentJSON) -> DesktopOption<String> {
+        let title = operation.updating("name", .string(copy.resolve(operation.fieldName))).permissionName
+        let effects = operation.permissionDetail
+        return DesktopOption(operation.fieldID, title, detail: effects.isEmpty ? nil : effects)
     }
 
-    @MainActor func configuration(_ schema: ComponentJSON, value: Binding<ComponentJSON>) -> ComponentConfiguration {
-        ComponentConfiguration(schema: schema, value: value, copy: copy)
+    // A rule operates on one existing binding. Only show choices that are
+    // already part of that binding, never the entire catalog of accounts.
+    @MainActor static func references(for binding: ComponentJSON, in client: ComponentClient) -> [String: [ComponentJSON]] {
+        let account = client.availableAccounts.filter { $0["id"] == binding["connection"] && !$0.fieldID.isEmpty }
+            .map { $0.updating("name", .string(client.accountLabel($0))) }
+        let datasets = client.datasets.filter { $0["id"] == binding["dataset"] && !$0.fieldID.isEmpty }
+        let resources = binding.strings("resources").map { ComponentJSON.object(["id": .string($0)]) }
+        return ["account": account, "credential": account, "connection": account,
+                "dataset": datasets, "resource": resources]
+    }
+
+    @MainActor func configuration(_ schema: ComponentJSON, value: Binding<ComponentJSON>,
+                                  references: [String: [ComponentJSON]] = [:]) -> ComponentConfiguration {
+        // Changing the trigger can hide and reveal the same draft. Its initial
+        // values are set only when an operation or a template is chosen.
+        ComponentConfiguration(schema: schema, value: value, references: references, copy: copy, applyInitialDefaults: false)
     }
 }
 
@@ -619,7 +681,6 @@ struct ComponentRuleEditor: View {
     @ViewState private var scheduleDraft = ScheduleDraft()
     @FocusState private var editingName: Bool
     @ViewState private var weekday = 0
-    @ViewState private var template: ComponentJSON?
     @ViewState private var model = ""
     @ViewState private var input = ComponentJSON.object([:])
     @ViewState private var budget = 1
@@ -660,16 +721,25 @@ struct ComponentRuleEditor: View {
     }
     private var selected: ComponentJSON? { operations.first { $0.fieldID == operation } }
 
+    private var references: [String: [ComponentJSON]] {
+        binding.map { AreaRuleSource.references(for: $0, in: client) } ?? [:]
+    }
+
     private var dirty: Bool { !name.isEmpty || !bindingID.isEmpty || !operation.isEmpty }
     private var current: AreaDataScope? { AreaDataScope(workspace, client: client, revision: client.revision ?? -1) }
     private var approvedScope: AreaDataScope { renewed ?? pin }
     private var stale: Bool { current != approvedScope }
     private var canSave: Bool {
-        guard !saving, !stale, client.areaEnabled, !client.busy, (1...80).contains(name.trimmed.count),
+        guard !saving, !stale, client.areaEnabled, !client.busy, AreaRulePolicy.validName(name),
               binding != nil, selected != nil, modes.contains(trigger), !refresh || network else { return false }
         if trigger == "schedule", scheduleDraft.preview(weekday: weekday) == nil { return false }
         if trigger == "record" {
             return supportsRemoteNotices != nil && notices.contains { $0.fieldID == notice } && receivingDevice != nil
+        }
+        if let schema = selected?["input"] {
+            guard AreaRulePolicy.inputIssue(input, schema: schema) == nil,
+                  ComponentConfiguration.validFields(schema: schema, value: input),
+                  ComponentConfiguration.validReferences(schema: schema, value: input, references: references) else { return false }
         }
         return model.isEmpty || workspace.state.models.contains {
             $0.id.uuidString == model && $0.kind.isLocal && workspace.state.canUse($0, interactively: false)
@@ -698,12 +768,15 @@ struct ComponentRuleEditor: View {
                 if binding != nil, selected != nil {
                     triggerSection
                     if trigger != "record", let source, let schema = selected?["input"] {
-                        source.configuration(schema, value: $input).id(operation)
+                        source.configuration(schema, value: $input, references: references).id(operation)
+                        if let issue = AreaRulePolicy.inputIssue(input, schema: schema) {
+                            Text(verbatim: issue).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                        }
                     }
                     accessSection
                 }
             }
-            .formStyle(.desktopSettings)
+            .formStyle(.desktopSettings).componentSettingsStyle()
             .disabled(saving)
             Divider()
             SettingsActions(alignment: .trailing) {
@@ -745,7 +818,6 @@ struct ComponentRuleEditor: View {
 
     private func clearOperation() {
         operation = ""
-        template = nil
         input = .object([:])
         network = false
         showPreview = false
@@ -758,12 +830,13 @@ struct ComponentRuleEditor: View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.text("Name"))
-                TextField(L10n.text("Name"), text: $name)
+                TextField("", text: $name)
                     .labelsHidden().desktopInput(.name)
+                    .accessibilityLabel(L10n.text("Name"))
                     .focused($editingName)
                     .onAppear { editingName = name.isEmpty }
                     .accessibilityIdentifier("area-automation-name")
-                if name.trimmed.count > 80 || (!name.isEmpty && name.trimmed.isEmpty) {
+                if !name.isEmpty && !AreaRulePolicy.validName(name) {
                     Text(L10n.text("Use 1 to 80 characters after trimming spaces.")).foregroundStyle(DesktopWarning())
                 }
             }
@@ -773,14 +846,14 @@ struct ComponentRuleEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     let sources = choices
                     DesktopPicker(L10n.text("Source"), selection: $bindingID,
-                                  options: [DesktopOption("", L10n.text("None"))] + sources.map {
+                                  options: [DesktopOption("", ccText("Choose…", "请选择…"))] + sources.map {
                                       DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: sources))
                                   })
                         .accessibilityIdentifier("area-automation-source")
                     if let binding {
                         let source = client.bindingSource(binding, workspace: workspace)
                         if !source.isEmpty && source != binding.fieldName {
-                            Text(verbatim: source).fixedSize(horizontal: false, vertical: true).foregroundStyle(DesktopSecondary())
+                            ComponentSettingText(source, .source)
                         }
                     }
                 }
@@ -789,23 +862,35 @@ struct ComponentRuleEditor: View {
                 if let templates = source.connector["automations"]?.arrayValue, !templates.isEmpty {
                     templatePicker(templates, copy: source.copy)
                 }
-                DesktopPicker(L10n.text("Operation"), selection: $operation,
-                              options: [DesktopOption("", L10n.text("None"))] + operations.map {
-                                  DesktopOption($0.fieldID, source.label($0))
-                              })
-                .accessibilityIdentifier("area-automation-operation")
-                .onChange(of: operation) {
-                    if template?.text("operation") != operation { input = .object([:]) }
-                    template = nil
-                    network = false
-                    model = ""
-                    receiver = nil
-                    showPreview = false
-                    if !modes.contains(trigger) { trigger = modes[0] }
-                    notice = notices.first?.fieldID ?? ""
+                let title = L10n.text("Operation")
+                ComponentSettingRow(title) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        DesktopPicker(title, selection: Binding(
+                            get: { operation }, set: { id in
+                                guard id != operation, id.isEmpty || operations.contains(where: { $0.fieldID == id }) else { return }
+                                selectOperation(id, input: .object([:]))
+                            }), options: [DesktopOption("", ccText("Choose…", "请选择…"))] + operations.map(source.option),
+                            showsLabel: false)
+                        .accessibilityIdentifier("area-automation-operation")
+                        if let details = selected?.permissionDetail, !details.isEmpty {
+                            ComponentSettingText(details, .detail)
+                        }
+                    }
                 }
             }
         } header: { DesktopSectionHeader(L10n.text("Source and action")) }
+    }
+
+    private func selectOperation(_ id: String, input initial: ComponentJSON) {
+        let changed = operation != id
+        operation = id
+        input = ComponentConfiguration.applyingDefaults(selected?["input"] ?? .null, to: initial)
+        network = false
+        model = ""
+        receiver = nil
+        showPreview = false
+        if !modes.contains(trigger) { trigger = modes[0] }
+        if changed { notice = notices.first?.fieldID ?? "" }
     }
 
     // Applying a template replaces the draft. Keep the prompt available
@@ -821,14 +906,29 @@ struct ComponentRuleEditor: View {
             }
         ), options: templates.map {
             DesktopOption(Optional($0.fieldID), copy.resolve($0.fieldName), disabled: !allowed.contains($0.text("operation")))
-        }, showsLabel: false)
+        }, showsLabel: false, allowsReselection: true)
+        .accessibilityIdentifier("area-automation-template")
     }
 
     // Keep the actual limit visible at authorization even if the two-zone
     // preview pushes the rest of the form below the fold.
-    private var runLimit: some View {
-        Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
-            .accessibilityIdentifier("area-automation-run-limit")
+    @ViewBuilder private var runLimit: some View {
+        let title = ccText("Run limit", "运行上限")
+        let control = HStack(spacing: 8) {
+            ComponentSettingText(ccText("\(budget)", "\(budget) 次"), .number)
+                .accessibilityHidden(true)
+            Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
+                .labelsHidden()
+                .accessibilityIdentifier("area-automation-run-limit")
+        }
+        if trigger == "schedule" {
+            HStack(spacing: 12) {
+                ComponentSettingText(title)
+                control
+            }
+        } else {
+            ComponentSettingRow(title) { control }
+        }
     }
 
     private var triggerSection: some View {
@@ -842,12 +942,15 @@ struct ComponentRuleEditor: View {
                                   options: notices.map { DesktopOption($0.fieldID, source?.copy.resolve($0.fieldName) ?? $0.fieldName) })
                 }
                 notificationTarget
-                Toggle(L10n.text("Include record title in notifications"), isOn: $showPreview).toggleStyle(.switch)
+                let previewTitle = L10n.text("Include record title in notifications")
+                ComponentSettingRow(previewTitle) {
+                    Toggle(previewTitle, isOn: $showPreview).labelsHidden().toggleStyle(.switch)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     if let selected = notices.first(where: { $0.fieldID == notice }),
                        selected["timeField"] != nil || selected["zoneField"] != nil {
                         Text(L10n.text("Each record’s time and time zone take priority. The settings below fill in missing values."))
-                            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     clock
                 }
@@ -861,6 +964,7 @@ struct ComponentRuleEditor: View {
                 if let preview = scheduleDraft.preview(weekday: weekday), let zone = scheduleDraft.zoneID {
                     SettingsDetail(ccText("First run if enabled now", "现在启用后的首次运行"),
                                    value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: zone))
+                        .monospacedDigit()
                 }
             }
             if trigger != "schedule" { runLimit }
@@ -884,11 +988,11 @@ struct ComponentRuleEditor: View {
                     DesktopOption(Optional($0.id), workspace.deviceLabel($0.id), systemImage: workspace.deviceSymbol($0.id))
                 }, placeholder: L10n.text("Choose device"))
                 Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else if supportsRemoteNotices == false {
                 SettingsDetail(L10n.text("Notify only on this device"), value: workspace.deviceLabel(workspace.deviceID))
                 Text(L10n.text("Update the App Server to send notifications to another device."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else if let noticeError {
                 Text(verbatim: noticeError).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { noticeAttempt += 1 }
@@ -918,7 +1022,7 @@ struct ComponentRuleEditor: View {
         SettingsField(ccText("Time", "时间") + " (" + draftClock.zone.identifier + ")") {
             DatePicker(draftClock.zone.identifier, selection: $time, displayedComponents: .hourAndMinute)
                 .environment(\.timeZone, draftClock.zone)
-                .labelsHidden().desktopSelectionControl()
+                .monospacedDigit().labelsHidden().desktopSelectionControl()
         }
     }
 
@@ -932,17 +1036,20 @@ struct ComponentRuleEditor: View {
                             let scope = BackgroundReadDisclosure.scope(binding, account: account, input: input,
                                 accountName: account.map { client.accountLabel($0) })
                             Text(verbatim: scope.joined(separator:"\n"))
-                                .desktopUIFont(.caption).textSelection(.enabled)
+                                .desktopUIFont(.callout).textSelection(.enabled)
                                 .onChange(of:scope) { network = false }
                         } else {
-                            Text(execution.text("url")).desktopUIFont(.caption)
-                            Text(binding?.text("name") ?? "").desktopUIFont(.caption)
+                            Text(execution.text("url")).desktopUIFont(.callout)
+                            Text(binding?.text("name") ?? "").desktopUIFont(.callout)
                             let fields = BackgroundReadDisclosure.fields(execution,configuration:binding?["configuration"],input:input)
-                            Text(fields.joined(separator:"\n")).desktopUIFont(.caption).textSelection(.enabled)
+                            Text(fields.joined(separator:"\n")).desktopUIFont(.callout).textSelection(.enabled)
                         }
                     }
-                    Toggle(L10n.text("Allow background network reads"),isOn:$network).toggleStyle(.switch)
-                        .onChange(of:input) { network = false }
+                    let networkTitle = L10n.text("Allow background network reads")
+                    ComponentSettingRow(networkTitle) {
+                        Toggle(networkTitle, isOn: $network).labelsHidden().toggleStyle(.switch)
+                    }
+                    .onChange(of: input) { network = false }
                 }
             }
             if let area = workspace.state.areas.first(where: { $0.id == client.area }) {
@@ -958,13 +1065,8 @@ struct ComponentRuleEditor: View {
     }
 
     private func use(_ item: ComponentJSON) {
-        template = item.text("operation") == operation ? nil : item
-        network = false
-        receiver = nil
-        showPreview = false
-        operation = item.text("operation")
+        selectOperation(item.text("operation"), input: item["input"]?.objectValue.map(ComponentJSON.object) ?? .object([:]))
         name = source?.copy.resolve(item.fieldName) ?? item.fieldName
-        input = item["input"]?.objectValue.map(ComponentJSON.object) ?? .object([:])
         let mode = item.text("trigger")
         trigger = modes.contains(mode) ? mode : modes[0]
         weekday = min(max(0, item["weekday"]?.intValue ?? 0), 7)
@@ -975,7 +1077,6 @@ struct ComponentRuleEditor: View {
         }
         if trigger == "schedule", !item.text("timeZone").isEmpty { scheduleDraft.select(item.text("timeZone")) }
         // Defaults cannot select a model, raise the limit or change the account.
-        model = ""
         budget = 1
     }
 
