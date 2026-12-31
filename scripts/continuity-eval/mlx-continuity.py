@@ -21,7 +21,10 @@ Repeat the same options replacing --prepare-probe and its argument with
 --trial ordinary --peer --mlx-window 16384 --out "$tmp/ordinary.json".
 An exit status of zero verifies the harness, not the quality of the reply.
 Check report.status, calls, receipts, workers and answer together. Timeline
-entries reflect actual gateway events, receipts are sampled from the store.
+entries reflect actual gateway events. Receipts come from committed excerpts
+and are compared with the exact final reference bytes. --variant values and
+reverse change only synthetic data or document order. The two *-stage runs
+are diagnostics with a preset phase and cannot count as autonomous passes.
 """
 import argparse
 import json
@@ -87,6 +90,8 @@ def main():
     parser.add_argument("--mlx-window", type=int, choices=(16384, 32768), default=16384)
     parser.add_argument("--trial", choices=("ordinary", "team", "translate", "restricted", "pages", "documents"))
     parser.add_argument("--peer", action="store_true")
+    parser.add_argument("--variant", default="original",
+                        choices=("original", "values", "reverse", "lookup-stage", "documents-stage"))
     parser.add_argument("--inspect", action="store_true")
     parser.add_argument("--direct-reply", action="store_true")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -95,6 +100,11 @@ def main():
     parser.add_argument("--probe-executor", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.variant != "original":
+        expected = "ordinary" if args.variant in ("values", "lookup-stage") else "documents"
+        if args.trial != expected or not args.peer or args.direct_reply or args.inspect:
+            parser.error("Choose a paired trial matching this variant, without additional overrides.")
+        args.inspect = args.variant == "lookup-stage"
     if args.direct_reply and not args.inspect:
         parser.error("--direct-reply is available only for independent --inspect diagnostics.")
     os.umask(0o077)
@@ -155,7 +165,7 @@ def main():
                                                 root / "mirror"], env=process_env, text=True).splitlines()
             (root / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
             (root / "mlx.json").write_text(json.dumps(mlx))
-            trial = dict(trial=args.trial, inspect=args.inspect, directReply=args.direct_reply, peer=args.peer)
+            trial = dict(trial=args.trial, variant=args.variant, inspect=args.inspect, directReply=args.direct_reply, peer=args.peer)
             (root / "trial.json").write_text(json.dumps(trial))
             nonce = secrets.token_hex(16)
             (root / ".probe-ticket").write_text(selector + ":" + nonce)
@@ -167,7 +177,7 @@ def main():
                             sys.executable, "-B", Path(__file__).resolve(), "_checked", selector,
                             args.probe_revision, tree, binary], cwd=repo, env=process_env, check=True)
             report = json.loads((root / "report.json").read_bytes())
-            if report["trial"] != args.trial or report["window"] != args.mlx_window or report["peer"] != args.peer:
+            if report["variant"] != args.variant or report["trial"] != args.trial or report["window"] != args.mlx_window or report["peer"] != args.peer:
                 raise SystemExit("Mismatched trial.")
             with args.out.open("x") as out:
                 json.dump(dict(base=revision, sourceDigest=tree, bundleDigest=binary, packages=packages,

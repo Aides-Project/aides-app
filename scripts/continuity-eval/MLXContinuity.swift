@@ -10,7 +10,8 @@ import Testing
 // INCLUDE MLX FIXTURE
 
 /// Run only on the disposable host built by mlx-continuity.py. Nothing in this
-/// fixture interprets a model proposal or supplies an answer to the model.
+/// fixture executes a model proposal or supplies an answer to the model.
+/// Phase diagnostics are explicit variants separate from end-to-end trials.
 struct OfflineMLXContinuityProbe {
     enum Trial: String, Codable {
         case ordinary, team, restricted, translate, pages, documents
@@ -34,6 +35,7 @@ struct OfflineMLXContinuityProbe {
         let inspect: Bool
         let directReply: Bool
         let peer: Bool
+        let variant: String
     }
 
     /// No executable or network fallback, even in case of an unexpected grant.
@@ -49,6 +51,7 @@ struct OfflineMLXContinuityProbe {
     }
 
     struct Call: Encodable {
+        let id: UUID
         let purpose: String
         let worker: Int?
         let round: Int?
@@ -74,11 +77,19 @@ struct OfflineMLXContinuityProbe {
         }
     }
     struct Receipt: Encodable {
+        let id: UUID
+        let callID: UUID?
+        let requestPositions: [Int]
+        let replyCalls: [UUID]
+        let trace: Bool
         let table: String
         let rows: Int
         let total: Int
         let partial: Bool
         let offset: Int?
+        let titleEquals: String?
+        let limit: Int?
+        let expectedCell: Bool
         let matchingRows: [[Int]]
         let fields: [String]
         let markers: [String]
@@ -116,7 +127,8 @@ struct OfflineMLXContinuityProbe {
                                "handle", "input", "column", "op", "requests", "reply", "question", "reason"]
                 return (fields ?? [:]).keys.map { allowed.contains($0) ? $0 : "<other>" }.sorted()
             }
-            advertised = ["D1", "D2", "D3"].filter { rules.contains($0) }
+            let docs = rules.split(separator: "\n").first { $0.contains("Document sources") }
+            advertised = ["D1", "D2", "D3"].filter { docs?.contains($0) == true }
             envelope = object == nil ? "notSingleObject" : "singleObject"
             keys = safeKeys(object)
             do {
@@ -221,7 +233,308 @@ struct OfflineMLXContinuityProbe {
             return String(decoding: data.prefix(768), as: UTF8.self)
         }
     }
+    // No global observer, prompt dump or proposal rewriting. UUIDs belong
+    // exclusively to this disposable workspace. An input marker is a plan;
+    // only the matching ledger row below establishes an actual dispatch.
+    private final class Capture: Sendable {
+        let data = Mutex(Audit())
+    }
+
+    struct Audit: Sendable {
+        struct Source: Encodable, Sendable {
+            let kind: String
+            let bytes: Int
+            let markers: [String]
+            var original: Int?
+            var exactBody: Bool?
+            var receipt: UUID?
+            var checked: [Int]?
+            var verifiedCalls: [UUID]?
+            var previousCalls: [UUID]?
+            var canCorrect: [Int]?
+        }
+
+        struct Action: Encodable, Sendable {
+            let op: String
+            let handle: String
+            let keys: [String]
+        }
+
+        // Only classify the final envelope. Never recover a proposal from
+        // a prefix or retain unrecognized words, values or intermediate text.
+        struct Envelope: Encodable, Sendable {
+            let keys: [String]?
+            let lines: Int
+            let start, end: String
+            let fenced: Bool
+            let structure: String?
+            let trailing: String?
+            init(_ output: String, parsed: [String:CJ]?) {
+                let allowed = ["report","quotes","quote","source","sourceID","goal","action","task",
+                               "id","assignment","document","status","read","evidence","result","worker",
+                               "citation","title","text","summary","role","data","answer","ordinal","round"]
+                keys = parsed?.keys.map { allowed.contains($0) ? $0 : "other" }.sorted()
+                lines = output.utf8.filter { $0 == 10 }.count + 1
+                let chars = Array(output.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+                fenced = chars.starts(with: [96,96,96]) || chars.suffix(3).elementsEqual([96,96,96])
+                func delimiter(_ b: UInt8?) -> String {
+                    guard let b else { return "empty" }
+                    return "{}[]\"".utf8.contains(b) ? String(Unicode.Scalar(b)) : "other"
+                }
+                start = delimiter(chars.first)
+                end = delimiter(chars.last)
+                guard chars.first == 123 && chars.count <= 4096 else {
+                    structure = nil; trailing = nil; return
+                }
+                var i = 0, depth = 0, trace = "", after: String?
+                while i < chars.count, trace.count < 384 {
+                    let b = chars[i]
+                    i += 1
+                    if b == 34 {
+                        let from = i - 1
+                        while i < chars.count && chars[i] != 34 {
+                            i += chars[i] == 92 ? 2 : 1
+                        }
+                        guard i < chars.count else { trace += "?"; break }
+                        let word = try? JSONDecoder().decode(String.self, from: Data(chars[from...i]))
+                        i += 1
+                        let next = chars[i...].first { ![32,9,13,10].contains($0) }
+                        if next == 58, let word, allowed.contains(word) { trace += word }
+                        else { trace += "_" }
+                    } else if "{}[]:,".utf8.contains(b) {
+                        trace += String(Unicode.Scalar(b))
+                        if b == 123 { depth += 1 }
+                        if b == 125 {
+                            depth -= 1
+                            if depth == 0 {
+                                if i < chars.count {
+                                    after = chars[i...].first(where: { ![32,9,13,10].contains($0) }) == 123
+                                        ? "anotherObjectStart" : "suffix"
+                                }
+                                break
+                            }
+                        }
+                    } else if ![32,9,13,10].contains(b), !trace.hasSuffix("*") {
+                        trace += "*"
+                    }
+                }
+                structure = trace
+                trailing = after
+            }
+        }
+
+        struct Detail: Encodable, Sendable {
+            let id: UUID
+            let role: String
+            let outputLimit: Int
+            let questionExact: Bool
+            let instructionBytes: Int
+            let historyCount: Int
+            let menu: [String]
+            let markers: [String]
+            let blocks: [Source]
+            var stop: String?
+            var verifiedFinding: String?
+            var replyBytes: Int?
+            var strict: String?
+            var actions: [Action]?
+            var reads: [String]?
+            var lookupShape: String?
+            var proposal: Shape?
+            var coordinator: String?
+            var reportCheck: String?
+            var hostWorker, hostRound: Int?
+            var hostCheck: String?
+            var reportEnvelope: Envelope?
+            var reportMarkers: [String]?
+            var quoteChecks: [String]?
+        }
+
+        var operations = [Operation]()
+        var frames = [Detail]()
+        var menu = [String: String]()
+        var targets = [String: AidesCore.SourceLocation]()
+        var proposals = [UUID: [Int: String]]()
+        var reports = [UUID: SubagentProtocol.Report]()
+        var rows = [(UUID?, UUID, CJ)]()
+        var irregular = false
+
+        static func table(_ token: String, _ menu: [String:String]) -> String? {
+            let names = menu.filter { token.hasPrefix($0.key + "-") }.map(\.value)
+            return names.count == 1 ? names.first : nil
+        }
+
+        func block(_ block: ContextBlock) -> Source {
+            let text = block.text, bytes = Data(text.utf8)
+            var item = Source(kind: block.kind.rawValue, bytes: bytes.count, markers: markers(text))
+            if block.kind == .reference {
+                if let n = logsText.firstIndex(where: { bytes.range(of: Data($0.utf8)) != nil }) {
+                    item.original = n + 1
+                    item.exactBody = text.utf8.elementsEqual(logsText[n].utf8)
+                }
+                let matches = rows.filter {
+                    $0.2["preview"]?.stringValue?.utf8.elementsEqual(bytes) == true
+                }
+                if matches.count == 1 { item.receipt = matches[0].1 }
+            }
+            if block.citation == "checks" || block.citation == "inbox" || block.citation == "job" {
+                let last = text.split(separator: "\n").last.map(String.init) ?? text
+                if let packet = try? JSONSerialization.jsonObject(with: Data(last.utf8)) as? [[String:Any]] {
+                    item.checked = packet.compactMap { $0["id"] as? Int }
+                    item.canCorrect = packet.compactMap { row in
+                        row["canCorrect"] as? Bool == true ? row["id"] as? Int : nil
+                    }
+                    func verified(_ row: [String:Any], _ key: String) -> UUID? {
+                        guard let ordinal = row["id"] as? Int, let round = row["round"] as? Int,
+                              let result = row[key] as? [String:Any],
+                              let json = try? JSONSerialization.data(withJSONObject: result),
+                              let report = try? JSONDecoder().decode(SubagentProtocol.Report.self, from: json)
+                        else { return nil }
+                        let matches = frames.filter {
+                            guard let actual = $0.hostRound, $0.hostWorker == ordinal,
+                                  $0.hostCheck == "accepted", reports[$0.id] == report else { return false }
+                            return key == "result" ? actual == round : actual < round
+                        }
+                        return matches.count == 1 ? matches[0].id : nil
+                    }
+                    item.verifiedCalls = packet.compactMap { verified($0, "result") }
+                    item.previousCalls = packet.compactMap { verified($0, "previous") }
+                }
+            }
+            return item
+        }
+
+        mutating func observe(_ id: UUID, _ input: ModelContext, _ maxTokens: Int, _ text: String?,
+                              trial: Trial) {
+            let rules = input.applicationInstructions
+            let offers = input.blocks.flatMap { $0.offers ?? [] }
+            let role = rules.contains("Read-only subagent") ? "worker" :
+                rules.contains("Subagent coordinator") ? "coordinator" :
+                Flagship.Frame.isLookup(rules) || rules.contains("\"spawn\"") ? "lookup" : "reply"
+            guard let text else {
+                let names = offers.map { $0.op + "/" + (Self.table($0.handle, menu) ?? "other") }
+                frames.append(Detail(id: id, role: role, outputLimit: maxTokens,
+                    questionExact: input.currentMessage.text.utf8.elementsEqual(trial.question.utf8),
+                    instructionBytes: rules.utf8.count, historyCount: input.history.count, menu: names,
+                    markers: markers((try? input.reviewableText()) ?? ""), blocks: input.blocks.map(block)))
+                return
+            }
+            guard let n = frames.firstIndex(where: { $0.id == id }), frames[n].replyBytes == nil else {
+                irregular = true
+                return
+            }
+            frames[n].replyBytes = text.utf8.count
+            frames[n].stop = "returned"
+            guard role != "reply" else { return }
+            let json = Data(text.utf8)
+            let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
+            let parsed = try? SubagentProtocol.object(text)
+            frames[n].strict = parsed != nil ? "object" : Self.failure(json)
+            if role == "lookup" {
+                frames[n].proposal = Shape(text, object: object, rules: rules)
+                frames[n].reads = try? OfflineMLXContinuityProbe.reads(object?["requests"])
+                if parsed?["spawn"] != nil {
+                    frames[n].lookupShape = "delegation"
+                } else if let lookups = try? Lookup.parse(text) {
+                    frames[n].lookupShape = lookups.isEmpty ? "answer" : "valid"
+                    for (index, op) in lookups.enumerated() where op.op == .read_operation {
+                        guard let handle = op.handle,
+                              offers.contains(where: { $0.handle == handle && $0.op == op.op.rawValue }) else { continue }
+                        let offered = targets.filter { handle.hasPrefix($0.key + "-") }
+                        guard offered.count == 1, let target = offered.first?.value,
+                              let key = try? op.key(for: target) else { continue }
+                        proposals[id, default: [:]][index + 1] = key
+                    }
+                } else { frames[n].lookupShape = "invalid" }
+                frames[n].actions = (object?["requests"] as? [[String: Any]])?.map { fields in
+                    let op = (fields["op"] as? String).flatMap { Lookup.Operation(rawValue: $0)?.rawValue }
+                    let known = ["op", "handle", "column", "input", "filter", "query", "title", "limit", "fields"]
+                    let keys = fields.keys.map { known.contains($0) ? $0 : "other" }.sorted()
+                    let handle = fields["handle"] as? String
+                    let offer = offers.first { $0.handle == handle && $0.op == op }
+                    let bound = offer.map { Self.table($0.handle, menu) ?? "other" }
+                    return Action(op: op ?? "other", handle: bound ?? (handle == nil ? "missing" : "notOffered"), keys: keys)
+                }
+            } else if role == "coordinator" {
+                if let step = try? SubagentProtocol.instruction(text, local: true, continuing: true) {
+                    switch step {
+                    case .wait: frames[n].coordinator = "wait"
+                    case .answer: frames[n].coordinator = "answer"
+                    case .review: frames[n].coordinator = "review"
+                    case .cancel(let ids): frames[n].coordinator = "cancel \(ids)"
+                    case .correct(let ids): frames[n].coordinator = "correct \(ids)"
+                    case .follow(let jobs): frames[n].coordinator = "follow \(jobs.map(\.0))"
+                    }
+                } else { frames[n].coordinator = "invalid" }
+            } else if role == "worker" {
+                // This runner's document jobs use only reference blocks for
+                // validation. Never treat the title, goal or question as a quote.
+                frames[n].reportEnvelope = Envelope(text, parsed: parsed)
+                let sources = input.blocks.filter { $0.kind == .reference }.map { ($0.citation, $0.text) }
+                let result = try? SubagentProtocol.report(text, sources: sources, local: true)
+                reports[id] = result
+                let quotes = parsed?["quotes"]?.arrayValue
+                frames[n].quoteChecks = Self.quotes(quotes, in: sources.map(\.1))
+                if let report = parsed?["report"]?.stringValue {
+                    frames[n].reportMarkers = markers(report)
+                }
+                frames[n].reportCheck = result == nil ? "rejected" : "valid"
+                if let fields = parsed, result == nil {
+                    if fields.count != 2 || fields["report"] == nil || fields["quotes"] == nil {
+                        frames[n].reportCheck = "keys"
+                    } else if !(1...3).contains(quotes?.count ?? 0) {
+                        frames[n].reportCheck = "quoteArrayOrCount"
+                    } else if fields["report"]?.stringValue == nil { frames[n].reportCheck = "reportType" }
+                }
+            }
+        }
+
+        static func failure(_ data: Data) -> String {
+            if data.count > 4096 { return "objectBytes" }
+            do {
+                _ = try ComponentJSONDocument.decode(data, path: "agent", maxDepth: 6)
+                return "notObject"
+            } catch {
+                let code = (error as? StorageError)?.errorDescription
+                return ["duplicate", "size", "object", "json"].first { code == $0 + ": agent" } ?? "invalid"
+            }
+        }
+
+        static func quotes(_ values: [CJ]?, in texts: [String]) -> [String]? {
+            var seen = Set<String>()
+            return values?.prefix(4).map { value -> String in
+                guard let quote = value.stringValue else { return "notString" }
+                guard !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "empty" }
+                guard quote.utf8.count <= 480 else { return "tooLong" }
+                guard seen.insert(quote).inserted else { return "duplicate" }
+                let bytes = Data(quote.utf8)
+                let summary = "\(bytes.count)B \(markers(quote))"
+                for text in texts {
+                    if let r = Data(text.utf8).range(of: bytes) {
+                        return "exact [\(r.lowerBound),\(r.upperBound)) " + summary
+                    }
+                }
+                if logsText.contains(where: { Data($0.utf8).range(of: bytes) != nil }) { return "wrongSource " + summary }
+                if texts.contains(where: { $0.contains(quote.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+                    return "whitespace " + summary
+                }
+                if texts.contains(where: { $0.contains(quote.replacingOccurrences(of: "’", with: "'")) }) {
+                    return "apostrophe " + summary
+                }
+                return "noLiteral " + summary
+            }
+        }
+    }
+
+    struct Operation: Encodable, Sendable {
+        let operationID: UUID
+        let callID: UUID?
+        let action, result: String
+        let selected: Int?
+        let table: String?
+    }
     struct Timing: Encodable {
+        var callID: UUID? = nil
         let ms: Int
         let milestone: String
         var tokens: Int?
@@ -245,10 +558,83 @@ struct OfflineMLXContinuityProbe {
         let noSubtasksDispatched: Bool?
         let negotiated: Bool
         let inspected: [Frame]?
+        let audit: [Audit.Detail]
+        let variant: String
+        let operations: [Operation]
     }
 
     private static func markers(_ text: String) -> [String] {
-        ["done", "Drift", "Quartz", "Spruce", "2027-04-02", "Birch31", "Juniper59", "Oak77"].filter { text.contains($0) }
+        ["done", "Drift", "Tide", "Quartz", "Spruce", "2027-04-02", "Birch31", "Juniper59", "Oak77",
+         "Monday", "Tuesday", "67", "54", "13"].filter { text.contains($0) }
+    }
+
+    private static let logsText = ["Monday dispatch Birch31 confirmed 67 seats.",
+                                   "Tuesday revision Juniper59 replaces Monday's plan with 54 seats.",
+                                   "Oak77 is unrelated."]
+
+    private static func dispatch(task: UUID, trial: Trial,
+                                 tables: [UUID:RealComponentFixture.Package], audit: Capture,
+                                 mark: @escaping @Sendable (String, Int?) -> Void,
+                                 run: @Sendable () async throws -> WorkStatus) async throws -> WorkStatus {
+        try await ModelGateway.$observeLocal.withValue({ id, context, limit, output in
+            audit.data.withLock { $0.observe(id, context, limit, output, trial: trial) }
+        }) {
+            try await ListReadProbe.$observeReceipt.withValue({ id, row in
+                guard row["task"]?.uuid == task else { return }
+                audit.data.withLock { $0.rows.append((ModelGateway.currentCallID, id, row)) }
+                mark("receipt", nil)
+            }) {
+                try await ListReadProbe.$observe.withValue({ id, event in
+                    guard id == task else { return }
+                    switch event {
+                    case .menu(_, let actions, let ready):
+                        audit.data.withLock { data in
+                            data.menu = [:]
+                            data.targets = [:]
+                            for item in actions where item.id == "list" {
+                                data.menu[item.handle] = tables[item.binding.id]?.rawValue
+                                data.targets[item.handle] = item.location
+                            }
+                        }
+                        mark(ready ? "menu-ready" : "menu-unready", nil)
+                    case .invoking: mark("gateway-entered", nil)
+                    case .returned: mark("gateway-returned", nil)
+                    case .barrierRejected: mark("barrier-rejected", nil)
+                    case .selector(_, let action, _, let rejected):
+                        let name = tables[action.binding.id]?.rawValue ?? "unrecognized"
+                        mark((rejected ? "rejected-" : "selected-") + name, nil)
+                    default: break
+                    }
+                }) {
+                    try await SubagentProtocol.$observeReport.withValue({ id, worker, round, outcome in
+                        audit.data.withLock { data in
+                            guard let i = data.frames.firstIndex(where: { $0.id == id }),
+                                  data.frames[i].hostCheck == nil else { data.irregular = true; return }
+                            // Store a short, accepted synthetic finding for semantic review.
+                            // Rejected output and all intermediate reasoning stay out of the trace.
+                            if outcome == "accepted", trial == .documents,
+                               data.frames[i].blocks.contains(where: { $0.exactBody == true }),
+                               let result = data.reports[id] {
+                                data.frames[i].verifiedFinding = String(result.report.prefix(300))
+                            }
+                            data.frames[i].hostCheck = outcome
+                            data.frames[i].hostWorker = worker
+                            data.frames[i].hostRound = round
+                        }
+                    }) {
+                        try await ModelGateway.$observeStop.withValue({ id, stop in
+                            audit.data.withLock { data in
+                                guard let i = data.frames.firstIndex(where: { $0.id == id }),
+                                      data.frames[i].stop == nil else { data.irregular = true; return }
+                                data.frames[i].stop = stop
+                            }
+                        }) {
+                            try await run()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static func logs(_ f: RealComponentFixture) async throws -> [UUID] {
@@ -257,9 +643,7 @@ struct OfflineMLXContinuityProbe {
             let binding = ComponentBinding(area: f.area.id, component: try #require(state.installed?.keys.first),
                                            kind: .connector, entry: "documents")
             try state.bind(binding)
-            let materials = ["Monday dispatch Birch31 confirmed 67 seats.",
-                             "Tuesday revision Juniper59 replaces Monday's plan with 54 seats.",
-                             "Oak77 is unrelated."]
+            let materials = logsText
             let docs = try materials.enumerated().map { index, text in
                 let bytes = Data(text.utf8)
                 let doc = LibraryDocument(binding: binding.id, name: "Dispatch-\(index + 1).md",
@@ -273,6 +657,222 @@ struct OfflineMLXContinuityProbe {
             state.revise()
             return docs.prefix(2).map(\.id)
         }
+    }
+
+    /// Synthetic isolation only. A fresh, explicitly shared two-document turn.
+    /// Preserve a real, metered parent lookup, but do NOT execute or rewrite
+    /// its output. The pair below is the test input to the delegation stage.
+    /// Never count this run as autonomous planning, even if the answers match.
+    private static func documentsStage(_ claim: ClaimedReply, gateway: ModelGateway,
+                                       registry: ComponentRegistry, documents: [UUID]) async throws -> WorkStatus {
+        let store = gateway.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        let state = await latest()
+        guard let model = state.replyProfile(for: claim.run), model.kind == .mlx,
+              let pin = state.context.requests[claim.run.id], pin.continuingTeam, pin.permitsSubagents,
+              pin.ordinaryHostOffer == nil, pin.pendingQuestion == nil, pin.steering.sequence == 0,
+              pin.projectWork == nil, pin.editIntent == nil, pin.selection?.delivery == nil,
+              pin.selection?.analysisDocuments == nil, pin.selection?.agentTools == nil,
+              documents.count == 2, Set(documents).count == 2,
+              pin.selection?.documents == documents, pin.selection?.approved == documents,
+              state.context.mail[pin.taskID] == nil,
+              !state.context.calls.values.contains(where: { $0.taskID == pin.taskID }),
+              try !claim.reserveFinalAnswer(in: state, for: model)
+        else { throw ObsoleteAttempt() }
+        try claim.validate(in: state, model: model)
+        guard try await !store.hasPriorSubagents(claim) else { throw ObsoleteAttempt() }
+        let clock = LookupClock()
+        let prep = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: true)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
+        guard base.currentMessage.text.utf8.elementsEqual(Trial.documents.question.utf8),
+              base.currentMessage.sourceMessageID == pin.origin else { throw ObsoleteAttempt() }
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model, registry: registry,
+                                         base: base, now: clock.now, componentStore: store, componentHost: gateway.host)
+        turn.allowsDelegation = true
+        let steering = try turn.syncSteering(in: state)
+        var decision = AgentLoop()
+        let now = clock.now()
+        let next = decision.next(eligible: turn.needsLookup && !steering.noLookup,
+                                 consumed: state.consumedLookups(for: pin.taskID), reads: turn.reads,
+                                 now: now, deadline: now + LookupLimits.callDuration, steps: [], completed: [])
+        turn.recheckTarget(in: state)
+        guard case .lookup(let deadline) = next,
+              case .request(let request) = try turn.prepareLookup(model: model),
+              !turn.subagentMenu.isEmpty else { throw ObsoleteAttempt() }
+        let plan = try request.incorporating(steering, model: model)
+        var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+        policy.timeLookup(until: deadline, clock: clock, continuing: pin.permitsContinuedPlanning)
+        let parent = try await prep.lookup(policy, deadline: deadline)
+        try await gateway.account(parent, owner: claim.owner)
+        let after = await latest()
+        try policy.validate(after)
+        try policy.checkDeadline()
+        guard let charged = after.context.calls[parent.id],
+              charged.taskID == pin.taskID, charged.attemptID == claim.owner.attemptID,
+              charged.modelID == model.id, charged.purpose == .lookup, charged.subagent == nil,
+              charged.dispatchedAt != nil, charged.receivedAt != nil,
+              after.context.requests[pin.taskID]?.pendingQuestion == nil,
+              try !claim.reserveFinalAnswer(in: after, for: model, proposedCalls: documents.count)
+        else { throw ObsoleteAttempt() }
+        if policy.localLookupWatch != nil { turn.beginReadWindow() }
+
+        // Controlled intervention starts here. Same goal as the published
+        // template. Only the two current, independently approved identifiers.
+        let preset = documents.indices.map {
+            SubagentProtocol.Assignment(goal: "Check the original and cite the relevant facts",
+                                        read: nil, source: "D\($0 + 1)")
+        }
+        var jobs = try await turn.delegate(preset, latest: latest, claim: claim)
+        try await prep.validateTeam(&jobs, turn: &turn, model: model)
+        guard jobs.count == documents.count, jobs.indices.allSatisfy({
+            jobs[$0].material == .document(documents[$0]) && jobs[$0].progress.sourceOrdinal == $0 + 1 &&
+                jobs[$0].progress.stage == .queued
+        }) else { throw ObsoleteAttempt() }
+        decision.finish()
+        var checkpoint = TaskCheckpoint(claim: claim, step: 1)
+        checkpoint.evidence = try turn.evidence()
+        checkpoint.decision = decision
+        checkpoint.accounted = await latest().consumedLookups(for: pin.taskID)
+        checkpoint.device = pin.deviceID
+        checkpoint.teamJobs = jobs
+        try await prep.record(checkpoint, turn: turn, phase: .searching, reason: nil)
+        try await prep.collaborate(jobs, turn: &turn, model: model, step: checkpoint.step)
+
+        // The real collaboration path merges only the host-verified reports
+        // still fitting beside their mandatory original passages.
+        let live = await latest()
+        try claim.validate(in: live, model: model)
+        guard live.context.requests[pin.taskID]?.steering.sequence == 0,
+              live.context.requests[pin.taskID]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
+        turn.recheckTarget(in: live)
+        turn.confirmedNoAssistants = live.noAssistantLaunchRecorded(pin.taskID)
+        var final = try prep.reviewedReply(&turn, review: nil, model: model)
+        let usage = prep.lookupUsage(in: live)
+        final.trace.inputTokens = usage.inputTokens
+        final.trace.calls = usage.calls + 1
+        let delivery = try DispatchPolicy(claim: claim, model: model, plan: final, registry: registry).metered(in: live)
+        guard delivery.plan.presentationOffer?.kinds.contains("canvas") != true else { throw ObsoleteAttempt() }
+        let result: CallResult
+        do {
+            result = try await gateway.invoke(delivery)
+        } catch ModelExecutionError.outputLimit {
+            // Preserve the failed stage and its measured worker results even
+            // when there is no final text. Never retry or synthesize an answer.
+            let reason = ModelExecutionError.outputLimit.errorDescription ?? "The model could not complete the request."
+            try await store.update { state in
+                try state.stopReply(claim, status: .failed, reason: reason)
+            }
+            return .failed
+        }
+        do {
+            let before = await latest()
+            try delivery.validate(before, verifyFiles: false)
+            let (prepared, _) = try await before.checkedReply(claim: claim, result: result, plan: delivery.plan,
+                workspace: gateway.host.directory, compile: CanvasRunner.checkSyntax)
+            defer { withExtendedLifetime(prepared) {} }
+            try delivery.validate(await latest())
+            let coverage = delivery.plan.coverage
+            try await store.update { state in
+                try delivery.validate(state, verifyFiles: false)
+                state.context.finalCoverage = (claim.run.id, coverage.verified, coverage.missing)
+                try state.completeReply(claim, model: model, result: result, trace: delivery.plan.trace,
+                                        history: delivery.plan.input.history, prepared: prepared)
+            }
+            await store.scheduleChatCardExpiry(claim.run.id)
+            return .completed
+        } catch {
+            try await gateway.account(result, owner: claim.owner)
+            throw error
+        }
+    }
+
+    static func stagedListLookup(_ r: ModelRequest, model: ModelProfile,
+                                 pin: ContextRequest, call: ModelCallRecord,
+                                 admitted: [UUID: RealComponentFixture.Package]) throws -> ModelRequest {
+        let menu = r.context.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
+        guard model.kind == .mlx, r.provider == .mlx, r.apiKey == nil, r.cloudMethod == nil,
+              r.model == model.model, r.requiresCompleteOutput, r.homePurpose == nil,
+              pin.modelID == model.id, pin.selection == nil, pin.permitsDefaultTools,
+              pin.basis?.defaultTools == true, !pin.permitsSubagents,
+              call.taskID == pin.taskID, call.attemptID == pin.attemptID, call.modelID == model.id,
+              call.purpose == .lookup, call.subagent == nil, call.dispatchedAt != nil, call.receivedAt == nil,
+              r.context.currentMessage.sourceMessageID == pin.origin,
+              r.context.currentMessage.text.utf8.elementsEqual(Trial.ordinary.question.utf8),
+              r.context.userUpdates.isEmpty, admitted.count == 2,
+              Set(admitted.values) == Set(RealComponentFixture.Package.allCases),
+              menu.count == admitted.count, Set(menu.map(\.handle)).count == menu.count
+        else { throw ModelExecutionError.invalidConfiguration }
+
+        let input = try r.context.appendingInstructions("""
+        For this lookup step, act as the reader. Use the read_operation offers in this request. \
+        If evidence is missing and a permitted list read can provide it, propose that read now. \
+        Use one requests array. Each read needs its own exact handle, an input object with \
+        an integer limit and any exact filter, and a column alongside input. Select fields \
+        from that handle only. Do not broaden the requested scope. If no read is needed or \
+        none is authorized, use the existing answer action.
+        """)
+        guard input.blocks == r.context.blocks,
+              ContextBudget(model: model, purpose: .lookup).accommodates(input)
+        else { throw ModelExecutionError.inputLimit }
+        var copy = ModelRequest(provider: r.provider, endpoint: r.endpoint, model: r.model,
+            apiKey: r.apiKey, context: input, maxOutputTokens: r.maxOutputTokens,
+            cloudMethod: r.cloudMethod, localModel: r.localModel,
+            requiresCompleteOutput: r.requiresCompleteOutput, greedyLocalDecoding: r.greedyLocalDecoding,
+            prefersDirectLocalResponse: r.prefersDirectLocalResponse)
+        copy.presentationFallbackHeader = r.presentationFallbackHeader
+        copy.localCanvasHeader = r.localCanvasHeader
+        copy.localDraft = r.localDraft
+        copy.recordsLocalFailureUsage = r.recordsLocalFailureUsage
+        copy.homePurpose = r.homePurpose
+        copy.rejectsProviderRefusal = r.rejectsProviderRefusal
+        copy.requiresSingleToolMessage = r.requiresSingleToolMessage
+        try copy.validate()
+        return copy
+    }
+
+    static func installChangedLists(_ f: RealComponentFixture) async throws -> [RealComponentFixture.Enabled] {
+        let sources = try await RealComponentFixture.$emptyLists.withValue([.tasks, .notes]) {
+            try await [f.install(.tasks), f.install(.notes)]
+        }
+        try await f.service.store.update { state in
+            try #require(state.context.requests.isEmpty && state.context.calls.isEmpty)
+            for source in sources {
+                let pkg = source.package
+                let installed = try #require(state.installed?[source.key])
+                let binding = try #require(state.bindings?.first { $0.id == source.connector })
+                let settings = try #require(state.components.settings[source.connector])
+                try #require(settings["operations"]?.strings == ["list"])
+                try #require(settings["dataset"]?.uuid == source.dataset)
+                let save = try #require(installed.definition(binding)?["operations"]?.list.first {
+                    $0["id"] == .string("save")
+                })
+                var data = try #require(state.components.datasets[source.dataset])
+                try #require((data.records[pkg.rawValue] ?? []).isEmpty)
+                let target = pkg == .tasks ? "Cedar" : "Lake"
+                let field = pkg == .tasks ? "status" : "body"
+                let replacement = CJ.string(pkg == .tasks ? "open" : "Tide")
+                var edited = 0
+                for seed in pkg.records {
+                    var row = try #require(seed.objectValue)
+                    if row["title"] == .string(target) {
+                        try #require(row[field] == .string(pkg == .tasks ? "done" : "Drift"))
+                        row[field] = replacement
+                        edited += 1
+                    }
+                    let input = CJ.object(["records": .array([.object(row)]), "revision": .int(data.revision)])
+                    try ComponentSchema.check(input, try #require(save["input"]))
+                    _ = try data.perform(try #require(save["execution"]), input: input,
+                        effects: Set(save["effects"]?.strings ?? []), installation: try #require(installed.installation))
+                }
+                try data.validate()
+                let rows = try #require(data.records[pkg.rawValue])
+                try #require(edited == 1 && rows.compactMap { $0["id"]?.text } == pkg.ids)
+                try #require(rows.first { $0["title"] == .string(target) }?[field] == replacement)
+                state.components.datasets[source.dataset] = data
+            }
+            state.revise()
+        }
+        return sources
     }
 
     @Test func run() async throws {
@@ -301,9 +901,11 @@ struct OfflineMLXContinuityProbe {
             let documents: [UUID]
             if trial == .documents {
                 sources = []
-                documents = try await Self.logs(f)
+                let ordered = try await Self.logs(f)
+                documents = options.variant == "reverse" ? Array(ordered.reversed()) : ordered
             } else {
-                sources = try await [f.install(.tasks), f.install(.notes)]
+                if options.variant == "values" { sources = try await Self.installChangedLists(f) }
+                else { sources = try await [f.install(.tasks), f.install(.notes)] }
                 documents = []
             }
             let initial = await store.snapshot()
@@ -358,6 +960,11 @@ struct OfflineMLXContinuityProbe {
                 let index = frames.withLock { $0.append(frame); return $0.count - 1 }
                 do {
                     var actual = request
+                    if options.variant == "lookup-stage", index == 0 {
+                        let id = try #require(ModelGateway.currentCallID)
+                        let row = try #require(await store.snapshot().context.calls[id])
+                        actual = try Self.stagedListLookup(request, model: model, pin: pin, call: row, admitted: admitted)
+                    }
                     if options.directReply && !request.requiresCompleteOutput && !request.prefersDirectLocalResponse {
                         let pending = await store.snapshot().context.calls.values.filter {
                             $0.taskID == task && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id &&
@@ -403,24 +1010,26 @@ struct OfflineMLXContinuityProbe {
                 localGenerate: options.inspect ? inspect : nil)
             let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                        localModels: library, client: client)
-            let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                       registry: f.registry, useLoop: true, web: Offline(), terminal: Offline())
-            // Successful completion purges temporary excerpts. Observe immutable
-            // snapshots while the model runs, without changing the dispatch clock.
-            let observed = Mutex<[UUID: CJ]>([:])
-            let observe = Task {
-                while !Task.isCancelled {
-                    let rows = await store.snapshot().agentReceipts(task)
-                    observed.withLock { seen in for (id, row) in rows { seen[id] = row } }
-                    try await Task.sleep(for: .milliseconds(100))
+            let audit = Capture()
+            var monitoring = f.registry
+            monitoring.onOperation = { op in
+                guard op.scope.run == task && op.scope.device == sender && op.scope.attempt == pin.attemptID else { return }
+                let selected = op.target.flatMap { documents.firstIndex(of: $0) }.map { $0 + 1 }
+                let table = op.target.flatMap { admitted[$0]?.rawValue }
+                audit.data.withLock {
+                    $0.operations.append(Operation(operationID: op.id, callID: ModelGateway.currentCallID,
+                        action: op.action, result: op.outcome.rawValue, selected: selected, table: table))
                 }
             }
+            let registry = monitoring
+            let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+                                       registry: registry, useLoop: true, web: Offline(), terminal: Offline())
             let timeline = Mutex<[Timing]>([])
             let mark: @Sendable (String, Int?) -> Void = { label, count in
                 let ms = Int((start.duration(to: .now) / .milliseconds(1)).rounded())
-                timeline.withLock { $0.append(Timing(ms: ms, milestone: label, tokens: count)) }
+                timeline.withLock { $0.append(Timing(callID: ModelGateway.currentCallID, ms: ms, milestone: label, tokens: count)) }
             }
-            let status = await MLXCompetitionEvent.$report.withValue({ event in
+            let status = try await MLXCompetitionEvent.$report.withValue({ event in
                 switch event {
                 case .queued(let window): mark("queued", window)
                 case .acquired: mark("acquired", nil)
@@ -431,42 +1040,50 @@ struct OfflineMLXContinuityProbe {
                 default: break
                 }
             }) {
-                await ListReadProbe.$observe.withValue({ id, event in
-                    guard id == task else { return }
-                    switch event {
-                    case .invoking: mark("gateway-entered", nil)
-                    case .returned: mark("gateway-returned", nil)
-                    case .selector(_, let action, _, let rejected):
-                        let name = admitted[action.binding.id]?.rawValue ?? "unrecognized"
-                        mark((rejected ? "rejected-" : "selected-") + name, nil)
-                    default: break
+                try await Self.dispatch(task: task, trial: trial, tables: admitted, audit: audit, mark: mark) {
+                    if options.variant == "documents-stage" {
+                        return try await Self.documentsStage(claim, gateway: gateway, registry: registry, documents: documents)
                     }
-                }) { await runtime.run() }
+                    return await runtime.run()
+                }
             }
-            observe.cancel()
-            _ = await observe.result
             let elapsed = Int((start.duration(to: .now) / .milliseconds(1)).rounded())
             let end = await store.snapshot()
             try end.validateSubagentCalls()
             let progress = try await f.service.taskProgress(task, after: 0, deviceID: sender)
             let workers = progress.summary?.subagents ?? []
             try #require(workers.allSatisfy { $0.local && $0.sentToCloud != true })
-            let entries = end.context.calls.values.filter { $0.taskID == task && $0.dispatchedAt != nil }
-                .sorted { $0.reservedAt < $1.reservedAt }
-            let calls = try entries.map { entry in
+            let captured = audit.data.withLock { $0 }
+            let booked = end.context.calls.filter { $0.value.taskID == task && $0.value.dispatchedAt != nil }
+            let dispatchIDs = captured.frames.map(\.id).filter { booked[$0] != nil }
+            try #require(!captured.irregular && dispatchIDs.count == booked.count && Set(dispatchIDs) == Set(booked.keys))
+            let entries = dispatchIDs.compactMap { booked[$0] }
+            let calls = try zip(dispatchIDs, entries).map { id, entry in
                 try #require(entry.modelID == model.id && entry.attemptID == claim.owner.attemptID &&
                     (entry.networkBytes ?? 0) == 0)
                 let worker = entry.subagent?.id.flatMap { id in workers.first { $0.id == id }?.ordinal }
                 try #require(entry.subagent?.id == nil || worker != nil)
-                return Call(purpose: entry.purpose.rawValue, worker: worker, round: entry.subagent?.round,
+                if let frame = captured.frames.first(where: { $0.id == id }), frame.hostCheck != nil {
+                    try #require(frame.hostWorker == worker && frame.hostRound == entry.subagent?.round)
+                    if frame.blocks.contains(where: { $0.original != nil }) {
+                        try #require((frame.hostCheck == "accepted") == (frame.reportCheck == "valid"))
+                    }
+                }
+                if let assignment = entry.subagent {
+                    let expected = try assignment.seal(id: id, record: entry, pin: pin)
+                    try #require(expected == entry.subagentSeal)
+                }
+                return Call(id: id, purpose: entry.purpose.rawValue, worker: worker, round: entry.subagent?.round,
                     received: entry.receivedAt != nil, boundReport: entry.teamResultDigest != nil,
                     networkBytes: entry.networkBytes, input: entry.inputTokens, output: entry.outputTokens)
             }
-            let rows = observed.withLock { seen in
-                for (id, row) in end.agentReceipts(task) { seen[id] = row }
-                return Array(seen.values)
-            }
-            let receipts = try rows.map { row in
+            let receipts = try captured.rows.map { call, receipt, row in
+                let key = try #require(row["actionKey"]?.stringValue)
+                let expected = try OperationGateway.operationID(TaskBasis.fingerprint([task.uuidString, key, "preview"]))
+                try #require(expected == receipt && row["source"] == .string("agent"))
+                if let call {
+                    try #require(booked[call]?.purpose == .lookup && booked[call]?.receivedAt != nil)
+                }
                 let id = try #require(row["binding"]?.uuid)
                 let table = try #require(admitted[id])
                 let preview = try #require(row["preview"]?.stringValue)
@@ -474,18 +1091,42 @@ struct OfflineMLXContinuityProbe {
                 try #require(row["status"] == .string("excerpt"))
                 let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self, from: Data(preview.utf8))
                 let details = try AppJSON.decoder().decode(CJ.self, from: Data(preview.utf8))
+                let source = try #require(sources.first { $0.connector == id && $0.package == table })
+                let dataset = try #require(initial.components.datasets[source.dataset])
+                if pin.basis?.defaultTools == true {
+                    try #require(row["previewDataset"]?.uuid == source.dataset &&
+                                 row["previewRevision"]?.intValue == dataset.revision)
+                }
                 let fields = Set(page.items.flatMap { Array(($0.objectValue ?? [:]).keys) })
                 // Projected cells may match several rows. Never manufacture
                 // a unique identity for a repeated field such as "open".
+                let actualRows = try #require(dataset.records[table.rawValue])
                 let matches = try page.items.map { item in
                     let cells = try #require(item.objectValue)
                     try #require(!cells.isEmpty)
-                    return table.records.enumerated().compactMap { i, row in
+                    return actualRows.enumerated().compactMap { i, row in
                         cells.allSatisfy { row[$0.key] == $0.value } ? i + 1 : nil
                     }
                 }
-                return Receipt(table: table.rawValue, rows: page.items.count, total: page.total,
+                let replies = captured.frames.filter { frame in
+                    booked[frame.id]?.purpose == .reply && frame.blocks.contains { $0.receipt == receipt }
+                }.map(\.id)
+                let trace = end.context.traces[task]?.sources.contains {
+                    $0.location.id == id && $0.location.position == "operation/list/\(dataset.revision)/\(LocalImport.digest(Data(preview.utf8)))"
+                } ?? false
+                let title = details["applied"]?["titleEquals"]?.stringValue
+                let field = table == .tasks ? "status" : "body"
+                let target = table == .tasks ? "Cedar" : "Lake"
+                let expectedRows = actualRows.filter { $0["title"] == .string(target) }
+                let value = expectedRows.first?[field]
+                let exact = expectedRows.count == 1 && value != nil && title == target && page.total == 1 &&
+                    !page.partial && fields == [field] && page.items.count == 1 && page.items[0][field] == value
+                let positions = call.flatMap { captured.proposals[$0] }?.filter { $0.value == key }.keys.sorted() ?? []
+                return Receipt(id: receipt, callID: call, requestPositions: positions, replyCalls: replies, trace: trace,
+                    table: table.rawValue, rows: page.items.count, total: page.total,
                     partial: page.partial, offset: details["applied"]?["offset"]?.intValue,
+                    titleEquals: title.flatMap { table.titles.contains($0) ? $0 : "other" },
+                    limit: details["applied"]?["limit"]?.intValue, expectedCell: exact,
                     matchingRows: matches, fields: fields.sorted(), markers: Self.markers(preview))
             }
             for source in sources {
@@ -542,7 +1183,8 @@ struct OfflineMLXContinuityProbe {
                 progress: progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") },
                 workers: workers.map(Worker.init), receipts: receipts, elapsedMS: elapsed, answer: owner.answer,
                 noSubtasksDispatched: both, negotiated: true,
-                inspected: options.inspect ? frames.withLock { $0 } : nil)
+                inspected: options.inspect ? frames.withLock { $0 } : nil, audit: captured.frames, variant: options.variant,
+                operations: captured.operations)
         }
         try JSONEncoder().encode(report).write(to: root.appending(path: "report.json"), options: .withoutOverwriting)
     }
