@@ -415,6 +415,9 @@ struct OfflineMLXContinuityProbe {
             let blocks: [Source]
             var stop: String?
             var display: Display?
+            // Instruction visibility is separate from the independently joined
+            // receipts. The text of an original can never set this observation.
+            var hostDispatchNotice: Bool?
             var actionEnvelope: Envelope?
             var verifiedFinding: String?
             var replyBytes: Int?
@@ -510,6 +513,10 @@ struct OfflineMLXContinuityProbe {
                     questionExact: input.currentMessage.text.utf8.elementsEqual(trial.question.utf8),
                     instructionBytes: rules.utf8.count, historyCount: input.history.count, menu: names,
                     markers: markers((try? input.reviewableText()) ?? ""), blocks: input.blocks.map(block)))
+                if role == "reply", trial == .documents {
+                    frames[frames.count - 1].hostDispatchNotice = rules.split(whereSeparator: \.isNewline)
+                        .contains { $0.hasPrefix("Host dispatch record: ") }
+                }
                 return
             }
             guard let n = frames.firstIndex(where: { $0.id == id }), frames[n].replyBytes == nil else {
