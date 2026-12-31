@@ -60,6 +60,11 @@ struct ContinuingTeamRuntimeTests {
     private static let unavailable = "Local only. The second check did not produce a verified report."
     private static let incomplete = "The requested checks were incomplete. No unsupported findings included."
     private static let partial = "Some checks were omitted. Only the included checks were considered."
+    private static let plainWithReferences = """
+    **Local check** — 35 [R1] → 29 [R2]
+    - Revision: −6
+    - Details: see the two dispatch logs.
+    """
     private static let generated = "The original count was 35."
     private static let timedOut = "The check timed out. No finding is available."
 
@@ -428,7 +433,7 @@ struct ContinuingTeamRuntimeTests {
                 #expect(checks == nil && !wire.contains("Finding-"))
                 if !scenario.withoutTeam { #expect(instructions.contains(none)) }
                 #expect(instructions.contains("chose to answer directly") == (scenario == .direct || scenario == .display))
-                return answer
+                return scenario == .display ? plainWithReferences : answer
             }
             #expect(!instructions.contains(none))
             let packet = try #require(checks)
@@ -474,6 +479,7 @@ struct ContinuingTeamRuntimeTests {
                 #expect(result.quotes.map(\.text) == [notes[doc]])
                 #expect(result.quotes.map(\.citation) == [original.citation])
             }
+            if scenario == .finishDisplay { return plainWithReferences }
             if scenario == .crowded { return partial }
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
@@ -906,6 +912,7 @@ struct ContinuingTeamRuntimeTests {
         let page = try await final.taskProgress(id, after: 0, deviceID: peer)
         let completed = try #require(page.summary)
         let expected = switch scenario {
+        case .display, .finishDisplay: Self.plainWithReferences
         case .crowded: Self.partial
         case .generating: Self.generated
         case .stalled: Self.timedOut

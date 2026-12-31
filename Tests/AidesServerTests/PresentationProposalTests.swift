@@ -50,6 +50,27 @@ struct PresentationProposalTests {
         #expect(!PresentationProposal.parse(bare, offer: offer).text.contains("alert(1)"))
     }
 
+    @Test func optionalDocumentDisplayDoesNotRequireAnEnvelopeForPlainText() throws {
+        // Ordinary document synthesis does not authorize a canvas. Reference
+        // labels here are inert text, even when the model chose display.
+        let docs = PresentationOffer(kinds: ["markdown", "code", "citation", "chart", "file", "table"],
+                                     sources: ["R1", "R2"])
+        let text = "Review complete. [R1] and [R2]\n\n**Latest** 29\n\n- Change: −6."
+        let token = try #require(docs.header.split(separator: " ").last)
+        for mode in [docs, PresentationOffer(kinds: [])] {
+            let plain = PresentationProposal.parse(text, offer: mode)
+            #expect(plain.isPlainAnswer && plain.blocks.isEmpty)
+            #expect(plain.text.utf8.elementsEqual(text.utf8))
+            for damaged in [text + "\n" + docs.header, docs.header + "\n" + text,
+                            text + #"\n{"blocks":[{"kind":"citation","source":"R1"}]}"#,
+                            #"{"summary":"partial","blocks":["#] {
+                let invalid = PresentationProposal.parse(damaged, offer: mode)
+                #expect(!invalid.isPlainAnswer && invalid.blocks.isEmpty)
+                #expect(!invalid.text.contains(token) && !invalid.text.contains("Review complete"))
+            }
+        }
+    }
+
     @Test func ordinaryJSONStaysByteExactRegardlessOfSourceAvailability() {
         let modes: [PresentationOffer?] = [
             nil, PresentationOffer(kinds: ["markdown", "canvas", "chart"]),
