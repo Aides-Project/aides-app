@@ -123,6 +123,23 @@ struct ApprovalMenuTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
+    func sendArrowFitsTheExistingControl() throws {
+        #expect(ChatSendIcon.symbol == "arrow.up.to.line.compact")
+        try #require(NSImage(systemSymbolName: ChatSendIcon.symbol, accessibilityDescription: nil) != nil)
+        for size in [11, 13, 20] {
+            let icon = ChatSendIcon().environment(\.desktopTypography, DesktopTypography(ui: size))
+            let glyph = try #require(ImageRenderer(content: icon).cgImage)
+            #expect((1..<32).contains(glyph.width) && (1..<32).contains(glyph.height))
+            for disabled in [false, true] {
+                let button = Button {} label: { icon }
+                    .buttonStyle(ChatSendButtonStyle()).disabled(disabled)
+                let image = try #require(ImageRenderer(content: button).cgImage)
+                #expect(image.width == 32 && image.height == 32)
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
     func modelTruncatesBeforeTheToolbarWraps() throws {
         let chat = Chat(title: "Preview", role: .task, projectID: UUID(), areaID: UUID())
         for language in [AppLanguage.english, .simplifiedChinese] {
@@ -140,7 +157,7 @@ struct ApprovalMenuTests {
                         let toolbar = ChatComposerToolbar(minimumModelWidth: type.uiSize * 7.5) {
                             leading
                             modelButton
-                            Button {} label: { Image(systemName: "paperplane.fill") }
+                            Button {} label: { ChatSendIcon() }
                                 .buttonStyle(ChatSendButtonStyle())
                         }
                         .environment(\.desktopTypography, type)

@@ -94,7 +94,7 @@ struct ChatFollowUpButtons: View {
                         .accessibilityHidden(true)
                 }
                 Button { send(mode) } label: {
-                    Image(systemName: "paperplane.fill").desktopUIFont(.title3,weight:.semibold)
+                    ChatSendIcon()
                 }
                 .buttonStyle(ChatSendButtonStyle())
                 .accessibilityLabel(mode.sendLabel)

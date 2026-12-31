@@ -91,6 +91,14 @@ struct ChatToolbarButtonStyle: ButtonStyle {
     }
 }
 
+struct ChatSendIcon: View {
+    static let symbol = "arrow.up.to.line.compact"
+
+    var body: some View {
+        Image(systemName: Self.symbol).desktopUIFont(.title3, weight: .semibold)
+    }
+}
+
 struct ChatSendButtonStyle: ButtonStyle {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled

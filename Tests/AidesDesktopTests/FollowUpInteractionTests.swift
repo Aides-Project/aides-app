@@ -627,6 +627,12 @@ struct FollowUpInteractionTests {
                                    : ["Summarize the comparison.","Quick question: Which weekday comes after Tuesday? Then continue.","List the dates."]
                     for (i, text) in texts.enumerated() {
                         let editor = try await type(text,in:window)
+                        if i == 0 {
+                            try await window.waitForElement {
+                                $0.accessibilityIdentifier?() == "chat-follow-up-send" && $0.isAccessibilityEnabled?() == true
+                            }
+                            try capture(window,prefix+"-send")
+                        }
                         try pressReturn(editor,flags:i == 1 ? .command : [])
                         try await window.settle {
                             peer.attempts.count == i+1 && editor.string.isEmpty && !peer.workspace.isWorking

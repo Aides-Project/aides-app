@@ -698,7 +698,7 @@ struct HomeAgentPage: View {
     @ViewBuilder private func sendControl(_ destination: HomeAgentReading.Target, allowed: Bool) -> some View {
         if sending { ProgressView().controlSize(.small) }
         Button { submit(destination) } label: {
-            Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+            ChatSendIcon()
         }
         .buttonStyle(ChatSendButtonStyle())
         .accessibilityLabel(L10n.text("Ask Home Agent"))

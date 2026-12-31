@@ -906,7 +906,7 @@ struct ChatView: View {
             Button {
                 sendDraft(approval)
             } label: {
-                Image(systemName: "paperplane.fill").desktopUIFont(.title3, weight: .semibold)
+                ChatSendIcon()
             }
             .buttonStyle(ChatSendButtonStyle())
             .accessibilityIdentifier("chat-send-draft")
