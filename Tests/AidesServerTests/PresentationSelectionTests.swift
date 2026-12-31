@@ -8,7 +8,8 @@ import Testing
 struct PresentationSelectionTests {
     private func plan(_ question: String, provider: ProviderKind = .mlx, window: Int = 8192,
                       purpose: ContextPurpose = .reply, sources: Bool = false, mail: Bool = false,
-                      localOnly: Bool = false, locale: String? = nil) -> ContextPlan {
+                      localOnly: Bool = false, locale: String? = nil,
+                      team: Bool = false, plainDocumentReply: Bool = false) -> ContextPlan {
         let model = ModelProfile(name: "Fixture", kind: provider, endpoint: "", model: "test", contextLength: window)
         let input = ModelContext(applicationInstructions: "System",
             history: [.init(role: .user, text: "Make an interactive calculator")],
@@ -25,8 +26,36 @@ struct PresentationSelectionTests {
             dependencies.mandatory = [source]
         }
         var plan = ContextPlan(purpose: purpose, input: input, trace: trace, dependencies: dependencies)
-        plan.selectPresentation(for: model, locale: locale)
+        plan.selectPresentation(for: model, locale: locale, team: team, plainDocumentReply: plainDocumentReply)
         return plan
+    }
+
+    @Test func localDocumentPlainChoiceKeepsTheStrictDeliveryBoundary() throws {
+        let task = "Review the selected references."
+        let plain = plan(task, sources: true, team: true, plainDocumentReply: true)
+        let gate = try #require(plain.presentationOffer)
+        #expect(gate.kinds.isEmpty && gate.sources.isEmpty)
+        #expect(!plain.input.applicationInstructions.contains(PresentationHeader.marker))
+        #expect(plain.input.currentMessage.text == task && plain.input.blocks.map(\.text) == ["SOURCE-CONTENT"])
+        #expect(plain.prefersDirectLocalResponse)
+        let rich = plan(task, sources: true, team: true)
+        let offer = try #require(rich.presentationOffer)
+        #expect(!offer.kinds.isEmpty && rich.input.applicationInstructions.contains(offer.header))
+        #expect(rich.input.blocks.map(\.text) == plain.input.blocks.map(\.text))
+        for text in ["Answer\n" + offer.header, gate.header + "\n{}", #"{"blocks":[],"summary":"not a response"}"#,
+                     #"{"script":"run()","initialState":{}}"#, "AIDES-PRESENTA"] {
+            let filtered = PresentationProposal.parse(text, offer: gate)
+            #expect(!filtered.isPlainAnswer && filtered.blocks.isEmpty && !filtered.text.contains(text))
+        }
+        for text in ["Verified from the original.", #"{"status":"open"}"#] {
+            let result = PresentationProposal.parse(text, offer: gate)
+            #expect(result.isPlainAnswer && result.text == text && result.blocks.isEmpty)
+        }
+        for other in [plan(task, sources: true, plainDocumentReply: true),
+                      plan(task, provider: .openAI, sources: true, team: true, plainDocumentReply: true)] {
+            let unchanged = try #require(other.presentationOffer)
+            #expect(!unchanged.kinds.isEmpty && other.input.applicationInstructions.contains(unchanged.header))
+        }
     }
 
     @Test(arguments: [ProviderKind.mlx, .openAI, .claude, .chatGPT, .xAI, .gemini, .qwen, .deepSeek, .miniMax])

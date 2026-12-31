@@ -268,8 +268,18 @@ struct TurnPreparation: Sendable {
                 }
                 if decision.teamFeedback == .pending { decision.teamFeedback = .spent }
                 if repairingList { decision.listFeedback = .spent }
-                if pin.continuingTeam, !turn.subagentMenu.isEmpty,
-                   SubagentProtocol.invalidChoiceEnvelope(result.output.text) {
+                let menu = turn.subagentMenu
+                let localDocuments = model.kind == .mlx && !menu.isEmpty && !turn.mappedDocuments.isEmpty &&
+                    plan.input.applicationInstructions.contains(menu)
+                if localDocuments, (try? SubagentProtocol.object(result.output.text)) == ["action": .string("display")] {
+                    // A request for the optional reply syntax ends planning.
+                    // The ordinary fitted-source eligibility checks still apply.
+                    turn.choseDirectAnswer = true
+                    decision.finish()
+                    phase = turn.missingCount > 0 ? .gap : .ready
+                    if turn.missingCount > 0 { reason = .insufficientEvidence }
+                } else if pin.continuingTeam, !menu.isEmpty,
+                          SubagentProtocol.invalidChoiceEnvelope(result.output.text) {
                     // Failure precedes both interpreters. Discard the whole
                     // frame, including any ambiguously repeated assignment.
                     guard decision.teamFeedback == nil, result.output.text.utf8.count <= 4096
@@ -293,10 +303,10 @@ struct TurnPreparation: Sendable {
                     #endif
                     turn.listCorrection = nil
                     if facts.answer {
-                        let menu = staged.subagentMenu
                         turn.choseDirectAnswer = !menu.isEmpty &&
-                            plan.input.applicationInstructions.hasSuffix(menu) &&
+                            (localDocuments || plan.input.applicationInstructions.hasSuffix(menu)) &&
                             (try? SubagentProtocol.object(result.output.text)) == ["action": .string("answer")]
+                        turn.chosePlainDocumentReply = localDocuments && turn.choseDirectAnswer
                     }
                     phase = decision.observe(facts)
                     if facts.missing > 0 { reason = .insufficientEvidence }

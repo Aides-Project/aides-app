@@ -16,7 +16,7 @@ struct ContinuingTeamRuntimeTests {
         case extended, crowded, solo, rejectedQuote, cancelChild, reopen, lost, workerLimit, coordinatorLimit
         case workerBudget, coordinatorBudget
         case generating, stalled
-        case direct, invalid, corrected, headlessSolo
+        case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
@@ -39,7 +39,7 @@ struct ContinuingTeamRuntimeTests {
         }
 
         var noWorkers: Bool {
-            withoutTeam || self == .direct || self == .invalid || self == .invalidAgain
+            withoutTeam || self == .direct || self == .display || self == .invalid || self == .invalidAgain
         }
 
         var withoutTeam: Bool { self == .solo || self == .headlessSolo }
@@ -256,7 +256,7 @@ struct ContinuingTeamRuntimeTests {
             for rejected in ["unframed-rejected-finding", "ForgedFinding"] {
                 #expect(!instructions.contains(rejected) && !wire.contains(rejected))
             }
-            #expect(!wire.contains("untrusted-choice-92"))
+            #expect(!wire.contains("untrusted-choice-92") && !wire.contains("CrossCopy-Elm-29"))
             let device = blocks.filter { $0.citation == DeviceTurn.citation }
             let delegated = instructions.contains("Read-only subagent") || instructions.contains("Subagent coordinator")
             if delegated {
@@ -327,7 +327,16 @@ struct ContinuingTeamRuntimeTests {
                     #expect(!instructions.contains("D\(count + 1) in selected document order"))
                     let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(#"{"spawn":"#) })
                     #expect(!sample.contains("...") && !sample.contains("…"))
-                    let batch = try #require(try SubagentProtocol.spawn(String(sample), local: false, continuing: true))
+                    let mapped = instructions.contains(#"{"action":"display"}"#)
+                    let menu = (1...count).map { "D\($0)" }
+                    if mapped {
+                        #expect(sample.hasPrefix(#"{"spawn":{"#))
+                        #expect(throws: SubagentProtocol.Invalid.self) {
+                            _ = try SubagentProtocol.spawn(String(sample), local: true, continuing: true)
+                        }
+                    }
+                    let batch = try #require(try SubagentProtocol.spawn(String(sample), local: mapped, continuing: true,
+                                                                       documents: mapped ? menu : []))
                     #expect(batch.compactMap(\.source) == (1...min(2, count)).map { "D\($0)" })
                     #expect(batch.allSatisfy { !$0.goal.isEmpty && $0.read == nil })
                 }
@@ -346,6 +355,15 @@ struct ContinuingTeamRuntimeTests {
                     if scenario == .invalidAgain { return trailing }
                 }
                 if scenario == .direct { return #"{"action":"answer"}"# }
+                if scenario == .display { return #"{"action":"display"}"# }
+                if scenario == .deniedGoal {
+                    return #"{"spawn":{"D1":"CrossCopy-Elm-29","D2":"Check revised count"}}"#
+                }
+                if scenario == .corrected, instructions.contains(#"{"action":"display"}"#) {
+                    // Reverse the object order. The stable menu ordinal,
+                    // assigned original and eventual receipt must still agree.
+                    return #"{"spawn":{"D2":"Check revised count","D1":"Check original count"}}"#
+                }
                 if scenario == .invalid {
                     // Reject the whole batch before starting D1. The extra
                     // installed original is outside this delegation grant.
@@ -364,7 +382,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario.noWorkers {
                 #expect(checks == nil && !wire.contains("Finding-"))
                 if !scenario.withoutTeam { #expect(instructions.contains(none)) }
-                #expect(instructions.contains("chose to answer directly") == (scenario == .direct))
+                #expect(instructions.contains("chose to answer directly") == (scenario == .direct || scenario == .display))
                 return answer
             }
             #expect(!instructions.contains(none))
@@ -396,6 +414,11 @@ struct ContinuingTeamRuntimeTests {
                     #expect(row.result == nil && row.status == .timedOut)
                     continue
                 }
+                if scenario == .deniedGoal && index == 0 {
+                    #expect(row.goal.isEmpty && row.status == .cancelled && row.result == nil && row.previous == nil)
+                    #expect(row.canCorrect != true)
+                    continue
+                }
                 if index == 1 && (scenario == .cancelChild || scenario == .rejectedQuote) {
                     #expect(row.result == nil && row.status == (scenario == .cancelChild ? .cancelled : .failed))
                     continue
@@ -410,7 +433,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
             if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope { return incomplete }
-            return scenario == .cancelChild || scenario == .rejectedQuote ? unavailable : answer
+            return scenario == .cancelChild || scenario == .rejectedQuote || scenario == .deniedGoal ? unavailable : answer
         }
     }
 
@@ -473,6 +496,22 @@ struct ContinuingTeamRuntimeTests {
             #expect(location.contextLength == window)
             #expect(request.apiKey == nil && request.cloudMethod == nil)
             let context = request.context
+            let worker = context.applicationInstructions.contains("Read-only subagent")
+            #expect(context.localDocumentCheck == worker)
+            if worker {
+                let body = try context.currentTextWithReferences()
+                let questionIndex = try #require(body.range(of: question))
+                let original = try #require(context.blocks.first { $0.kind == .reference })
+                let documentIndex = try #require(body.range(of: original.text))
+                let assignmentIndex = try #require(body.range(of: "Assigned check"))
+                #expect(questionIndex.upperBound < documentIndex.lowerBound && documentIndex.upperBound < assignmentIndex.lowerBound)
+                #expect(context.currentMessage.text == question)
+                #expect(try context.reviewableText().hasSuffix(body))
+                #expect(try context.inputBytes() == context.applicationInstructions.utf8.count + body.utf8.count)
+            } else if context.applicationInstructions.contains("chose to answer directly") {
+                #expect(request.prefersDirectLocalResponse)
+                #expect(context.applicationInstructions.contains(PresentationHeader.marker) == (provider.scenario == .display))
+            }
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 #expect(request.prefersDirectLocalResponse)
             }
@@ -790,7 +829,7 @@ struct ContinuingTeamRuntimeTests {
         case .crowded: Self.partial
         case .generating: Self.generated
         case .stalled: Self.timedOut
-        case .rejectedQuote, .cancelChild: Self.unavailable
+        case .rejectedQuote, .cancelChild, .deniedGoal: Self.unavailable
         case .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: Self.incomplete
         default: Self.answer
         }
@@ -831,17 +870,23 @@ struct ContinuingTeamRuntimeTests {
             #expect(await provider.workers.isEmpty)
             #expect(await provider.coordination == 0)
             let invalid = page.events.contains { $0.phase == .gap && $0.reason == .invalidLookup }
-            #expect(invalid == (scenario != .direct))
+            #expect(invalid == (scenario != .direct && scenario != .display))
             return
         }
         let children = try #require(completed.subagents)
         let sent = await provider.workers
         let assignments = provider.assignments
-        try #require(children.count == assignments && sent.count == assignments)
+        try #require(children.count == assignments && sent.count == assignments - (scenario == .deniedGoal ? 1 : 0))
         #expect(children.compactMap(\.sourceOrdinal) == (0..<assignments).map { $0 % count + 1 })
         #expect(children.allSatisfy { $0.continuing && $0.local == (route == .mlx) && $0.source == .document })
         for (index, child) in children.enumerated() {
             let handoffs = rows.filter { $0.subagent?.id == child.id }
+            if scenario == .deniedGoal && index == 0 {
+                #expect(child.stage == .cancelled && child.round == 1 && child.modelCalls == 0)
+                #expect(handoffs.isEmpty && sent[index] == nil)
+                #expect(!publicData.contains("CrossCopy-Elm-29"))
+                continue
+            }
             let rounds = scenario.sendsCorrection ? [1, 2] :
                 scenario == .extended && index == 0 ? [1, 2, 3, 4] : [1]
             #expect(sent[index] == rounds)
@@ -913,6 +958,37 @@ struct ContinuingTeamRuntimeTests {
     @Test(arguments: Route.allCases, [Scenario.direct, .invalid, .solo, .headlessSolo, .invalidAgain])
     func noWorkerStarted(_ route: Route, _ scenario: Scenario) async throws {
         try await exercise(scenario, route: route, window: 32_768)
+    }
+
+    @Test func mappedCheckCannotForwardASiblingFactOrCancelItsPeer() async throws {
+        let results = Mutex<[Int: String]>([:])
+        try await SubagentProtocol.$observeValidation.withValue({ _, ordinal, round, reason in
+            #expect(round == 1)
+            results.withLock { $0[ordinal] = reason }
+        }) {
+            try await exercise(.deniedGoal, route: .mlx)
+        }
+        let checked = results.withLock { $0 }
+        #expect(checked == [1:"goalDenied", 2:"accepted"])
+    }
+
+    @Test func displayChoiceIsAnAnswerWithoutChecks() async throws {
+        try await exercise(.display, route: .mlx)
+    }
+
+    @Test func mappedDocumentsDispatchOnlyAfterAnEntireFreshProposal() async throws {
+        let events = Mutex<[UUID: Int]>([:])
+        try await SubagentProtocol.$observeValidation.withValue({ id, ordinal, round, reason in
+            #expect(round == 1 && reason == "accepted")
+            events.withLock { values in
+                #expect(values[id] == nil)
+                values[id] = ordinal
+            }
+        }) {
+            try await exercise(.corrected, route: .mlx, window: 32_768)
+        }
+        let dispatched = events.withLock { $0.values.sorted() }
+        #expect(dispatched == [1, 2])
     }
 
     @Test(arguments: Route.allCases, [Scenario.corrected, .duplicateKey, .trailingComma])

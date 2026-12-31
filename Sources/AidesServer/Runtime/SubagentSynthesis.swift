@@ -9,7 +9,8 @@ extension TurnSession {
               root["spawn"] != nil else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
-            return try SubagentProtocol.spawn(text, local: local, continuing: request.continuingTeam)
+            return try SubagentProtocol.spawn(text, local: local, continuing: request.continuingTeam,
+                                               documents: mappedDocuments)
         } catch { throw SubagentProtocol.Invalid() }
     }
 

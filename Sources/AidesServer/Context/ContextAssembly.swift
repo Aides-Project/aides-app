@@ -274,6 +274,9 @@ extension TurnSession {
             Cite the relevant original names and facts, flag conflicts and unchecked parts, and ask if necessary. \
             For separate extracts, check constraints across originals yourself. A condition inside one source may be private to that source.
             """
+            if request.continuingTeam {
+                instructions += "\nA failed or cancelled check provides no verification. It does not invalidate an included original. Read the actual values there yourself and distinguish your findings from reports."
+            }
         } else if !lookup, request.permitsSubagents {
             if confirmedNoAssistants {
                 instructions += "\nHost dispatch record: No assistant was started. No assistant report is available. Answer as the main model using only the sources supplied to you."
@@ -351,7 +354,8 @@ extension TurnSession {
                 request.editIntent == nil && request.editBlock == nil && request.handoffDigest == nil &&
                 request.sensitiveReply == nil && !dependencies.deviceOperation
             plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas,
-                                    locale: request.componentLocale, team: request.continuingTeam)
+                                    locale: request.componentLocale, team: request.continuingTeam,
+                                    plainDocumentReply: chosePlainDocumentReply)
         }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.
