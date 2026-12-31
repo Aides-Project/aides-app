@@ -16,7 +16,7 @@ extension TurnPreparation {
             guard row.id == jobs[index].progress.id, row.continuing, row.round == 1,
                   row.stage == .queued || row.stage == .cancelled else { throw ObsoleteAttempt() }
             let validSource = try row.stage == .queued && turn.validTeamSource(for: jobs[index])
-            let validGoal = validSource && jobs[index].permitsGoal(jobs[index].goal, in: parent)
+            let validGoal = validSource && jobs[index].permitsAssignment(in: parent)
             #if DEBUG
             let reason = row.stage == .cancelled ? "alreadyCancelled" :
                 (!validSource ? "sourceInvalid" : (validGoal ? "accepted" : "goalDenied"))
@@ -29,6 +29,7 @@ extension TurnPreparation {
             let closed = try await gateway.store.updateSubagent(claim, event: .finish(row.id, .cancelled))
             jobs[index].progress = closed[index]
             jobs[index].goal = ""
+            jobs[index].fixedGoal = nil
             jobs[index].mayReadNext = false
         }
     }
@@ -58,7 +59,7 @@ extension TurnPreparation {
                   (job.previous == nil) == (job.previousCall == nil),
                   row.isFinished || row.stage == .queued else { throw CheckpointError() }
             if row.isFinished && !job.canCorrect && job.result == nil && job.previous == nil { continue }
-            guard try turn.validTeamSource(for: job), job.permitsGoal(job.goal, in: parent) else {
+            guard try turn.validTeamSource(for: job), job.permitsAssignment(in: parent) else {
                 throw CheckpointError()
             }
             try job.verifyQuotes(in: parent)

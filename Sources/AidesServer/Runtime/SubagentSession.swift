@@ -279,7 +279,7 @@ extension SubagentSession {
                     }
                     for id in ids {
                         let job = jobs[id - 1]
-                        guard try turn.validTeamSource(for: job), job.permitsGoal(job.goal, in: current.parent)
+                        guard try turn.validTeamSource(for: job), job.permitsAssignment(in: current.parent)
                         else { throw CheckpointError() }
                         try job.verifyQuotes(in: current.parent)
                     }
@@ -332,6 +332,7 @@ extension SubagentSession {
                         job.result = nil
                         job.resultCall = nil
                         job.goal = goal
+                        job.fixedGoal = nil
                         let updated = try await store.updateSubagent(claim, event: .followUp(job.progress.id),
                                                                      job: continuing ? job : nil)
                         guard let next = updated.first(where: { $0.id == job.progress.id }),

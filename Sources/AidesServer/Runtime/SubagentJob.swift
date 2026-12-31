@@ -12,6 +12,7 @@ struct SubagentJob: Codable, Sendable {
     var progress: SubagentProgress
     let material: Material
     var goal: String
+    var fixedGoal: SubagentProtocol.FixedGoal?
     var messageSource: String?
     var locations = Set<SourceLocation>()
     var mayReadNext = false
@@ -64,6 +65,21 @@ struct SubagentJob: Codable, Sendable {
             blocks.contains(where: { $0.citation == item.id })
         }.map(\.location))) else { throw SubagentProtocol.Invalid() }
         return blocks
+    }
+
+    /// A fixed instruction contains no text from the planner. Validate the
+    /// binding instead of guessing that its words came from another file.
+    /// A missing tag (including earlier checkpoints) takes the custom path.
+    func permitsAssignment(in parent: ContextPlan) -> Bool {
+        guard let fixedGoal else { return permitsGoal(goal, in: parent) }
+        guard progress.local, progress.continuing, case .document = material,
+              progress.source == .document, progress.sourceOrdinal != nil,
+              messageSource == nil, locations.isEmpty, priorChecks.isEmpty,
+              progress.round == 1 || (progress.round == 2 && correctingReport),
+              goal.utf8.elementsEqual(fixedGoal.rawValue.utf8),
+              SubagentMessage(parent.input.currentMessage.text).allows(goal: goal, source: nil),
+              let assigned = try? references(in: parent) else { return false }
+        return assigned.count == 1
     }
 
     func permitsGoal(_ candidate: String, in parent: ContextPlan, otherReports: [String] = [],
@@ -156,7 +172,7 @@ struct SubagentSession: Sendable {
         var message = parent.input.currentMessage
         if let job {
             let input = SubagentMessage(message.text)
-            guard job.permitsGoal(job.goal, in: parent) else { throw SubagentProtocol.Invalid() }
+            guard job.permitsAssignment(in: parent) else { throw SubagentProtocol.Invalid() }
             message = .init(role: .user, text: try input.project(source: job.messageSource),
                             localOnly: message.localOnly, sourceMessageID: message.sourceMessageID)
         }

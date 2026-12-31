@@ -162,7 +162,8 @@ private struct TeamInbox: Codable {
               job.progress.ordinal == kept.progress.ordinal, job.progress.source == kept.progress.source,
               job.progress.sourceOrdinal == kept.progress.sourceOrdinal,
               job.material == kept.material, job.messageSource == kept.messageSource,
-              job.locations == kept.locations, job.goal.utf8.elementsEqual(kept.goal.utf8),
+              job.locations == kept.locations, job.fixedGoal == kept.fixedGoal,
+              job.goal.utf8.elementsEqual(kept.goal.utf8),
               job.priorChecks == kept.priorChecks, job.previous == kept.previous,
               job.previousCall == kept.previousCall, !job.requestedPage,
               job.result == nil, job.resultCall == nil else { throw CheckpointError() }
@@ -319,9 +320,11 @@ extension TaskLedger {
                   prior.invalidReportCall == job.invalidReportCall, prior.correctionRound == job.correctionRound,
                   prior.locations == job.locations else { throw CheckpointError() }
             if case .followUp = change {
-                guard prior.resultCall != nil, job.previousCall == prior.resultCall else { throw CheckpointError() }
+                guard job.fixedGoal == nil, prior.resultCall != nil,
+                      job.previousCall == prior.resultCall else { throw CheckpointError() }
             } else {
-                guard prior.goal.utf8.elementsEqual(job.goal.utf8), prior.previousCall == job.previousCall,
+                guard prior.fixedGoal == job.fixedGoal, prior.goal.utf8.elementsEqual(job.goal.utf8),
+                      prior.previousCall == job.previousCall,
                       let key = job.resultCall, state.context.calls[key]?.attemptID == box.attempt
                 else { throw CheckpointError() }
             }

@@ -2660,7 +2660,8 @@ extension TurnSession {
             let number = assignment.source.flatMap { Int($0.dropFirst()) }
             jobs.append(.init(progress: .init(id: UUID(), ordinal: jobs.count + 1, local: local,
                                                source: source, sourceOrdinal: number, continuing: request.continuingTeam),
-                              material: material, goal: assignment.goal, messageSource: inline))
+                              material: material, goal: assignment.goal, fixedGoal: assignment.fixedGoal,
+                              messageSource: inline))
         }
         guard let componentStore else { throw ObsoleteAttempt() }
         try await componentStore.updateSubagent(claim, event: .spawn(jobs.map(\.progress)))
@@ -2740,6 +2741,7 @@ extension TurnSession {
     func validTeamSource(for job: SubagentJob) throws -> Bool {
         guard request.continuingTeam, request.permitsSubagents, !usedWorkspace, mailSources.isEmpty,
               job.progress.continuing, job.progress.local == local, job.locations.count <= job.progress.round,
+              job.fixedGoal == nil || request.basis?.target.provider == .mlx,
               base.currentMessage.sourceMessageID == request.origin,
               selection?.sharedSubagentInput?.matches(base.currentMessage.text) == true else { return false }
         switch job.material {

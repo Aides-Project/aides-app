@@ -19,7 +19,7 @@ struct ContinuingTeamRuntimeTests {
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case remap, mapTwice, badMap, finishDisplay, mixedDisplay
-        case checkBatch, checkMixed, checkUnknown, checkReopen, checkCorrection, checkWithoutGrant, checkNotOffered
+        case checkBatch, checkCustomGoal, checkMixed, checkUnknown, checkReopen, checkCorrection, checkWithoutGrant, checkNotOffered
         case lateQuote, repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
@@ -47,6 +47,7 @@ struct ContinuingTeamRuntimeTests {
                 self == .mapTwice || self == .badMap || self == .checkMixed || self == .checkUnknown || self == .checkNotOffered
         }
 
+        var deniesFirstGoal: Bool { self == .deniedGoal || self == .checkCustomGoal }
         var withoutTeam: Bool { self == .solo || self == .headlessSolo || self == .checkWithoutGrant }
         var pairedHost: Bool { self == .direct || self == .repairReports || self == .repairEnvelope || self == .solo }
     }
@@ -423,6 +424,9 @@ struct ContinuingTeamRuntimeTests {
                 if scenario == .badMap {
                     return #"{"spawn":{"D1":{"goal":"One"},"D3":{"goal":"untrusted-choice-92"}}}"#
                 }
+                if scenario == .checkCustomGoal {
+                    return #"{"spawn":{"D1":"Check this document","D2":"Check revised count"}}"#
+                }
                 if scenario == .deniedGoal {
                     return #"{"spawn":{"D1":"CrossCopy-Elm-29","D2":"Check revised count"}}"#
                 }
@@ -481,7 +485,7 @@ struct ContinuingTeamRuntimeTests {
                     #expect(row.result == nil && row.status == .timedOut)
                     continue
                 }
-                if scenario == .deniedGoal && index == 0 {
+                if scenario.deniesFirstGoal && index == 0 {
                     #expect(row.goal.isEmpty && row.status == .cancelled && row.result == nil && row.previous == nil)
                     #expect(row.canCorrect != true)
                     continue
@@ -501,7 +505,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
             if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope && scenario != .lateQuote { return incomplete }
-            return scenario == .cancelChild || scenario == .rejectedQuote || scenario == .deniedGoal ? unavailable : answer
+            return scenario == .cancelChild || scenario == .rejectedQuote || scenario.deniesFirstGoal ? unavailable : answer
         }
     }
 
@@ -591,7 +595,7 @@ struct ContinuingTeamRuntimeTests {
                     #expect(context.applicationInstructions.contains(record))
                 case .crowded:
                     #expect(!completedChecks && !context.applicationInstructions.contains("Host report record:"))
-                case .deniedGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
+                case .deniedGoal, .checkCustomGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
                      .repeatBadReport, .stalled, .mixedRepair, .repairBudget:
                     #expect(!completedChecks)
                     let missingAll = [.keepFailedReports, .stalled, .repairBudget].contains(provider.scenario)
@@ -624,7 +628,7 @@ struct ContinuingTeamRuntimeTests {
         })
     }
 
-    private static func documents(_ registry: ComponentRegistry, chat: Chat, count: Int,
+    private static func documents(_ registry: ComponentRegistry, chat: Chat, count: Int, scenario: Scenario,
                                   in state: inout ServerState) throws -> [UUID] {
         state.app.chats = [chat]
         try registry.install(LocalImport(at: ComponentTests.library), state: &state)
@@ -633,7 +637,10 @@ struct ContinuingTeamRuntimeTests {
         binding.eligible = true
         try state.bind(binding)
         let docs = try (Array(notes.prefix(count)) + [withheld]).enumerated().map { i, text in
-            let bytes = Data(text.utf8)
+            // A sibling can contain words in the fixed check instruction.
+            // The same phrase in a model-authored goal must still be refused.
+            let overlap = i == 1 && [.checkBatch, .checkReopen, .checkCorrection, .checkCustomGoal].contains(scenario)
+            let bytes = Data((text + (overlap ? " This document was signed." : "")).utf8)
             let doc = LibraryDocument(binding: binding.id, name: "Log-\(i).md", digest: LocalImport.digest(bytes), version: 1)
             let file = registry.file(doc.id)
             try LocalImport.makeDirectory(file.deletingLastPathComponent())
@@ -730,7 +737,7 @@ struct ContinuingTeamRuntimeTests {
                 board.profiles = [profile, DeviceProfile(peer, alias: "Fixture sender")]
                 state.devices = board
             }
-            return try Self.documents(registry, chat: chat, count: count, in: &state)
+            return try Self.documents(registry, chat: chat, count: count, scenario: scenario, in: &state)
         }
         let snapshot = await service.store.snapshot()
         let target = try #require(ChatModelRoute(model, in: snapshot.app))
@@ -956,7 +963,7 @@ struct ContinuingTeamRuntimeTests {
         case .crowded: Self.partial
         case .generating: Self.generated
         case .stalled: Self.timedOut
-        case .rejectedQuote, .cancelChild, .deniedGoal: Self.unavailable
+        case .rejectedQuote, .cancelChild, .deniedGoal, .checkCustomGoal: Self.unavailable
         case .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: Self.incomplete
         default: Self.answer
         }
@@ -1003,12 +1010,12 @@ struct ContinuingTeamRuntimeTests {
         let children = try #require(completed.subagents)
         let sent = await provider.workers
         let assignments = provider.assignments
-        try #require(children.count == assignments && sent.count == assignments - (scenario == .deniedGoal ? 1 : 0))
+        try #require(children.count == assignments && sent.count == assignments - (scenario.deniesFirstGoal ? 1 : 0))
         #expect(children.compactMap(\.sourceOrdinal) == (0..<assignments).map { $0 % count + 1 })
         #expect(children.allSatisfy { $0.continuing && $0.local == (route == .mlx) && $0.source == .document })
         for (index, child) in children.enumerated() {
             let handoffs = rows.filter { $0.subagent?.id == child.id }
-            if scenario == .deniedGoal && index == 0 {
+            if scenario.deniesFirstGoal && index == 0 {
                 #expect(child.stage == .cancelled && child.round == 1 && child.modelCalls == 0)
                 #expect(handoffs.isEmpty && sent[index] == nil)
                 #expect(!publicData.contains("CrossCopy-Elm-29"))
@@ -1106,13 +1113,14 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(scenario, route: .mlx, window: 32_768)
     }
 
-    @Test func mappedCheckCannotForwardASiblingFactOrCancelItsPeer() async throws {
+    @Test(arguments: [Scenario.deniedGoal, .checkCustomGoal])
+    func mappedCheckCannotForwardASiblingFactOrCancelItsPeer(_ scenario: Scenario) async throws {
         let results = Mutex<[Int: String]>([:])
         try await SubagentProtocol.$observeValidation.withValue({ _, ordinal, round, reason in
             #expect(round == 1)
             results.withLock { $0[ordinal] = reason }
         }) {
-            try await exercise(.deniedGoal, route: .mlx)
+            try await exercise(scenario, route: .mlx)
         }
         let checked = results.withLock { $0 }
         #expect(checked == [1:"goalDenied", 2:"accepted"])

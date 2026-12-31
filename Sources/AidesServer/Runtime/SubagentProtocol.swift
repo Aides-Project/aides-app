@@ -42,10 +42,17 @@ enum SubagentProtocol {
     /// Only a signed inline comparison can produce this assignment.
     static let sectionCheck = "Check your section against all shared requirements. Show relevant calculations and totals, cite its exact evidence and flag missing inputs. Do not take any action."
 
+    /// Only the dedicated, argument-free check instruction owns this text.
+    /// A custom goal with the same bytes remains model-authored.
+    enum FixedGoal: String, Codable, Sendable {
+        case checkDocument = "Check this document"
+    }
+
     struct Assignment: Sendable {
         let goal: String
         let read: Lookup?
         let source: String?
+        var fixedGoal: FixedGoal?
     }
 
     static func spawn(_ output: String, local: Bool, continuing: Bool = false,
@@ -66,7 +73,7 @@ enum SubagentProtocol {
             // Use the published order even for a reversed or sparse subset.
             // Normal dispatch and restoration still validate every goal.
             return documents.filter(requested.contains).map {
-                Assignment(goal: "Check this document", read: nil, source: $0)
+                Assignment(goal: FixedGoal.checkDocument.rawValue, read: nil, source: $0, fixedGoal: .checkDocument)
             }
         }
         guard let value = fields["spawn"] else { return nil }
