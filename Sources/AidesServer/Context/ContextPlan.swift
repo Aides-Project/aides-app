@@ -358,11 +358,15 @@ struct ContextPlan: Sendable {
               budget.accommodates(enriched) else { return }
         // Keep the complete optional display contract. A factual synthesis
         // needs no envelope, nonce, or internal control fields in plain text.
-        if model.kind == .mlx, canvasInput == nil, reportCanvas == nil, team || includesCheckedList,
-           let plain = try? enriched.appendingInstructions(
-                "Default to a direct plain answer. Omit the display header and JSON unless a rich display is requested."
-           ), budget.accommodates(plain) {
-            enriched = plain
+        if model.kind == .mlx, canvasInput == nil, reportCanvas == nil, team || includesCheckedList {
+            // Only a fitted list receipt from a turn without delegation can
+            // establish the origin of these results. A menu alone cannot.
+            let direction = team
+                ? "Default to a direct plain answer. Omit the display header and JSON unless a rich display is requested."
+                : "Host table record: These results came directly from table tools. No assistants were dispatched. Follow the requested format. By default give the values directly in plain text, without a JSON wrapper or display header. Use the optional display protocol only for requested rich output."
+            if let plain = try? enriched.appendingInstructions(direction), budget.accommodates(plain) {
+                enriched = plain
+            }
         }
         guard let bytes = try? enriched.inputBytes() else { return }
         plainInput = input

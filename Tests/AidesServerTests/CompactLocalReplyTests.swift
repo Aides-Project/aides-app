@@ -32,6 +32,7 @@ struct CompactLocalReplyTests {
         #expect(answer.prefersDirectLocalResponse && !answer.includesCheckedList)
         #expect(answer.input.applicationInstructions.contains("Table reads were available. You chose to finish before reading them."))
         #expect(!standard.input.applicationInstructions.contains("Host lookup record:"))
+        #expect(!answer.input.applicationInstructions.contains("Host table record:"))
         #expect(answer.input.blocks.allSatisfy { $0.kind != .reference })
         answer.sideQuestionID = UUID()
         #expect(!answer.prefersDirectLocalResponse)
@@ -67,12 +68,34 @@ struct CompactLocalReplyTests {
             #expect(result["total"]?.intValue == (title == "Absent" ? 0 : 1))
             #expect(final.includesCheckedList && final.prefersDirectLocalResponse)
             #expect(!final.input.applicationInstructions.contains("Host lookup record:"))
+            // Refit both a live and a recovered receipt for a local model.
+            // The notice and display options must leave the source intact.
+            let local = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "offline-test")
+            var delivered = try current.plan(.reply, model: local)
+            let offer = try #require(delivered.presentationOffer)
+            #expect(offer.sources == [block.citation])
+            #expect(offer.kinds.contains("table") && offer.kinds.contains("chart"))
+            #expect(delivered.input.applicationInstructions.contains("Host table record:"))
+            #expect(delivered.input.applicationInstructions.contains("No assistants were dispatched."))
+            #expect(delivered.input.applicationInstructions.contains(offer.header))
+            #expect(delivered.input.blocks.first { $0.kind == .reference }?.text == block.text)
+            let data = #"{"status":"open"}"#
+            #expect(PresentationProposal.parse(data, offer: offer).text == data)
+            let payload = #"{"summary":"Checked","blocks":[{"kind":"markdown","text":"Checked"}]}"#
+            #expect(PresentationProposal.parse(payload, offer: offer).blocks.isEmpty)
+            #expect(PresentationProposal.parse(offer.header + "\n" + payload, offer: offer).blocks.count == 1)
+            let dropped = try delivered.trimOptional()
+            #expect(dropped && delivered.includesCheckedList && delivered.presentationOffer == nil)
+            #expect(!delivered.input.applicationInstructions.contains("Host table record:"))
+            #expect(delivered.input.blocks.first { $0.kind == .reference }?.text == block.text)
             final.sideQuestionID = UUID()
             #expect(!final.prefersDirectLocalResponse)
             final.sideQuestionID = nil
             let point = try #require(final.checkedListResults.first)
             final.checkedListResults = [.init(point.location, block.text + " ")]
             #expect(!final.includesCheckedList && !final.prefersDirectLocalResponse)
+            final.selectPresentation(for: local)
+            #expect(!final.input.applicationInstructions.contains("Host table record:"))
         }
         #expect(await latest().agentReceipts(claim.run.id).count == 1)
     }
