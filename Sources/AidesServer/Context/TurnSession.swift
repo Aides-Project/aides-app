@@ -2484,12 +2484,12 @@ extension TurnSession {
                     #""\#($0)":"Check the requested facts""#
                 }.joined(separator: ",")
                 var options = correctTeamFormat
-                    ? "\nInvalid choice format. Nothing was dispatched. Use one JSON object. Each document key occurs once. No extra text."
+                    ? "\nInvalid choice format. Nothing was dispatched. Make a fresh choice. A document goal must be a short string, never a nested job object. Use each document key once. No extra text."
                     : ""
                 options += """
 
                 You can start independent checks now. When asked for independent verification, start the checks first, then reconcile the reports yourself.
-                Choose documents by ID and write one short goal per chosen ID. Submit them together:
+                Map each chosen document ID directly to a short goal string. No nested job objects. Submit them together:
                 {"spawn":{\(entries)}}
                 Document sources: \(documents.joined(separator: ", ")) in selected document order. Each assistant receives the parent request and only its own original. Keep goals generic: no document names, IDs, quoted text or facts from other sources.
                 """

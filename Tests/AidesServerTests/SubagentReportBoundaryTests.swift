@@ -30,6 +30,28 @@ struct SubagentReportBoundaryTests {
         #expect(SubagentProtocol.reportIssue(raw, sources: sources, local: local) != nil)
     }
 
+    @Test func malformedDocumentGoalFeedbackIsLimitedToThePublishedMap() {
+        let keys = ["D1", "D2"]
+        let nested = #"{"spawn":{"D1":{"source":"D1","goal":"X"},"D2":{"goal":"Y","handle":"ignored"}}}"#
+        #expect(SubagentProtocol.invalidChoiceEnvelope(nested, documents: keys))
+        #expect(!SubagentProtocol.invalidChoiceEnvelope(nested))
+        #expect(!SubagentProtocol.invalidChoiceEnvelope(nested, documents: ["D1"]))
+        #expect(throws: SubagentProtocol.Invalid.self) {
+            _ = try SubagentProtocol.spawn(nested, local: true, continuing: true, documents: keys)
+        }
+        for raw in [
+            #"{"spawn":{"D1":"X","D2":{"goal":"Y"}}}"#,
+            #"{"spawn":{"D1":{"goal":"X"}},"action":"display"}"#,
+            #"{"spawn":{"D1":{"goal":"X"}},"requests":[]}"#,
+            #"{"spawn":{"D1":false}}"#, #"{"spawn":{"D1":" "}}"#, #"{"spawn":{}}"#
+        ] {
+            #expect(!SubagentProtocol.invalidChoiceEnvelope(raw, documents: keys))
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.spawn(raw, local: true, continuing: true, documents: keys)
+            }
+        }
+    }
+
     @Test func keyedDocumentsAreScopedAndAtomic() throws {
         let selected = ["D1", "D3"]
         let valid = #"{"spawn":{"D3":"Read final total","D1":"Read original count"}}"#

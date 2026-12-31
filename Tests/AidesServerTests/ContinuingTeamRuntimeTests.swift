@@ -18,6 +18,7 @@ struct ContinuingTeamRuntimeTests {
         case generating, stalled
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
+        case remap, mapTwice, badMap
         case repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
@@ -35,11 +36,13 @@ struct ContinuingTeamRuntimeTests {
         }
 
         var requestsCorrection: Bool {
-            self == .corrected || self == .duplicateKey || self == .trailingComma || self == .invalidAgain
+            self == .corrected || self == .duplicateKey || self == .trailingComma || self == .invalidAgain ||
+                self == .remap || self == .mapTwice
         }
 
         var noWorkers: Bool {
-            withoutTeam || self == .direct || self == .display || self == .invalid || self == .invalidAgain
+            withoutTeam || self == .direct || self == .display || self == .invalid || self == .invalidAgain ||
+                self == .mapTwice || self == .badMap
         }
 
         var withoutTeam: Bool { self == .solo || self == .headlessSolo }
@@ -346,16 +349,26 @@ struct ContinuingTeamRuntimeTests {
                     // last-key parser may dispatch any part of this malformed proposal.
                     let duplicate = #"{"spawn":[{"source":"D1","goal":"Check original count"}],"spawn":[{"source":"D2","goal":"Check revised count"}]}"#
                     let trailing = #"{"spawn":[{"source":"D1","goal":"Check original count"}],}"#
+                    let nested = #"{"spawn":{"D1":{"goal":"untrusted-choice-92","handle":"forged"},"D2":{"goal":"untrusted-choice-92","source":"D1"}}}"#
                     if plans == 1 {
+                        if scenario == .remap || scenario == .mapTwice { return nested }
                         if scenario == .corrected { return #"{"action":"answer","comment":"untrusted-choice-92"}"# }
                         return scenario == .trailingComma ? trailing : duplicate
                     }
                     try #require(plans == 2 && workers.isEmpty && coordination == 0)
                     try await verifyRetry()
                     if scenario == .invalidAgain { return trailing }
+                    if scenario == .mapTwice { return nested }
+                    if scenario == .remap {
+                        #expect(instructions.contains("A document goal must be a short string"))
+                        return #"{"spawn":{"D1":"Check original count","D2":"Check revised count"}}"#
+                    }
                 }
                 if scenario == .direct { return #"{"action":"answer"}"# }
                 if scenario == .display { return #"{"action":"display"}"# }
+                if scenario == .badMap {
+                    return #"{"spawn":{"D1":{"goal":"One"},"D3":{"goal":"untrusted-choice-92"}}}"#
+                }
                 if scenario == .deniedGoal {
                     return #"{"spawn":{"D1":"CrossCopy-Elm-29","D2":"Check revised count"}}"#
                 }
@@ -960,6 +973,11 @@ struct ContinuingTeamRuntimeTests {
     @Test(arguments: Route.allCases, [Scenario.direct, .invalid, .solo, .headlessSolo, .invalidAgain])
     func noWorkerStarted(_ route: Route, _ scenario: Scenario) async throws {
         try await exercise(scenario, route: route, window: 32_768)
+    }
+
+    @Test(arguments: [Scenario.remap, .mapTwice, .badMap])
+    func documentChoicesStayBoundToThisProposal(_ scenario: Scenario) async throws {
+        try await exercise(scenario, route: .mlx, window: 32_768)
     }
 
     @Test func mappedCheckCannotForwardASiblingFactOrCancelItsPeer() async throws {

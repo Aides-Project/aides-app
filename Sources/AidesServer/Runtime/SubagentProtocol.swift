@@ -16,10 +16,17 @@ enum SubagentProtocol {
 
     /// Check framing before either parser can collapse duplicate members.
     /// A structured request still needs the original per-channel checks.
-    static func invalidChoiceEnvelope(_ text: String) -> Bool {
+    static func invalidChoiceEnvelope(_ text: String, documents: [String] = []) -> Bool {
         guard text.utf8.count <= 4096,
               let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "choice").objectValue
         else { return true }
+        // A map of job objects is the wrong container for document
+        // goals. No member is recovered as an assignment. Leave unknown
+        // sources, mixed shapes and invalid goal text to strict rejection.
+        if fields.count == 1, !documents.isEmpty, let entries = fields["spawn"]?.objectValue,
+           !entries.isEmpty, entries.allSatisfy({ documents.contains($0.key) && $0.value.objectValue != nil }) {
+            return true
+        }
         return fields["action"] != nil && fields["requests"] == nil && fields["spawn"] == nil &&
             fields != ["action": .string("answer")]
     }
