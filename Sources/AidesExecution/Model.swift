@@ -2,6 +2,13 @@ import AidesCore
 import Foundation
 import Synchronization
 
+/// This signal carries no prompt, generated text, reasoning or token value.
+/// Only the request that installed the observer can extend its own idle timer.
+package enum LocalGenerationProgress {
+    @TaskLocal package static var observer: (@Sendable () -> Void)?
+    package static func advanced() { observer?() }
+}
+
 public enum ModelProvider: String, Codable, Sendable {
     case stub
     case mlx

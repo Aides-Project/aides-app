@@ -331,6 +331,7 @@ public actor MLXRuntime {
             // the preview even when generation later stops normally. Only
             // the template or the model may cross that boundary.
             try await beforeInference()
+            LocalGenerationProgress.advanced()
             #if DEBUG
             MLXCompetitionEvent.report?(.prefill(promptTokens))
             #endif
@@ -368,6 +369,7 @@ public actor MLXRuntime {
                 switch event {
                 case .chunk(let chunk):
                     if alreadyCancelled || expiry.withLock({ $0 != nil }) { continue }
+                    if !chunk.isEmpty { LocalGenerationProgress.advanced() }
                     outputBytes += chunk.utf8.count
                     if outputBytes > 1_048_576 {
                         worker.cancel()
@@ -395,6 +397,7 @@ public actor MLXRuntime {
                     #endif
                     break read
                 case .reasoning, .steering, .toolCall, .rejectedToolCall:
+                    if case .reasoning(let part) = event, !part.isEmpty { LocalGenerationProgress.advanced() }
                     #if DEBUG
                     Self.reviewAnswerBoundary?(false)
                     #endif
