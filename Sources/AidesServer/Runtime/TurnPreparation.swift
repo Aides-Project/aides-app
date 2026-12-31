@@ -271,6 +271,7 @@ struct TurnPreparation: Sendable {
                 let menu = turn.subagentMenu
                 let localDocuments = model.kind == .mlx && !menu.isEmpty && !turn.mappedDocuments.isEmpty &&
                     plan.input.applicationInstructions.contains(menu)
+                if localDocuments { turn.deliveredDocumentMenu = true }
                 if localDocuments, (try? SubagentProtocol.object(result.output.text)) == ["action": .string("display")] {
                     // A request for the optional reply syntax ends planning.
                     // The ordinary fitted-source eligibility checks still apply.

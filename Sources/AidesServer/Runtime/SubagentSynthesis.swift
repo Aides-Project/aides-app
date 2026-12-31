@@ -65,6 +65,22 @@ extension TurnSession {
                     else { throw SubagentProtocol.Invalid() }
                     if request.continuingTeam { try job.verifyQuotes(in: fitted) }
                 }
+                // Bind the execution statement to this complete payload only.
+                // Previous findings are useful evidence, but cannot stand in
+                // for a successful dispatch and report in the current round.
+                staged.completedDocumentChecks = nil
+                if model.kind == .mlx, request.continuingTeam, missing == 0, !compacted,
+                   let selected = request.selection?.documents, selected.count == jobs.count,
+                   Set(jobs.compactMap(\.resultCall)).count == jobs.count,
+                   jobs.allSatisfy({ $0.progress.stage == .completed && ($0.progress.modelCalls ?? 0) > 0 &&
+                                     $0.result != nil && $0.progress.continuing }),
+                   Set(jobs.compactMap({ job -> UUID? in
+                       if case let .document(id) = job.material { return id }
+                       return nil
+                   })) == Set(selected),
+                   let packet = staged.items.last, packet.required, packet.source.position == "subagents" {
+                    staged.completedDocumentChecks = (.init(packet.source, packet.text), jobs.count)
+                }
                 self = staged
                 return
             } catch let error where error is ModelExecutionError || error is SubagentProtocol.Invalid {

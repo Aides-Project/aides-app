@@ -339,6 +339,12 @@ struct ContinuingTeamRuntimeTests {
                     let menu = (1...count).map { "D\($0)" }
                     if mapped {
                         #expect(sample.hasPrefix(#"{"spawn":{"#))
+                        #expect(!instructions.contains(#"{"spawn":[{"#))
+                        #expect(!instructions.contains(#""op":"<operation>""#))
+                        #expect(instructions.contains(#"{"action":"answer"}"#))
+                        if instructions.contains("search_resources") {
+                            #expect(instructions.contains("Keep lookup and delegation in separate proposals"))
+                        }
                         #expect(throws: SubagentProtocol.Invalid.self) {
                             _ = try SubagentProtocol.spawn(String(sample), local: true, continuing: true)
                         }
@@ -532,10 +538,28 @@ struct ContinuingTeamRuntimeTests {
                 #expect(request.prefersDirectLocalResponse)
                 #expect(context.applicationInstructions.contains(PresentationHeader.marker) == (provider.scenario == .display))
             }
+            let completedChecks = context.applicationInstructions.contains("independent document checks already ran")
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
+                switch provider.scenario {
+                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope:
+                    let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
+                    #expect(context.applicationInstructions.contains(record))
+                case .crowded, .deniedGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
+                     .repeatBadReport, .stalled, .mixedRepair, .repairBudget:
+                    #expect(!completedChecks)
+                default: break
+                }
                 #expect(request.prefersDirectLocalResponse)
                 let optionalDisplay = context.applicationInstructions.contains(PresentationHeader.marker)
                 #expect(optionalDisplay == (provider.scenario == .finishDisplay))
+            } else {
+                #expect(!completedChecks)
+                if context.applicationInstructions.contains("No assistant was started."),
+                   [.invalid, .invalidAgain, .mapTwice, .badMap].contains(provider.scenario) {
+                    #expect(request.prefersDirectLocalResponse)
+                    #expect(!context.applicationInstructions.contains(PresentationHeader.marker))
+                    #expect(!context.applicationInstructions.contains("chose to answer directly"))
+                }
             }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {
                 #expect(context.applicationInstructions.contains("search_web"))

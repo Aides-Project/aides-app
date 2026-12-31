@@ -343,15 +343,16 @@ struct ContextPlan: Sendable {
     mutating func selectPresentation(for model: ModelProfile, reportCanvas: CanvasSummarySelection? = nil,
                                      locale: String? = nil, team: Bool = false,
                                      plainDocumentReply: Bool = false) {
-        guard plainInput == nil, ChatProjection.available,
-              let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas, locale: locale) else { return }
-        let budget = ContextBudget(model: model, purpose: purpose)
-        if plainDocumentReply, team, model.kind == .mlx, canvasInput == nil, reportCanvas == nil {
+        guard plainInput == nil, ChatProjection.available else { return }
+        if plainDocumentReply, team, purpose == .reply, model.kind == .mlx, canvasInput == nil, reportCanvas == nil {
             // Keep the strict output gate for orphaned markers and unframed
             // internal proposals. A plain answer advertises no token or kind.
-            presentationOffer = PresentationOffer(kinds: [], chinese: choice.offer.chinese)
+            presentationOffer = PresentationOffer(kinds: [], chinese: locale?.lowercased().hasPrefix("zh") == true)
             return
         }
+        guard let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas, locale: locale)
+        else { return }
+        let budget = ContextBudget(model: model, purpose: purpose)
         guard var enriched = try? input.appendingInstructions(choice.guidance),
               budget.accommodates(enriched) else { return }
         // Keep the complete optional display contract. A factual synthesis

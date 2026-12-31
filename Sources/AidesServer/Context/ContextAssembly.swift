@@ -326,6 +326,27 @@ extension TurnSession {
             guard messages == orderedMessagePicks, messages.count == interval.ids.count,
                   fitted.history.isEmpty, fitted.blocks.count == blocks.count else { throw ModelExecutionError.inputLimit }
         }
+        var failedDocumentPlan = false
+        if !lookup, !privateTurn, request.continuingTeam, model.kind == .mlx,
+           let documents = request.selection?.documents, !documents.isEmpty {
+            let originals = Set(fitted.blocks.compactMap { block -> UUID? in
+                guard block.kind == .reference, let uses = dependencies.blocks[block.citation],
+                      uses.count == 1, let use = uses.first, dependencies.mandatory.contains(use),
+                      case .document(let id, _, .full) = use else { return nil }
+                return id
+            })
+            if Set(documents).isSubset(of: originals) {
+                failedDocumentPlan = deliveredDocumentMenu && planningIncomplete && confirmedNoAssistants && !teamSummary
+                if teamSummary, let checks = completedDocumentChecks, checks.count == documents.count,
+                   fitted.blocks.contains(where: { $0.kind == .progress && $0.citation == "checks" &&
+                       checks.packet == VerifiedEvidence.Point(checks.packet.location, $0.text) }) {
+                    let fact = "Host dispatch record: \(checks.count) independent document checks already ran for this request. Each returned a report with quotations matched to its own original. You are now giving the final answer. Check the findings against those originals."
+                    if let marked = try? fitted.appendingInstructions(fact), budget.accommodates(marked) {
+                        fitted = marked
+                    }
+                }
+            }
+        }
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         if !lookup {
@@ -355,7 +376,7 @@ extension TurnSession {
                 request.sensitiveReply == nil && !dependencies.deviceOperation
             plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas,
                                     locale: request.componentLocale, team: request.continuingTeam,
-                                    plainDocumentReply: chosePlainDocumentReply)
+                                    plainDocumentReply: chosePlainDocumentReply || failedDocumentPlan)
         }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.
