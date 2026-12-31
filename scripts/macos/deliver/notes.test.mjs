@@ -7,8 +7,8 @@ import { catalog, releaseBody } from './notes.mjs'
 
 const draft={
   version:'2.0.1',
-  en:{added:['Pin a widget.'],improved:[],fixed:['Keep [links](test) as text.'],upgrade:['Back up first.']},
-  zh:{added:['固定小组件。'],improved:[],fixed:['将链接保留为文本。'],upgrade:['请先备份。']}
+  en:{added:['Pin a widget.'],improved:['Resize widgets.'],fixed:['Keep [links](test) as text.']},
+  zh:{added:['固定小组件。'],improved:['调整小组件尺寸。'],fixed:['将链接保留为文本。']}
 }
 const archived={...draft,version:'2.0.0',tag:'v2.0.0',commit:'a'.repeat(40),publishedAt:'2024-06-01T10:11:12Z'}
 
@@ -26,10 +26,11 @@ test('legacy history and a tag-only release render an English GitHub body from t
   history(draft)
   const body=releaseBody('v2.0.1','github',{root})
   assert.equal(body,releaseBody('2.0.1','github',{root}))
+  assert.deepEqual(body.match(/^### .+$/gm),['### Added','### Improved','### Fixed'])
   assert.match(body,/### Added\n\n- Pin a widget\./)
   assert.doesNotMatch(body,/\p{Script=Han}/u)
   assert.ok(body.includes('\\[links\\](test)'))
-  assert.doesNotMatch(body,/Improved|改进|2024-|https:|2\.0\.0/)
+  assert.doesNotMatch(body,/Upgrade|改进|2024-|https:|2\.0\.0/)
   assert.match(releaseBody('2.0.0','github',{root}),/Aides 2\.0\.0/)
   assert.match(releaseBody('v2.0.0','github',{root,commit:archived.commit}),/Aides 2\.0\.0/)
   assert.throws(()=>releaseBody('v2.0.0','github',{root,commit:'b'.repeat(40)}),/archived facts/)
@@ -39,10 +40,11 @@ test('legacy history and a tag-only release render an English GitHub body from t
   assert.throws(()=>releaseBody('v2.0.1-rc.1','github',{root}),/Invalid stable/)
 })
 
-test('production requires the matching bilingual preview with upgrade instructions',t=>{
+test('production requires the matching bilingual preview with three sections',t=>{
   const {root,history,preview}=fixture(t)
   preview(draft)
   const body=releaseBody('v2.0.1','production',{root})
+  assert.doesNotMatch(body,/\p{Script=Han}|### Upgrade/u)
   assert.match(body,/https:\/\/aides.dev\/changelog\/2.0.1/)
   assert.match(body,/https:\/\/aides.dev\/zh\/changelog\/2.0.1/)
   assert.throws(()=>releaseBody('2.0.1','github',{root}),/Missing approved/)
@@ -51,7 +53,7 @@ test('production requires the matching bilingual preview with upgrade instructio
   preview(archived)
   assert.throws(()=>catalog(root),/publication facts/)
   preview({...draft,en:{...draft.en,upgrade:[]},zh:{...draft.zh,upgrade:[]}})
-  assert.throws(()=>catalog(root),/upgrade/)
+  assert.throws(()=>catalog(root),/unknown section/)
   preview(draft)
   history(draft)
   assert.throws(()=>catalog(root),/Duplicate/)
@@ -62,6 +64,7 @@ test('duplicate and incomplete facts, unsafe text, untranslated rows and ambiguo
   for (const patch of [
     {version:'2.0.0'},{tag:'2.0.1'},{...archived,version:'2.0.1'},
     {...archived,version:'2.0.1',tag:'2.0.1',publishedAt:'2024-02-30T12:00:00Z'},
+    {en:{...draft.en,fixed:[]},zh:{...draft.zh,fixed:[]}},
     {zh:null},{zh:{...draft.zh,added:[]}},{en:{...draft.en,other:[]}},
     ...['  ','<!-- hidden -->','text\n### Title','a'.repeat(2000)].map(line=>({en:{...draft.en,added:[line]}}))
   ]) {

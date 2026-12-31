@@ -29,25 +29,25 @@ An example for an illustrative version follows.
 {
   "version": "1.2.3",
   "en": {
-    "added": [],
-    "improved": [],
-    "fixed": ["Keep the selected folder when reopening a project."],
-    "upgrade": ["Back up your workspace before updating."]
+    "added": ["Pin a project folder."],
+    "improved": ["Find folders by name as you type."],
+    "fixed": ["Keep the selected folder when reopening a project."]
   },
   "zh": {
-    "added": [],
-    "improved": [],
-    "fixed": ["重新打开项目时保留已选文件夹。"],
-    "upgrade": ["更新前请备份工作区。"]
+    "added": ["可置顶项目文件夹。"],
+    "improved": ["输入名称时即可查找文件夹。"],
+    "fixed": ["重新打开项目时保留已选文件夹。"]
   }
 }
 ```
 
-Use unprefixed versions and matching plain-text bullets in the four arrays.
-Leave unused categories empty. Production previews require upgrade
-instructions. Include changes to compatibility, approvals and migration,
-and mention any signing or service restrictions that affect users. Keep
-existing historical records with their verified tag, commit and UTC date.
+Use unprefixed versions. Write all user-visible changes since the previous
+tag under **Added**, **Improved** and **Fixed**, in that order. Each section
+requires at least one entry. State explicitly when no changes are recorded
+in a category. Use one plain-text bullet per change with a matching Chinese
+translation in the same order. There is no target number of bullets.
+Do not add an Update or Upgrade section or generic installation reminders.
+Keep existing historical records with their verified tag, commit and UTC date.
 Omit those fields from new copy. Do not maintain a separate Markdown file.
 
 Run these checks at the repository root. The second command previews the
@@ -61,8 +61,8 @@ node --test scripts/macos/deliver/notes.test.mjs scripts/macos/deliver/publish.t
 ```
 
 CI checks both sources, including notes-only changes. Planning and delivery
-select copy from the tagged checkout. The publisher renders English on GitHub for GitHub-only releases
-and retains both languages for the website and adds its draft recovery marker. The first production transition
+select copy from the tagged checkout. GitHub receives the English text and a draft recovery marker.
+The website uses the published GitHub body for English and the matching Chinese translation for localization. The first production transition
 also links to the two website pages. Subsequent production releases keep the
 original GitHub bridge intact. Writing copy never changes the permitted
 channel, version or build number.

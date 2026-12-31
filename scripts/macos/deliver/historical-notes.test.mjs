@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { releaseBody } from './notes.mjs'
 import { test } from 'node:test'
 
 const notes = JSON.parse(readFileSync(new URL('../../../distribution/notes.json', import.meta.url), 'utf8'))
@@ -27,7 +28,7 @@ test('early releases retain their original tags, times, commits and translated p
     assert.equal(row.tag, tag)
     assert.equal(row.publishedAt, publishedAt, tag)
     assert.equal(row.commit, commit, tag)
-    for (const section of ['added', 'improved', 'fixed', 'upgrade']) {
+    for (const section of ['added', 'improved', 'fixed']) {
       const en = row.en[section]
       const zh = row.zh[section]
       assert.equal(en.length, zh.length, tag + ' ' + section)
@@ -41,13 +42,27 @@ test('early releases retain their original tags, times, commits and translated p
   }
 })
 
-test('the database upgrade and project checks retain their version-specific warnings', () => {
+test('every release includes all three sections and every English bullet in order', () => {
+  for (const row of notes) {
+    const body = releaseBody(row.version, 'github')
+    assert.deepEqual(body.match(/^### .+$/gm), ['### Added', '### Improved', '### Fixed'])
+    assert.doesNotMatch(body, /\p{Script=Han}/u)
+    const blocks = body.split('\n### ').slice(1)
+    for (const [index, key] of ['added', 'improved', 'fixed'].entries()) {
+      assert.ok(row.en[key].length && row.en[key].length === row.zh[key].length)
+      const lines = blocks[index].trim().split('\n').slice(2)
+      assert.deepEqual(lines.map(line => line.slice(2).replace(/\\(.)/g, '$1')), row.en[key])
+    }
+  }
+})
+
+test('historical changes retain database compatibility and approval facts', () => {
   const database = notes.find(row => row.version === '0.3.0')
-  assert.match(database.en.upgrade.join(' '), /back up.*older versions cannot open.*roll back/i)
-  assert.match(database.zh.upgrade.join(' '), /备份.*旧版本将无法打开.*回退/)
+  assert.match(database.en.improved.join(' '), /database format is incompatible with earlier versions/)
+  assert.match(database.zh.improved.join(' '), /数据库格式与旧版不兼容/)
   const checks = notes.find(row => row.version === '0.4.0')
   assert.match(checks.en.added.join(' '), /check\.sh.*confirm script execution yourself/i)
   assert.match(checks.zh.added.join(' '), /check\.sh.*运行脚本仍需你亲自确认/)
-  assert.match(checks.en.upgrade.join(' '), /back up.*bind it again/i)
-  assert.match(checks.zh.upgrade.join(' '), /备份.*重新绑定/)
+  assert.match(checks.en.improved.join(' '), /bind the script again/)
+  assert.match(checks.zh.improved.join(' '), /重新绑定/)
 })

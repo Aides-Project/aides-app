@@ -49,8 +49,8 @@ function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.8.6',24,true
   const notesRoot=mkdtempSync(join(tmpdir(),'delivery-copy-'))
   t.after(()=>rmSync(notesRoot,{recursive:true,force:true}))
   const copy=version=>({version,
-    en:{added:['New in '+version],improved:[],fixed:[],upgrade:['Back up first.']},
-    zh:{added:['新增功能 '+version],improved:[],fixed:[],upgrade:['请先备份。']}
+    en:{added:['New in '+version],improved:['Faster search.'],fixed:['Fixed scrolling.']},
+    zh:{added:['新增功能 '+version],improved:['加快搜索。'],fixed:['修复滚动问题。']}
   })
   writeFileSync(join(notesRoot,'notes.json'),JSON.stringify([copy(githubOnly?'0.9.0':'0.5.0')]))
   if (!githubOnly) {
@@ -177,7 +177,7 @@ test('both legacy clients discover a bridge, then subsequent releases preserve i
   const env=environment(t),first=fixture(t).input,next=fixture(t,'0.7.0',11).input
   const published=await env.run(first)
   assert.equal(published.bridge,first.tag)
-  assert.ok(env.live.body.includes('New in 0.6.0') && env.live.body.includes('新增功能 0.6.0'))
+  assert.ok(env.live.body.includes('New in 0.6.0') && !env.live.body.includes('新增功能 0.6.0'))
   assert.ok(env.live.body.includes(first.m.releaseNotesURL))
   assert.ok(env.live.body.endsWith('<!-- aides-bridge '+commit+' '+first.m.sha256+' -->'))
   assert.deepEqual(env.writes.slice(-3),['appcast.xml','latest.json','GitHub latest'])

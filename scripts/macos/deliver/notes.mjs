@@ -5,7 +5,7 @@ import { requireValid, version } from './artifacts.mjs'
 
 const distribution=fileURLToPath(new URL('../../../distribution/',import.meta.url))
 const sections={
-  added:['Added','新增'], improved:['Improved','改进'], fixed:['Fixed','修复'], upgrade:['Upgrade','升级说明']
+  added:'Added', improved:'Improved', fixed:'Fixed'
 }
 const exact=(object,keys)=>object && typeof object==='object' && !Array.isArray(object)
   && keys.length===Object.keys(object).length && keys.every(k=>Object.hasOwn(object,k))
@@ -41,30 +41,22 @@ function validate(row,preview) {
   for (const locale of ['en','zh']) {
     const copy=row[locale]
     requireValid(exact(copy,Object.keys(sections)),'Missing or unknown section in '+v+' '+locale)
-    let total=0
     for (const key of Object.keys(sections)) {
       const items=copy[key]
-      requireValid(Array.isArray(items) && items.every(line=>typeof line==='string' && line.trim() && line.length<2000
+      requireValid(Array.isArray(items) && items.length>0 && items.every(line=>typeof line==='string' && line.trim() && line.length<2000
         && !/[<>\u0000-\u001f\u007f\u2028\u2029]/u.test(line)),'Invalid note in '+v+' '+locale+' '+key)
       requireValid(items.length===row.en[key].length,'Missing translation in '+v+' '+key)
-      total+=items.length
     }
-    requireValid(total && (!preview || copy.upgrade.length),'Empty copy or missing preview upgrade instructions for '+v)
   }
 }
 
 // Both channels use reviewed, plain-text copy from the tag checkout. Never
 // accept release destinations or decide whether a version is live from copy.
 function render(row,preview) {
-  const blocks=[]
-  for (const [index,copy] of (preview ? [row.en,row.zh] : [row.en]).entries()) {
-    blocks.push('## Aides '+row.version+(index===0?' release notes':' 更新日志'))
-    for (const [key,labels] of Object.entries(sections)) {
-      if (copy[key].length) {
-        blocks.push('### '+labels[index])
-        blocks.push(copy[key].map(line=>'- '+line.trim().replace(/[\\`*_~[\]@#|]/g,'\\$&')).join('\n'))
-      }
-    }
+  const blocks=['## Aides '+row.version+' release notes']
+  for (const [key,title] of Object.entries(sections)) {
+    blocks.push('### '+title)
+    blocks.push(row.en[key].map(line=>'- '+line.trim().replace(/[\\`*_~[\]@#|]/g,'\\$&')).join('\n'))
   }
   if (preview) blocks.push('https://aides.dev/changelog/'+row.version+' · https://aides.dev/zh/changelog/'+row.version)
   const body=blocks.join('\n\n')

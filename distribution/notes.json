@@ -6,28 +6,40 @@
     "publishedAt": "2026-12-08T07:09:15Z",
     "en": {
       "added": [
-        "Chat with local and cloud models in a native macOS workspace. Aides starts and pairs with its built-in App Server on first launch. To connect to another Mac, open Settings → Server & Devices.",
-        "Download text and vision models from the catalog and run them locally with MLX. Adjust the context window for each model in its runtime settings.",
-        "Connect a supported cloud provider and choose a model for each conversation. Each Worker keeps a history of the tasks you delegate to it.",
-        "Choose English or Simplified Chinese for the interface. Check for new versions in Settings → Application."
+        "Chat with local and cloud models in a native Mac app. Choose a different model for each conversation.",
+        "Aides starts its built-in App Server and pairs with it on first launch.",
+        "Connect to a workspace on another Mac from Settings → Server & Devices.",
+        "Browse the model catalog, download text and vision models and run them locally with MLX.",
+        "Adjust the context window for each local model in its runtime settings.",
+        "Connect a cloud provider and choose which of its models to use in chat.",
+        "Delegate tasks to Workers and revisit each Worker’s task history.",
+        "Choose English or Simplified Chinese for the interface.",
+        "Check for new releases in Settings → Application."
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "On a Mac with Apple silicon, open the DMG and drag Aides to Applications. This build uses ad hoc signing and has not been notarized by Apple."
+      "improved": [
+        "This is the first public release."
+      ],
+      "fixed": [
+        "No separate bug fixes were documented."
       ]
     },
     "zh": {
       "added": [
-        "在 macOS 原生工作区中与本地或云端模型对话。首次启动时，Aides 会启动内置的 App Server 并自动配对。要连接另一台 Mac，请打开「设置 → 服务器与设备」。",
-        "可从应用内的模型目录下载文本和视觉模型，通过 MLX 在本机运行，并在运行设置中分别调整各模型的上下文窗口。",
-        "连接支持的云端服务后，可为每个对话单独选择模型。每个后台助手都会保留受托任务的运行记录。",
-        "可选择英文或简体中文界面，在「设置 → 应用」中检查新版本。"
+        "在原生 Mac 应用中使用本地或云端模型，每个对话都可以单独选择模型。",
+        "首次启动时，Aides 会启动内置应用服务器并自动配对。",
+        "在「设置 → 服务器与设备」中连接另一台 Mac 上的工作区。",
+        "浏览模型目录，下载文本和视觉模型，并通过 MLX 在本机运行。",
+        "在运行设置中分别调整每个本地模型的上下文窗口。",
+        "连接云端服务商，并选择聊天时使用的模型。",
+        "将任务交给 Worker，并查看每个 Worker 的任务历史。",
+        "界面可切换为英文或简体中文。",
+        "在「设置 → 应用程序」中检查新版本。"
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "在搭载 Apple 芯片的 Mac 上打开 DMG，将 Aides 拖入「应用程序」文件夹。此版本使用临时签名，未经 Apple 公证。"
+      "improved": [
+        "这是首次公开发布的版本。"
+      ],
+      "fixed": [
+        "本版未单独记录问题修复。"
       ]
     }
   },
@@ -37,27 +49,27 @@
     "commit": "1eecd0a7830c6651dbb87afb97bab6a7330f8dfa",
     "publishedAt": "2026-12-08T07:54:52Z",
     "en": {
-      "added": [],
-      "improved": [
-        "Cloud model settings now show all seven model family logos at a consistent size. Each card displays one name, including the ChatGPT card.",
-        "Buttons and model icons in the desktop app now have a flat appearance with no shadows."
+      "added": [
+        "Model settings now include logos for all seven supported cloud model families."
       ],
-      "fixed": [],
-      "upgrade": [
-        "Existing Secretary conversations with message history become regular conversations. Their messages and linked work stay intact.",
-        "On a Mac with Apple silicon, open the DMG and drag Aides to Applications. This build uses ad hoc signing and has not been notarized by Apple."
+      "improved": [
+        "Cloud model cards use a single name and consistently sized logos. The ChatGPT card no longer repeats the provider name.",
+        "Desktop buttons and model icons now have a flat appearance without drop shadows."
+      ],
+      "fixed": [
+        "Old Secretary conversations with messages now appear as regular chats, with their history and linked work intact."
       ]
     },
     "zh": {
-      "added": [],
-      "improved": [
-        "云端模型设置中，七个模型系列的标志大小统一。包括 ChatGPT 在内的每张卡片只显示一个名称。",
-        "桌面端的按钮和模型图标采用扁平样式，去掉了阴影。"
+      "added": [
+        "模型设置现在包含全部七个受支持的云端模型系列的标志。"
       ],
-      "fixed": [],
-      "upgrade": [
-        "有历史消息的「秘书」对话会转为普通对话，已有消息和关联的工作都会保留。",
-        "在搭载 Apple 芯片的 Mac 上打开 DMG，将 Aides 拖入「应用程序」文件夹。此版本使用临时签名，未经 Apple 公证。"
+      "improved": [
+        "云端模型卡片统一了标志尺寸，只显示一个名称，ChatGPT 卡片不再重复显示服务商名称。",
+        "桌面端按钮和模型图标去掉了阴影。"
+      ],
+      "fixed": [
+        "有消息的旧 Secretary 对话现在显示为普通聊天，历史记录和关联工作都会保留。"
       ]
     }
   },
@@ -68,22 +80,24 @@
     "publishedAt": "2026-12-08T08:42:03Z",
     "en": {
       "added": [
-        "Update Aides in the app with Sparkle. Choose Settings → Application → Check for updates… to download future versions. Aides verifies the update signature before installation."
+        "Download and install future releases inside Aides with Sparkle from Settings → Application → Check for updates."
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "The DMG for Apple silicon uses ad hoc signing and has not been notarized by Apple."
+      "improved": [
+        "Aides verifies the signatures on the update feed and the downloaded installer before installation."
+      ],
+      "fixed": [
+        "No separate bug fixes were documented."
       ]
     },
     "zh": {
       "added": [
-        "Aides 现支持通过 Sparkle 在应用内更新。可在「设置 → 应用 → 检查更新…」中下载后续版本。安装前，Aides 会验证更新签名。"
+        "在「设置 → 应用程序 → 检查更新」中通过 Sparkle 直接下载并安装后续版本。"
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "适用于 Apple 芯片的 DMG 使用临时签名，未经 Apple 公证。"
+      "improved": [
+        "安装前，Aides 会验证更新源及下载的安装包签名。"
+      ],
+      "fixed": [
+        "本版未单独记录问题修复。"
       ]
     }
   },
@@ -94,22 +108,26 @@
     "publishedAt": "2026-12-09T00:13:40Z",
     "en": {
       "added": [
-        "Attach files and images in chat. Compatible local models can read text files, and local vision models can process images."
+        "Attach files and images directly to a chat message.",
+        "Ask a compatible local model to read a text attachment or a local vision model to examine an image."
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "The desktop workspace now focuses on chat and model settings. This version removes Toolkit, scheduled tasks and background execution."
+      "improved": [
+        "The desktop workspace now focuses on chat and model settings. This release removes the Toolkit, scheduled tasks and background execution."
+      ],
+      "fixed": [
+        "No separate bug fixes were documented."
       ]
     },
     "zh": {
       "added": [
-        "可直接在对话中添加文件和图片。兼容的本地模型可读取文本文件，支持视觉的本地模型还可处理图片。"
+        "可直接在聊天消息中添加文件和图片。",
+        "可让兼容的本地模型读取文本附件，或让本地视觉模型分析图片。"
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "桌面工作区聚焦于对话和模型设置。此版本移除了工具箱、定时任务和后台执行功能。"
+      "improved": [
+        "桌面工作区聚焦于聊天与模型设置，移除了工具箱、定时任务和后台执行功能。"
+      ],
+      "fixed": [
+        "本版未单独记录问题修复。"
       ]
     }
   },
@@ -120,25 +138,31 @@
     "publishedAt": "2026-12-10T03:57:01Z",
     "en": {
       "added": [
-        "Create an Area in the sidebar and group projects and chats there. Aides keeps these assignments when you restart.",
-        "Switch between Home and your Areas. Each Area has its own dashboard and settings."
+        "Create Areas in the sidebar to organize projects and chats. Assignments persist across restarts.",
+        "Switch between Home and individual Areas, each with its own dashboard and settings."
       ],
       "improved": [
-        "Use the controls at the top of the window to return Home or show and hide the sidebar. The interface now uses “Chat” consistently."
+        "Return Home and toggle the sidebar from the top of the window.",
+        "Chat content fades beneath the title as you scroll.",
+        "The interface now uses “Chat” consistently across views."
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "No separate bug fixes were documented."
+      ]
     },
     "zh": {
       "added": [
-        "可在侧栏创建领域，将项目和对话归入相应领域。重启后，Aides 会保留这些归属关系。",
-        "可在主页和各个领域之间切换。每个领域都有独立的仪表板和设置。"
+        "在侧栏创建领域，归类项目和聊天，重启后仍保留归属。",
+        "在主页和各个领域之间切换，每个领域都有独立的仪表盘和设置。"
       ],
       "improved": [
-        "通过窗口顶部的按钮可返回主页、显示或隐藏侧栏。界面统一使用「对话」这一名称。"
+        "在窗口顶部可返回主页或展开、收起侧栏。",
+        "滚动聊天时，内容会在标题下方渐隐。",
+        "不同页面统一使用「聊天」这一名称。"
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "本版未单独记录问题修复。"
+      ]
     }
   },
   {
@@ -148,26 +172,28 @@
     "publishedAt": "2026-12-10T09:24:04Z",
     "en": {
       "added": [
-        "Search active chats by title in the entire workspace or in a single Area."
+        "Search chat titles across the workspace or limit results to a single Area."
       ],
       "improved": [
-        "New chats open with the input box centered and ready for typing. Each Area now has a single detail page so you can switch tabs less often."
+        "Search looks only at active chat titles, so matches in message text stay out of the results.",
+        "New chats open with the composer centered and ready for typing.",
+        "Each Area now has one detail page in place of separate tabs."
       ],
-      "fixed": [],
-      "upgrade": [
-        "The first time you open Aides after updating, it restarts the local App Server if the previous version is still running."
+      "fixed": [
+        "Relaunching Aides after an update now restarts the local App Server if the previous version is still running."
       ]
     },
     "zh": {
       "added": [
-        "可按标题搜索整个工作区或单个领域中尚未归档的对话。"
+        "按聊天标题搜索整个工作区，或将范围限定在某个领域。"
       ],
       "improved": [
-        "新对话打开后，输入框居中显示，可直接输入。每个领域的详情集中在一个页面，减少了切换标签页的次数。"
+        "搜索仅匹配活跃聊天的标题，正文中的关键词不会混入结果。",
+        "新建聊天时，输入框居中显示并自动获得焦点。",
+        "每个领域的详细信息集中在同一页，无需切换标签。"
       ],
-      "fixed": [],
-      "upgrade": [
-        "更新后首次打开 Aides 时，如果旧版本的本地 App Server 仍在运行，Aides 会自动重启该服务。"
+      "fixed": [
+        "更新后重新打开 Aides 时，如果旧版本地服务器仍在运行，应用会自动重启该服务。"
       ]
     }
   },
@@ -178,27 +204,33 @@
     "publishedAt": "2026-12-11T11:50:02Z",
     "en": {
       "added": [
-        "Aides uses the first exchange in a new chat to generate a title in the background.",
-        "Archive a chat from the sidebar and find it later in Settings → Archived Chats."
+        "New chats get a title from the first exchange while you continue the conversation.",
+        "Archive a chat from the sidebar and find it later in Settings → Archived Chats.",
+        "Drag the chat list divider to resize the list or collapse it completely."
       ],
       "improved": [
-        "Home and Areas now use the same chat list layout. Drag the divider to resize or collapse the list. Chat and project rows share consistent hover actions and context menus.",
-        "When sending context to local or cloud models, Aides handles the current message, chat history and app instructions separately."
+        "Home and Areas share the same chat list layout and context menus.",
+        "Hover over a sidebar action to see its name. Folder icons show which projects are expanded.",
+        "Local and cloud models receive the current message, history and app instructions as distinct parts of the conversation."
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "Opening or closing the sidebar no longer animates the chat transcript along with it."
+      ]
     },
     "zh": {
       "added": [
-        "Aides 会根据新对话的首轮问答在后台生成标题。",
-        "可在侧栏归档对话，之后在「设置 → 已归档对话」中查看。"
+        "新聊天会在后台根据首轮问答生成标题，不中断对话。",
+        "从侧栏归档聊天，之后可在「设置 → 已归档聊天」中查看。",
+        "拖动分隔线可调整聊天列表宽度或完全收起列表。"
       ],
       "improved": [
-        "主页和各个领域采用相同的对话列表布局。拖动分隔线即可调整列表宽度或收起列表。对话行和项目行的悬停操作与快捷菜单也保持一致。",
-        "向本地或云端模型发送上下文时，Aides 会分别处理当前消息、对话历史和应用指令。"
+        "主页和领域使用相同的聊天列表布局与快捷菜单。",
+        "悬停在侧栏操作上可查看名称，文件夹图标会指示项目是否展开。",
+        "向本地和云端模型发送内容时，当前消息、历史对话和应用指令会分别处理。"
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "展开或收起侧栏时，聊天正文不再跟随侧栏一起移动。"
+      ]
     }
   },
   {
@@ -208,25 +240,31 @@
     "publishedAt": "2026-12-11T23:41:43Z",
     "en": {
       "added": [
-        "Use the timeline to navigate long chats. Hover over a marker to preview your message, click to jump to that turn or drag to browse the conversation."
+        "Navigate long chats with a timeline of your messages. Hover to preview a question, click to jump to it or drag through several turns."
       ],
       "improved": [
-        "The timeline preserves native macOS scrolling momentum. You can more easily tell close markers apart and identify the turns currently on screen.",
-        "New Chat uses the same icon throughout the app. Sidebar actions have more room, and the divider shows the standard macOS column resize cursor."
+        "Timeline scrolling moves at half speed and retains native macOS momentum for more precise navigation.",
+        "Markers for messages on screen use a deeper color. Nearby markers stay separate even in dense conversations.",
+        "New Chat uses the same icon throughout Aides, and sidebar actions have more space between them.",
+        "The sidebar divider now uses the standard macOS column resize cursor."
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "No separate bug fixes were documented."
+      ]
     },
     "zh": {
       "added": [
-        "可通过时间线浏览长对话。将指针悬停在标记上即可预览自己发送的消息，点按可跳到相应轮次，拖动可浏览对话。"
+        "通过消息时间线浏览长对话。悬停可预览问题，点击可跳转，拖动可连续浏览多轮对话。"
       ],
       "improved": [
-        "时间线保留了 macOS 原生的滚动惯性。相邻标记更易区分，当前屏幕内的对话轮次也更醒目。",
-        "应用内统一了新建对话图标，侧栏操作按钮间距更宽。指针移到分隔线上时，会显示 macOS 标准的列宽调整光标。"
+        "时间线降低了一半滚动速度，同时保留 macOS 惯性滚动，便于精确定位。",
+        "屏幕内消息的标记颜色更深，对话密集时相邻标记仍可分辨。",
+        "统一了新建聊天图标，并增加了侧栏操作之间的间距。",
+        "侧栏分隔线现在使用 macOS 标准列宽调整光标。"
       ],
-      "fixed": [],
-      "upgrade": []
+      "fixed": [
+        "本版未单独记录问题修复。"
+      ]
     }
   },
   {
@@ -236,30 +274,38 @@
     "publishedAt": "2026-12-13T13:30:01Z",
     "en": {
       "added": [
-        "Set memories and instructions for an Area, project or chat. Right-click a message you sent to confirm what to remember and where it applies.",
-        "Import documents separately for each Area with the built-in Library component. Expand Context used below a reply to inspect sources. Small PDFs support page citations.",
-        "Preview sources before sending a message and choose which ones a cloud model can use for that turn. Temporary attachments and one-time references to other chats stay local.",
-        "Follow multi-step searches beside the original message and see gaps in the evidence and ways to resume. Paired Macs can sync incremental changes to the workspace."
+        "Save memories and instructions for an Area, a project or an individual chat.",
+        "Right-click a message you sent to review what Aides will remember and where it applies.",
+        "Import a separate document collection for each Area with the built-in Library component.",
+        "Expand Context used below a reply to inspect its sources. Citations for small PDFs can point to individual pages.",
+        "Preview sources and choose which ones a cloud model may use for a single message. Temporary attachments and one-time references to other chats stay local.",
+        "Follow a multi-step lookup beside the original message, see gaps in the evidence and resume unfinished work."
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "Before upgrading, back up the entire workspace database and related resources on the Mac running the App Server. The server upgrades the database at first launch. Older versions cannot open it afterward.",
-        "To roll back, save any newer work separately and use a copy of the backup you made before upgrading."
+      "improved": [
+        "Paired Macs can sync just the changes made since their last workspace sync.",
+        "Workspace storage now uses Runs for task history. The migrated database format is incompatible with earlier versions."
+      ],
+      "fixed": [
+        "Home and Area chat lists no longer show a duplicate Recent section.",
+        "Resuming a paused search now accounts for lookups already used. Results that arrive after access is revoked are discarded."
       ]
     },
     "zh": {
       "added": [
-        "可为领域、项目或对话分别设置记忆和指令。右键点按自己发送的消息，即可确认要记住的内容和适用范围。",
-        "通过内置的资料库组件，可为每个领域分别导入文档。展开回复下方的「使用的上下文」即可查看来源。较小的 PDF 支持标注引用页码。",
-        "发送消息前，可预览来源并选择本轮允许云端模型使用的内容。临时附件和对其他对话的一次性引用仅在本地使用。",
-        "多步检索的进度、缺少的依据和恢复选项会显示在原消息旁。已配对的 Mac 之间支持增量同步工作区变更。"
+        "可按领域、项目或单个聊天保存记忆和指令。",
+        "右键点击自己发出的消息，确认要记住的内容及适用范围。",
+        "通过内置资料库组件为不同领域分别导入文档。",
+        "展开答复下方的「使用的上下文」可检查来源，小型 PDF 支持精确到页的引用。",
+        "发送前预览来源，并为本条消息选择云端模型可用的资料。临时附件和对其他聊天的一次性引用保留在本地。",
+        "在原消息旁跟踪多步查找，查看缺失的证据并继续未完成的工作。"
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "升级前，请在运行 App Server 的 Mac 上完整备份工作区数据库和相关资源。服务器首次启动时会升级数据库，旧版本将无法打开升级后的数据库。",
-        "如需回退，请单独保存升级后新增的工作，再使用升级前备份的副本恢复。"
+      "improved": [
+        "配对的 Mac 可以只同步上次以来的工作区变动。",
+        "工作区改用 Runs 保存任务历史，迁移后的数据库格式与旧版不兼容。"
+      ],
+      "fixed": [
+        "主页和领域的聊天列表不再重复显示「最近」分组。",
+        "恢复暂停的搜索时会计入已经执行的查找，权限撤销后返回的结果会被丢弃。"
       ]
     }
   },
@@ -270,28 +316,34 @@
     "publishedAt": "2026-12-14T06:23:08Z",
     "en": {
       "added": [
-        "On the host Mac, bind a reviewed check.sh script to a project in a Coding Area. Select a local model and choose Project check for next message… to see results, exit status and a report preview. Each report is saved as a new file.",
-        "Choose Ask for approval, Approve for me or Full access per chat. By default, running a script and creating a report each require approval. Review details and pending requests in the original chat.",
-        "Optionally install Qwen3.5 4B or 9B as a local reviewer. With Approve for me, you still confirm script execution yourself. Aides also asks you when the reviewer cannot decide."
+        "Bind a reviewed check.sh script to a project in a Coding Area on the workspace host.",
+        "Choose a local model and run a project check with your next message. Inspect the output, exit status and report preview in chat.",
+        "Save each project report as a new file without overwriting earlier reports.",
+        "Set approval rules per chat. Choose Ask for approval, Approve for me or Full access.",
+        "Install Qwen3.5 4B or 9B as a local reviewer. With Approve for me, you still confirm script execution yourself and decide cases the reviewer cannot resolve."
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "Back up the workspace database and related resources on the host Mac before upgrading. Use a copy of the backup to roll back.",
-        "Project checks run in a restricted environment. If you edit the script, bind it again."
+      "improved": [
+        "Review pending operations in the original chat. Running a script and creating a report require separate approvals by default.",
+        "Aides explains unmet requirements before a project check and asks you to bind the script again if the selected file changes."
+      ],
+      "fixed": [
+        "Changing an approval while a review is in progress can no longer leave the next operation waiting indefinitely."
       ]
     },
     "zh": {
       "added": [
-        "可在主机 Mac 上为编程领域的项目绑定已审查的 check.sh 脚本。选择本地模型后，点按「为下一条消息添加项目检查…」，即可查看结果、退出状态和报告预览。报告会另存为新文件。",
-        "每个对话可选择「请求批准」「代我批准」或「完全访问」。默认情况下，运行脚本和创建报告需要分别批准。可在原对话中查看详情和待批准的请求。",
-        "可另行安装 Qwen3.5 4B 或 9B 作为本地审查模型。选择「代我批准」后，运行脚本仍需你亲自确认。审查模型无法明确判断时，Aides 也会询问你。"
+        "在工作区主机上，为编程领域内的项目绑定已检查的 check.sh 脚本。",
+        "选择本地模型，在下一条消息中运行项目检查，直接在聊天里查看输出、退出状态和报告预览。",
+        "每份项目报告均保存为新文件，不覆盖已有报告。",
+        "逐个聊天设置审批模式，可选择「请求批准」「替我批准」或「完全访问」。",
+        "可安装 Qwen3.5 4B 或 9B 作为本地审核模型。在「替我批准」模式下，运行脚本仍需你亲自确认，审核模型无法判断的请求也会交给你决定。"
       ],
-      "improved": [],
-      "fixed": [],
-      "upgrade": [
-        "升级前，请在主机 Mac 上备份工作区数据库和相关资源。如需回退，请使用备份的副本恢复。",
-        "项目检查在受限环境中运行。修改脚本后，请重新绑定。"
+      "improved": [
+        "直接在原聊天中审核待处理操作。默认情况下，执行脚本与创建报告需要分别批准。",
+        "项目检查前会说明尚未满足的要求。选定脚本发生变化时，需要重新绑定。"
+      ],
+      "fixed": [
+        "审核期间修改批准决定后，后续操作不再无限等待。"
       ]
     }
   },
@@ -302,30 +354,40 @@
     "publishedAt": "2026-12-16T11:56:44Z",
     "en": {
       "added": [
-        "Install components from a GitHub repository, a local folder or a ZIP. New workspaces start with no components installed.",
-        "Choose views, widgets and skills for an Area. Connect the accounts, datasets or folders that each binding can use.",
-        "Review pending approvals and operations with an uncertain outcome in Operation receipts."
+        "Install components from the official catalog, a GitHub repository, a ZIP file or a local folder. New workspaces start with no components installed.",
+        "Choose which pages, widgets and skills appear in each Area.",
+        "Connect each feature to the accounts, datasets or folders it needs.",
+        "Share selected fields from a dataset with another Area for a limited time, with read-only access.",
+        "Review pending approvals and operations with an uncertain outcome in Operation receipts.",
+        "Check installed versions and available updates in Settings → Components."
       ],
-      "improved": ["Preview changes to dataset fields before upgrading. Export retained data after removing a component."],
-      "fixed": [],
-      "upgrade": [
-        "Stop the App Server on the host Mac and back up the complete workspace before upgrading. Keep the backup separate for rollback.",
-        "Legacy prototype components are isolated on upgrade. Install compatible packages and reconnect retained documents.",
-        "This GitHub build uses ad hoc signing. It does not include the new signed catalog or website installation links."
+      "improved": [
+        "Installation reviews show package integrity. Before removing a component, you can see which Areas use it.",
+        "Preview field changes before migrating a dataset and export retained data after removing a component.",
+        "Approval requests identify the command arguments, working folder and affected datasets."
+      ],
+      "fixed": [
+        "Removing a component now revokes its access without deleting unrelated datasets.",
+        "Component update checks and installation now agree on the order of prerelease versions."
       ]
     },
     "zh": {
       "added": [
-        "可从 GitHub 仓库、本地文件夹或 ZIP 安装组件。新工作区默认不预装组件。",
-        "按区域选择页面、小组件和技能，为每个绑定指定可用的账户、数据集或文件夹。",
-        "在操作回执中查看待审批请求和结果尚未确认的操作。"
+        "从官方目录、GitHub 仓库、ZIP 文件或本地文件夹安装组件。新工作区默认不安装组件。",
+        "为每个领域分别选择可用的页面、小组件和技能。",
+        "为每项功能单独连接所需的账号、数据集或文件夹。",
+        "可限时向其他领域只读共享数据集中的指定字段。",
+        "在「操作回执」中查看待审批请求和结果尚不确定的操作。",
+        "在「设置 → 组件」中查看已安装版本和可用更新。"
       ],
-      "improved": ["升级前可预览数据集字段变化，卸载组件后仍可导出保留的数据。"],
-      "fixed": [],
-      "upgrade": [
-        "升级前请停止托管 Mac 上的 App Server，完整备份工作区，并保留独立副本供回退使用。",
-        "升级会隔离原型组件。请安装兼容的组件包并重新关联保留的文档。",
-        "这个 GitHub 版本使用临时签名，尚不支持新的签名目录和网页安装链接。"
+      "improved": [
+        "安装审核会显示软件包完整性，移除前还可查看该组件涉及哪些领域。",
+        "迁移数据集前可预览字段变化，移除组件后仍可导出保留的数据。",
+        "审批请求会列出命令参数、工作目录和涉及的数据集。"
+      ],
+      "fixed": [
+        "移除组件会撤销其访问权限，并保留无关的数据集。",
+        "检查和安装组件更新时，对预发布版本的排序结果保持一致。"
       ]
     }
   },
@@ -336,32 +398,40 @@
     "publishedAt": "2026-12-18T11:12:20Z",
     "en": {
       "added": [
-        "Reorder widgets by dragging or using the keyboard, and switch sizes quickly.",
-        "Review which sensitive resources a component can access before installing it. Aides also warns you about unsaved changes when you leave Settings."
+        "Drag widgets or use the keyboard to reorder them and switch between available sizes.",
+        "Review sensitive resources and destinations before installing a component.",
+        "Open a component installation link in Aides to review the package for the paired workspace.",
+        "Settings now warns you before you leave with unsaved changes."
       ],
       "improved": [
-        "Calendar times are easier to read. When you drag an event, Aides asks you to confirm the move.",
-        "Keyboard navigation and focus indicators are clearer in the chat composer, model picker and project sidebar."
+        "Calendar views use local date and time formats. Dragging an event asks you to confirm the move.",
+        "Keyboard focus is easier to follow in the composer, model picker and project sidebar.",
+        "Official component installs, repairs and updates check the signed catalog before applying a package.",
+        "Operation reviews distinguish what will change from where the change will happen."
       ],
-      "fixed": [],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. From 0.5.0, check for updates in Aides. For a manual install, verify Aides-0.6.0-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      "fixed": [
+        "Closing a component review with Escape or Cancel no longer records a denial.",
+        "Editing a component form or reviewing pasted records now preserves line breaks.",
+        "Moving widgets no longer interrupts pending reads. Results for hidden widgets or replaced sources are discarded."
       ]
     },
     "zh": {
       "added": [
-        "可拖动小组件或用键盘调整顺序，也可快速切换尺寸。",
-        "安装组件前可查看它能访问的敏感资源。离开设置时，Aides 会提示还有更改未保存。"
+        "拖动或使用键盘重新排列小组件，并快速切换可用尺寸。",
+        "安装组件前可以查看它将访问的敏感资源和目标位置。",
+        "在 Aides 中打开组件安装链接，为配对工作区审核软件包。",
+        "有未保存的设置时，离开页面前会收到提醒。"
       ],
       "improved": [
-        "日历中的时间更易读。拖动日程后，Aides 会先请你确认再移动。",
-        "聊天输入栏、模型选择器和项目侧栏的键盘导航更顺手，焦点标识更清晰。"
+        "日历按本地格式显示日期和时间，拖动日程后需要确认移动。",
+        "聊天输入框、模型选择器和项目侧栏中的键盘焦点更加清晰。",
+        "安装、修复或更新官方组件时，会先核对已签名目录。",
+        "操作审核分别列出要进行的变更和变更的目标位置。"
       ],
-      "fixed": [],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。使用 0.5.0 时可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.6.0-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      "fixed": [
+        "按 Esc 或点击取消关闭组件审核时，不再被记为拒绝。",
+        "编辑组件表单或审核粘贴的记录时会保留换行。",
+        "移动小组件不再中断正在读取的数据，已隐藏或更换来源的小组件不会显示旧结果。"
       ]
     }
   },
@@ -372,38 +442,34 @@
     "publishedAt": "2026-12-18T12:41:22Z",
     "en": {
       "added": [
-        "Browse Area icons by category or search in English or Chinese when creating or editing an Area. You can still pair with older hosts.",
-        "General and Appearance now have separate settings pages. Navigate back and forward, review unsaved changes and adjust text sizes for the interface, code and content independently.",
-        "Usage & Billing shows requests and tokens recorded by your workspace and the billing method for the current connection. Check with your provider for actual charges."
+        "Browse Area icons by category or search for them in English or Chinese when creating or editing an Area.",
+        "Adjust text sizes separately for the interface, code and content in Appearance.",
+        "Usage & Billing shows recorded requests, token counts and the billing method for your current connection. Your provider determines actual charges."
       ],
       "improved": [
-        "Skills and references now uses a book and wrench icon in chat. The permissions button shows only the current level, and the model name no longer has an arrow. Approvals and risk confirmations are unchanged.",
-        "Chats have a subtle dot grid. Buttons and your messages use the system accent color in light and dark modes."
+        "General and Appearance now have separate settings pages. Move back and forward between pages and review unsaved changes.",
+        "The chat toolbar uses a book and wrench for Skills and references. The permissions button shows the current level and the model name appears without an arrow.",
+        "Chats use a subtle dot grid. Buttons and your messages follow the system accent color in light and dark modes."
       ],
       "fixed": [
-        "Included the desktop interface improvements missing from 0.6.0."
-      ],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. From 0.5.0 or 0.6.0, check for updates in Aides. For a manual install, verify Aides-0.6.1-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+        "Restored desktop interface changes missing from the 0.6.0 download.",
+        "Older hosts can still pair with Aides when you use the expanded set of Area icons."
       ]
     },
     "zh": {
       "added": [
-        "创建或编辑领域时，可按分类浏览更多图标，也可用中英文搜索。仍可与旧版主机配对。",
-        "设置将「通用」与「外观」分为两页，支持后退、前进和未保存更改提示。界面、代码与内容的字号可分别调整。",
-        "「用量与计费」显示工作区记录的请求数、Token 用量和当前连接的计费方式。实际费用以服务商账单为准。"
+        "创建或编辑领域时，可按类别浏览图标，也可用中英文搜索。",
+        "在「外观」中分别设置界面、代码和正文的字号。",
+        "「用量与计费」显示记录的请求数、词元数和当前连接的计费方式，实际费用由服务商确定。"
       ],
       "improved": [
-        "聊天中的「技能与参考资料」改用书本与扳手图标。权限按钮只显示当前权限，模型名旁的箭头已移除。审批和风险确认流程不变。",
-        "对话背景加入淡色静态点阵。浅色和深色模式下，按钮和你的消息气泡都使用系统强调色。"
+        "「通用」与「外观」拆分为独立设置页，可前进、后退并检查未保存的修改。",
+        "聊天工具栏改用书本和扳手图标表示技能与参考资料，权限按钮只显示当前级别，模型名称旁移除了箭头。",
+        "聊天背景采用浅点阵，浅色和深色模式下的按钮与本人消息都会跟随系统强调色。"
       ],
       "fixed": [
-        "补齐了 0.6.0 未包含的桌面界面改进。"
-      ],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。使用 0.5.0 或 0.6.0 时可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.6.1-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "补齐 0.6.0 安装包遗漏的桌面界面改动。",
+        "使用扩展的领域图标时，仍可与旧版主机配对。"
       ]
     }
   },
@@ -414,34 +480,30 @@
     "publishedAt": "2026-12-19T03:48:47Z",
     "en": {
       "added": [
-        "When switching servers, choose Keep on this Mac to stop the local service and keep your workspace. Restore it in Settings → Server. Deleting it requires separate confirmation.",
-        "Manage paired devices and their folder access in Settings → Devices. Review planned file operations before approving changes on a paired device.",
-        "Choose a preferred interface language for components that include translations."
+        "Choose Keep on this Mac when switching servers to stop the local service and retain the workspace in place.",
+        "Restore a retained workspace from Settings → Server. Deleting it requires a separate confirmation.",
+        "Manage paired devices and the folders each can access in Settings → Devices.",
+        "Review planned file operations on a paired Mac before approving changes."
       ],
-      "improved": [],
+      "improved": [
+        "Choose a preferred display language for components that provide translations."
+      ],
       "fixed": [
-        "Project folders in the sidebar once again use the badges and indentation from 0.5.0."
-      ],
-      "upgrade": [
-        "If you use 0.6.1 or earlier, update before switching servers to avoid losing local data.",
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.0-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+        "Project folders in the sidebar once again show the badges and indentation used in 0.5.0."
       ]
     },
     "zh": {
       "added": [
-        "切换服务器时，选择「保留在这台 Mac 上」即可停止本地服务并保留工作区。之后可在「设置 → 服务器」中恢复。删除本地工作区需要单独确认。",
-        "在「设置 → 设备」中管理配对设备和它们可访问的文件夹。批准对配对设备的更改前，可先查看计划执行的文件操作。",
-        "提供翻译的组件可按你选择的语言显示界面。"
+        "切换服务器时选择「保留在此 Mac 上」，即可停止本地服务并原地保留工作区。",
+        "在「设置 → 服务器」中恢复保留的工作区。删除工作区需要单独确认。",
+        "在「设置 → 设备」中管理配对设备及各自可访问的文件夹。",
+        "批准变更前可查看配对 Mac 上计划执行的文件操作。"
       ],
-      "improved": [],
+      "improved": [
+        "支持翻译的组件可以单独选择首选显示语言。"
+      ],
       "fixed": [
-        "侧栏中的项目文件夹恢复了 0.5.0 的徽标和缩进。"
-      ],
-      "upgrade": [
-        "如果你使用的是 0.6.1 或更早版本，请先升级再切换服务器，以免丢失本地数据。",
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.0-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "侧栏项目文件夹恢复了 0.5.0 的徽标和缩进。"
       ]
     }
   },
@@ -451,29 +513,29 @@
     "commit": "9f2700574e554ffa91f06bd321a2e036bdcc54f7",
     "publishedAt": "2026-12-19T04:50:26Z",
     "en": {
-      "added": [],
-      "improved": [
-        "Accent colors stay consistent as windows gain and lose focus. The opaque sidebar hides windows and the desktop behind it.",
-        "New and existing chats use a solid background in both light and dark modes, without dots or gradients.",
-        "These changes aim to reduce redraws when switching desktops or returning to full screen. Their effect on reported freezes is still under evaluation."
+      "added": [
+        "No new features."
       ],
-      "fixed": [],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.1-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+      "improved": [
+        "Window accent colors stay consistent as focus moves between windows.",
+        "The opaque sidebar keeps the desktop and other windows from showing through.",
+        "New and existing chats use solid backgrounds in light and dark modes. Removing dots and gradients reduces the amount of decoration to redraw when switching Spaces or returning to full screen."
+      ],
+      "fixed": [
+        "No separate bug fixes were documented."
       ]
     },
     "zh": {
-      "added": [],
-      "improved": [
-        "窗口获得或失去焦点时，强调色保持一致。侧栏改为不透明背景，不再透出桌面和其他窗口。",
-        "浅色和深色模式下，新旧对话均使用纯色背景，移除了点阵和渐变。",
-        "这些调整旨在减少切换桌面或返回全屏窗口时的重绘。能否缓解用户反馈的卡顿仍在评估中。"
+      "added": [
+        "本版没有新增功能。"
       ],
-      "fixed": [],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.1-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      "improved": [
+        "切换窗口焦点时，窗口强调色保持一致。",
+        "侧栏改用不透明背景，桌面和其他窗口不再透出。",
+        "新旧聊天在浅色和深色模式下均使用纯色背景。去掉点阵和渐变后，切换空间或返回全屏时需要重绘的装饰更少。"
+      ],
+      "fixed": [
+        "本版未单独记录问题修复。"
       ]
     }
   },
@@ -483,31 +545,31 @@
     "commit": "e3213fea60080b8aa46ee271b2073176d0c75cd1",
     "publishedAt": "2026-12-21T02:25:16Z",
     "en": {
-      "added": [],
+      "added": [
+        "No new features."
+      ],
       "improved": [
-        "Aides uses a persistent volume identifier and verifies older workspace records. If the volume is remounted during a switch, Aides asks you to confirm again. Deletion safeguards still apply.",
-        "Error messages are clearer when Aides cannot verify a workspace."
+        "Aides identifies the workspace volume by its persistent ID and checks older workspace records before using them.",
+        "If a volume is remounted while switching servers, Aides asks for confirmation again and retains the safeguards against accidental deletion.",
+        "When Aides cannot verify a workspace, the error now explains what prevented verification."
       ],
       "fixed": [
-        "After a Mac restart or a volume remount, Aides could fail to recognize a local workspace or pair with a remote server."
-      ],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.2-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+        "Restarting macOS or remounting a volume could cause Aides to lose track of an existing local workspace when the device number changed.",
+        "A changed device number no longer blocks pairing with a remote server."
       ]
     },
     "zh": {
-      "added": [],
+      "added": [
+        "本版没有新增功能。"
+      ],
       "improved": [
-        "Aides 使用持久的卷标识符并核验旧工作区记录。如果切换期间卷被重新挂载，Aides 会请你再次确认。删除工作区的保护措施仍然有效。",
-        "无法核验工作区时，错误提示更清晰。"
+        "Aides 使用持久卷标识识别工作区所在磁盘，并在使用旧工作区记录前进行校验。",
+        "切换服务器期间若磁盘重新挂载，Aides 会再次要求确认，并保留防误删保护。",
+        "无法验证工作区时，错误提示会说明验证受阻的原因。"
       ],
       "fixed": [
-        "修复了 Mac 重启或卷重新挂载后，Aides 可能无法识别本地工作区或与远程服务器配对的问题。"
-      ],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.2-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "修复重启 macOS 或重新挂载磁盘导致设备号变化后，Aides 无法识别原有本地工作区的问题。",
+        "设备号变化不再阻止与远程服务器配对。"
       ]
     }
   },
@@ -517,31 +579,29 @@
     "commit": "02983276242c59f03a65c9a9484e66e9f7407f43",
     "publishedAt": "2026-12-21T05:14:05Z",
     "en": {
-      "added": [],
+      "added": [
+        "No new features."
+      ],
       "improved": [
-        "Startup errors include more details. If switching servers and restoring the previous workspace both fail, Aides preserves the original error."
+        "Startup diagnostics now include more detail about local service failures.",
+        "If both a server switch and the attempt to restore the previous workspace fail, Aides preserves the original error."
       ],
       "fixed": [
-        "Aides waits for macOS to unload the previous local service so that switching servers or restoring a local workspace can proceed reliably.",
-        "When an update replaces the server executable, Aides registers the new copy with macOS."
-      ],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.3-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+        "Aides waits for the previous local service to exit before switching servers or restoring a workspace, preventing a conflict between the two processes.",
+        "When an installation replaces the server executable, Aides registers the new copy with macOS."
       ]
     },
     "zh": {
-      "added": [],
+      "added": [
+        "本版没有新增功能。"
+      ],
       "improved": [
-        "启动错误包含更多诊断信息。如果切换服务器失败，且恢复原工作区也失败，Aides 会保留最初的错误信息。"
+        "启动诊断现在会显示更详细的本地服务故障信息。",
+        "切换服务器和恢复原工作区均失败时，Aides 会保留最初的错误信息。"
       ],
       "fixed": [
-        "切换服务器或恢复本地工作区时，Aides 会等待 macOS 卸载原本地服务，避免服务尚未停止导致操作失败。",
-        "更新替换服务器可执行文件后，Aides 会向 macOS 注册新版本。"
-      ],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.3-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "切换服务器或恢复工作区前，Aides 会等待原本地服务退出，避免新旧进程冲突。",
+        "安装过程中替换服务器程序后，Aides 会向 macOS 重新登记新程序。"
       ]
     }
   },
@@ -552,36 +612,32 @@
     "publishedAt": "2026-12-22T06:30:17Z",
     "en": {
       "added": [
-        "Manage official components in the Components view. Pause components and their automations for an entire Area without losing settings or data.",
-        "Choose Automatic, Notify or Manual for each official component. Automatic is the default if you have no saved preference. The workspace server can apply verified updates even with the desktop app closed. Permission changes still require review.",
-        "Check for Updates… in the Aides menu or About Aides checks both the Mac app and official components in the connected workspace. A manual check does not approve installation."
+        "Manage official components in a dedicated Components view outside Settings.",
+        "Pause components and their automations for an entire Area without losing data or settings.",
+        "Choose Automatic, Notify or Manual updates for each official component. Automatic is the default until you choose otherwise.",
+        "The workspace server can apply verified component updates while the desktop app is closed. Changes to permissions still require review."
       ],
       "improved": [
-        "Keyboard input is more reliable. Aides rechecks file access before running an action."
+        "Check for Updates in the Aides menu or About Aides now checks both the app and the connected workspace’s official components. Checking alone does not authorize installation.",
+        "Keyboard input is more reliable, and Aides checks file access again immediately before an action runs."
       ],
       "fixed": [
-        "After you switch Macs or retry a chat, Aides now correctly identifies which device sent each message."
-      ],
-      "upgrade": [
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides. For a manual install, verify Aides-0.7.4-arm64.dmg against SHA256SUMS.txt.",
-        "This build uses ad hoc signing and has no Apple notarization. macOS may show a warning on first launch. Sparkle verifies the signature of in-app updates."
+        "Switching Macs or retrying a message no longer causes Aides to attribute the request to the wrong device."
       ]
     },
     "zh": {
       "added": [
-        "可在独立的「组件」页面管理官方组件。暂停整个领域的组件和相关自动化时，设置和数据都会保留。",
-        "每个官方组件均可选择「自动」「通知」或「手动」。未设置时默认为「自动」。即使桌面应用已关闭，工作区服务器也可安装通过验证的更新。权限变化仍须复核。",
-        "在 Aides 菜单或「关于 Aides」中选择「检查更新…」，可同时检查 Mac 应用和当前连接工作区的官方组件。手动检查不等于批准安装。"
+        "在独立的「组件」页面中管理官方组件，无需打开设置。",
+        "可暂停整个领域中的组件及其自动化，并保留数据和设置。",
+        "可为每个官方组件选择自动更新、通知或手动更新，未设置时默认为自动更新。",
+        "桌面应用关闭后，工作区服务器仍可应用已验证的组件更新。权限变更仍需审核。"
       ],
       "improved": [
-        "改进了键盘操作。执行操作前，Aides 会再次核验文件访问权限。"
+        "在 Aides 菜单或「关于 Aides」中检查更新时，会同时检查应用和当前工作区的官方组件。检查本身不会批准安装。",
+        "键盘输入更稳定，执行操作前还会再次检查文件访问权限。"
       ],
       "fixed": [
-        "切换 Mac 或重试对话后，Aides 现在能正确识别每条消息的发起设备。"
-      ],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.7.4-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "切换 Mac 或重试消息时，Aides 不再把请求归到错误的设备。"
       ]
     }
   },
@@ -592,38 +648,40 @@
     "publishedAt": "2026-12-23T06:42:09Z",
     "en": {
       "added": [
-        "Browse 30 official components in the new catalog, including tools for documents, spreadsheets, presentations, PDF, email and calendars. Choose which components and resources each Area can use.",
-        "Use compatible components to process Office files and PDFs on your Mac or recognize text in images with macOS.",
-        "Share a dataset for a limited time and revoke access early if needed."
+        "Browse 30 official components, including tools for documents, spreadsheets, presentations, PDFs, email and calendars.",
+        "Choose the components and resources available to each Area. Different features can use separate datasets.",
+        "Process Office documents and PDFs on your Mac with compatible components.",
+        "Recognize text in images with the built-in macOS text recognition service.",
+        "Connect supported services from a native account editor and review the access each connection requests.",
+        "Preview files from supported storage services and review the destination before saving a copy."
       ],
       "improved": [
-        "Long instructions in component editors are easier to read."
+        "Revoke a shared dataset before its expiry without changing the original data.",
+        "Git views show the selected repository folder, workspace host and reasons a repository is read-only.",
+        "Long instructions in component editors wrap more clearly, and narrow views keep the ends of statistics visible."
       ],
       "fixed": [
-        "Fixed layout issues that could stretch compact widget previews."
-      ],
-      "upgrade": [
-        "Back up your workspace. To use the new catalog, update both the desktop app and the Mac running your workspace server to Aides 0.8.0 or later. Older servers still use the earlier catalog.",
-        "Requires macOS 15 or later on Apple silicon. Check for updates in Aides or verify Aides-0.8.0-arm64.dmg against SHA256SUMS.txt before installing manually.",
-        "This build uses ad hoc signing and has not been notarized by Apple. macOS may display a warning on first launch. Sparkle verifies in-app updates."
+        "Nested instructions no longer stretch compact widget previews out of shape.",
+        "Closing an inbox menu no longer redirects a pending review to a different session."
       ]
     },
     "zh": {
       "added": [
-        "新版官方目录提供 30 个组件，涵盖文档、电子表格、演示文稿、PDF、邮件和日历等。每个领域都可以单独选择启用哪些组件、允许访问哪些资源。",
-        "通过支持这些功能的组件，可在 Mac 上处理 Office 文件和 PDF，或使用 macOS 识别图片中的文字。",
-        "共享数据集时可以设置访问期限，也可以随时提前撤销授权。"
+        "浏览 30 个官方组件，涵盖文档、电子表格、演示文稿、PDF、邮件和日历等工具。",
+        "为每个领域选择可用的组件与资源，不同功能可使用各自的数据集。",
+        "通过兼容组件在 Mac 上处理 Office 文档和 PDF。",
+        "通过 macOS 内置的文字识别服务提取图片中的文字。",
+        "在原生账号编辑器中连接受支持的服务，并审核每个连接请求的权限。",
+        "预览受支持存储服务中的文件，并在保存副本前核对目标位置。"
       ],
       "improved": [
-        "组件编辑器中的长篇操作说明更容易阅读。"
+        "可在共享到期前撤销数据集的共享权限，原始数据不受影响。",
+        "Git 视图会显示所选仓库文件夹、工作区主机及仓库只读的原因。",
+        "组件编辑器中的长指令会自然换行，窄窗口也能看到统计信息末尾的内容。"
       ],
       "fixed": [
-        "修复了紧凑型小组件预览可能被拉伸的问题。"
-      ],
-      "upgrade": [
-        "请先备份工作区。要使用新版目录，请将桌面端和运行工作区服务器的 Mac 都升级到 Aides 0.8.0 或更高版本。旧版服务器仍使用原有目录。",
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。可在 Aides 内检查更新。手动安装前，请用 SHA256SUMS.txt 核对 Aides-0.8.0-arm64.dmg 的校验和。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "嵌套指令不再撑大小尺寸的小组件预览。",
+        "关闭收件箱菜单时，待审核请求仍归属原会话。"
       ]
     }
   },
@@ -634,38 +692,42 @@
     "publishedAt": "2026-12-23T21:29:30Z",
     "en": {
       "added": [
-        "Open Settings → Accounts to name and group workspace accounts, set an expiry reminder and pause one connection or an entire account. Each service keeps its own permissions.",
-        "In Files, browse the locations you’ve allowed in the current Area. Choose a folder on a Mac or in iCloud Drive, or use a separately connected storage service. Saving a copy to another location leaves the original in place.",
-        "Compatible components can use the calendar, reminders list or notes folder you select on a Mac. For Pages, Numbers and Keynote, choose the Mac with the app installed and work on a copy.",
-        "Look up a word from selected text. Compatible components can also show places on a map or plot a function with an accessible table of values."
+        "Name and group workspace accounts in Settings → Accounts. Set expiry reminders and pause a single connection or an entire account.",
+        "Browse locations allowed in the current Area from Files, including Mac folders, iCloud Drive and connected storage services.",
+        "Choose a destination and save a copy without moving the original file.",
+        "Give a compatible component access to a specific calendar, Reminders list or Notes folder on a Mac.",
+        "Choose the Mac that has Pages, Numbers or Keynote installed and work on a copy of the document.",
+        "Look up selected words, view places on a map or plot a function with an accessible table of values.",
+        "Select multiple local reports to read together in a chat."
       ],
       "improved": [
-        "Start a sign-in or review a request from a paired device. Grant macOS permissions on the Mac that performs the action.",
-        "Review affected connections and data before removing an account from Aides. Your account with the provider and your independently saved workspace documents stay intact."
+        "Start a sign-in or review a request from a paired Mac. The Mac that performs the action handles its own system permissions.",
+        "Review affected connections and data before removing a workspace account. The provider account and independently saved documents stay intact.",
+        "Component dates, numeric values and input fields follow the host’s regional settings."
       ],
-      "fixed": [],
-      "upgrade": [
-        "Requires a Mac with Apple silicon and macOS 15 or later. Back up the workspace before updating the host and paired Macs. Check the component catalog in Aides for compatible versions.",
-        "Components are distributed separately. Features depend on the selected Mac, its apps and permissions. Apple Weather, Apple Music and Google Drive connections stay disabled without the required service approvals and configuration.",
-        "This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies the signature of in-app updates."
+      "fixed": [
+        "Contacts and Notes editors now close if the authorized Mac or its access becomes unavailable.",
+        "If two calendars become indistinguishable while the picker is open, Aides asks for a fresh selection."
       ]
     },
     "zh": {
       "added": [
-        "在「设置 → 账户」中为工作区账户命名、分类，设置预计到期提醒。可以暂停一条连接，也可以暂停整个账户。各项服务仍需分别授权。",
-        "在「文件」中浏览当前领域已获授权的位置。可以选择 Mac 或 iCloud 云盘中的文件夹，也可以使用单独连接的存储服务。将副本存到其他位置时，原件会保留。",
-        "兼容的组件可以使用你在 Mac 上选定的日历、提醒事项列表或备忘录文件夹。处理 Pages、Numbers 和 Keynote 文件时，请选择已安装相应应用的 Mac，在副本上操作。",
-        "选中文本即可查词。兼容的组件还可以在地图上标出地点，或绘制函数曲线并提供支持辅助功能的数值表。"
+        "在「设置 → 账号」中命名和分组管理工作区账号，设置到期提醒，暂停单个连接或整个账号。",
+        "在「文件」中浏览当前领域获准访问的位置，包括 Mac 文件夹、iCloud 云盘和已连接的存储服务。",
+        "选择目标位置并保存副本，原文件保留在原处。",
+        "允许兼容组件访问指定 Mac 上的日历、提醒事项列表或备忘录文件夹。",
+        "选择安装了 Pages、Numbers 或 Keynote 的 Mac，并在文档副本上操作。",
+        "查询选中的单词，在地图上查看地点，或绘制函数图像并查看支持辅助功能的数值表。",
+        "可选择多份本地报告，在同一聊天中一起阅读。"
       ],
       "improved": [
-        "可以从已配对的设备发起登录，或在该设备上审批操作。macOS 系统权限仍需在执行操作的 Mac 上授予。",
-        "从 Aides 移除账户前，可以先查看受影响的连接和资料。服务商处的账户和你独立保存在工作区中的文档都会保留。"
+        "可从配对 Mac 发起登录或审核请求，由实际执行操作的 Mac 处理系统授权。",
+        "移除工作区账号前可检查受影响的连接与数据，服务商账号和独立保存的文档不受影响。",
+        "组件中的日期、数值和输入框会遵循主机的地区设置。"
       ],
-      "fixed": [],
-      "upgrade": [
-        "需要搭载 Apple 芯片且运行 macOS 15 或更高版本的 Mac。升级工作区主机和已配对的 Mac 前，请先备份工作区。可在 Aides 的组件目录中查看兼容版本。",
-        "组件单独分发。具体功能取决于所选 Mac、已安装的应用和授权。Apple 天气、Apple Music 和 Google 云端硬盘连接在缺少所需服务许可或配置时保持停用。",
-        "此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+      "fixed": [
+        "获准的 Mac 断开或权限失效时，通讯录和备忘录编辑器会自动关闭。",
+        "选择器打开期间若两个日历变得无法区分，Aides 会要求重新选择。"
       ]
     }
   },
@@ -673,36 +735,40 @@
     "version": "0.8.2",
     "en": {
       "added": [
-        "Open Components to explore the official catalog, search by task and manage installed components in one window.",
-        "Review a component’s permissions and release history before installing it. See which Areas use it and what each Area can access."
+        "Open Component Center to browse the official catalog, search by task and manage installed components in one window.",
+        "Review permissions and release history before installing a component.",
+        "See which Areas use a component and what resources each Area can access.",
+        "Sign in with a GitHub App on supported connections or use a token separately."
       ],
       "improved": [
-        "Navigate component details with the keyboard and return to the tab you were viewing. Search now handles text composition when using an input method.",
-        "Review account permissions and the destination of a connection before entering credentials. Aides checks that the selected account and workspace still match when you confirm an action."
+        "Navigate component details with the keyboard. Going back returns focus to the previous tab.",
+        "Component search respects text composition when using an input method.",
+        "Review the account permissions and destination before signing in. Aides checks the account and workspace again when you confirm.",
+        "Update and source timestamps follow the selected interface language."
       ],
       "fixed": [
-        "Fixed cases where a component could show outdated access information after file permissions changed, or an old update status after a new catalog check."
-      ],
-      "upgrade": [
-        "Back up your workspace, then update the host and paired Macs. Components are distributed separately. Some connections require additional provider approval or configuration.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "File permission changes no longer leave outdated access information on a component’s detail page.",
+        "A fresh catalog check now clears obsolete component update notices.",
+        "Permission rows no longer repeat a connector ID when only one name is available."
       ]
     },
     "zh": {
       "added": [
-        "打开「组件」，在同一个窗口里浏览官方目录、按任务查找组件并管理已安装的组件。",
-        "安装前可查看组件权限和版本历史。安装后可查看哪些领域正在使用它，以及每个领域允许访问的内容。"
+        "打开组件中心，可在同一窗口浏览官方目录、按任务搜索及管理已安装组件。",
+        "安装前可查看组件权限和版本历史。",
+        "查看哪些领域使用了某个组件，以及各领域可访问的资源。",
+        "受支持的连接可以使用 GitHub App 登录，也可单独使用令牌。"
       ],
       "improved": [
-        "可以用键盘浏览组件详情，返回时会恢复先前查看的标签页。搜索时也能正确处理输入法尚未确认的文字。",
-        "输入凭据前可查看账户权限和连接目标。确认操作时，Aides 会再次核对所选账户和工作区。"
+        "可用键盘浏览组件详情，返回时焦点会回到先前的标签页。",
+        "组件搜索会保留输入法正在组词的内容。",
+        "登录前可检查账号权限与连接目标，确认时 Aides 会再次核对账号和工作区。",
+        "更新及来源时间按所选界面语言显示。"
       ],
       "fixed": [
-        "修复文件权限变更后组件仍可能显示旧访问权限，以及重新检查目录后更新状态未刷新的问题。"
-      ],
-      "upgrade": [
-        "请先备份工作区，再更新工作区主机和已配对的 Mac。组件单独发布，部分连接仍需服务商批准或额外配置。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "文件权限变更后，组件详情页不再显示过期的访问状态。",
+        "重新检查目录后，会清除已过时的组件更新提示。",
+        "权限列表只有一个可用名称时，不再重复显示连接器标识。"
       ]
     }
   },
@@ -710,34 +776,36 @@
     "version": "0.8.3",
     "en": {
       "added": [
-        "Browse 22 newly published components in the official catalog. Review what each one can access before installing it."
+        "Browse 22 newly published official components and inspect their permissions before installation.",
+        "Select two documents for a single analysis and follow the progress of the task in chat.",
+        "Inspect command diagnostics and test results in task details. Open a local JUnit XML report from chat to check individual results."
       ],
       "improved": [
-        "Aides now includes artwork for 58 components, so their icons can appear before the catalog finishes loading.",
-        "Archive reviews make the source, device and cancellation details easier to read in light and dark mode."
+        "Artwork for 58 components ships with Aides, so icons can appear before the catalog finishes loading.",
+        "Archive reviews make the source, device and cancellation details easier to distinguish in light and dark modes.",
+        "When a command does not provide reliable test counts, Aides offers the local report for review."
       ],
       "fixed": [
-        "Permission switches now apply each change once. Aides also distinguishes a disconnected workspace from revoked access when explaining how to reconnect."
-      ],
-      "upgrade": [
-        "Back up your workspace and update the host and paired Macs. Components install separately and may require a provider account.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "A single change to a permission switch no longer applies twice.",
+        "Reconnection messages now distinguish a disconnected workspace from revoked access.",
+        "Retrying an interrupted catalog load no longer hides the failure of a manual component check."
       ]
     },
     "zh": {
       "added": [
-        "官方目录新增 22 个已发布的组件。安装前可以查看每个组件的访问权限。"
+        "可浏览 22 个新发布的官方组件，并在安装前检查各自的权限。",
+        "选择两份文档进行一次性分析，并在聊天中跟踪任务进度。",
+        "在任务详情中检查命令诊断与测试结果，并从聊天打开本地 JUnit XML 报告核对各项结果。"
       ],
       "improved": [
-        "Aides 内置了 58 个组件的图标，目录加载完成前也能显示。",
-        "在浅色和深色模式下，归档确认界面中的来源、设备和取消信息更易阅读。"
+        "Aides 内置了 58 个组件的美术资源，目录加载完成前即可显示图标。",
+        "在浅色和深色模式下，归档审核中的来源、设备和取消信息更易辨认。",
+        "命令未返回可靠的测试数量时，可以打开本地报告核实。"
       ],
       "fixed": [
-        "修复了权限开关可能重复执行同一操作的问题。重新连接时，Aides 会区分工作区未关联和访问权限已撤销两种情况。"
-      ],
-      "upgrade": [
-        "请先备份工作区，再更新主机和已配对的 Mac。组件需单独安装，部分组件需要服务商账户。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "切换一次权限开关不再重复应用变更。",
+        "重新连接提示会区分工作区断开与权限已撤销。",
+        "目录加载中断后重试，不再掩盖手动检查组件时出现的错误。"
       ]
     }
   },
@@ -745,34 +813,40 @@
     "version": "0.8.4",
     "en": {
       "added": [
-        "Open Appearance in Settings to preview light and dark modes and choose a desktop theme."
+        "Preview light and dark modes and choose a desktop theme in Settings → Appearance.",
+        "Search GitHub repositories directly in settings and clear the query without reloading permissions.",
+        "Search Maps from a dedicated field and clear the search without resetting other choices."
       ],
       "improved": [
-        "Chat, the sidebar, component windows and account settings now follow your theme. Captions and offline indicators are easier to read against tinted backgrounds.",
-        "Updated Sparkle, MLX Swift and the networking libraries used by the app server."
+        "Chat, the sidebar, component windows and account settings follow the selected theme.",
+        "Widget captions, offline indicators and service details are easier to read on tinted backgrounds.",
+        "Mail settings keep setup guidance beside the relevant fields and stack port and encryption controls in narrow windows.",
+        "VoiceOver now announces the repository name for local model sources.",
+        "Updated Sparkle, MLX Swift and the App Server’s networking libraries."
       ],
       "fixed": [
-        "Changing themes or fonts during a search preserves text still being composed with an input method. Warning labels retain their distinct colors."
-      ],
-      "upgrade": [
-        "Back up your workspace and update the host and paired Macs. Components install separately and may require a provider account.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "Changing themes or fonts during a search no longer discards text being composed with an input method.",
+        "Warning labels retain their distinct colors across themes.",
+        "Wrapping long translated settings labels no longer takes focus away from the current control."
       ]
     },
     "zh": {
       "added": [
-        "在设置的「外观」中预览浅色和深色模式，选择桌面主题。"
+        "在「设置 → 外观」中预览浅色和深色模式，并选择桌面主题。",
+        "可在设置中直接搜索 GitHub 仓库，清空搜索词时无需重新加载授权。",
+        "地图新增独立搜索框，清空搜索内容时保留其他选项。"
       ],
       "improved": [
-        "聊天、侧栏、组件窗口和账户设置随主题变化。有色背景上的说明文字和离线标识更易辨认。",
-        "更新了 Sparkle、MLX Swift 和应用服务端使用的网络库。"
+        "聊天、侧栏、组件窗口和账号设置都会跟随所选主题。",
+        "彩色背景上的小组件说明、离线标识和服务详情更加清晰。",
+        "邮件设置将说明放在对应字段旁，窗口较窄时端口和加密选项会纵向排列。",
+        "旁白会读出本地模型来源的仓库名称。",
+        "更新了 Sparkle、MLX Swift 和应用服务器的网络库。"
       ],
       "fixed": [
-        "搜索时切换主题或字体会保留输入法尚未提交的文字。警告标签也会保留醒目的提示色。"
-      ],
-      "upgrade": [
-        "请先备份工作区，再更新主机和已配对的 Mac。组件需单独安装，部分组件需要服务商账户。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "搜索时切换主题或字体，不再丢失输入法正在组词的内容。",
+        "不同主题下的警告标签会保留各自的提示色。",
+        "较长的翻译文本在设置中换行时，当前控件不再失去焦点。"
       ]
     }
   },
@@ -780,44 +854,44 @@
     "version": "0.8.5",
     "en": {
       "added": [
-        "Ask Aides to edit ordinary files in a project you have authorized for direct editing. Review the verified diff in chat, undo one file or the whole turn, and redo eligible changes from a paired Mac.",
-        "Choose which attached images appear in a reply. For a text-only model, review text recognized on your Mac before attaching it.",
-        "Follow a task in chat with its plan, subtasks, command output and test results. Open sources and saved reports from the reply."
+        "Ask Aides to edit ordinary files in a project you have authorized for direct editing. Review the verified changes in chat.",
+        "Undo changes to one file or an entire turn and redo eligible edits from a paired Mac.",
+        "Choose which attached images appear in a reply. For text-only models, review text recognized on your Mac before attaching it.",
+        "Follow a task’s plan, subtasks, command output and test results in chat.",
+        "Open source material and saved reports directly from a reply."
       ],
       "improved": [
-        "Long replies have clearer section spacing, tables and math notation. Flowcharts adapt to narrow windows.",
-        "Find a component in Component Center and manage its features in an Area. Removing it from an Area and uninstalling it from the workspace have separate confirmations."
+        "Long replies use clearer section spacing, tables and math notation. Flowcharts adapt to narrow windows.",
+        "Find a component in Component Center and manage individual features in an Area. Removing it from an Area and uninstalling it from the workspace have separate confirmations.",
+        "When a file operation stops partway through a batch, the review shows which files were already written.",
+        "Review the actual Gmail recipients beside the final approval before sending.",
+        "Retry timed-out readings and reopen failed resource reviews without starting over."
       ],
       "fixed": [
-        "Long replies could open on a blank section. Moving back to the question now keeps your reading position as content loads.",
-        "An outdated approval setting on another Mac could cause an edit to run without the review you selected.",
-        "Fixed a mismatch that could prevent Vercel deployment results from appearing in a report."
-      ],
-      "upgrade": [
-        "Back up your workspace and update both the host and paired Macs. Existing permissions do not grant direct editing automatically. Sensitive or destructive changes still require review or are blocked.",
-        "Aides keeps recovery data for at least 24 hours after each verified write. It checks for later changes before restoring a file.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "Long replies no longer open on a blank section. Returning to the question preserves your reading position as content loads.",
+        "An outdated approval setting on a paired Mac can no longer let an edit bypass the review you selected.",
+        "A mismatch that could hide Vercel deployment results from reports has been corrected."
       ]
     },
     "zh": {
       "added": [
-        "在已授权直接编辑的项目中，可以让 Aides 修改普通文件。回复中会显示核验后的差异，支持逐个文件或整轮撤销，也能在配对的 Mac 上重做仍符合条件的修改。",
-        "添加多张图片时，可以逐张选择哪些图片出现在回复里。使用纯文本模型时，可以先核对 Mac 本地识别的文字，再决定是否附上。",
-        "在聊天中查看任务计划、子任务、命令输出和测试结果，直接打开引用来源与已保存的报告。"
+        "授权项目直接编辑后，可让 Aides 修改普通文件，并在聊天中查看已核实的差异。",
+        "撤销单个文件或整轮修改，并从配对 Mac 重做符合条件的编辑。",
+        "选择答复中展示的附件图片。使用纯文本模型时，可先检查 Mac 识别出的文字再附加。",
+        "在聊天中跟踪任务计划、子任务、命令输出和测试结果。",
+        "从答复直接打开来源资料和已保存的报告。"
       ],
       "improved": [
-        "长回复的段落和标题间距更舒展，表格更易读，数学公式的上下标和均值横线更清晰。流程图会适应窄窗口。",
-        "在组件中心找到组件后，可以在领域中启用并管理各项功能。从领域移除和从工作区卸载分别确认，操作前会显示影响范围。"
+        "长答复改进了段落间距、表格和数学公式的排版，流程图会适应窄窗口。",
+        "在组件中心查找组件并按领域管理各项功能。从领域移除和从工作区卸载分别确认。",
+        "批量文件操作中途停止时，审核界面会显示哪些文件已写入。",
+        "发送 Gmail 邮件前，可在最终确认处核对实际收件人。",
+        "读数超时可直接重试，资源审核失败后可重新打开，无需从头开始。"
       ],
       "fixed": [
-        "修复长回复打开时可能显示空白的问题。跳回提问后，内容继续加载时也能保持阅读位置。",
-        "修复多台 Mac 同时使用时，旧审批设置可能导致文件编辑跳过所选复核步骤的问题。",
-        "修复 Vercel 部署结果可能无法写入报告的问题。"
-      ],
-      "upgrade": [
-        "请先备份工作区，再更新主机和已配对的 Mac。已有权限不会自动升级为直接编辑。敏感或破坏性操作仍需复核，部分操作会被阻止。",
-        "新修改从每项写入核验成功起至少保留 24 小时恢复材料。恢复前会检查文件是否又被改动。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "长答复不再打开到空白位置，返回问题后，内容加载时会保留阅读位置。",
+        "配对 Mac 上过期的审批设置不再导致编辑绕过你选择的审核。",
+        "修复了报告中可能缺少 Vercel 部署结果的问题。"
       ]
     }
   },
@@ -825,38 +899,40 @@
     "version": "0.8.6",
     "en": {
       "added": [
-        "Open the widget gallery from a dashboard or component settings. Preview available sizes with sample data, then add a widget to the dashboard you selected.",
-        "Rename and rearrange widgets directly on the dashboard. Drag toward the edge to reach rows beyond the visible area."
+        "Open the widget gallery from a dashboard or component settings. Preview sizes with sample data before adding a widget to the selected dashboard.",
+        "Rename and rearrange widgets directly on the dashboard.",
+        "Drag toward the edge to scroll to rows outside the visible area and drop a widget into an empty spot."
       ],
       "improved": [
-        "Dragging a widget no longer loads live data for panels that scroll into view during the move.",
-        "Select a day to open its only record directly. If there are several records, you can choose which one to open."
+        "Scrolling the dashboard during a drag no longer loads live data for panels that come into view.",
+        "Select a day to open its only record directly. If several records exist, choose one from the list.",
+        "Browse sample cards with the keyboard and reach installation actions with assistive technology.",
+        "Compact widgets keep chart labels, all-day indicators and file size units visible."
       ],
       "fixed": [
-        "Fixed a sidebar resize cursor that could disappear during a drag or stay visible after cancellation.",
-        "For components with multiple connectors, permission changes now stay with the selected connector."
-      ],
-      "upgrade": [
-        "Back up your workspace and update the host and paired Macs. Widget availability depends on the components and permissions in each Area.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "The sidebar resize cursor stays visible during a drag and disappears when the drag is cancelled.",
+        "Permission changes for components with several connectors now apply only to the selected connector.",
+        "Moving a widget no longer changes which Area or project supplies its data.",
+        "Double-clicking a gallery card no longer starts a duplicate add request."
       ]
     },
     "zh": {
       "added": [
-        "从仪表盘或组件设置打开小组件图库，用示例数据预览不同尺寸，再将小组件添加到选定的仪表盘。",
-        "直接在仪表盘上重命名和排列小组件。拖到边缘时，仪表盘会滚动，方便将小组件移到屏幕外的行。"
+        "从仪表盘或组件设置打开小组件库，使用示例数据预览尺寸，再添加到所选仪表盘。",
+        "可直接在仪表盘上重命名和重新排列小组件。",
+        "拖向边缘可滚动到屏幕外的行，将小组件放到空位。"
       ],
       "improved": [
-        "拖动小组件时，滚动进入视野的面板不再加载实时数据。",
-        "选择日期时，若当天只有一条记录，会直接打开该记录。若有多条记录，则可自行选择。"
+        "拖动过程中滚动仪表盘时，新进入视野的面板不再加载实时数据。",
+        "选中某一天时，若只有一条记录会直接打开，若有多条则可从列表中选择。",
+        "可用键盘浏览示例卡片，并通过辅助技术操作安装按钮。",
+        "紧凑小组件也能显示图表标签、全天标记和文件大小单位。"
       ],
       "fixed": [
-        "修复了调整侧栏宽度时光标可能中途消失，或取消拖动后仍未恢复的问题。",
-        "对于支持多个连接器的组件，权限变更现在只应用于选定的连接器。"
-      ],
-      "upgrade": [
-        "请先备份工作区，再更新主机和已配对的 Mac。每个领域可用的小组件取决于该领域的组件和权限。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "拖动侧栏分隔线时，调整大小的光标不会消失，取消拖动后也不会残留。",
+        "含多个连接器的组件变更权限时，只会影响所选连接器。",
+        "移动小组件时，其数据来源仍绑定到原有领域或项目。",
+        "双击小组件库中的卡片不再重复发起添加请求。"
       ]
     }
   },
@@ -864,38 +940,60 @@
     "version": "0.9.0",
     "en": {
       "added": [
-        "In ordinary chats, Aides can now find built-in tools and tools available in the current Area by default. You can still use + for attachments, @ for a specific document and / for a Skill.",
-        "On the workspace host, review a proposed web search, public HTTPS request or built-in terminal command before it runs."
+        "Ordinary chats can now find built-in tools and the tools available in the current Area by default. Each tool still respects the permissions you granted.",
+        "Search the web with Mwmbl from chat. Review the search terms on the workspace host before sending them and follow links to the original sources.",
+        "Review the destination of a public HTTPS request before Aides retrieves a page.",
+        "Review and run a command in the built-in terminal on the workspace host. Follow its output and stop the session from chat.",
+        "Send a follow-up while a task is running. Queue it for later or steer the current task, set a default in General and use Command-Return to switch for one message.",
+        "Limit a request to this message only or to selected material on compatible hosts.",
+        "Preview neighboring exchanges before selecting a conversation excerpt. Check who wrote each message and which parts will be shared.",
+        "Inspect the original exchange behind a citation and exclude an exchange from automatic context in future replies.",
+        "Review the sources in a comparison, remove references from the draft and follow progress for each source separately.",
+        "Check the status of a task from Home and browse task lists by status without sending the text in your draft."
       ],
       "improved": [
-        "Follow-up questions in long chats can use relevant earlier exchanges, including after reopening a conversation.",
-        "Review the material included in a comparison and remove references from the draft before sending."
+        "Use + for attachments, @ for documents and / for Skills directly in the composer. The separate next-message context panel and old tool picker have been removed.",
+        "Follow-up questions can draw on relevant earlier exchanges in long chats, even after you reopen the conversation.",
+        "When reviewing a cloud request, you can see the provider and which parts of the selection will stay on your Mac.",
+        "If a final answer reaches its output limit, you can still inspect verified results that were collected before the interruption.",
+        "Home keeps an unsent question available if the selected item or local model cannot answer it yet."
       ],
       "fixed": [
-        "Aides checks that a referenced source is still available and that the intended recipient still matches before sharing material.",
-        "When a local model reaches its output limit mid-reply, Aides no longer saves the partial text as a completed answer."
-      ],
-      "upgrade": [
-        "Tool discovery does not grant new permissions or activate every component. Review the exact action before approving it. Shell commands can read files, make changes and use the network.",
-        "Requires macOS 15 or later on Apple silicon. This build is ad hoc signed and has not been notarized by Apple. macOS may display a security warning on first launch. Sparkle verifies in-app updates."
+        "Aides checks the source and recipient again before sharing material, so a changed selection cannot send it to the wrong destination.",
+        "A local model that runs out of space mid-reply no longer leaves a partial answer marked as complete.",
+        "Slow terminal sessions no longer stop after three seconds. The original session keeps its output and remains stoppable while it starts.",
+        "Unrelated chat history is less likely to crowd out passages already retrieved from multiple documents for a local reply.",
+        "Aides now recognizes bearer credentials next to Chinese text when screening content for sensitive data.",
+        "When a host cannot honor a requested source restriction, the draft stays available instead of being sent with broader access."
       ]
     },
     "zh": {
       "added": [
-        "普通聊天默认可以发现内置工具和当前领域可用的工具。仍可用「+」添加附件、用「@」引用指定文档、用「/」选择技能。",
-        "在工作区主机上，执行网页搜索、访问公开 HTTPS 页面或运行内置终端命令前，可以先核对具体请求。"
+        "普通聊天现在默认可以发现内置工具和当前领域可用的工具，每项工具仍受已有权限限制。",
+        "在聊天中通过 Mwmbl 搜索网页，发送前可在工作区主机上审核搜索词，并可沿链接查看原始来源。",
+        "Aides 获取网页前，可先核对公开 HTTPS 请求的目标地址。",
+        "在工作区主机的内置终端中审核并运行命令，在聊天里跟踪输出或停止会话。",
+        "任务运行时可继续发送消息，选择排队或追加到当前任务。在「通用」中设置默认行为，按 Command-Return 可仅为本条消息切换。",
+        "在兼容主机上，可将请求的资料范围限定为仅本条消息或仅选定材料。",
+        "选取对话片段前可预览相邻问答，核对每条消息的作者和将要共享的部分。",
+        "可查看引用对应的原始问答，并将某轮问答排除在后续回复的自动上下文之外。",
+        "审核比较任务中的资料，从草稿移除引用，并分别跟踪各个来源的处理进度。",
+        "可在主页查看任务状态，按状态浏览任务列表，无需发出正在编辑的草稿。"
       ],
       "improved": [
-        "在长对话中追问时，Aides 可以使用相关的早期对话，即使重新打开聊天也能继续。",
-        "发送比较请求前，可以检查草稿中的材料并移除引用。"
+        "可直接在输入框用「+」添加附件、「@」引用文档、「/」选择技能。移除了原先的下一条消息上下文面板和旧工具选择器。",
+        "在长对话中追问时可以利用相关的早期问答，重新打开聊天后也能延续对话。",
+        "审核云端请求时，可以查看服务商以及选中资料中哪些部分会留在本机。",
+        "最终答复达到输出上限时，仍可检查此前已经收集并核实的结果。",
+        "所选项目或本地模型暂时无法回答时，主页会保留未发送的问题。"
       ],
       "fixed": [
-        "分享材料前，Aides 会再次检查引用来源是否仍然可用，以及接收方是否与预期一致。",
-        "本地模型在回复途中达到输出上限时，Aides 不再把截断的文字保存为完整答复。"
-      ],
-      "upgrade": [
-        "发现工具不会授予新权限，也不会自动启用全部组件。批准前请核对具体操作。终端命令可以读取文件、修改内容和访问网络。",
-        "需要搭载 Apple 芯片并运行 macOS 15 或更高版本。此版本使用临时签名，未经 Apple 公证。首次打开时，macOS 可能显示安全警告。应用内更新由 Sparkle 验证签名。"
+        "共享资料前会再次核对来源和接收方，避免选择发生变化后发往错误的目标。",
+        "本地模型在回复途中达到输出上限时，不再把截断的答复标记为已完成。",
+        "启动较慢的终端会话不再于三秒后被误停。启动期间原会话会保留输出，仍可手动停止。",
+        "本地答复已经从多份文档中查到的段落，不再轻易被无关聊天历史挤出上下文。",
+        "检查敏感数据时，Aides 现在可以识别紧邻中文文字的 Bearer 凭据。",
+        "主机无法满足指定的来源限制时，会保留草稿，不会扩大访问范围后发送。"
       ]
     }
   }
