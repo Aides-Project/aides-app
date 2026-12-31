@@ -64,6 +64,9 @@ def isolated_fixture():
     audit = once(audit, 'let window: Int\n', 'let window: Int?\n')
     require(audit.count('local: true') == 3)
     audit = audit.replace('local: true', 'local: false')
+    # Only the explicitly offered whole-set action crosses providers. Never
+    # tell the observer that the local subset or map grammar was authorized.
+    audit = once(audit, 'checkEach: eachOffered)', 'checkEach: false, apiCheckEach: eachOffered)')
     audit = once(audit, 'ModelGateway.$observeLocal', 'ModelGateway.$observeAPI')
     start = audit.index('try await MLXRuntime.$observePrefill')
     end = audit.index('\n                                }', audit.index('try await run()', start))
@@ -111,7 +114,7 @@ def inspect_request(body, case):
     return role, obj['max_output_tokens'], blocks, originals
 
 
-def simulate(case, role, blocks, first):
+def simulate(case, role, blocks, first, control=None):
     """Offline wiring control. This branch is unreachable on a live run."""
     if role == 'worker':
         quote, = [b['text'] for b in blocks if b['kind'] == 'reference']
@@ -119,8 +122,17 @@ def simulate(case, role, blocks, first):
     elif role == 'coordinator':
         answer = {'action': 'wait'}
     elif role == 'lookup' and first and case in ('documents', 'reverse'):
-        answer = {'spawn': [{'source': key, 'goal': 'Check the original and cite the relevant facts'}
-                            for key in ('D1', 'D2')]}
+        if control is None:
+            answer = {'action': 'check_each_document'}
+        else:
+            # Exercise the legacy custom array independently on this build.
+            # A goal copying a sibling's code must still fail before dispatch.
+            require(control in ('custom', 'withheld') and case == 'documents')
+            jobs = [{'source': key, 'goal': 'Check the original and cite the relevant facts'}
+                    for key in ('D1', 'D2')]
+            if control == 'withheld':
+                jobs[0]['goal'] = 'Check against Juniper59'
+            answer = {'spawn': jobs}
     elif role == 'lookup' and first:
         offers = [o for block in blocks for o in block.get('offers', []) if o['op'] == 'read_operation']
         requests = []
@@ -182,17 +194,23 @@ def command(scratch, build=False):
             '--disable-automatic-resolution', '--skip-update']
 
 
-def transfer(path, destination, case, live, first, clock):
+def transfer(path, destination, case, live, first, clock, control):
     record = dict(call=path.name, startedMS=clock(), live=live)
     code = 0
     try:
         data = (path / 'body').read_bytes()
         role, limit, blocks, sources = inspect_request(data, case)
         record.update(requestDigest=digest(data), bytes=len(data), role=role, outputLimit=limit, documents=sources)
+        if role == 'lookup':
+            rules = json.loads(data)['instructions'].splitlines()
+            record['eachOffered'] = ('{"action":"check_each_document"}' in rules and
+                [s for s in rules if s.startswith('Document sources: ')] ==
+                ['Document sources: D1, D2 in selected document order.'])
         if live:
+            require(control is None)
             code, raw = post(data, path, destination, clock)
         else:
-            code, raw = simulate(case, role, blocks, first)
+            code, raw = simulate(case, role, blocks, first, control)
         require(len(raw) <= LIMIT)
         record.update(http=code, responseDigest=digest(raw), responseBytes=len(raw))
         if code == 200:
@@ -210,7 +228,8 @@ def transfer(path, destination, case, live, first, clock):
     return code, record
 
 
-def run(scratch, case, destination, live=False):
+def run(scratch, case, destination, live=False, control=None):
+    require(control is None or not live)
     destination.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir=scratch / 'tmp') as directory:
         root = Path(directory)
@@ -228,7 +247,7 @@ def run(scratch, case, destination, live=False):
                         path = body.parent
                         require(path.name == str(uuid.UUID(path.name)).upper())
                         if path not in requests:
-                            requests[path] = pool.submit(transfer, path, destination, case, live, not requests, clock)
+                            requests[path] = pool.submit(transfer, path, destination, case, live, not requests, clock, control)
                     time.sleep(0.01)
         completed = [job.result() for job in requests.values()]
         outcome = root / 'report.json'
@@ -316,7 +335,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     scratch = args.scratch.resolve(strict=True)
-    require(scratch.parent == Path('/private/tmp') and scratch.name.startswith('aides-astra21.'))
+    require(scratch.parent == Path('/private/tmp') and re.fullmatch(r'aides-astra(?:21|22)\.[a-zA-Z0-9]+', scratch.name))
     require(scratch.stat().st_uid == os.getuid() and scratch.stat().st_mode & 0o077 == 0)
     package = scratch / 'aides-app'
     for path in (package, scratch / 'build', scratch / 'mirror', scratch / 'home',
@@ -331,23 +350,35 @@ def main():
     if args.rehearse:
         folder = Path(tempfile.mkdtemp(dir=scratch, prefix='offline-'))
         print(folder, flush=True)
-        for case in CASES:
-            run(scratch, case, folder / case)
-            host = json.loads((folder / case / 'host.json').read_bytes())['report']
+        for label in (*CASES, 'custom', 'withheld'):
+            control = None if label in CASES else label
+            case = 'documents' if control else label
+            run(scratch, case, folder / label, control=control)
+            host = json.loads((folder / label / 'host.json').read_bytes())['report']
             require(host['status'] == 'completed' and host['answer'] == 'Offline wiring test.')
+            plan = host['audit'][0]['proposal']
             if case in ('ordinary', 'values'):
+                require(not plan['eachOffered'] and not host['workers'])
                 require(len(host['receipts']) == 2 and all(r['expectedCell'] and r['trace'] and r['replyCalls']
                                                            for r in host['receipts']))
             else:
-                require(len(host['workerCallIDs']) == 2 and
-                        sum(f.get('hostCheck') == 'accepted' for f in host['audit']) == 2)
+                require(plan['eachOffered'] and not plan['mapOffered'] and not plan['checkOffered'])
+                require(plan['spawnCheck'] == 'validSyntax' and
+                        plan['spawnFormat'] == ('array' if control else 'check_each_document'))
+                accepted = {f['id'] for f in host['audit'] if f.get('hostCheck') == 'accepted'}
+                received = {cid for f in host['audit'] if f['role'] == 'reply'
+                            for b in f['blocks'] for cid in b.get('verifiedCalls', [])}
+                require(set(host['workerCallIDs']) == received == accepted)
+                denied = [v['ordinal'] for v in host['validation'] if v['outcome'] == 'goalDenied']
+                require(denied == ([1] if control == 'withheld' else []))
+                require(len(accepted) == (1 if denied else 2))
         save(folder / 'verified.json', signature(scratch))
         return
     clean_revision(args.live_final)
     manifest = signature(scratch)
     require(any(json.loads(p.read_bytes()) == manifest for p in scratch.glob('offline-*/verified.json')))
     require(configured_key())
-    results = WORKSPACE / '.context08-eval/results/code5-astra-verification-21'
+    results = WORKSPACE / '.context08-eval/results/code5-astra-verification-22'
     results.mkdir(mode=0o700)
     order = {'A': CASES, 'B': CASES[::-1]}
     save(results / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest,

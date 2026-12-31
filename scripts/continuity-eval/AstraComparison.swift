@@ -19,6 +19,7 @@ struct AstraComparison {
         var configuredWindow, pinnedWindow: Int?
         var eligibleBindings, approvedDocuments: Int
         var cloudApproved, continuing: Bool
+        var apiDocumentChecksVersion: Int?
         // The optional flag on SubagentProgress only applies to cancellations.
         // Match all dispatches to the transport by call UUID, never by ordinal.
         var cancelledAfterCloudDispatch: [Int]
@@ -120,6 +121,7 @@ struct AstraComparison {
             try pin.validateFormat()
             try #require(pin.deviceID == sender && pin.modelID == model.id && pin.connectionID == connection)
             try #require(pin.permitsSubagents == team && pin.continuingTeam == team)
+            try #require(pin.hasAPIDocumentChecks == team)
             try #require(pin.credentialRevision == route.credentialRevision)
             let admitted = try Flagship.admittedLists(sources, claim: claim, in: state, registry: f.registry)
             if team {
@@ -158,6 +160,7 @@ struct AstraComparison {
                 pinnedWindow: pin.contextLength, eligibleBindings: eligible.count,
                 approvedDocuments: pin.selection?.approved.count ?? 0, cloudApproved: true,
                 continuing: pin.continuingTeam,
+                apiDocumentChecksVersion: pin.basis?.apiDocumentChecksVersion,
                 cancelledAfterCloudDispatch: workers.filter { $0.sentToCloud == true }.map(\.ordinal),
                 budgets: budgets)
             let report = Report(trial: trial, peer: true, model: model.model, window: model.contextLength,
@@ -169,7 +172,8 @@ struct AstraComparison {
                 workerCallIDs: calls.filter { $0.worker != nil }.map(\.id),
                 validation: captured.validation, originalOrder: reverse ? [2, 1] : documents.indices.map { $0 + 1 },
                 receipts: receipts, elapsedMS: elapsed, answer: owner.answer, noSubtasksDispatched: both,
-                negotiated: true, inspected: nil, audit: captured.frames, variant: variant, operations: captured.operations)
+                negotiated: true, inspected: nil, audit: captured.frames, variant: variant,
+                operations: captured.operations, delivery: delivery)
             return Result(boundary: boundary, report: report)
         }
         let encoder = JSONEncoder()
