@@ -69,7 +69,7 @@ struct ComponentGitPicker: View {
 
     var body: some View {
         if workspace.isLocalMode {
-            Label(workspace.deviceLabel(workspace.files.board.host), systemImage: "desktopcomputer").desktopUIFont(.callout)
+            Label(workspace.deviceLabel(workspace.files.board.host), systemImage: workspace.serverDeviceSymbol).desktopUIFont(.callout)
             Button(L10n.text("Choose folder…")) {
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true

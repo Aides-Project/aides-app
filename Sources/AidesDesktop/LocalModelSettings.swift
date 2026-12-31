@@ -18,7 +18,7 @@ struct LocalModelsSettings: View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 Label(ModelHost.label(workspace),
-                      systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+                      systemImage: workspace.serverDeviceSymbol)
                     .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     .textSelection(.enabled)
                 if library.isLoading {

@@ -285,7 +285,8 @@ struct ProjectEditFolderSheet: View {
             DesktopPicker(L10n.text("Resource device"),
                           selection: Binding(get: { target }, set: { draft.target = $0 }),
                           options: choices.map {
-                              DesktopOption($0, workspace.deviceLabel($0), disabled: $0 != host && !remoteDevices.contains($0))
+                              DesktopOption($0, workspace.deviceLabel($0), systemImage: workspace.deviceSymbol($0),
+                                            disabled: $0 != host && !remoteDevices.contains($0))
                           })
                 .accessibilityIdentifier("project-edit-device")
             if !canChoose {

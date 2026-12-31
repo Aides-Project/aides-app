@@ -19,7 +19,7 @@ struct OperationReviewerSettings: View {
 
     var body: some View {
         Section {
-            Label(ModelHost.label(workspace), systemImage: workspace.isLocalMode ? "desktopcomputer" : "network")
+            Label(ModelHost.label(workspace), systemImage: workspace.serverDeviceSymbol)
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("operation-reviewer-host")

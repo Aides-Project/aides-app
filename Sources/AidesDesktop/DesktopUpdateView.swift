@@ -57,6 +57,12 @@ struct DesktopUpdateView: View {
         return ComponentUpdateHost.current(workspace)
     }
 
+    var targetSymbol: String {
+        // The update session's device identifies the caller, not the installation host.
+        if let workspace { return workspace.serverDeviceSymbol }
+        return host?.address == ServerEndpoint.localAddress ? DeviceSymbol.current : DeviceSymbol.generic
+    }
+
     private var targetName: String? {
         guard let host = liveHost else { return nil }
         if let workspace { return workspace.componentHostName }
@@ -104,7 +110,7 @@ struct DesktopUpdateView: View {
                     if host?.workspace != nil && updates.componentResult(for: host) != .unsupported {
                         ComponentUpdateNotice(hostName: targetName)
                     } else {
-                        Label(targetName, systemImage: "desktopcomputer")
+                        Label(targetName, systemImage: targetSymbol)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }

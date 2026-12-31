@@ -53,7 +53,7 @@ extension Workspace {
     /// automatic or unselected option, including on the workspace host.
     func deviceTargetOptions(_ prompt: String) -> [DesktopOption<UUID?>] {
         [DesktopOption<UUID?>(nil, prompt)] + state.devices.map {
-            DesktopOption<UUID?>($0.id, deviceLabel($0.id))
+            DesktopOption<UUID?>($0.id, deviceLabel($0.id), systemImage: deviceSymbol($0.id))
         }
     }
 }

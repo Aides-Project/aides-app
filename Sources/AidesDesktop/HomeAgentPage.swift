@@ -643,7 +643,7 @@ struct HomeAgentPage: View {
             let singleRow = shortWindow && snapshot.modelAvailable
             HStack(spacing: 10) {
                 if singleRow {
-                    Image(systemName: "desktopcomputer")
+                    Image(systemName: workspace.serverDeviceSymbol)
                         .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         .accessibilityLabel(local).help(local)
                 }
@@ -661,7 +661,7 @@ struct HomeAgentPage: View {
                     Label {
                         Text(snapshot.modelAvailable ? local : modelHint(snapshot, hasItems: hasItems, current: current))
                             .fixedSize(horizontal: false, vertical: true)
-                    } icon: { Image(systemName: "desktopcomputer") }
+                    } icon: { Image(systemName: workspace.serverDeviceSymbol) }
                     .desktopUIFont(.callout)
                     .foregroundStyle(palette.secondary.color)
                     if !checking && !snapshot.modelAvailable {

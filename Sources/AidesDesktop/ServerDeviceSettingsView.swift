@@ -7,6 +7,22 @@ extension Date {
     }
 }
 
+private struct DeviceNameLabel: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        Label {
+            Text(verbatim: title)
+        } icon: {
+            Image(systemName: symbol)
+                .fontWeight(.regular)
+                .frame(width: 22)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 struct ServerDeviceSettingsView: View {
     let workspace: Workspace
     var devicesOnly = false
@@ -136,7 +152,7 @@ private struct ServerSettings: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsPairLayout {
-                Label(serverTitle, systemImage: workspace.isLocalMode ? "desktopcomputer" : "server.rack")
+                DeviceNameLabel(title: serverTitle, symbol: workspace.serverDeviceSymbol)
                     .desktopUIFont(.body, weight: .medium)
                 Group {
                     if workspace.isConnectionBusy {
@@ -511,7 +527,7 @@ private struct PairedDeviceSettings: View {
         return VStack(alignment: .leading, spacing: 6) {
             SettingsPairLayout {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(name, systemImage: device.id == workspace.files.board.host ? "server.rack" : "desktopcomputer")
+                    DeviceNameLabel(title: name, symbol: workspace.deviceSymbol(device.id))
                     DeviceRegistrationStatus(workspace: workspace, device: device.id)
                 }
                 Button(L10n.text("Unpair device"), role: .destructive) {

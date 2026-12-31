@@ -881,7 +881,7 @@ struct ComponentRuleEditor: View {
                     get: { receivingDevice },
                     set: { if let id = $0 { receiver = id; showPreview = false } }
                 ), options: workspace.state.devices.map {
-                    DesktopOption(Optional($0.id), workspace.deviceLabel($0.id))
+                    DesktopOption(Optional($0.id), workspace.deviceLabel($0.id), systemImage: workspace.deviceSymbol($0.id))
                 }, placeholder: L10n.text("Choose device"))
                 Text(L10n.text("Open Aides on the receiving Mac and allow notifications when prompted."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())

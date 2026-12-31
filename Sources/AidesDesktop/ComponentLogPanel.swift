@@ -170,7 +170,7 @@ struct ComponentLogPanel: View {
                     Text(verbatim: message ?? L10n.text("Check the binding")).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
                 } else if reader.session == active, reader.page != nil {
-                    Label(hostLabel, systemImage: "desktopcomputer")
+                    Label(hostLabel, systemImage: workspace.serverDeviceSymbol)
                         .desktopUIFont(.callout)
                     ComponentLogControls(reader: reader, messages: messages, current: { session })
                         .environment(\.layoutDirection, messages.direction)

@@ -227,7 +227,7 @@ struct AppleSourcePicker: View {
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             DesktopPicker(L10n.text("Execution Mac"), selection: $draft.appleTarget,
                           options: [.init(UUID?.none, L10n.text("Choose a Mac"))] + targets.map {
-                              DesktopOption(Optional($0), workspace.deviceLabel($0))
+                              DesktopOption(Optional($0), workspace.deviceLabel($0), systemImage: workspace.deviceSymbol($0))
                           })
                 .accessibilityIdentifier("apple-source-device")
                 .disabled(pending != nil)

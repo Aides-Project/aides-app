@@ -339,7 +339,7 @@ struct ChatModelPicker: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     if case .cloud(let provider) = item { CloudSeriesLogo(provider: provider, size: 25) }
-                                    else { Image(systemName: "desktopcomputer").frame(width: 25, height: 25) }
+                                    else { Image(systemName: workspace.serverDeviceSymbol).frame(width: 25, height: 25) }
                                     Text(item.title(in: language))
                                         .desktopUIFont(.sidebar, weight: .regular).fontWeight(.regular)
                                         .lineLimit(2).multilineTextAlignment(.leading)
@@ -521,7 +521,7 @@ struct ChatModelPicker: View {
         VStack(spacing: 12) {
             Label(searchActive ? text("No matching models") :
                     catalog.rows.isEmpty ? text("Choose how to get started") : text("No local models available"),
-                  systemImage: searchActive ? "magnifyingglass" : "desktopcomputer")
+                  systemImage: searchActive ? "magnifyingglass" : workspace.serverDeviceSymbol)
                 .foregroundStyle(DesktopSecondary())
             if !searchActive {
                 if catalog.rows.isEmpty {

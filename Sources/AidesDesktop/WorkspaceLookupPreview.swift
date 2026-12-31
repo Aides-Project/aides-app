@@ -214,7 +214,7 @@ struct WorkspaceLookupActions: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label(draft.title.trimmed.isEmpty ? L10n.text("New Chat") : chatTitle(draft),
                               systemImage: "bubble.left")
-                        Label(model.localPickerName, systemImage: target.route.kind.isLocal ? "desktopcomputer" : "cloud")
+                        Label(model.localPickerName, systemImage: target.route.kind.isLocal ? workspace.serverDeviceSymbol : "cloud")
                         if !target.route.kind.isLocal {
                             Text(verbatim: workspace.state.billingLabel(for: model))
                             Text(ccText("Sending may share this reference with the cloud model.",

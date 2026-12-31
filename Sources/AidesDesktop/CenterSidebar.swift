@@ -120,7 +120,7 @@ struct CenterSidebar: View {
             model.navigate(.sources)
             closeOverlay()
         } label: {
-            Image(systemName: "desktopcomputer").desktopUIFont(.title3).accessibilityHidden(true)
+            Image(systemName: model.workspace.serverDeviceSymbol).desktopUIFont(.title3).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: model.hostName).desktopUIFont(.sidebar, weight: .semibold)
                     .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)

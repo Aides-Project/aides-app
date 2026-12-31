@@ -184,7 +184,7 @@ struct ComponentSystemMonitor: View {
             Text(ccText("Check the workspace connection.", "请检查工作区连接。"))
         } else if let target = client.systemTarget(for: binding) {
             let presence = workspace.presence(of: target.device)
-            Label(workspace.deviceLabel(target.device), systemImage: "desktopcomputer")
+            Label(workspace.deviceLabel(target.device), systemImage: workspace.deviceSymbol(target.device))
             switch presence {
             case .unknown:
                 Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
@@ -265,7 +265,7 @@ struct ComponentSystemMonitor: View {
                 }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || (page == nil && failure == nil))
             }.buttonStyle(.plain)
             if let active {
-                Label(workspace.deviceLabel(active.target.device), systemImage: "desktopcomputer")
+                Label(workspace.deviceLabel(active.target.device), systemImage: workspace.deviceSymbol(active.target.device))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 if displayed == active, let failure {
                     Text(failure).foregroundStyle(DesktopWarning()).textSelection(.enabled)

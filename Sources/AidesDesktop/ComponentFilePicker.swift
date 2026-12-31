@@ -90,7 +90,7 @@ struct ComponentFilePicker: View {
             VStack(alignment: .leading, spacing: 10) {
                 DesktopSectionHeader(L10n.text("Files on the workspace host"))
                 if local {
-                    Label(workspace.deviceLabel(workspace.files.board.host), systemImage: "desktopcomputer")
+                    Label(workspace.deviceLabel(workspace.files.board.host), systemImage: workspace.serverDeviceSymbol)
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if metricOnly { metricPicker } else { filePicker }

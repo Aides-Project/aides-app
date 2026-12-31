@@ -75,7 +75,8 @@ struct ComponentSystemPicker: View {
             DesktopPicker(L10n.text("Device to monitor"), selection: Binding(
                 get: { draft.systemSelection?.local.selector ?? "" },
                 set: { draft.selectSystem($0, profiles: profiles) }
-            ), options: Self.options(choices: choices, target: target, label: { workspace.deviceLabel($0) }))
+            ), options: Self.options(choices: choices, target: target, symbol: { workspace.deviceSymbol($0) },
+                                     label: { workspace.deviceLabel($0) }))
             .accessibilityIdentifier("system-monitor-device")
             if !available {
                 Text(L10n.text("Choose an online Mac in this workspace to monitor."))
@@ -95,12 +96,14 @@ struct ComponentSystemPicker: View {
         }
     }
 
-    static func options(choices: [SystemSelection], target: SystemSelection?, label: (UUID) -> String) -> [DesktopOption<String>] {
+    static func options(choices: [SystemSelection], target: SystemSelection?,
+                        symbol: (UUID) -> String? = { _ in nil }, label: (UUID) -> String) -> [DesktopOption<String>] {
         var options = [DesktopOption("", L10n.text("None"))]
         if let target, !choices.contains(target) {
-            options.append(.init(target.selector, label(target.device) + " (" + L10n.text("Unavailable") + ")", disabled: true))
+            options.append(.init(target.selector, label(target.device) + " (" + L10n.text("Unavailable") + ")",
+                                 systemImage: symbol(target.device), disabled: true))
         }
-        options += choices.map { .init($0.selector, label($0.device)) }
+        options += choices.map { .init($0.selector, label($0.device), systemImage: symbol($0.device)) }
         return options
     }
 }

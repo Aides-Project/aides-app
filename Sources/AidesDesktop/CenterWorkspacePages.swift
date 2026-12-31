@@ -53,7 +53,7 @@ struct CenterWorkspacePages: View {
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if !model.workspace.isLocalMode {
-                    Label(model.hostName, systemImage: "desktopcomputer")
+                    Label(model.hostName, systemImage: model.workspace.serverDeviceSymbol)
                         .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 3).padding(.bottom, 12)
@@ -125,7 +125,7 @@ struct CenterWorkspacePages: View {
                     if supported && official.contains(where: { $0.installation?.componentUpdatePolicy == "auto" }) {
                         ComponentUpdateNotice(hostName: model.hostName)
                     } else if !model.workspace.isLocalMode && !official.isEmpty {
-                        Label(model.hostName, systemImage: "desktopcomputer")
+                        Label(model.hostName, systemImage: model.workspace.serverDeviceSymbol)
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }

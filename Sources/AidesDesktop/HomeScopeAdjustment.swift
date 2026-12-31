@@ -118,7 +118,7 @@ struct HomeScopeAdjustment: View {
     private var options: [DesktopOption<Choice>] {
         // For a pending choice the menu highlights the first enabled entry.
         // Avoid focusing the widest possible search by default.
-        scope.devices.map { DesktopOption<Choice>(.device($0.id), $0.name) } +
+        scope.devices.map { DesktopOption<Choice>(.device($0.id), $0.name, systemImage: workspace.deviceSymbol($0.id)) } +
             [DesktopOption<Choice>(.unrestricted, L10n.text("Any"))]
     }
 

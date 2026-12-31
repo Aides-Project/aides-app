@@ -60,6 +60,7 @@ struct ComponentRenderer: View {
     let navigate: (String) -> Void
     var binding: ComponentJSON? = nil
     var connector: ComponentJSON? = nil
+    var workspaceHostSymbol: String = DeviceSymbol.generic
     var appleDevice: (@MainActor (UUID) -> String?)? = nil
     var documents: [ComponentJSON] = []
     var preview = false
@@ -492,7 +493,7 @@ struct ComponentRenderer: View {
                 Text(verbatim: context ?? (preview ? L10n.text("Configured on the host") : L10n.text("Check the binding")))
                     .desktopUIFont(.body, weight: .medium).textSelection(.enabled)
                 if key.isEmpty, let host = page.assets["$workspaceHost"]?.stringValue, !host.isEmpty {
-                    Label(host, systemImage:"desktopcomputer").desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    Label(host, systemImage: workspaceHostSymbol).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .textSelection(.enabled)
                 }
             }.fixedSize(horizontal:false,vertical:true))

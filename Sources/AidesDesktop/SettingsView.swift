@@ -255,7 +255,7 @@ struct SettingsOverlay: View {
             select(category)
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: category.icon)
+                Image(systemName: category.navigationIcon(in: workspace))
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text(category.title)
@@ -509,6 +509,12 @@ enum SettingsPane: String, CaseIterable {
         }
     }
 
+    @MainActor func navigationIcon(in workspace: Workspace) -> String {
+        // Without a registered host this entry still opens server setup.
+        if self == .server, workspace.files.board.host != nil { return workspace.serverDeviceSymbol }
+        return icon
+    }
+
     var icon: String {
         switch self {
         case .general: "gearshape"
@@ -519,7 +525,7 @@ enum SettingsPane: String, CaseIterable {
         case .memory: "brain"
         case .aboutMe: "clock"
         case .server: "server.rack"
-        case .devices: "desktopcomputer"
+        case .devices: "desktopcomputer.and.macbook"
         case .accounts: "person.crop.circle"
         case .appearance: "paintbrush"
         case .archivedChats: "archivebox"

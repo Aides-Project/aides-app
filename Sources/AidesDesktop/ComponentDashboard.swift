@@ -1173,6 +1173,7 @@ struct ComponentPanel: View {
                                   resultAction: cardReceipt?.action ?? form.actionID,
                                   detachedReceipt: cardReceipt?.value ?? fileReceipt, perform: perform, navigate: open, binding: binding,
                                   connector: client.bindings.first { $0.fieldID == binding.text("connector") },
+                                  workspaceHostSymbol: workspace.serverDeviceSymbol,
                                   appleDevice: { id in
                                       workspace.state.devices.contains(where: { $0.id == id }) ? workspace.deviceLabel(id) : nil
                                   },

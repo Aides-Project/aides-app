@@ -225,7 +225,8 @@ struct LocationSection: Identifiable {
         let groups = Dictionary(grouping:locations) { Key(device:$0.device,provider:$0.provider,account:$0.account) }
         return groups.compactMap { key, rows -> Self? in
             guard let first = rows.first else { return nil }
-            return Self(id:key,title:first.owner(workspace),symbol:key.device == nil ? "cloud" : "desktopcomputer",
+            return Self(id:key,title:first.owner(workspace),
+                        symbol:key.device.map { workspace.deviceSymbol($0) } ?? "cloud",
                         rows:rows.sorted { $0.root.localizedStandardCompare($1.root) == .orderedAscending })
         }.sorted { lhs,rhs in
             if lhs.title == rhs.title { return lhs.id.provider.rawValue < rhs.id.provider.rawValue }
