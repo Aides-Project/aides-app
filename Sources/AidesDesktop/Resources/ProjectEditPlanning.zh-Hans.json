@@ -1,7 +1,0 @@
-{
-  "No changes submitted. Use up to 64 files, 1 MiB per version and 4 MiB for all original and edited versions combined.": "未提交更改。每次最多 64 个文件，每个版本最多 1 MiB，修改前后合计最多 4 MiB。",
-  "No changes submitted. Choose plain UTF-8 files without binary data.": "未提交更改。请选择不含二进制数据的 UTF-8 纯文本文件。",
-  "Could not read the project files. Check the target device, folder access and filenames. Use UTF-8 text up to 1 MiB per file.": "无法读取项目文件。请检查目标设备、文件夹权限和文件名，选择单个不超过 1 MiB 的 UTF-8 文本文件。",
-  "Project planning reached its limit. Review the task and send a new message.": "项目修改规划已达到上限。请核对任务后重新发送消息。",
-  "No files were written. Specify the exact file and unique text to change, or use a local model.": "没有写入文件。请指定准确的文件和只出现一次的原文，或改用本地模型。"
-}

@@ -1,5 +1,0 @@
-{
-  "Inspect only (execution blocked)": "仅查看，禁止执行",
-  "Run a trusted macOS script in an isolated process": "在隔离进程中运行受信任的 macOS 脚本",
-  "Run a Linux script in an isolated virtual machine": "在隔离虚拟机中运行 Linux 脚本"
-}

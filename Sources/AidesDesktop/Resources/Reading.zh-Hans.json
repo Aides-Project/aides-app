@@ -1,9 +1,0 @@
-{
-  "Editable canvas and current parameters": "可编辑画布和当前参数",
-  "Could not read this canvas": "无法读取此画布",
-  "Choose a compatible .aidescanvas file without linked data. Nothing was imported.": "请选择不含关联数据的兼容 .aidescanvas 文件。本次未导入任何内容。",
-  "The target changed. Open the chat and try again.": "目标已变化，请重新打开对话后重试。",
-  "All loaded rows": "已载入的全部行",
-  "Rows in the current result": "当前结果中的行",
-  "Selected rows only": "仅所选行"
-}
