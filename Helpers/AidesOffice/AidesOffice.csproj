@@ -6,6 +6,10 @@
     <RuntimeFrameworkVersion>10.0.16</RuntimeFrameworkVersion>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <DebugType>none</DebugType>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -17,4 +21,15 @@
   <ItemGroup>
     <PackageReference Include="DocumentFormat.OpenXml" Version="[3.5.1]" />
   </ItemGroup>
+  <!-- The Open XML SDK uses runtime schema discovery. Copy the locked packages
+       intact, including validation metadata and resources. Trim the runtime only. -->
+  <Target Name="PreserveOfficeDependencies" BeforeTargets="PrepareForILLink">
+    <ItemGroup>
+      <ManagedAssemblyToLink Condition="'%(ManagedAssemblyToLink.Filename)' == 'DocumentFormat.OpenXml' or
+                                        '%(ManagedAssemblyToLink.Filename)' == 'DocumentFormat.OpenXml.Framework' or
+                                        '%(ManagedAssemblyToLink.Filename)' == 'System.IO.Packaging'">
+        <TrimMode>copy</TrimMode>
+      </ManagedAssemblyToLink>
+    </ItemGroup>
+  </Target>
 </Project>

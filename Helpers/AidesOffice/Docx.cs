@@ -31,7 +31,7 @@ internal static partial class Docx
         using var doc = new DocxPackage(input);
         if (action == "inspect" && input != null && files.Length == 1)
         {
-            if (!parameters.EnumerateObject().Any()) return new OfficeResult(new { text = Read(doc.Body) });
+            if (!parameters.EnumerateObject().Any()) return new OfficeResult(new PlainText(Read(doc.Body)));
             Keys(parameters, "structure");
             if (!parameters.GetProperty("structure").GetBoolean()) throw new InvalidDataException();
             return new OfficeResult(Snapshot(input, doc));
@@ -42,7 +42,7 @@ internal static partial class Docx
             Keys(parameters, "text");
             var text = simple.GetString() ?? throw new InvalidDataException();
             doc.Body.AddFirst(new XElement(W + "p", new XElement(W + "r", Text(text))));
-            return new OfficeResult(new { text }, doc.Save());
+            return new OfficeResult(new PlainText(text), doc.Save());
         }
         var writer = new Writer(doc, input == null ? files : files[1..]);
         if (input == null)
@@ -135,7 +135,15 @@ internal static partial class Docx
             && style[7] is >= '1' and <= '9' ? style[7] - '0' : 0;
     }
 
-    private static object Snapshot(byte[] input, DocxPackage doc)
+    internal sealed record PlainText(string text) : OfficeView;
+    internal sealed record ParagraphView(string anchor, string text, string style, int level, bool blocked, int section);
+    internal sealed record TableView(IEnumerable<IEnumerable<string>> rows);
+    internal sealed record ImageView(string id, string description);
+    internal sealed record SectionView(int section, string header, string footer, int[] headerScope, int[] footerScope);
+    internal sealed record OutlineView(string version, ParagraphView[] paragraphs, IEnumerable<TableView> tables,
+                                       ImageView[] images, SectionView[] sections, HashSet<string> warnings) : OfficeView;
+
+    private static OutlineView Snapshot(byte[] input, DocxPackage doc)
     {
         var outline = new Outline(doc);
         var headings = new Dictionary<string, int>();
@@ -161,12 +169,10 @@ internal static partial class Docx
             }
             if (!seen.TryAdd(level, style) && seen[level] != style) warnings.Add("mixedStyles");
             if (item.Blocked) warnings.Add("readOnlyParagraphs");
-            return new { anchor = item.Anchor, text = Read(node), style, level, blocked = item.Blocked, section = item.Section };
+            return new ParagraphView(item.Anchor, Read(node), style, level, item.Blocked, item.Section);
         }).ToArray();
-        var tables = doc.Body.Elements(W + "tbl").Select(table => new
-        {
-            rows = table.Elements(W + "tr").Select(row => row.Elements(W + "tc").Select(Read))
-        });
+        var tables = doc.Body.Elements(W + "tbl").Select(table => new TableView(
+            table.Elements(W + "tr").Select(row => row.Elements(W + "tc").Select(Read))));
         XNamespace a = "http://schemas.openxmlformats.org/drawingml/2006/main";
         XNamespace wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
         var images = doc.Body.Descendants(a + "blip").Select(image =>
@@ -174,7 +180,7 @@ internal static partial class Docx
             var id = Required(image, R + "embed");
             doc.Reference(id, "image");
             var props = image.Ancestors(W + "drawing").FirstOrDefault()?.Descendants(wp + "docPr").FirstOrDefault();
-            return new { id, description = (string?)props?.Attribute("descr") ?? "" };
+            return new ImageView(id, (string?)props?.Attribute("descr") ?? "");
         });
         var stories = new Dictionary<string, string>();
         int remaining = 960 << 10;
@@ -186,12 +192,9 @@ internal static partial class Docx
             if ((remaining -= story.Length) < 0) throw new FormatLimitException();
             return story;
         }
-        var sections = outline.Sections.Select((part, section) => new
-        {
-            section, header = Story(part.Header), footer = Story(part.Footer),
-            headerScope = outline.Scope(section, true), footerScope = outline.Scope(section, false)
-        });
+        var sections = outline.Sections.Select((part, section) => new SectionView(
+            section, Story(part.Header), Story(part.Footer), outline.Scope(section, true), outline.Scope(section, false)));
         // Materialize before the source archive is disposed.
-        return new { version = Version(input), paragraphs, tables, images = images.ToArray(), sections = sections.ToArray(), warnings };
+        return new OutlineView(Version(input), paragraphs, tables, images.ToArray(), sections.ToArray(), warnings);
     }
 }

@@ -4,8 +4,8 @@ using System.Xml.Linq;
 
 internal sealed partial class Pptx
 {
-    private sealed record Layout(uint id, string name);
-    private sealed record Shape(uint id, string kind, string name, string text, bool editable,
+    internal sealed record Layout(uint id, string name);
+    internal sealed record Shape(uint id, string kind, string name, string text, bool editable,
                                 double x, double y, double w, double h);
     private readonly Dictionary<uint, string> layouts = [];
     private readonly Dictionary<uint, string> slides = [];
@@ -175,7 +175,11 @@ internal sealed partial class Pptx
         return new Shape(id, kind, name, text, Editable(Part(path), shape), x, y, w, h);
     }
 
-    private object Page(uint id, string path)
+    internal sealed record SlideView(uint id, uint layout, string title, bool hasNotes, string notes, Shape[] shapes);
+    internal sealed record DeckView(double width, double height, Layout[] layouts, SlideView[] slides,
+                                    string[] warnings) : OfficeView;
+
+    private SlideView Page(uint id, string path)
     {
         var root = Part(path);
         var selected = Single(path, "slideLayout");
@@ -190,17 +194,15 @@ internal sealed partial class Pptx
         if (note != null && Single(note, "slide") != path) throw new InvalidDataException();
         string notes = includeNotes && note != null
             ? Text(Shapes(Part(note)).SingleOrDefault(e => Role(e) == "body")?.Element(P + "txBody")) : "";
-        return new { id, layout, title, hasNotes = note != null, notes, shapes };
+        return new SlideView(id, layout, title, note != null, notes, shapes);
     }
 
-    private object Project() => new
-    {
+    private DeckView Project() => new(
         width, height,
-        layouts = layouts.Select(kv => new Layout(kv.Key,
+        layouts.Select(kv => new Layout(kv.Key,
             (string?)Part(kv.Value).Element(P + "cSld")?.Attribute("name") ?? $"Layout {kv.Key}")).ToArray(),
-        slides = slides.Select(kv => Page(kv.Key, kv.Value)).ToArray(),
-        warnings = warnings.ToArray()
-    };
+        slides.Select(kv => Page(kv.Key, kv.Value)).ToArray(),
+        warnings.ToArray());
 
     internal static OfficeResult Run(string action, JsonElement parameters, byte[][] files)
     {

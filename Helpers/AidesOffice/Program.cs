@@ -1,14 +1,28 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
-internal sealed record OfficeResult(object Result, byte[]? Output = null);
+// Closed response shapes keep the existing wire keys without runtime type discovery.
+[JsonDerivedType(typeof(Docx.PlainText))]
+[JsonDerivedType(typeof(Docx.OutlineView))]
+[JsonDerivedType(typeof(Xlsx.SheetView))]
+[JsonDerivedType(typeof(Pptx.DeckView))]
+internal abstract record OfficeView;
+internal sealed record Success(OfficeView result, int size);
+internal sealed record Failure(string error);
+
+[JsonSourceGenerationOptions(MaxDepth = 34, GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(Success))]
+[JsonSerializable(typeof(Failure))]
+internal partial class OfficeJson : JsonSerializerContext;
+
+internal sealed record OfficeResult(OfficeView Result, byte[]? Output = null);
 internal sealed class FormatLimitException : Exception;
 
 internal static class OfficeJob
 {
     internal static bool HasSource { get; private set; }
     private const int MaxFile = 32 << 20;
-    private static readonly JsonSerializerOptions Options = new() { MaxDepth = 34 };
 
     private static OfficeResult Receive(Stream input)
     {
@@ -70,7 +84,8 @@ internal static class OfficeJob
         try
         {
             var answer = Receive(Console.OpenStandardInput());
-            header = JsonSerializer.SerializeToUtf8Bytes(new { result = answer.Result, size = answer.Output?.Length ?? 0 }, Options);
+            var reply = new Success(answer.Result, answer.Output?.Length ?? 0);
+            header = JsonSerializer.SerializeToUtf8Bytes(reply, OfficeJson.Default.Success);
             if (header.Length > (960 << 10)) throw new FormatLimitException();
             output = answer.Output;
         }
@@ -83,7 +98,7 @@ internal static class OfficeJob
                 NotSupportedException => "unavailable",
                 _ => "invalid"
             };
-            header = JsonSerializer.SerializeToUtf8Bytes(new { error });
+            header = JsonSerializer.SerializeToUtf8Bytes(new Failure(error), OfficeJson.Default.Failure);
         }
         var stream = Console.OpenStandardOutput();
         Span<byte> prefix = stackalloc byte[4];

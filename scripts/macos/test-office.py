@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -15,8 +16,14 @@ def call(params, source=None, profile="docx"):
     header = json.dumps(dict(profile=profile, action="transform" if source is None else "inspect",
                              hasSource=source is not None, params=params,
                              sizes=[] if source is None else [len(source)])).encode()
-    raw = subprocess.check_output([binary], input=struct.pack(">I", len(header)) + header + (source or b""),
-                                  env={"DOTNET_EnableDiagnostics": "0"}, timeout=10, cwd="/")
+    # No SDK, installed runtime or writable bundle extraction directory.
+    with tempfile.TemporaryDirectory() as tmp:
+        blocked = Path(tmp) / "no-extraction"
+        blocked.touch()
+        raw = subprocess.check_output([binary], input=struct.pack(">I", len(header)) + header + (source or b""),
+                                      env={"DOTNET_EnableDiagnostics": "0",
+                                           "DOTNET_BUNDLE_EXTRACT_BASE_DIR": str(blocked)}, timeout=10, cwd="/")
+        assert blocked.is_file() and blocked.stat().st_size == 0
     length, = struct.unpack(">I", raw[:4])
     meta = json.loads(raw[4:4+length])
     data = raw[4+length:]
@@ -56,3 +63,22 @@ for source in (
 assert "error" in call({}, docx, profile="xlsx")[0]
 assert "error" in call({"text": "x", "path": "/tmp/ignored"})[0]
 print("Passed DOCX create, inspect, independent XML read and 11 rejection cases.")
+
+# Exercise all structured reply shapes in the signed helper on the mounted image.
+outline = call({"structure": True}, docx)[0]["result"]
+assert set(outline) == {"version", "paragraphs", "tables", "images", "sections", "warnings"}
+assert outline["paragraphs"][0]["text"] == content["text"]
+
+edit = dict(op="set", sheet="Sheet1", address="A1", type="text", value=content["text"])
+created, book = call({"edits": [edit]}, profile="xlsx")
+sheet = call({"range": "A1:A1"}, book, profile="xlsx")[0]["result"]
+assert sheet["cells"] == created["result"]["cells"]
+assert sheet["cells"][0]["value"] == content["text"] and sheet["protected"] is False
+
+slide = dict(op="add", title=content["text"], body="Résumé", notes="讲义")
+created, deck = call({"edits": [slide], "includeNotes": True}, profile="pptx")
+page = created["result"]["slides"][0]
+assert page["title"] == content["text"] and page["notes"] == "讲义"
+page = call({}, deck, profile="pptx")[0]["result"]["slides"][0]
+assert page["hasNotes"] is True and page["notes"] == ""
+print("Passed structured DOCX, XLSX and PPTX round trips, including private slide notes.")

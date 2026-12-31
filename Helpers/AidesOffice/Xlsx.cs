@@ -26,8 +26,8 @@ internal sealed partial class Xlsx : IDisposable
     private int pending;
     private int cellCount;
 
-    private sealed record Change(string sheet, string range, string op);
-    private sealed record Display(string address, string type, string value, string format,
+    internal sealed record Change(string sheet, string range, string op);
+    internal sealed record Display(string address, string type, string value, string format,
                                   string formula = "", string status = "literal");
 
     private sealed class Sheet(string name, string path, XElement root)
@@ -217,7 +217,10 @@ internal sealed partial class Xlsx : IDisposable
         }
     }
 
-    private object Project(JsonElement parameters)
+    internal sealed record SheetView(IEnumerable<string> sheets, string sheet, string range, List<Display> cells,
+                                     bool @protected, int pending, List<Change> changes) : OfficeView;
+
+    private SheetView Project(JsonElement parameters)
     {
         var sheet = sheets[Text(parameters, "sheet", sheets.Keys.First())];
         string range = Text(parameters, "range", "A1:H20");
@@ -241,8 +244,7 @@ internal sealed partial class Xlsx : IDisposable
             Spend(cell.value.Length + cell.format.Length + cell.formula.Length + 1);
             cells.Add(cell);
         }
-        return new { sheets = sheets.Keys, sheet = sheet.Name, range, cells,
-                     @protected = locked || sheet.Protected, pending, changes };
+        return new SheetView(sheets.Keys, sheet.Name, range, cells, locked || sheet.Protected, pending, changes);
     }
 
     internal static OfficeResult Run(string action, JsonElement parameters, byte[][] files)
