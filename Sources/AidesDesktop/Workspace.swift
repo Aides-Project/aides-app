@@ -57,6 +57,8 @@ final class Workspace {
     @ObservationIgnored private var previewProcess: Process?
 
     #if DEBUG
+    var previewDeviceDescription: DeviceDescription?
+
     func previewConnection(_ value:WorkspaceConnection) {
         guard isPreview else { return }
         connection = value
