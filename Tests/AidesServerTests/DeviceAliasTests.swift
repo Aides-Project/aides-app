@@ -33,11 +33,11 @@ struct DeviceAliasTests {
         #expect(first.value == "书房" && first.editor == editor && first.revision != before.revision)
 
         var heartbeat = DeviceCall(.register, workspace: id)
-        let grant = FolderGrant(workspace: id, device: target, area: f.chat.areaID, project: f.chat.projectID,
-                                label: "Folder", listing: [])
-        heartbeat.profile = .init(target, alias: "Old", enabled: true, grant: grant)
+        heartbeat.profile = .init(target, alias: "Old")
         let profile = try #require(try await service.deviceCall(heartbeat, device: target).board.profiles.first)
-        #expect(profile.alias == "书房" && profile.verifiedHost != true)
+        #expect(profile.alias == "书房" && profile.verifiedHost != true && profile.grant == nil)
+        let grant = try await f.selection(profile)
+        let selectedFolder = try await f.editFolder(.publishFolder, profile, by: target, chat: f.chat, folder: grant)
         await #expect(throws: Abort.self) { try await service.deviceCall(heartbeat, device: editor) }
         let input = NewMessage(text: "列出文件 书房", modelID: f.model.id, approveCloud: false,
                                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -57,7 +57,7 @@ struct DeviceAliasTests {
         let changed = try await service.deviceCall(edit(first, "Desk", in: id), device: third).board
         let offline = try #require(changed.profiles.first)
         #expect(!offline.online && offline.alias == "Desk" && offline.grant == grant)
-        #expect(offline.access?.fileVersion == profile.access?.fileVersion && offline.verifiedHost != true)
+        #expect(offline.folderRevision == selectedFolder.folderRevision && offline.verifiedHost != true)
         let replay = try await service.deviceCall(heartbeat, device: target).board
         #expect(replay.profiles.first?.alias == "Desk" && replay.tickets.last == ticket)
         let peer = try #require(replay.aliases?.first { $0.id == editor })
@@ -91,7 +91,7 @@ struct DeviceAliasTests {
         let poll = DeviceCall(.poll, workspace: id)
         try await service.store.update { state in
             var board = DeviceBoard()
-            board.profiles = [.init(a, alias: "Legacy", enabled: false)]
+            board.profiles = [.init(a, alias: "Legacy")]
             state.devices = board
         }
         let migrated = try await service.deviceCall(poll, device: c).board
@@ -122,7 +122,7 @@ struct DeviceAliasTests {
         let wrong = edit(winner, "", in: UUID())
         await #expect(throws: Abort.self) { try await service.deviceCall(wrong, device: c) }
         var forged = edit(winner, "", in: id)
-        forged.profile = .init(a, alias: "", enabled: true)
+        forged.profile = .init(a, alias: "")
         await #expect(throws: Abort.self) { try await service.deviceCall(forged, device: b) }
         _ = try await service.revoke(c, deviceID: b)
         let clear = edit(winner, "", in: id)

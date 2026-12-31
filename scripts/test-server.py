@@ -16,7 +16,7 @@ import uuid
 from urllib.parse import parse_qs, urlsplit
 
 
-INPUT_POLICY_VERSION = 3
+INPUT_POLICY_VERSION = 4
 
 
 class SmokeFailure(Exception):
@@ -76,6 +76,10 @@ class Client:
         # new input while ignoring the client's policy version.
         message = dict(payload, inputPolicyVersion=INPUT_POLICY_VERSION)
         message.setdefault("requestID", str(uuid.uuid4()).upper())
+        if "expectedRoute" not in message and "modelID" in message:
+            profile = find(self.state()["models"], id=message["modelID"])
+            require(profile and profile["kind"] == "mock", "Select a synthetic model or supply its confirmed route")
+            message["expectedRoute"] = dict(modelID=profile["id"], kind=profile["kind"], model=profile["model"])
         return self.post(route, {"explicitInput": message}, status)
 
 
@@ -177,6 +181,12 @@ def add_model(client, name, kind, model, endpoint=""):
     return find(state["models"], name=name)["id"]
 
 
+def mock_turn(model_id, model, text, **fields):
+    route = dict(modelID=model_id, kind="mock", model=model)
+    return dict(explicitInput=dict(text=text, modelID=model_id, requestID=str(uuid.uuid4()).upper(),
+                                   inputPolicyVersion=INPUT_POLICY_VERSION, expectedRoute=route, **fields))
+
+
 def register_local_desktop(server, client, device_id):
     workspace = client.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
     proof = subprocess.run(
@@ -186,9 +196,10 @@ def register_local_desktop(server, client, device_id):
     require(proof.returncode == 0, "Could not create a local desktop proof")
     reply = client.post("/device-files", {
         "action": "register", "workspace": workspace, "localProof": proof.stdout.strip(),
-        "profile": {"id": device_id, "alias": "Local", "enabled": False, "version": 1,
+        "profile": {"id": device_id, "alias": "Local", "version": 1,
                     "lastSeen": "2025-01-01T00:00:00Z"},
     })
+    require(reply.get("folderProtocol") == 1, "Expected folder protocol 1")
     require(reply["board"].get("host") == device_id, "The server did not verify the local desktop")
     return workspace
 
@@ -255,7 +266,7 @@ def exercise(server):
     before = client.state()
     require(before.get("inputPolicyVersion") == INPUT_POLICY_VERSION, "Unexpected host input policy")
     client.post(path, first, status=409)
-    client.post(path, {"explicitInput": dict(first, inputPolicyVersion=2)}, status=409)
+    client.post(path, {"explicitInput": dict(first, inputPolicyVersion=INPUT_POLICY_VERSION - 1)}, status=409)
     rejected = client.state()
     require(rejected["tasks"] == before["tasks"] and
             find(rejected["threads"], id=conversation)["messages"] == find(before["threads"], id=conversation)["messages"],
@@ -275,11 +286,13 @@ def exercise(server):
     client.post(route + "/model", {"modelID": str(uuid.uuid4())}, status=400)
     state = client.post(route + "/model", {"modelID": other})
     require(find(state["threads"], id=follow_up["id"])["modelID"] == other, "The selection was not saved")
-    state = client.submit(route + "/messages", {"text": "Keep my chosen model."})
+    client.submit(route + "/messages", {"text": "No model selected."}, status=400)
+    state = client.submit(route + "/messages", {"text": "Keep my chosen model.", "modelID": other})
     reply = state["tasks"][-1]
     require(reply["modelID"] == other, "A reply did not use the chosen conversation model")
     wait_for_task(client, reply["id"], "completed")
-    client.submit(route + "/messages", {"text": "Old tool request", "toolkitResourceID": str(uuid.uuid4())}, status=400)
+    client.submit(route + "/messages", {"text": "Old tool request", "modelID": other,
+                                        "toolkitResourceID": str(uuid.uuid4())}, status=400)
     client.post("/settings", {"defaultModelID": other, "preference": "Use short replies."})
     server.stop()
     server.start()
@@ -432,7 +445,8 @@ def exercise_areas(server, client, anonymous, standalone_chat):
             archived["messages"][0]["id"] == message_id, "Archiving lost the chat's history or origin")
     repeated = find(second.post(f"/chats/{chat_id}/archive", {})["threads"], id=chat_id)
     require(repeated["archivedAt"] == archived["archivedAt"], "Rearchiving changed its original date")
-    second.submit(f"/chats/{chat_id}/messages", {"text": "Archived chats are read-only."}, status=404)
+    second.submit(f"/chats/{chat_id}/messages", {"text": "Archived chats are read-only.",
+                                                "modelID": restored["settings"]["defaultModelID"]}, status=404)
     print("PASS one-click archive preserves project history and rejects new messages")
 
 

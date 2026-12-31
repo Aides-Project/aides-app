@@ -6,7 +6,7 @@ import Security
 /// The picker is the only source of authority on a resource Mac. Workspace
 /// jobs may narrow these rights, but never supply a root or a new bookmark.
 actor RemoteProjectEditVault {
-    struct Scope: Sendable {
+    struct Scope: Equatable, Sendable {
         let workspace, target: UUID
         let support: URL
         let protected: [String]
@@ -43,6 +43,7 @@ actor RemoteProjectEditVault {
     }
 
     struct Inventory: Sendable {
+        fileprivate let scope: Scope
         let known, available: [UUID]
     }
 
@@ -157,24 +158,25 @@ actor RemoteProjectEditVault {
         return url.lastPathComponent
     }
 
-    func inventory(_ scope: Scope, enabled: Bool) throws -> Inventory {
+    func inventory(_ scope: Scope) throws -> Inventory {
+        try Task.checkCancellation()
         let known = try index(scope)
         var available = [UUID]()
-        if enabled {
-            for id in known {
-                try Task.checkCancellation()
-                do {
-                    try record(scope, id).open(scope, selection: id)?.stopAccessingSecurityScopedResource()
-                    available.append(id)
-                } catch { continue } // Missing volume or stale bookmark, not evidence of revocation.
-            }
+        for id in known {
+            try Task.checkCancellation()
+            do {
+                try record(scope, id).open(scope, selection: id)?.stopAccessingSecurityScopedResource()
+                available.append(id)
+            } catch { continue } // Missing volume or stale bookmark, not evidence of revocation.
         }
-        return Inventory(known: known, available: available)
+        return Inventory(scope: scope, known: known, available: available)
     }
 
     func revoke(_ ids: [UUID], from snapshot: Inventory, scope: Scope) throws {
+        try Task.checkCancellation()
         let revoked = Set(ids)
-        guard !revoked.isEmpty, revoked.isSubset(of: snapshot.known) else { throw ServerError.invalidResponse }
+        guard scope == snapshot.scope, !revoked.isEmpty, revoked.isSubset(of: snapshot.known)
+        else { throw ServerError.invalidResponse }
         let known = try index(scope)
         for id in known where revoked.contains(id) { try delete(scope.account(id)) }
         try write(JSONEncoder().encode(known.filter { !revoked.contains($0) }), scope.index)

@@ -36,8 +36,8 @@ struct ProjectEditDraftWindowTests {
                 workspace.previewConnection(.init(mode: paired ? .remote("https://peer.example.invalid") : .local))
                 workspace.deviceID = requester
                 workspace.files.board.host = host
-                workspace.files.board.profiles = [.init(host, alias: "Studio", enabled: false),
-                                                   .init(peer, alias: "Laptop", enabled: false)]
+                workspace.files.board.profiles = [.init(host, alias: "Studio"),
+                                                   .init(peer, alias: "Laptop")]
                 let type = DesktopTypography(ui: paired ? 18 : 14)
                 let root = ChatProjectEditProposal(workspace: workspace, project: UUID(), area: UUID(), run: UUID(),
                     binding: UUID(), device: requester, drafts: [], preview: { _ in Issue.record("Unselected preview") })

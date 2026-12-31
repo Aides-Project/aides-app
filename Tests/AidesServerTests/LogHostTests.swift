@@ -64,7 +64,7 @@ private struct LogFixture {
             state.app.chats.append(chat)
             var board = DeviceBoard()
             board.host = f.owner
-            board.profiles = [DeviceProfile(f.owner, alias: "Test Host", enabled: true)]
+            board.profiles = [DeviceProfile(f.owner, alias: "Test Host")]
             state.devices = board
             try registry.install(archive, state: &state)
             let id = try #require(state.installed?.keys.first)

@@ -143,7 +143,7 @@ struct WorkspaceEntryCoverageTests {
         found["appleProfile"] = Set(AppleRoute.all.map(\.profile))
         found["host"] = Set(try source("AidesServer/Components/Host/HostContract")
             .matches(of: /\(\.(\w+),\s*"(\w+)"\)/).map { String($0.1) + "." + String($0.2) })
-        for (group, file) in ["device": "DeviceFiles", "apple": "AppleBridge", "access": "DeviceAccess",
+        for (group, file) in ["device": "DeviceFiles", "apple": "AppleBridge", "access": "DeviceFolderEdit",
                               "reviewer": "OperationReviewer", "canvas": "CanvasRevision"] {
             found[group] = try enumCases("Action", in: "AidesCore/" + file)
         }

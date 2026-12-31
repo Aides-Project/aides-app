@@ -17,7 +17,7 @@ extension ServerState {
             if let index = board.profiles.firstIndex(where: { $0.id == actor }) {
                 board.profiles[index].verifiedHost = true
             } else {
-                var profile = DeviceProfile(actor, alias: "Fixture", enabled: false)
+                var profile = DeviceProfile(actor, alias: "Fixture")
                 profile.verifiedHost = true
                 board.profiles.append(profile)
             }

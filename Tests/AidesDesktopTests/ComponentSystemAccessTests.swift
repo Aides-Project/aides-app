@@ -4,29 +4,27 @@ import Testing
 @testable import AidesDesktop
 
 struct ComponentSystemAccessTests {
-    private func profile(_ device: UUID = UUID(), grant: UUID? = UUID(), age: TimeInterval = 0) -> DeviceProfile {
-        var result = DeviceProfile(device, alias: "Mac", enabled: false, now: .now.addingTimeInterval(-age))
-        result.systemGrant = grant
-        return result
+    private func profile(_ device: UUID = UUID(), samplingID: UUID = UUID(), age: TimeInterval = 0) -> DeviceProfile {
+        DeviceProfile(device, alias: "Mac", now: .now.addingTimeInterval(-age), samplingID: samplingID)
     }
 
     private var draft: BindingDraft {
         BindingDraft(area: UUID(), installation: "monitor", kind: "connector", entry: .object(["id": .string("device")]))
     }
 
-    @Test func explicitGrantWithoutFolderAccess() throws {
-        let online = profile(), offline = profile(age: 35), legacy = profile(grant: nil)
+    @Test func onlineDevicesNeedNoFolderOrPriorSelection() throws {
+        let online = profile(), offline = profile(age: 35)
         var unsupported = profile()
         unsupported.version = 2
-        let choices = SystemSelection.choices([legacy, offline, online, unsupported])
+        let choices = SystemSelection.choices([offline, online, unsupported])
         #expect(choices.count == 1)
         let first = try #require(choices.first)
-        #expect(first.device == online.id && first.grant == online.systemGrant && !first.cloud)
-        #expect(!online.enabled && !online.available)
+        #expect(first.device == online.id && first.grant == online.samplingID && !first.cloud)
+        #expect(online.grant == nil && draft.systemSelection == nil)
         #expect(!draft.canSaveSystem(profiles: [online]))
         #expect(SystemSelection.choices([online, online]).isEmpty)
         #expect(!first.available(in: [online, profile(online.id)]))
-        #expect(!first.available(in: [profile(online.id, grant: online.systemGrant, age: 60)]))
+        #expect(!first.available(in: [profile(online.id, samplingID: online.samplingID, age: 60)]))
     }
 
     @Test func cloudChoiceIsExplicitAndBoundToOneDeviceAndGrant() throws {
@@ -52,7 +50,7 @@ struct ComponentSystemAccessTests {
         #expect(!draft.canSaveSystem(profiles: [other]))
         #expect(draft.systemSelection == cloud)
         draft.selectSystem(SystemSelection.choices(updated)[0].selector, profiles: updated)
-        #expect(!draft.value.flag("eligible") && draft.systemSelection?.grant == replacement.systemGrant)
+        #expect(!draft.value.flag("eligible") && draft.systemSelection?.grant == replacement.samplingID)
         draft.selectSystem("", profiles: updated)
         #expect(draft.systemSelection == nil && !draft.canSaveSystem(profiles: updated))
     }
@@ -74,18 +72,24 @@ struct ComponentSystemAccessTests {
         #expect(!draft.canSaveSystem(profiles: [live]))
     }
 
-    @MainActor @Test func localRevocationPrecedesBoardRefresh() {
+    @MainActor @Test func localAndPairedTargetsFollowBoardMembership() throws {
         let workspace = Workspace(preview: true)
         let local = profile(), peer = profile()
         workspace.deviceID = local.id
         workspace.files.board.profiles = [local, peer]
-        #expect(workspace.files.systemGrant == nil)
-        #expect(workspace.systemMonitorProfiles.map(\.id) == [peer.id])
+        let choices = SystemSelection.choices(workspace.systemMonitorProfiles)
+        #expect(choices.map(\.device) == [local.id, peer.id])
+        let selected = try #require(choices.last)
+        workspace.files.board.profiles.removeLast()
+        #expect(!selected.available(in: workspace.systemMonitorProfiles))
+        workspace.files.board.profiles.append(profile(peer.id))
+        #expect(!selected.available(in: workspace.systemMonitorProfiles))
     }
 
     @Test func nativeSelectionCopyIsBilingual() {
         for (en, zh) in [
             "Device to monitor": "监测设备",
+            "Choose an online Mac in this workspace to monitor.": "请选择此工作区中在线的 Mac 进行监测。",
             "Share system metrics with cloud models": "与云端模型共享系统指标"
         ] {
             #expect(L10n.lookup(en, language: .english) == en)

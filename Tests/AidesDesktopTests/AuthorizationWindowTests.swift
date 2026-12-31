@@ -295,27 +295,22 @@ struct AuthorizationWindowTests {
         try await DesktopLocalization.$shared.withValue(settings) {
             for language in [AppLanguage.english, .simplifiedChinese] {
                 settings.language = language
-                for situation in ["old-host", "old-target", "offline"] {
-                    var profile = DeviceProfile(target.id, alias: "", enabled: true)
-                    if situation != "old-host" { profile.access = DeviceAccess(managed: situation == "offline") }
+                for situation in ["unsupported", "online", "offline"] {
+                    var profile = DeviceProfile(target.id, alias: "", version: situation == "unsupported" ? 0 : 1)
                     if situation == "offline" { profile.lastSeen = .now.addingTimeInterval(-300) }
-                    workspace.files.board.profiles = [.init(sender.id, alias: "Desk", enabled: false), profile]
-                    let form = Form {
-                        Section { DeviceControls(workspace: workspace, target: target.id) }
-                    }.formStyle(.desktopSettings)
-                    let window = try await mount(form, size: CGSize(width: 410, height: 550),
+                    workspace.files.board.profiles = [.init(sender.id, alias: "Desk"), profile]
+                    workspace.files.board.aliases = [DeviceAlias(sender.id, value: ""), DeviceAlias(target.id, value: "")]
+                    let window = try await mount(ServerDeviceSettingsView(workspace: workspace, devicesOnly: true),
+                                                 size: CGSize(width: 410, height: 650),
                                                  language: language, dark: language == .simplifiedChinese)
                     defer { window.close() }
                     let view = try #require(window.contentView)
-                    let controls = children(NSSwitch.self, in: view)
-                    if situation == "old-host" {
-                        #expect(controls.isEmpty)
-                    } else {
-                        try #require(controls.count == 2)
-                        #expect(controls.allSatisfy { $0.isAccessibilityElement() })
-                        #expect(controls.contains { !$0.isEnabled && $0.state == .off })
-                        #expect(controls.contains { $0.isEnabled && $0.state == .on })
-                    }
+                    #expect(children(NSSwitch.self, in: view).isEmpty)
+                    #expect(children(DesktopPickerTrigger.self, in: view).isEmpty)
+                    let expected: DevicePresence = situation == "unsupported" ? .unsupported :
+                        (situation == "offline" ? .offline : .online)
+                    #expect(workspace.presence(of: sender.id) == .online)
+                    #expect(workspace.presence(of: target.id) == expected)
                     try capture(situation + "-" + language.rawValue, view)
                 }
             }

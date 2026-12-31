@@ -26,7 +26,7 @@ struct SignedOAuthIntegrationTests {
             device = try await service.pair(code:host.createInvite(), name:"Fixture Mac").deviceID
             id = try #require(await service.store.snapshot().workspaceID)
             var registration = DeviceCall(.register, workspace:id)
-            registration.profile = .init(device, alias:"Fixture Mac", enabled:false)
+            registration.profile = .init(device, alias:"Fixture Mac")
             registration.localProof = try host.createDesktopProof(workspace:id, device:device)
             let board = try await service.deviceCall(registration,device:device).board
             try #require(board.host == device)

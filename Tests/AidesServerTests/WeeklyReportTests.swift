@@ -78,7 +78,7 @@ private struct WeeklyWorkspace {
         registry = ComponentRegistry(workspace:fixture.service.host.directory,testImports:true)
         area = try #require(fixture.chat.areaID)
         try await store.update { state in
-            var profile = DeviceProfile(fixture.owner,alias:"Host",enabled:true)
+            var profile = DeviceProfile(fixture.owner,alias:"Host")
             profile.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = fixture.owner

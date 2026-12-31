@@ -56,7 +56,7 @@ struct AutomationAuthorizationTests {
                 let area = Area(name:"Test",icon:.book,sortOrder:0)
                 state.app.areas.append(area)
                 state.app.devices += [host,creator,manager]
-                var profile = DeviceProfile(host.id,alias:"Host",enabled:false)
+                var profile = DeviceProfile(host.id,alias:"Host")
                 profile.verifiedHost = true
                 state.devices = DeviceBoard()
                 state.devices?.host = host.id

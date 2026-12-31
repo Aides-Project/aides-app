@@ -454,14 +454,16 @@ def run(products, root):
         observe(peers, time.monotonic(), "initial", area, pages=0, widgets=0, members=0)
         assert [p.ask("windows")["local"] for p in peers] == [True, False, False]
         def board(p, action="poll", **fields):
-            return p.ask("device", body=dict(workspace=p.workspace, action=action, **fields))["board"]
-        profile = dict(id=b.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
-        board(b, "register", accessVersion=1, profile=profile)
+            reply = p.ask("device", body=dict(workspace=p.workspace, action=action, **fields))
+            assert reply["folderProtocol"] == 1
+            return reply["board"]
+        profile = dict(id=b.id, alias="Same Mac", version=1, lastSeen="2026-01-01T00:00:00Z")
+        board(b, "register", profile=profile)
         for host in (False, True):
             if host:
                 proof = subprocess.check_output([str(server.binary), "desktop-proof", a.workspace, a.id],
                                                 env=server.environment, text=True, timeout=10, stderr=subprocess.PIPE)
-                board(a, "register", profile=dict(profile, id=a.id), accessVersion=1, localProof=proof.strip())
+                board(a, "register", profile=dict(profile, id=a.id), localProof=proof.strip())
             for first, second in [(b, a), (a, b)]:
                 for legacy in (False, True):
                     assert all(board(peer).get("host") == (a.id if host else None) for peer in peers)

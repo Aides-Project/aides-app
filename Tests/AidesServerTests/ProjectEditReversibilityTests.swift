@@ -11,16 +11,12 @@ struct ProjectEditReversibilityTests {
         let initial = await f.service.store.snapshot()
         let workspace = f.service.host.directory, project = f.project.id
         let root = try ComponentFilePin.choose(f.folder, directory: true)
-        var peer = DeviceProfile(f.peer, alias: "", enabled: true)
-        peer.access = .init(managed: true)
         for remote in [false, true] {
             let device = remote ? f.owner : f.peer, target = remote ? f.peer : f.owner
             let pin = remote ? ComponentFilePin.remoteSelection(UUID()) : root
             let leaf = remote ? "Remote" : nil
             for kind in [ProjectEditKind.create, .delete] {
                 var state = initial
-                state.devices?.profiles.removeAll { $0.id == f.peer }
-                state.devices?.profiles.append(peer)
                 let access = ProjectEditAccess(mode: .direct, recursive: true, operations: [kind])
                 #expect(throws: (any Error).self) {
                     try state.setProjectEditAccess(project: project, device: device, target: target, previous: nil,

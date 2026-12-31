@@ -24,7 +24,7 @@ struct CurrentChatBatchTests {
         let peer = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
         let workspace = try #require(await service.store.snapshot().workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Fixture", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Fixture", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(register, device: owner)
         let model = try await SubscriptionBudgetTests.authorize(service, device: owner)

@@ -145,16 +145,18 @@ def peer(root, proxy, server, *, legacy=True):
             actor.join()
 
 
-def host(a, helper, server):
+def host(a, helper, server, *, legacy_device=False):
     proof = subprocess.check_output([str(helper), "desktop-proof", a.workspace, a.device],
                                     env=server.environment, text=True, timeout=10).strip()
-    profile = dict(id=a.device, alias="Same Mac", enabled=False, version=1, lastSeen="2025-01-01T00:00:00Z")
-    board = a("/device-files", dict(action="register", workspace=a.workspace, profile=profile,
-                                    accessVersion=1, localProof=proof))["board"]
-    assert board["host"] == a.device
+    profile = dict(id=a.device, alias="Same Mac", version=1, lastSeen="2025-01-01T00:00:00Z")
+    if legacy_device:  # Only the pre-edit compatibility fixture decodes a required legacy field.
+        profile["enabled"] = False
+    reply = a("/device-files", dict(action="register", workspace=a.workspace, profile=profile, localProof=proof))
+    assert legacy_device or reply["folderProtocol"] == 1
+    assert reply["board"]["host"] == a.device
 
 
-def exercise(root, proxy, server, helper, *, actors=None):
+def exercise(root, proxy, server, helper, *, actors=None, legacy_device=False):
     with ExitStack() as stack:
         if actors is None:
             actors = [stack.enter_context(peer(root, proxy, server)) for _ in range(3)]
@@ -201,7 +203,9 @@ def exercise(root, proxy, server, helper, *, actors=None):
         c("/chats", dict(id=chat, projectID=project, title="Synthetic", role="task"))
         for turn, caller in enumerate(actors):
             approver, reviewer = actors[(turn + 1) % 3], actors[(turn + 2) % 3]
-            response = caller(f"/chats/{chat}/messages", dict(text="Check the proposed files", modelID=model))
+            message = (dict(text="Check the proposed files", modelID=model) if legacy_device else
+                       tls["mock_turn"](model, "fixture", "Check the proposed files"))
+            response = caller(f"/chats/{chat}/messages", message)
             run = response["tasks"][-1]["id"]
             for _ in range(180):
                 task = next(row for row in reviewer("/state")["tasks"] if row["id"] == run)

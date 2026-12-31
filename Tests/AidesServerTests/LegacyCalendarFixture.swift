@@ -29,7 +29,7 @@ struct LegacyCalendarFixture {
             try await fixture.service.store.update { $0.contextRevision = 0 }
             let workspace = try #require(await fixture.service.store.snapshot().workspaceID)
             var register = DeviceCall(.register, workspace: workspace)
-            register.profile = DeviceProfile(fixture.peer, alias: "Peer", enabled: false, description: .init(family: .book))
+            register.profile = DeviceProfile(fixture.peer, alias: "Peer", description: .init(family: .book))
             _ = try await fixture.service.deviceCall(register, device: fixture.peer)
 
             let receipt = try await Self.send("install", ["zip": .string(data.base64EncodedString())],

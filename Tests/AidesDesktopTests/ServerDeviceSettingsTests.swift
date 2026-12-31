@@ -67,8 +67,8 @@ import Testing
         for (key, expected) in [
             "The workspace owner must explicitly recover access for this Mac. Retry cannot restore pairing.": "需工作区所有者明确为这台 Mac 恢复访问。重试无法恢复配对。",
             "Enter a name of 1–80 characters on one line.": "名称应为 1–80 个字符，不能换行。",
-            "Device permissions": "设备权限",
-            "Manage device access": "管理设备权限",
+            "Device alias": "设备别名",
+            "Unpair device": "撤销配对",
             "Share file names": "共享文件名",
             "Hide pairing code": "隐藏配对码"
         ] {
@@ -79,25 +79,32 @@ import Testing
 
     @Test func folderApprovalExpiresAndCannotFollowAChangedScope() {
         let chat = Chat(title: "Synthetic", role: .task, projectID: UUID(), areaID: UUID())
-        var profile = DeviceProfile(UUID(), alias: "", enabled: false)
+        var profile = DeviceProfile(UUID(), alias: "")
         let now = Date()
         #expect(DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
-        var access = DeviceAccess(managed: true)
-        access.pending = FolderRequest(requester: UUID(), chat: chat, expires: now.addingTimeInterval(60))
-        let version = access.fileVersion
-        profile.access = access
+        profile.folderRequest = FolderRequest(requester: UUID(), chat: chat, expires: now.addingTimeInterval(60))
+        let version = profile.folderRevision
         #expect(DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
         #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil, now: now))
         #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now.addingTimeInterval(60)))
         var changed = chat
         changed.areaID = UUID()
         #expect(!DeviceSession.canChoose(chat, current: changed, profile: profile, request: version, now: now))
+        changed = Chat(title: chat.title, role: chat.role, projectID: UUID(), areaID: chat.areaID, id: chat.id)
+        #expect(!DeviceSession.canChoose(chat, current: changed, profile: profile, request: version, now: now))
+        var selfRequest = profile
+        selfRequest.folderRequest = FolderRequest(requester: profile.id, chat: chat)
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: selfRequest, request: version, now: now))
         #expect(!DeviceSession.canChoose(chat, current: nil, profile: profile, request: version, now: now))
-        profile.access?.fileVersion = UUID()
+        profile.folderRevision = UUID()
         #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
-        profile.access?.pending = nil
+        profile.folderRequest = nil
         #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: version, now: now))
-        profile.access?.managed = false
+        #expect(DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
+        profile.lastSeen = now.addingTimeInterval(-300)
+        #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
+        profile.lastSeen = now
+        profile.version = 0
         #expect(!DeviceSession.canChoose(chat, current: chat, profile: profile, request: nil))
     }
 

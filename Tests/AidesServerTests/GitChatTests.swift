@@ -91,7 +91,7 @@ struct GitChatTests {
         return try await f.service.store.update { state -> (UUID, UUID) in
             var board = DeviceBoard()
             board.host = f.owner
-            board.profiles = [DeviceProfile(f.owner, alias: "Host", enabled: true)]
+            board.profiles = [DeviceProfile(f.owner, alias: "Host")]
             state.devices = board
             try registry.install(package, state: &state)
             let id = try #require(state.installed?.keys.first)

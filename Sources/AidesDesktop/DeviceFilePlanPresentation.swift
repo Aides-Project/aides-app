@@ -16,7 +16,7 @@ struct DeviceFilePlanPresentation {
         expired = basis.expires <= now
         complete = !basis.steps.isEmpty && basis.steps.count == ticket.outcomes.count
         uncertain = readFailed || !complete
-        if !readFailed, let profile, profile.enabled, profile.id == basis.target, profile.version == 1,
+        if !readFailed, let profile, profile.online, profile.id == basis.target,
            let candidate = profile.grant, candidate.id == basis.resource, candidate.device == basis.target,
            candidate.version == basis.generation, candidate.workspace == basis.workspace {
             grant = candidate

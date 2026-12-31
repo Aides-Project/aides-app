@@ -19,7 +19,7 @@ import Testing
         let workspaceID = UUID(), host = UUID(), peer = UUID(), account = UUID(), connection = UUID(), install = UUID()
         workspace.deviceID = peer
         workspace.files.board.host = host
-        workspace.files.board.profiles = [.init(host, alias: "Studio", enabled: false), .init(peer, alias: "MacBook", enabled: false)]
+        workspace.files.board.profiles = [.init(host, alias: "Studio"), .init(peer, alias: "MacBook")]
         let mail = UUID()
         let entry = ComponentJSON.object(["id": .string("files"), "name": .string("Files")])
         let item = ComponentJSON.object(["id": .string(install.uuidString), "manifest": .object([

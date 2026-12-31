@@ -21,7 +21,7 @@ import Testing
             workspace.state.devices = [a, b, c, d]
             workspace.deviceID = c.id
             workspace.previewConnection(.init(mode: .remote("https://fixture.example.test")))
-            workspace.files.board.profiles = [.init(d.id, alias: "Studio", enabled: false)]
+            workspace.files.board.profiles = [.init(d.id, alias: "Studio")]
             workspace.files.board.host = d.id
             var details = OperationDetails(entries: [])
             details.originDevice = a.id

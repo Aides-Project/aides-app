@@ -66,7 +66,7 @@ struct ProjectEditFolderSessionTests {
                     credential: .init(token: "synthetic", deviceID: local ? Peer.host : UUID()))
                 try workspace.activateLoopbackPeer(.init(state: initial, cursor: cursor, progress: []), using: transport, local: local)
                 workspace.files.board.host = Peer.host
-                workspace.files.board.profiles = [.init(Peer.host, alias: "Studio", enabled: false)]
+                workspace.files.board.profiles = [.init(Peer.host, alias: "Studio")]
                 let context = try #require(ProjectEditFolderContext(workspace, project: Peer.project, area: Peer.area))
                 let legacy = try #require(ProjectEditFolderContext(workspace, project: Peer.legacy, area: Peer.area))
                 do {

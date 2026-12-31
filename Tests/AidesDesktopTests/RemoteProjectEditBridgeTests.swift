@@ -9,10 +9,10 @@ struct RemoteProjectEditBridgeTests {
         let fixture: RemoteProjectEditFixture
         var job: RemoteEditJob
         var calls = [RemoteEditCall]()
-        var revision = UUID()
+        var revision: UUID? = UUID()
         var onPermit: ((UUID, UUID, String) async throws -> RemoteEditReply)?
-        var current: RemoteProjectEditBridge.Session {
-            .init(scope: fixture.scope, revision: revision, enabled: true)
+        var current: RemoteProjectEditBridge.Session? {
+            revision.map { .init(scope: fixture.scope, revision: $0) }
         }
 
         init(_ fixture: RemoteProjectEditFixture) {
@@ -102,6 +102,42 @@ struct RemoteProjectEditBridgeTests {
         let count = peer.calls.count
         do { _ = try await bridge.poll(); Issue.record("Lost session returned a result") } catch {}
         #expect(peer.calls.count == count + 2)
+    }
+
+    @Test func unavailableFolderCanBeRevokedOnlyDuringALiveSession() async throws {
+        let f = RemoteProjectEditFixture()
+        try f.create()
+        defer { f.clean() }
+        _ = try await f.save()
+        try FileManager.default.moveItem(at: f.root, to: f.base.appending(component: "moved"))
+        let vault = f.vault(), peer = Peer(f)
+        let bridge = RemoteProjectEditBridge(vault: vault, current: { peer.current }, send: { call in
+            peer.calls.append(call)
+            #expect(call == .inventory(f.workspace, [f.selection], []))
+            if peer.calls.count == 1 { peer.revision = nil }
+            return .revoked([f.selection])
+        }, execute: { _, _ in
+            Issue.record("Unavailable directory reached the executor")
+            throw ServerError.invalidResponse
+        })
+
+        peer.revision = nil
+        do { _ = try await bridge.poll(); Issue.record("Polled without a session") }
+        catch is CancellationError {}
+        #expect(peer.calls.isEmpty)
+        peer.revision = UUID()
+        do { _ = try await bridge.poll(); Issue.record("Revocation crossed a disconnect") }
+        catch is CancellationError {}
+        let stale = try await vault.inventory(f.scope)
+        #expect(stale.known == [f.selection] && stale.available.isEmpty)
+        #expect(f.keys.withLock { $0[f.scope.account(f.selection)] != nil })
+
+        peer.revision = UUID()
+        let revoked = try await bridge.poll()
+        #expect(revoked)
+        #expect(peer.calls.count == 2)
+        #expect(try await vault.inventory(f.scope).known.isEmpty)
+        #expect(f.keys.withLock { $0[f.scope.account(f.selection)] == nil })
     }
 
     @Test func revokingDuringMultipartFetchOrUploadStopsTheExchange() async throws {

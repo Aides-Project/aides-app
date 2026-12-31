@@ -63,7 +63,7 @@ struct DeviceOperationTests {
         f.state.app.devices.append(other)
         var board = DeviceBoard()
         board.host = other.id
-        board.profiles = [.init(owner,alias:"SECRET_ALIAS",enabled:true),.init(other.id,alias:"SECRET_ALIAS",enabled:true)]
+        board.profiles = [.init(owner,alias:"SECRET_ALIAS"),.init(other.id,alias:"SECRET_ALIAS")]
         f.state.devices = board
         let policy = Policy()
         let turn = try policy.resolveTurn(request, text: "List files on this Mac", selected: owner, cloud: false, in: f.state)
@@ -102,10 +102,13 @@ struct DeviceOperationTests {
         let service = f.service
         let id = try #require(await service.store.snapshot().workspaceID)
         func register(_ area:UUID?,online:Bool) async throws -> FolderGrant {
-            let grant = FolderGrant(workspace:id,device:f.peer,area:area,project:f.project.id,label:"Selected",listing:[])
             var call = DeviceCall(.register,workspace:id)
-            call.profile = DeviceProfile(f.peer,alias:"Peer",enabled:true,grant:grant)
-            _ = try await service.deviceCall(call,device:f.peer)
+            call.profile = DeviceProfile(f.peer,alias:"Peer")
+            let board = try await service.deviceCall(call,device:f.peer).board
+            let current = try #require(board.profiles.first { $0.id == f.peer })
+            let grant = FolderGrant(version:current.folderRevision,workspace:id,device:f.peer,area:area,
+                                    project:f.project.id,label:"Selected",listing:[])
+            _ = try await f.editFolder(.publishFolder, current, by: f.peer, chat: f.chat, folder: grant)
             if !online {
                 try await service.store.update { state in state.devices?.profiles[0].lastSeen = .distantPast }
             }
@@ -126,7 +129,7 @@ struct DeviceOperationTests {
         let ticket = try #require(proposed.board.tickets.last)
         let decision = OperationDecision(id:ticket.id,fingerprint:ticket.fingerprint,sequence:ticket.sequence,approve:true)
         var heartbeat = DeviceCall(.register,workspace:id)
-        heartbeat.profile = DeviceProfile(f.owner,alias:"Studio",enabled:false)
+        heartbeat.profile = DeviceProfile(f.owner,alias:"Studio")
         for _ in 0..<2 {
             let pulse = try await service.deviceCall(heartbeat,device:f.owner)
             #expect(pulse.board.tickets.last == ticket)
@@ -166,7 +169,7 @@ extension DeviceOperationTests {
         let host = service.host
         func register(_ device:UUID, _ proof:String?, as claimed:UUID? = nil) async throws -> DeviceBoard {
             var call = DeviceCall(.register,workspace:id)
-            call.profile = .init(claimed ?? device,alias:"Studio",enabled:false,description:.init(family:.book))
+            call.profile = .init(claimed ?? device,alias:"Studio",description:.init(family:.book))
             call.profile?.verifiedHost = true // untrusted wire value
             call.localProof = proof
             return try await service.deviceCall(call,device:device).board
@@ -203,7 +206,7 @@ extension DeviceOperationTests {
         let future = try JSONDecoder().decode(DeviceDescription.self,
             from:Data(#"{"family":"SECRET_model","platform":"macOS","address":"SECRET_host"}"#.utf8))
         #expect(future.family == nil && future.platform == .macOS)
-        let old = DeviceProfile(UUID(),alias:"Mac Studio",enabled:false)
+        let old = DeviceProfile(UUID(),alias:"Mac Studio")
         let decoded = try JSONDecoder().decode(DeviceProfile.self,from:JSONEncoder().encode(old))
         #expect(decoded.description == nil && decoded.verifiedHost == nil)
         let turn = DeviceTurn(id:UUID(),chat:UUID(),origin:old.id,host:nil,target:nil,action:nil,clarify:false,cloud:false)
@@ -219,10 +222,10 @@ extension DeviceOperationTests {
         let id = try #require(await service.store.snapshot().workspaceID)
         var reg = DeviceCall(.register,workspace:id)
         reg.localProof = try service.host.createDesktopProof(workspace:id,device:f.owner)
-        let grant = FolderGrant(workspace:id,device:f.owner,area:f.chat.areaID,project:f.chat.projectID,
-                                label:"SECRET_INBOX",listing:[])
-        reg.profile = .init(f.owner,alias:"SECRET_HOST",enabled:true,grant:grant,description:.init(family:.book))
-        _ = try await service.deviceCall(reg,device:f.owner)
+        reg.profile = .init(f.owner,alias:"SECRET_HOST",description:.init(family:.book))
+        let profile = try #require(try await service.deviceCall(reg,device:f.owner).board.profiles.first)
+        let grant = try await f.selection(profile, name: "SECRET_INBOX")
+        let selectedFolder = try await f.editFolder(.publishFolder, profile, by: f.owner, chat: f.chat, folder: grant)
         let input = NewMessage(text:"List files",modelID:f.model.id,approveCloud:false,cloudPreferenceRevision:nil,
             computerObservation:nil,attachments:nil,toolkitResourceID:nil,toolkitMailAccountID:nil,
             targetDevice:f.owner,senderDescription:.init(family:.book))
@@ -256,9 +259,10 @@ extension DeviceOperationTests {
         session.recheckTarget(in:snapshot)
         let reduced = try session.plan(.reply,model:f.model)
         #expect(try reduced.input.reviewableText().contains("Access unavailable or unknown"))
-        reg.profile?.grant = nil
         reg.localProof = nil
-        _ = try await service.deviceCall(reg,device:f.owner)
+        let heartbeat = try await service.deviceCall(reg,device:f.owner)
+        #expect(heartbeat.board.profiles.first?.grant == grant)
+        _ = try await f.editFolder(.clearFolder, selectedFolder, by: f.peer)
         let latest = await service.store.snapshot()
         #expect(!turn.hasFileAccess(in:latest,scope:pin.scope))
         var changed = pin

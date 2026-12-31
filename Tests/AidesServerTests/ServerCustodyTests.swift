@@ -83,7 +83,7 @@ struct ServerCustodyTests {
         let replacement = PairedDevice(name:f.owner.name)
         try await f.service.store.update { state in
             state.app.devices.append(replacement)
-            var profile = DeviceProfile(replacement.id,alias:"Host",enabled:false)
+            var profile = DeviceProfile(replacement.id,alias:"Host")
             profile.verifiedHost = true
             state.devices?.profiles.append(profile)
             state.devices?.host = replacement.id

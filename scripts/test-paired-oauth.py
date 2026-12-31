@@ -25,7 +25,9 @@ import threading
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-Server = runpy.run_path(str(ROOT / "scripts/test-server.py"))["IsolatedServer"]
+smoke = runpy.run_path(str(ROOT / "scripts/test-server.py"))
+Server = smoke["IsolatedServer"]
+mock_turn = smoke["mock_turn"]
 
 
 def make_tls(root):
@@ -490,10 +492,10 @@ def signed_parity(products, root, mirror):
                    TMPDIR=str(root), AIDES_DATA_DIR=str(root / "workspace"))
         proof = subprocess.check_output([products / "AidesServer", "desktop-proof", a.workspace, a.id],
                                         env=env, text=True, timeout=10, stderr=subprocess.PIPE)
-        profile = dict(id=a.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
-        board = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
-                                           accessVersion=1, localProof=proof.strip()))["board"]
-        assert board["host"] == a.id
+        profile = dict(id=a.id, alias="Same Mac", version=1, lastSeen="2026-01-01T00:00:00Z")
+        reply = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
+                                           localProof=proof.strip()))
+        assert reply["folderProtocol"] == 1 and reply["board"]["host"] == a.id
         # First publication pins the current verified namespace, not the
         # fixture identity that installed the package before A registered.
         custody = dict(host, owner=a.id)

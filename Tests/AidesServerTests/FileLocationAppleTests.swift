@@ -37,7 +37,7 @@ struct FileLocationAppleTests {
             var board = DeviceBoard()
             board.host = origin.id
             board.profiles = [origin,target].map { device in
-                var profile = DeviceProfile(device.id,alias:device.name,enabled:false)
+                var profile = DeviceProfile(device.id,alias:device.name)
                 profile.verifiedHost = device.id == origin.id
                 return profile
             }

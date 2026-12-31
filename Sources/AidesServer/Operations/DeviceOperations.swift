@@ -65,7 +65,7 @@ extension AidesService {
         }
         if call.action == .poll {
             var board = current
-            if current.needsAccessRefresh(in:snapshot) || current.tickets.contains(where:{
+            if current.needsDeviceRefresh(in:snapshot) || current.tickets.contains(where:{
                 [.pending,.approved,.dispatched].contains($0.status) && $0.basis.expires <= .now
             }) {
                 board = try await store.update { state in
@@ -87,9 +87,8 @@ extension AidesService {
             guard latest.workspaceID == call.workspace else { throw Abort(.forbidden) }
             reply.board = latest.devices ?? DeviceBoard()
             if let grant = reply.systemProbe?.grant ?? call.systemDelivery?.probe.grant {
-                guard reply.board.host != device, reply.board.profiles.contains(where:{
-                    $0.id == device && $0.systemAvailable && $0.systemGrant == grant
-                }) else { throw Abort(.forbidden) }
+                guard reply.board.host != device, let profile = reply.board.uniqueProfile(device),
+                      profile.online, profile.samplingID == grant else { throw Abort(.forbidden) }
             }
             return reply
         }
@@ -139,57 +138,51 @@ extension OperationGateway {
         let scope = try policy.page(device,in:state)
         guard scope.workspace == input.workspace else { throw Abort(.forbidden) }
         var board = state.devices ?? DeviceBoard()
-        board.refreshAccess(in:state)
+        board.refreshDevices(in:state)
         for i in board.tickets.indices where board.tickets[i].basis.expires <= .now &&
             [.pending,.approved,.dispatched].contains(board.tickets[i].status) { board.tickets[i].stop() }
         switch input.action {
         case .register:
-            guard var p = input.profile, p.id == device, p.version == 1,
-                  DeviceAlias.valid(p.alias) else { throw Abort(.badRequest) }
-            let previous = board.profiles.first { $0.id == device }
-            guard input.accessVersion == nil || input.accessVersion == 1 else { throw Abort(.upgradeRequired) }
-            // The first registration can seed an untouched alias on a legacy client.
-            // Heartbeats and desktop proofs can never overwrite a workspace edit.
+            guard let announced = input.profile, announced.id == device, announced.version == 1,
+                  DeviceAlias.valid(announced.alias), input.edit == nil else { throw Abort(.badRequest) }
+            let previous = board.uniqueProfile(device)
+            guard previous != nil || !board.profiles.contains(where: { $0.id == device }) else { throw Abort(.conflict) }
+            // Construct registration from the server record. A heartbeat, even a
+            // legacy one with a saved bookmark, supplies no grant or generation.
             guard let alias = board.aliases?.first(where: { $0.id == device }) else { throw Abort(.conflict) }
-            if previous == nil, alias.editor == nil, !p.alias.isEmpty {
-                board.storeAlias(DeviceAlias(device, value: p.alias))
+            var p = previous ?? DeviceProfile(device, alias: alias.value)
+            if previous == nil, alias.editor == nil, !announced.alias.isEmpty {
+                board.storeAlias(DeviceAlias(device, value: announced.alias))
+                p.alias = announced.alias
             } else {
                 p.alias = alias.value
             }
-            board.registerAccess(&p, previous:previous, managed:input.accessVersion == 1)
-            if let grant = p.grant, previous?.grant != grant {
-                guard p.enabled else { throw Abort(.forbidden) }
-                try policy.validateInventory(grant, workspace:input.workspace, device:device, in:state)
-            }
-            guard p.enabled || p.grant == nil else { throw Abort(.forbidden) }
+            p.version = announced.version
+            p.folderPaging = announced.folderPaging
             // A second desktop may have registered between the poll and the
             // proof. Never let an automatic repair transfer an existing role.
             if local, input.conditionalHostProof == true, let host = board.host, host != device {
                 throw Abort(.conflict)
             }
             p.verifiedHost = local || previous?.verifiedHost == true
-            p.description = p.description ?? previous?.description
+            p.description = announced.description ?? previous?.description
             if (local && board.host != device) || previous?.verifiedHost != p.verifiedHost ||
                 previous?.alias != p.alias || previous?.description != p.description {
                 board.advanceAccess()
             }
             if local { board.host = device }
-            if let old = board.profiles.first(where:{ $0.id == device }), old.grant != p.grant {
-                guard p.grant == nil || old.grant?.version != p.grant?.version else { throw Abort(.conflict) }
-                board.invalidate(device, targetOnly:true)
-            }
             p.lastSeen = .now
             board.profiles.removeAll { $0.id == device }
             board.profiles.append(p)
         case .setAlias:
             try policy.editAlias(input, device: device, board: &board, state: state)
         case .access:
-            try policy.editAccess(input, device:device, board:&board, state:state)
+            try policy.editFolder(input, device:device, board:&board, state:state)
         case .plan, .planFromPage:
             guard let run = input.run, let pin = state.context.requests[run],
                   let chat = state.app.chats.first(where:{ $0.id == pin.scope.chatID }),
                   let action = input.operation, let target = input.target,
-                  let grant = board.profiles.first(where:{ $0.id == target })?.grant,
+                  let grant = board.uniqueProfile(target)?.grant, grant.device == target,
                   grant.version == input.grant, action != .save || payload != nil,
                   !board.tickets.contains(where:{ $0.basis.run == run && [.approved,.dispatched,.pending,.unknown].contains($0.status) })
             else { throw Abort(.conflict) }
@@ -225,7 +218,9 @@ extension OperationGateway {
                 guard [.pending,.approved,.dispatched].contains(t.status) else { throw Abort(.conflict) }
                 t.stop()
             } else {
-                _ = try policy.validated(b,in:state,board:board)
+                // A frozen plan can be reviewed offline. Dispatch, execution,
+                // delivery and private preview all require a live target.
+                _ = try policy.validated(b, in: state, board: board, requiresOnline: input.action != .decide)
                 if let approver = t.approver { try state.requireDeviceParticipant(approver) }
                 switch input.action {
                 case .decide:
@@ -236,15 +231,14 @@ extension OperationGateway {
                         t.sequence += 1
                     } else { t.stop() }
                 case .claim:
-                    guard b.target == device, t.status == .approved, t.approver != nil,
-                          board.profiles.first(where:{ $0.id == device })?.available == true else { throw Abort(.forbidden) }
+                    guard b.target == device, t.status == .approved, t.approver != nil else { throw Abort(.forbidden) }
                     t.dispatch = UUID()
                     t.status = .dispatched
                     t.sequence += 1
                 case .check, .receipt:
                     guard b.target == device, t.status == .dispatched, let lease = t.dispatch,
-                          lease == input.dispatch, t.approver != nil, let j = input.index, t.outcomes.firstIndex(of:.ready) == j,
-                          board.profiles.first(where:{ $0.id == device })?.available == true else { throw Abort(.forbidden) }
+                          lease == input.dispatch, t.approver != nil, let j = input.index,
+                          t.outcomes.firstIndex(of:.ready) == j else { throw Abort(.forbidden) }
                     if input.action == .check {
                         if b.action == .save {
                             guard let payload, payload.count == b.bytes, LocalImport.digest(payload) == b.digest else { throw Abort(.conflict) }
@@ -263,7 +257,8 @@ extension OperationGateway {
                         t.outcomes = t.outcomes.map { $0 == .ready ? .unattempted : $0 }
                     } else if !t.outcomes.contains(.ready) { t.status = t.outcomes.contains(.failed) ? .failed : .verified }
                 case .view:
-                    guard b.action == .read, t.status == .verified, device == b.caller else { throw Abort(.forbidden) }
+                    guard b.action == .read, t.status == .verified, t.outcomes == [.done],
+                          device == b.caller else { throw Abort(.forbidden) }
                 default: throw Abort(.badRequest)
                 }
             }

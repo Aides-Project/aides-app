@@ -45,7 +45,7 @@ struct AccountFixture {
             "connector/source.json":Data(body.utf8),"views/panel.json":Data(view.utf8)])
         installation = try await service.store.update { [owner,remote,area,second] state in
             state.app.devices += [owner,remote]
-            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            var profile = DeviceProfile(owner.id,alias:"Host")
             profile.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = owner.id

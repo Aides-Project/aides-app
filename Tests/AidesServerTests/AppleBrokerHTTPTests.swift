@@ -22,7 +22,7 @@ struct AppleBrokerHTTPTests {
         let store = f.service.store
         let workspace = try #require(await store.snapshot().workspaceID)
         var request = DeviceCall(.register, workspace: workspace)
-        request.profile = DeviceProfile(f.owner, alias: "Host", enabled: false)
+        request.profile = DeviceProfile(f.owner, alias: "Host")
         request.localProof = try f.service.host.createDesktopProof(workspace: workspace, device: f.owner)
         let proof = try await f.service.deviceCall(request, device: f.owner)
         try #require(proof.board.host == f.owner)

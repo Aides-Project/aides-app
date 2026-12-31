@@ -63,12 +63,11 @@ private extension VercelFixture {
         try LocalImport.makeDirectory(registry.data)
         return try await service.store.update { state in
             state.app.devices += [owner, remote]
-            var profile = DeviceProfile(owner.id, alias: "Selected host", enabled: true)
+            var profile = DeviceProfile(owner.id, alias: "Selected host", samplingID: grant)
             profile.verifiedHost = true
-            profile.systemGrant = grant
             state.devices = DeviceBoard()
             state.devices?.host = owner.id
-            state.devices?.profiles = [profile, DeviceProfile(remote.id, alias: "Peer", enabled: false)]
+            state.devices?.profiles = [profile, DeviceProfile(remote.id, alias: "Peer")]
             state.app.areas.append(area)
             state.contextRevision = state.contextRevision ?? 0
             var ids = [String: UUID]()
@@ -464,8 +463,8 @@ private extension VercelFixture {
         return page
     }
 
-    func revokeSystem(_ page: ComponentBinding) async throws {
-        try await service.store.update { state in state.devices?.profiles[0].systemGrant = nil }
+    func verifyStaleSamplingIdentityIsRejected(_ page: ComponentBinding) async throws {
+        try await service.store.update { state in state.devices?.profiles[0].samplingID = UUID() }
         await #expect(throws: (any Error).self) {
             try await request(page, "sample", automatic: true, sender: remote.id)
         }
@@ -487,7 +486,7 @@ extension BuildDiagnosisTests {
             #expect(try f.calls() == calls)
             let monitor = try await f.sample(#require(ids["system-monitor"]), grant: grant)
             try await f.crossCheck(result)
-            try await f.revokeSystem(monitor)
+            try await f.verifyStaleSamplingIdentityIsRejected(monitor)
             #expect(!FileManager.default.fileExists(atPath: repo.root.appending(path: "unexpected").path))
             #expect(try f.calls() == calls + ["GET /v9/projects/prj_Example", "GET /v7/deployments"])
             try await f.checkSafety()

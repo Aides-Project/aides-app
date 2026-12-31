@@ -184,7 +184,7 @@ import Vapor
             let workspace = try #require(await service.store.snapshot().workspaceID)
             func register(_ device: UUID, prove: Bool) async throws {
                 var registration = DeviceCall(.register, workspace: workspace)
-                registration.profile = .init(device, alias: "Local", enabled: false)
+                registration.profile = .init(device, alias: "Local")
                 registration.profile?.verifiedHost = true
                 if prove { registration.localProof = try service.host.createDesktopProof(workspace: workspace, device: device) }
                 _ = try await service.deviceCall(registration, device: device)

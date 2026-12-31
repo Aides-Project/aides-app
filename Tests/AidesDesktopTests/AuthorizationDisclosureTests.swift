@@ -12,7 +12,7 @@ struct AuthorizationDisclosureTests {
         workspace.state.devices = [sender, host]
         workspace.deviceID = sender.id
         workspace.files.board.host = host.id
-        workspace.files.board.profiles = [.init(sender.id, alias: "studio", enabled: false)]
+        workspace.files.board.profiles = [.init(sender.id, alias: "studio")]
         let summary = workspace.importDeviceSummary
         #expect(summary == workspace.deviceLabel(sender.id) + " → " + workspace.deviceLabel(host.id))
         #expect(!summary.contains(sender.name))
@@ -26,8 +26,8 @@ struct AuthorizationDisclosureTests {
         // Older snapshots may have profiles before the device names arrive.
         let first = try #require(UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000001"))
         let second = try #require(UUID(uuidString: "ABCDEF00-0000-4000-8000-000000000002"))
-        workspace.files.board.profiles = [.init(first, alias: "Remote", enabled: false),
-                                          .init(second, alias: "Remote", enabled: false)]
+        workspace.files.board.profiles = [.init(first, alias: "Remote"),
+                                          .init(second, alias: "Remote")]
         let firstName = workspace.deviceLabel(first), secondName = workspace.deviceLabel(second)
         #expect(firstName != secondName && !firstName.contains(first.uuidString))
         workspace.files.board.profiles.reverse()

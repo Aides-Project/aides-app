@@ -64,6 +64,7 @@ struct DeviceFileTests {
 
     private struct Pair:Decodable {
         let workspace,area,project,chat,run:UUID
+        let artifact: UUID?
         let host,peer:AccountCredential
         let port:Int
     }
@@ -82,16 +83,35 @@ struct DeviceFileTests {
         }
         try fm.createSymbolicLink(at:root.appending(path:"escape.pdf"),withDestinationURL:base)
         let chat = Chat(title:"F1",role:.task,projectID:pair.project,areaID:pair.area,id:pair.chat)
-        let folder = try DeviceFolder(url:root,workspace:pair.workspace,device:pair.peer.deviceID,chat:chat,protected:[ledger.path])
         let endpoint = try ServerEndpoint("http://127.0.0.1:\(pair.port)")
         let host = ServerClient(endpoint:endpoint,credential:pair.host)
         let peer = ServerClient(endpoint:endpoint,credential:pair.peer)
         func call(_ client:ServerClient,_ request:DeviceCall) async throws -> DeviceReply {
             try await client.post(["device-files"],body:request)
         }
+        func laptop(_ reply: DeviceReply) throws -> DeviceProfile {
+            try #require(reply.board.profiles.first { $0.id == pair.peer.deviceID })
+        }
         var registration = DeviceCall(.register,workspace:pair.workspace)
-        registration.profile = DeviceProfile(pair.peer.deviceID,alias:"Laptop",enabled:true,grant:folder.grant)
-        _ = try await call(peer,registration)
+        registration.profile = DeviceProfile(pair.peer.deviceID, alias: "Laptop")
+        let initial = try laptop(await call(peer, registration))
+        #expect(initial.online && initial.grant == nil && initial.folderRequest == nil)
+        var ask = DeviceCall(.access, workspace: pair.workspace)
+        ask.edit = .init(.requestFolder, target: initial.id, revision: initial.folderRevision, chat: chat)
+        let pendingFolder = try laptop(await call(host, ask))
+        #expect(pendingFolder.folderRequest?.requester == pair.host.deviceID)
+        #expect(pendingFolder.folderRevision != initial.folderRevision && pendingFolder.grant == nil)
+        let folder = try DeviceFolder(url: root, workspace: pair.workspace, device: pair.peer.deviceID, chat: chat,
+                                      protected: [ledger.path], version: pendingFolder.folderRevision)
+        var publish = DeviceCall(.access, workspace: pair.workspace)
+        publish.edit = .init(.publishFolder, target: initial.id, revision: pendingFolder.folderRevision, chat: chat,
+                             folder: folder.grant)
+        await #expect(throws: (any Error).self) { try await call(host, publish) }
+        let published = try laptop(await call(peer, publish))
+        #expect(published.folderRequest == nil && published.grant == folder.grant)
+        #expect(published.samplingID == initial.samplingID)
+        let refreshed = try laptop(await call(peer, registration))
+        #expect(refreshed.grant == folder.grant && refreshed.folderRevision == published.folderRevision)
         func request(_ action:DeviceCall.Action,_ t:FileTicket) -> DeviceCall {
             var c = DeviceCall(action,workspace:pair.workspace)
             c.decision = .init(id:t.id,fingerprint:t.fingerprint,sequence:t.sequence,approve:true)
@@ -107,6 +127,7 @@ struct DeviceFileTests {
             var c = DeviceCall(.plan,workspace:pair.workspace)
             c.run = pair.run
             c.operation = op
+            if op == .save { c.artifact = pair.artifact }
             c.name = name
             c.source = "pdf"
             c.target = pair.peer.deviceID
@@ -120,6 +141,7 @@ struct DeviceFileTests {
         await #expect(throws:(any Error).self) { try await call(host,request(.claim,authorized)) }
         let t = try await last(peer,request(.claim,authorized))
         #expect(t.approver == pair.host.deviceID && t.basis.origin == pair.peer.deviceID)
+        #expect(t.basis.artifact == pair.artifact)
         let response = try await call(peer,request(.check,t))
         let bytes = try #require(response.data)
         let written = try folder.execute(t,index:0,payload:bytes,protected:[],ledger:ledger).0
@@ -137,6 +159,7 @@ struct DeviceFileTests {
         }
         let again = try folder.execute(t,index:0,payload:bytes,protected:[],ledger:ledger).0
         #expect(again.stamp == written.stamp && again.digest == written.digest)
+        #expect(try Data(contentsOf: root.appending(path: "received.md")) == bytes)
         var receipt = request(.receipt,t)
         receipt.digest = again.digest
         receipt.outcome = again.result
@@ -184,8 +207,14 @@ struct DeviceFileTests {
         let cancelled = try await last(host,request(.cancel,third))
         #expect(cancelled.status == .denied)
         let fourth = try await propose(.folder,"Another")
-        registration.profile = DeviceProfile(pair.peer.deviceID,alias:"Laptop",enabled:false)
-        _ = try await call(peer,registration)
+        var clear = DeviceCall(.access, workspace: pair.workspace)
+        clear.edit = .init(.clearFolder, target: published.id, revision: published.folderRevision)
+        let cleared = try laptop(await call(host, clear))
+        #expect(cleared.grant == nil && cleared.folderRevision != published.folderRevision)
+        #expect(cleared.samplingID == initial.samplingID)
+        let reconnected = try laptop(await call(peer, registration))
+        #expect(reconnected.online && reconnected.grant == nil && reconnected.samplingID == initial.samplingID)
+        await #expect(throws: (any Error).self) { try await call(peer, publish) }
         await #expect(throws:(any Error).self) { try await call(host,request(.decide,fourth)) }
         print("PASS D2 F2 owner approval, claim isolation, digest replay, frozen batch, conflict, mutation, cancellation, revocation")
     }

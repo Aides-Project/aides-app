@@ -61,10 +61,10 @@ class Probe:
 def register_host(server, peer):
     proof = subprocess.check_output([str(server.binary), "desktop-proof", peer.workspace, peer.id],
                                     env=server.environment, text=True, timeout=10, stderr=subprocess.PIPE)
-    profile = dict(id=peer.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
-    board = peer.ask("device", body=dict(workspace=peer.workspace, action="register", accessVersion=1,
-                                        profile=profile, localProof=proof.strip()))["board"]
-    assert board["host"] == peer.id
+    profile = dict(id=peer.id, alias="Same Mac", version=1, lastSeen="2026-01-01T00:00:00Z")
+    reply = peer.ask("device", body=dict(action="register", workspace=peer.workspace, profile=profile,
+                                          localProof=proof.strip()))
+    assert reply["folderProtocol"] == 1 and reply["board"]["host"] == peer.id
 
 
 def seed(server, archive, a, b):

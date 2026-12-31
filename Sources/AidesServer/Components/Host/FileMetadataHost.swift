@@ -35,7 +35,8 @@ enum FileMetadataHost {
         let pin = try source(grants, scope)
         guard pin.name == nil else { throw ComponentAdapterError.denied }
         let state = await request.store.snapshot()
-        guard let host = state.devices?.profiles.first(where: { $0.id == scope.target && $0.enabled }),
+        guard state.devices?.host == scope.target,
+              let host = state.devices?.uniqueProfile(scope.target), host.verifiedHost == true,
               FileAction.leaf(host.alias) else { throw ComponentAdapterError.unavailable }
         let names = try FileSaveDisk.checked { try pin.withParent(hardLinks) }
         try await request.check()

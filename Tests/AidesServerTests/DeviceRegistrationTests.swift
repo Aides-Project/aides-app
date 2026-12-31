@@ -11,11 +11,10 @@ struct DeviceRegistrationTests {
         let workspace = try #require(await f.service.store.snapshot().workspaceID)
         func register(_ device: UUID, proof: String? = nil, stale: UUID? = nil) async throws -> DeviceBoard {
             var call = DeviceCall(.register, workspace: workspace)
-            call.accessVersion = 1
             call.localProof = proof
             call.conditionalHostProof = proof == nil ? nil : true
-            call.profile = .init(device, alias: "Mac", enabled: true)
-            call.profile?.systemGrant = stale
+            call.profile = .init(device, alias: "Mac")
+            if let stale { call.profile?.samplingID = stale }
             call.profile?.verifiedHost = true
             return try await f.service.deviceCall(call, device: device).board
         }
@@ -23,23 +22,17 @@ struct DeviceRegistrationTests {
             try f.service.host.createDesktopProof(workspace: workspace, device: device)
         }
         let first = try await register(f.owner, proof: prove(f.owner))
-        let current = try #require(first.profiles.first?.access)
-        var edit = DeviceCall(.access, workspace: workspace)
-        edit.edit = .init(.monitorOn, target: f.owner, revision: current.monitorVersion)
-        let enabled = try await f.service.deviceCall(edit, device: f.peer).board
-        let stale = try #require(enabled.profiles.first?.systemGrant)
-        let version = try #require(enabled.profiles.first?.access?.monitorVersion)
-        edit.edit = .init(.monitorOff, target: f.owner, revision: version)
-        _ = try await f.service.deviceCall(edit, device: f.peer)
+        let initial = try #require(first.profiles.first)
+        let stale = UUID()
         try await f.service.store.update { state in state.devices?.host = nil }
         let ordinary = try await register(f.owner, stale: stale)
         #expect(ordinary.host == nil && ordinary.profiles.first?.verifiedHost == true)
         let late = try prove(f.peer)
         let repaired = try await register(f.owner, proof: prove(f.owner), stale: stale)
         #expect(repaired.host == f.owner && repaired.profiles.first?.verifiedHost == true)
-        #expect(repaired.profiles.first?.systemGrant == nil && repaired.profiles.first?.enabled == false)
+        #expect(repaired.profiles.first?.samplingID == initial.samplingID && repaired.profiles.first?.grant == nil)
         #expect((repaired.accessSequence ?? 0) > (ordinary.accessSequence ?? 0))
-        #expect(repaired.profiles.first?.access?.monitorVersion == ordinary.profiles.first?.access?.monitorVersion)
+        #expect(repaired.profiles.first?.folderRevision == initial.folderRevision)
         do {
             _ = try await register(f.peer, proof: late)
             Issue.record("A stale automatic proof replaced the current host.")
@@ -49,7 +42,8 @@ struct DeviceRegistrationTests {
         #expect(fallback.host == f.owner && fallback.profiles.last?.verifiedHost == false)
         let readback = try await f.service.deviceCall(.init(.poll, workspace: workspace), device: f.owner)
         #expect(readback.board.host == f.owner && readback.board.profiles.count == 2)
-        #expect(readback.board.profiles.allSatisfy { !$0.enabled && $0.systemGrant == nil })
+        #expect(Set(readback.board.profiles.map(\.samplingID)).count == 2)
+        #expect(readback.board.profiles.allSatisfy { $0.online && $0.grant == nil })
     }
 
     @Test func ordinaryHeartbeatCannotVerifyAnIncompleteLegacyProfile() async throws {
@@ -57,9 +51,8 @@ struct DeviceRegistrationTests {
         defer { f.cleanup() }
         let workspace = try #require(await f.service.store.snapshot().workspaceID)
         var call = DeviceCall(.register, workspace: workspace)
-        call.profile = .init(f.owner, alias: "", enabled: false)
+        call.profile = .init(f.owner, alias: "")
         call.profile?.verifiedHost = true
-        call.accessVersion = 1
         try await f.service.store.update { state in
             var board = DeviceBoard()
             board.host = f.owner
@@ -82,7 +75,7 @@ struct DeviceRegistrationTests {
         let other = PairedDevice(name: "Other")
         f.state.app.devices.append(other)
         var board = DeviceBoard()
-        board.profiles = [.init(sender, alias: "", enabled: false), .init(other.id, alias: "", enabled: false)]
+        board.profiles = [.init(sender, alias: ""), .init(other.id, alias: "")]
         board.profiles[0].verifiedHost = true
         board.profiles[1].verifiedHost = true
         f.state.devices = board

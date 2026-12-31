@@ -13,7 +13,7 @@ struct GroupServiceParityTests {
             let peer = try await service.pair(code: service.host.createInvite(), name: "Same name")
             let workspace = try #require(await service.store.snapshot().workspaceID)
             var registration = DeviceCall(.register, workspace: workspace)
-            registration.profile = .init(desktop.deviceID, alias: "Studio", enabled: false)
+            registration.profile = .init(desktop.deviceID, alias: "Studio")
             registration.localProof = try service.host.createDesktopProof(workspace: workspace, device: desktop.deviceID)
             let registered = try await service.deviceCall(registration, device: desktop.deviceID)
             try #require(registered.board.host == desktop.deviceID)

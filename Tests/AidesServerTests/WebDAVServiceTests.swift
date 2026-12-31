@@ -131,7 +131,7 @@ struct WebDAVTests {
         let registry = ComponentRegistry(workspace:host.directory)
         try await service.store.update { state in
             state.app.devices += [owner,remote]
-            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            var profile = DeviceProfile(owner.id,alias:"Host")
             profile.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = owner.id

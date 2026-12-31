@@ -30,8 +30,12 @@ def model_fixture(a):
     return a("/models", profile)["models"][-1]["id"]
 
 
+def reading_turn(model, text, **fields):
+    return tls["mock_turn"](model, "reading-fixture", text, **fields)
+
+
 @contextmanager
-def fixture(binary):
+def fixture(binary, *, legacy_device=False):
     with tempfile.TemporaryDirectory(prefix="aides-reading-", dir="/private/tmp") as name:
         root = Path(name)
         server = tls["Server"](Path(binary).resolve(), root)
@@ -42,7 +46,7 @@ def fixture(binary):
                 clients = tuple(stack.enter_context(peer(root, proxy, server)) for _ in range(3))
                 assert len({p.pid for p in clients}) == len({p.device for p in clients}) == 3
                 assert len({p.workspace for p in clients}) == 1
-                host(clients[0], helper, server)
+                host(clients[0], helper, server, legacy_device=legacy_device)
                 yield root, server, proxy, clients
         finally:
             server.stop()
@@ -112,7 +116,7 @@ def wait(client, run, expected="completed"):
 
 
 def send(caller, viewer, chat, model, text, *, legacy=False, expected="completed", **fields):
-    body = dict(text=text, modelID=model, requestID=uid(), **fields)
+    body = reading_turn(model, text, **fields)
     endpoint = f"/chats/{chat}/messages"
     state = caller(endpoint, body, legacy=legacy)
     run = state["tasks"][-1]["id"]
@@ -125,18 +129,21 @@ def send(caller, viewer, chat, model, text, *, legacy=False, expected="completed
 
 
 def old_server(binary):
-    with fixture(binary) as (root, server, proxy, clients):
+    with fixture(binary, legacy_device=True) as (root, server, proxy, clients):
         a, b, c = clients
         model = model_fixture(a)
         _, project_id, chat = project(clients, "Archive")
         b(f"/projects/{project_id}/edit-folder", status=404)
         assert b.version is None
-        path = send(b, c, chat, model, "Please edit docs/A.md.")
+        state = b(f"/chats/{chat}/messages", dict(text="Please edit docs/A.md.", modelID=model, requestID=uid()))
+        run = state["tasks"][-1]["id"]
+        wait(c, run)
+        path = f"/tasks/{run}/edit-results"
         c(path, status=404)
         assert c.version is None
         assert not a(path.replace("edit-results", "edits"))["plans"]
         print("PASS pre-edit server: no negotiation, new endpoints absent. Testing legacy approval fallback.")
-        base["exercise"](root, proxy, server, None, actors=clients)
+        base["exercise"](root, proxy, server, None, actors=clients, legacy_device=True)
 
 
 def reverse(result, action="undo", rows=None):
@@ -281,7 +288,7 @@ def incomplete_negotiation(clients, file, chat, model, text):
     headers = [base[name] for name in ("PRESENTATION", "TURN", "EDIT")]
     for count in range(1, 4):
         for missing in combinations(headers, count):
-            body = dict(text=text, modelID=model, requestID=uid())
+            body = reading_turn(model, text)
             state = b(f"/chats/{chat}/messages", body, omit=missing)
             run = state["tasks"][-1]["id"]
             assert b.version is None
@@ -296,7 +303,7 @@ def dropped_submission(clients, proxy, folder, chat, model):
     file = folder / "docs/drop.md"
     file.write_bytes(b"Heading\nbefore\nKeep this line\n")
     messages = f"/chats/{chat}/messages"
-    body = dict(text="Please replace before in docs/drop.md with after.", modelID=model, requestID=uid())
+    body = reading_turn(model, "Please replace before in docs/drop.md with after.")
     prior = {t["id"] for t in c("/state")["tasks"]}
     proxy.drop = "/api/v1" + messages
     b(messages, body, 0)
@@ -310,7 +317,7 @@ def dropped_submission(clients, proxy, folder, chat, model):
     saved = stamp(file)
     retry = b(messages, body)
     assert [t["id"] for t in retry["tasks"] if t["id"] not in prior] == [run]
-    b(messages, dict(body, text="Edit docs/A.md."), 409)
+    b(messages, dict(explicitInput=dict(body["explicitInput"], text="Edit docs/A.md.")), 409)
     requests = a("/state")["metrics"]["requests"]
     inquiry = send(c, a, chat, model, "刚才改了哪些文件？")
     lookup = inquiry + "/history"
@@ -344,7 +351,7 @@ def policy_race(clients, project_id, folder, model):
     assert current != seen
     tasks = len(c("/state")["tasks"])
     for fields in [dict(expectedApproval=seen), {}]:
-        a(messages, dict(text=prompt, modelID=model, requestID=uid(), **fields), 409)
+        a(messages, reading_turn(model, prompt, **fields), 409)
         assert stamp(file) == initial and len(c("/state")["tasks"]) == tasks
     path = send(a, c, chat, model, prompt, expectedApproval=current)
     verify(clients, path, b(path))

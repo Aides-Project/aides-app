@@ -44,7 +44,7 @@ struct GroupS13RevocationTests {
         state.workspaceID = workspace
         state.app.areas = [area]
         state.app.devices = [owner, client]
-        var profile = DeviceProfile(owner.id, alias: "Host", enabled: false)
+        var profile = DeviceProfile(owner.id, alias: "Host")
         profile.verifiedHost = true
         state.devices = DeviceBoard()
         state.devices?.host = owner.id

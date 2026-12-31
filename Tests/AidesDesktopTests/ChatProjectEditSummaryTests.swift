@@ -178,7 +178,7 @@ struct ChatProjectEditSummaryTests {
             try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: client, local: false)
         }
         workspace.files.board.host = Peer.host
-        workspace.files.board.profiles = [.init(Peer.host, alias: "Studio", enabled: false)]
+        workspace.files.board.profiles = [.init(Peer.host, alias: "Studio")]
         let feed = AreaRunFeed(workspace: workspace, area: Peer.area, project: Peer.project)
         #expect(feed.rows.map(\.id) == [task.id] && feed.pending == 1)
         let timeline = ChatTimelineFixture(workspace: workspace, chat: chat, width: 780, height: 840)

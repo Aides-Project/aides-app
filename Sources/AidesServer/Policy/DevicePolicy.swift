@@ -11,10 +11,12 @@ extension ServerState {
 
 extension DeviceBoard {
     mutating func revoke(_ id: UUID) {
-        if host == id { host = profiles.first { $0.id != id && $0.verifiedHost == true }?.id }
+        if host == id {
+            host = profiles.first { $0.id != id && $0.verifiedHost == true && uniqueProfileIndex($0.id) != nil }?.id
+        }
         profiles.removeAll { $0.id == id }
         aliases?.removeAll { $0.id == id }
-        for i in profiles.indices where profiles[i].access?.pending?.requester == id {
+        for i in profiles.indices where profiles[i].folderRequest?.requester == id {
             cancelFolder(at: i)
         }
         advanceAccess()
@@ -24,7 +26,7 @@ extension DeviceBoard {
     mutating func storeAlias(_ alias: DeviceAlias) {
         aliases?.removeAll { $0.id == alias.id }
         aliases?.append(alias)
-        if let i = profiles.firstIndex(where: { $0.id == alias.id }) {
+        if let i = uniqueProfileIndex(alias.id) {
             profiles[i].alias = alias.value
         }
         advanceAccess()
@@ -59,7 +61,7 @@ extension Policy {
         guard let target = input.target, let revision = input.aliasRevision, let value = input.name,
               DeviceAlias.valid(value), input.profile == nil, input.edit == nil, input.localProof == nil,
               input.conditionalHostProof == nil, input.systemDelivery == nil, input.decision == nil,
-              input.pageQuery == nil, input.accessVersion == nil, input.grant == nil, input.data == nil
+              input.pageQuery == nil, input.grant == nil, input.data == nil
         else { throw Abort(.badRequest) }
         try state.requireDeviceParticipant(target)
         guard let current = board.aliases?.first(where: { $0.id == target }),
@@ -75,7 +77,7 @@ extension Policy {
                      in state: ServerState) throws -> DeviceTurn {
         let board = state.devices ?? DeviceBoard()
         if let selected { try state.requireDeviceParticipant(selected) }
-        let initiator = board.profiles.first { $0.id == request.deviceID }
+        let initiator = board.uniqueProfile(request.deviceID)
         let hostID = board.host
         let local = hostID == request.deviceID
         // A bound project check always runs on its authorized host. A
@@ -88,10 +90,10 @@ extension Policy {
                               action: nil, clarify: conflict, cloud: cloud)
         turn.initiatorInfo = local ? hostInfo : sender ?? initiator?.description
         turn.hostInfo = hostInfo
-        if let profile = board.profiles.first(where: { $0.id == turn.target }) {
+        if let target = turn.target, let profile = board.uniqueProfile(target) {
             turn.targetInfo = profile.description
             turn.fileSupported = profile.version == 1
-            if profile.available, let grant = profile.grant,
+            if profile.online, let grant = profile.grant,
                grant.workspace == request.scope.workspaceID, grant.device == profile.id,
                grant.area == request.scope.areaID, grant.project == request.scope.projectID {
                 turn.grantVersion = grant.version
@@ -100,7 +102,8 @@ extension Policy {
         return turn
     }
 
-    func validated(_ basis:FileBasis, in state:ServerState, board:DeviceBoard) throws -> FolderGrant {
+    func validated(_ basis: FileBasis, in state: ServerState, board: DeviceBoard,
+                   requiresOnline: Bool = false) throws -> FolderGrant {
         try state.requireDeviceParticipant(basis.origin)
         try state.requireDeviceParticipant(basis.caller)
         try state.requireDeviceParticipant(basis.target)
@@ -110,10 +113,11 @@ extension Policy {
               chat.approval?.version == basis.policy,
               let pin = state.context.requests[basis.run], pin.deviceID == basis.origin,
               pin.scope.areaID == chat.areaID, pin.scope.projectID == chat.projectID,
-              let profile = board.profiles.first(where: { $0.id == basis.target && $0.enabled && $0.version == 1 }),
+              let profile = board.uniqueProfile(basis.target), profile.version == 1,
               let grant = profile.grant, grant.matches(chat), grant.workspace == basis.workspace,
               grant.id == basis.resource, grant.device == basis.target, grant.version == basis.generation
         else { throw Abort(.conflict,reason:"Review file access and the target again.") }
+        if requiresOnline, !profile.online { throw Abort(.forbidden) }
         return grant
     }
 

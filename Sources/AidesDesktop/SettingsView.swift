@@ -464,7 +464,9 @@ enum SettingsPane: String, CaseIterable {
             return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
                 .contains(where: matchesKey)
         case .devices:
-            return ["Create pairing code", "Paired devices", "Revoke this device?"].contains(where: matchesKey)
+            return ["Create pairing code", "Paired devices", "Revoke this device?", "Unpair device", "Device alias",
+                    "Stop sharing folder", "Cancel folder request", "Choose a folder on this Mac…"]
+                .contains(where: matchesKey)
         case .accounts:
             return ["Add account…", "Pause access?", "Resume access?", "Disconnects and removals"]
                 .contains(where: matchesKey)

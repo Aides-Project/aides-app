@@ -2,6 +2,17 @@ import AidesCore
 import AppKit
 import SwiftUI
 
+private enum MonitorHelp {
+    static var binding: String {
+        ccText("Check the connector and its selected Mac in Area settings.",
+               "请在领域设置中检查连接器和所选的 Mac。")
+    }
+
+    static var update: String {
+        L10n.text("Update Aides on the target Mac.")
+    }
+}
+
 /// Short polling is reserved for exactly one native, read-only system source.
 /// A component cannot enlist other data sources or change the interval.
 struct SystemMonitorSession: Equatable {
@@ -85,8 +96,7 @@ struct SystemMonitorWidgetFace {
     static func failure(_ error: Error) -> (state: WidgetFaceState, message: String) {
         switch error {
         case ServerError.response(401, _), ServerError.response(403, _):
-            (.denied, ccText("Check system monitoring access on the selected Mac and in Area settings.",
-                             "请检查所选 Mac 上的系统监控许可和领域设置中的访问权限。"))
+            (.denied, MonitorHelp.binding)
         case is ComponentPagePresentation.ReviewRequired:
             (.setup, L10n.text("Check the binding"))
         default:
@@ -136,7 +146,7 @@ struct SystemMonitorWidgetFace {
 }
 
 /// There is no independent timer. SwiftUI cancels the entire read, including
-/// a pending response, when the visible grant, tab or workspace changes.
+/// a pending response, when the binding, tab or workspace changes.
 struct ComponentSystemMonitor: View {
     let workspace: Workspace
     let client: ComponentClient
@@ -181,12 +191,10 @@ struct ComponentSystemMonitor: View {
                 Button(L10n.text("Retry")) { workspace.files.registration.retry() }
                     .buttonStyle(.desktopFlat).disabled(workspace.files.registration.checking)
             case .checking: Text(verbatim: presence.label)
-            case .unsupported: Text(L10n.text("Update Aides on the target Mac to manage its access."))
+            case .unsupported: Text(MonitorHelp.update)
             case .unregistered: Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
             case .offline: Text(L10n.text("The target Mac is offline. Reconnect it and try again."))
-            case .online:
-                Text(ccText("Check system monitoring access on the selected Mac and in Area settings.",
-                            "请检查所选 Mac 上的系统监控许可和领域设置中的访问权限。"))
+            case .online: Text(MonitorHelp.binding)
             }
         } else {
             Text(L10n.text("Check the binding"))
@@ -208,11 +216,10 @@ struct ComponentSystemMonitor: View {
             case nil: return face.status(.setup, L10n.text("Check the binding"))
             case .unknown: return face.status(.error, L10n.text("Device status is unavailable. Check this Mac’s connection."))
             case .checking: return face.status(.loading, DevicePresence.checking.label)
-            case .unsupported: return face.status(.setup, L10n.text("Update Aides on the target Mac to manage its access."))
+            case .unsupported: return face.status(.setup, MonitorHelp.update)
             case .unregistered: return face.status(.setup, L10n.text("Reconnect the selected Mac to register its capabilities."))
             case .offline: return face.status(.offline, L10n.text("The target Mac is offline. Reconnect it and try again."))
-            case .online: return face.status(.denied, ccText("Check system monitoring access on the selected Mac and in Area settings.",
-                                                             "请检查所选 Mac 上的系统监控许可和领域设置中的访问权限。"))
+            case .online: return face.status(.denied, MonitorHelp.binding)
             }
         }
         if displayed == active, let failure { return face.status(widgetFailure, failure) }

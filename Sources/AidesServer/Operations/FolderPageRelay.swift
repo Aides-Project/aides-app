@@ -11,8 +11,8 @@ extension Policy {
         try state.requireDeviceParticipant(query.target)
         guard state.workspaceID == query.workspace,
               let chat = state.app.chats.first(where: { $0.id == query.chat && $0.archivedAt == nil }),
-              let profile = state.devices?.profiles.first(where: { $0.id == query.target }),
-              profile.enabled, let grant = profile.grant, grant.matches(chat), query.matches(grant),
+              let profile = state.devices?.uniqueProfile(query.target),
+              let grant = profile.grant, grant.matches(chat), query.matches(grant),
               try state.chatArea(chat.areaID, projectID: chat.projectID) == chat.areaID
         else { throw Abort(.conflict) }
         guard profile.folderPaging == true else { throw Abort(.upgradeRequired) }

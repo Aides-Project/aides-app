@@ -23,7 +23,7 @@ struct ContactDraftTests {
             var board = DeviceBoard()
             board.host = f.owner
             board.profiles = [f.owner, f.peer].map { id in
-                var profile = DeviceProfile(id, alias: "Mac", enabled: false)
+                var profile = DeviceProfile(id, alias: "Mac")
                 profile.verifiedHost = id == f.owner
                 return profile
             }

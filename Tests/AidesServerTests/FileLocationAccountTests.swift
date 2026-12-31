@@ -15,7 +15,7 @@ struct FileLocationAccountTests {
         let owner = PairedDevice(name:"Host"), remote = PairedDevice(name:"Remote")
         state.app.devices = [owner,remote]
         state.app.areas = [area,other]
-        var host = DeviceProfile(owner.id,alias:"Fixture",enabled:true)
+        var host = DeviceProfile(owner.id,alias:"Fixture")
         host.verifiedHost = true
         state.devices = DeviceBoard()
         state.devices?.host = owner.id

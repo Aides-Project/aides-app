@@ -60,8 +60,10 @@ final class DeviceRegistration {
             reply = try await poll()
         } catch is CancellationError { return nil }
         catch {
-            if case ServerError.response(404, _) = error { failure(.incompatible) }
-            else { failure(.poll) }
+            switch error {
+            case ServerError.response(404, _), ServerError.response(426, _): failure(.incompatible)
+            default: failure(.poll)
+            }
             return nil
         }
         guard !Task.isCancelled else { return nil }
@@ -77,7 +79,8 @@ final class DeviceRegistration {
             let result: DeviceBoard
             do { result = try await register(prove) }
             catch {
-                // Never retry an invalidated lease, a spent proof, or a 401.
+                // A proof fallback can repair presence, never negotiate an older protocol.
+                if case ServerError.response(426, _) = error { throw error }
                 guard prove, !Task.isCancelled, !(error is CancellationError),
                       (error as? ServerError)?.isUnauthorized != true else { throw error }
                 result = try await register(false)
@@ -94,7 +97,8 @@ final class DeviceRegistration {
             return reply
         } catch is CancellationError { return nil }
         catch {
-            failure(.registration)
+            if case ServerError.response(426, _) = error { failure(.incompatible) }
+            else { failure(.registration) }
             return nil
         }
     }

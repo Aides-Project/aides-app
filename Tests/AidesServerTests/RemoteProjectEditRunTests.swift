@@ -16,10 +16,6 @@ struct RemoteProjectEditRunTests {
             let workspace = f.service.host.directory
             gateway = OperationGateway(registry: .init(workspace: workspace))
             grant = try await f.service.store.update { state in
-                var target = DeviceProfile(f.peer, alias: "Resource", enabled: true)
-                target.access = .init(managed: true)
-                state.devices?.profiles.removeAll { $0.id == f.peer }
-                state.devices?.profiles.append(target)
                 try state.setProjectEditAccess(project: f.project.id, device: f.owner, target: f.peer,
                     previous: nil, root: .remoteSelection(UUID()), access: .init(mode: mode, recursive: true),
                     workspace: workspace, selectedLeaf: f.folder.lastPathComponent)

@@ -13,11 +13,9 @@ struct RemoteProjectEditRouteTests {
             try await service.store.update { state in
                 var board = DeviceBoard()
                 board.host = host.deviceID
-                var local = DeviceProfile(host.deviceID, alias: "", enabled: false)
+                var local = DeviceProfile(host.deviceID, alias: "")
                 local.verifiedHost = true
-                var resource = DeviceProfile(target.deviceID, alias: "", enabled: true)
-                resource.access = DeviceAccess(managed: true)
-                board.profiles = [local, resource]
+                board.profiles = [local, DeviceProfile(target.deviceID, alias: "")]
                 state.devices = board
             }
             func send(_ device: PairingResult, _ call: RemoteEditCall? = nil,

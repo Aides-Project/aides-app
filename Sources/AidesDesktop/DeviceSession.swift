@@ -15,14 +15,11 @@ final class DeviceSession {
     var targets: [UUID:UUID] = [:]
     var warning: String?
     private(set) var folder: DeviceFolder?
-    private(set) var enabled = false
-    private(set) var systemGrant: UUID?
     private(set) var changingAccess = false
     @ObservationIgnored private var projectEdits: RemoteProjectEditBridge?
     @ObservationIgnored private var apple: AppleDesktopBridge?
     @ObservationIgnored private var fileRootsStarted = false
     private let sampler = SystemSampler()
-    private var systemKey: String { "aides.systemMonitor." + key }
     private var epoch = UUID()
     private var waitingForHostProof = false
     private var workspaceID = UUID()
@@ -61,8 +58,6 @@ final class DeviceSession {
         targets.removeAll()
         warning = nil
         folder = nil
-        enabled = false
-        systemGrant = nil
         changingAccess = false
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = nil
@@ -79,32 +74,23 @@ final class DeviceSession {
         self.device = device
         startAppleServices(workspace, id: id, device: device)
         #if DEBUG
-        // A bridge fixture must not touch saved preferences, folder bookmarks,
+        // A bridge fixture must not touch folder bookmarks,
         // local proof helpers or native Apple adapters.
         if workspace.testingAppleRegistry != nil { return }
         #endif
         startRemoteProjectEdits(workspace)
-        systemGrant = UserDefaults.standard.string(forKey:systemKey).flatMap(UUID.init(uuidString:))
         waitingForHostProof = workspace.isLocalMode
         let generation = epoch
         let registration = self.registration
         worker = Task { [weak self] in
-            var first = true
+            var checkedBookmark = false
             while !Task.isCancelled, let self, let workspace = self.workspace, generation == self.epoch {
                 if workspace.isConnectionBusy {
                     try? await Task.sleep(for:.milliseconds(80))
                     continue
                 }
                 let poll = await registration.refresh(device: device, local: workspace.isLocalMode) {
-                    let reply = try await self.call(.init(.poll, workspace: id))
-                    if first {
-                        if let profile = self.ownProfile {
-                            self.enabled = profile.enabled
-                            if let grant = profile.grant { self.restore(grant) }
-                        }
-                        first = false
-                    }
-                    return reply
+                    try await self.call(.init(.poll, workspace: id))
                 } register: { prove in
                     try await self.register(prove: prove)
                     return self.board
@@ -115,7 +101,12 @@ final class DeviceSession {
                     do {
                         if let probe = poll.systemProbe { try await self.answer(probe) }
                         guard generation == self.epoch, !Task.isCancelled else { return }
-                        if self.enabled, !self.changingAccess {
+                        if !self.changingAccess, let own = self.ownProfile, own.online {
+                            // Only a successful registration on this lease can reopen its saved binding.
+                            if !checkedBookmark {
+                                checkedBookmark = true
+                                if self.folder == nil, let grant = own.grant { self.restore(grant) }
+                            }
                             if self.folder != nil {
                                 for probe in poll.pageProbes ?? [] {
                                     guard generation == self.epoch, !Task.isCancelled else { return }
@@ -124,7 +115,7 @@ final class DeviceSession {
                                 }
                                 guard generation == self.epoch, !Task.isCancelled else { return }
                                 try await self.executeNext()
-                            } else if let own = self.ownProfile, own.access?.managed == true, own.grant != nil {
+                            } else if own.grant != nil {
                                 // The original bookmark could not be reopened on this Mac.
                                 try await self.edit(.clearFolder, profile:own)
                                 self.warning = "Select this folder again."
@@ -157,10 +148,10 @@ final class DeviceSession {
               client.endpoint.url.scheme == "https", !client.endpoint.isLoopback else { return }
         let generation = epoch
         projectEdits = RemoteProjectEditBridge(current: { [weak self] in
-            guard let self, self.epoch == generation, self.pairedEditor(client), !self.changingAccess,
-                  let revision = self.ownProfile?.access?.fileVersion else { return nil }
-            return .init(scope: self.remoteEditScope, revision: revision,
-                         enabled: self.workspace?.canChooseEditFolderHere == true)
+            guard let self, self.epoch == generation, self.pairedEditor(client),
+                  self.workspace?.canChooseEditFolderHere == true else { return nil }
+            // Project bindings carry their own revision. This lease must not follow a reconnect.
+            return .init(scope: self.remoteEditScope, revision: generation)
         }, send: { request in
             try await client.post(["project-edit-device"], body: request)
         })
@@ -173,12 +164,13 @@ final class DeviceSession {
 
     private func pairedEditor(_ client: ServerClient) -> Bool {
         guard let workspace, !workspace.isLocalMode, !workspace.isPreview,
+              registration.successfulReads > 0, registration.issue == nil,
               ChatSession(workspace) != nil, workspace.currentWorkspaceID == workspaceID,
               workspace.deviceID == device, client.credential?.deviceID == device,
               client.endpoint.url.scheme == "https", !client.endpoint.isLoopback,
               let active = try? workspace.authenticated(), client.belongsToSameLease(as: active),
               let host = board.host, host != device, let profile = ownProfile,
-              profile.online, profile.verifiedHost != true, profile.access?.managed == true
+              profile.online, profile.verifiedHost != true
         else { return false }
         return true
     }
@@ -186,13 +178,13 @@ final class DeviceSession {
     func saveRemoteEditFolder(_ url: URL, for prompt: ResourcePrompt, expected: ComponentFilePin) async throws -> String {
         let generation = epoch
         guard let client = try workspace?.authenticated(), pairedEditor(client),
-              workspace?.canChooseEditFolderHere == true, prompt.target == device,
-              let revision = ownProfile?.access?.fileVersion else { throw CancellationError() }
+              workspace?.canChooseEditFolderHere == true, prompt.target == device else { throw CancellationError() }
         let name = try await RemoteProjectEditVault.shared.save(url, prompt: prompt, expected: expected,
                                                                scope: remoteEditScope)
         try Task.checkCancellation()
-        guard generation == epoch, pairedEditor(client), workspace?.canChooseEditFolderHere == true,
-              revision == ownProfile?.access?.fileVersion else { throw CancellationError() }
+        guard generation == epoch, pairedEditor(client), workspace?.canChooseEditFolderHere == true else {
+            throw CancellationError()
+        }
         return name
     }
 
@@ -234,11 +226,10 @@ final class DeviceSession {
 
     private func restore(_ grant:FolderGrant) {
         do {
+            guard grant.device == device, grant.workspace == workspaceID else { throw DeviceFolder.Failure.changed }
             guard let bytes = try keys.read(account:key) else { throw DeviceFolder.Failure.changed }
             let old = try JSONDecoder().decode(Bookmark.self,from:bytes)
-            guard grant.device == device, grant.workspace == workspaceID, old.generation == grant.version else {
-                throw DeviceFolder.Failure.changed
-            }
+            guard old.generation == grant.version else { throw DeviceFolder.Failure.changed }
             var stale = false
             let url = try URL(resolvingBookmarkData:old.bookmark,options:[.withoutUI,.withoutMounting],relativeTo:nil,
                               bookmarkDataIsStale:&stale)
@@ -254,10 +245,16 @@ final class DeviceSession {
 
     private func call(_ request:DeviceCall) async throws -> DeviceReply {
         guard let workspace, workspace.currentWorkspaceID == workspaceID, workspace.deviceID == device,
-              !workspace.isConnectionBusy || request.action == .poll else { throw CancellationError() }
+              request.workspace == workspaceID, let session = ChatSession(workspace) else { throw CancellationError() }
         let expected = epoch
-        let reply:DeviceReply = try await workspace.authenticated().post(["device-files"],body:request)
-        guard expected == epoch, !Task.isCancelled else { throw CancellationError() }
+        let client = try workspace.authenticated()
+        guard client.credential?.deviceID == device, client.requests != nil else { throw CancellationError() }
+        let reply:DeviceReply = try await client.post(["device-files"],body:request)
+        guard expected == epoch, !Task.isCancelled, workspace.currentWorkspaceID == workspaceID,
+              ChatSession(workspace) == session else { throw CancellationError() }
+        guard Set(reply.board.profiles.map(\.id)).count == reply.board.profiles.count else {
+            throw ServerError.invalidResponse
+        }
         guard (reply.board.accessSequence ?? 0) >= (board.accessSequence ?? 0) else {
             // An unrelated edit on a peer may advance the board while a folder
             // publication is returning. Keep the newer snapshot and compare
@@ -266,14 +263,7 @@ final class DeviceSession {
             throw CancellationError()
         }
         board = reply.board
-        if let own = ownProfile, own.access?.managed == true {
-            if own.systemGrant != systemGrant {
-                systemGrant = own.systemGrant
-                UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
-            }
-            enabled = own.enabled
-            if let folder, folder.grant != own.grant { releaseFolder() }
-        }
+        if let folder, folder.grant != ownProfile?.grant { releaseFolder() }
         return reply
     }
 
@@ -291,29 +281,29 @@ final class DeviceSession {
             request.conditionalHostProof = true
         }
         guard expected == epoch, !Task.isCancelled else { throw CancellationError() }
-        request.accessVersion = 1
-        let managed = ownProfile?.access?.managed == true
-        request.profile = DeviceProfile(device,alias:ownProfile?.alias ?? "",enabled:enabled,
-                                        grant:managed ? nil : folder?.grant,description:.current)
+        request.profile = DeviceProfile(device, alias: ownProfile?.alias ?? "", description: .current)
         request.profile?.folderPaging = true
-        if !managed { request.profile?.systemGrant = systemGrant }
         _ = try await call(request)
     }
 
+    static func canAnswer(_ probe: SystemProbe, device: UUID, board: DeviceBoard) -> Bool {
+        guard board.host != device, (1...16).contains(probe.tickets.count),
+              Set(probe.tickets).count == probe.tickets.count else { return false }
+        return SystemSelection(device: device, grant: probe.grant, cloud: false).available(in: board.profiles)
+    }
+
     private func answer(_ probe: SystemProbe) async throws {
-        // Answer only the current workspace grant for this exact device.
-        guard probe.grant == systemGrant, (1...16).contains(probe.tickets.count),
-              board.profiles.first(where:{ $0.id == device })?.systemGrant == probe.grant else { return }
+        guard Self.canAnswer(probe, device: device, board: board) else { return }
         let expected = epoch
         let sample = await sampler.read(grant:probe.grant)
-        guard expected == epoch, probe.grant == systemGrant, !Task.isCancelled else { return }
+        guard expected == epoch, !Task.isCancelled, Self.canAnswer(probe, device: device, board: board) else { return }
         var reply = DeviceCall(.poll, workspace:workspaceID)
         reply.systemDelivery = SystemDelivery(probe:probe, sample:sample)
         _ = try await call(reply)
     }
 
     private func answer(_ probe: FolderPageProbe) async throws {
-        guard enabled, !changingAccess, let folder, folder.grant == ownProfile?.grant,
+        guard !changingAccess, let own = ownProfile, own.online, let folder, folder.grant == own.grant,
               probe.query.target == device, probe.query.workspace == workspaceID,
               probe.query.matches(folder.grant), workspace?.isConnectionBusy == false else { return }
         let generation = epoch
@@ -321,7 +311,7 @@ final class DeviceSession {
         let page = try? await Task.detached(priority: .userInitiated) {
             try folder.page(probe, protected: protected, ledger: ledger)
         }.value
-        guard generation == epoch, !Task.isCancelled, enabled, !changingAccess,
+        guard generation == epoch, !Task.isCancelled, !changingAccess, ownProfile?.online == true,
               self.folder?.grant == folder.grant, ownProfile?.grant == folder.grant else { return }
         var delivery = DeviceCall(.deliverFolderPage, workspace: workspaceID)
         delivery.pageID = probe.id
@@ -330,20 +320,20 @@ final class DeviceSession {
     }
 
     func browse(_ query: FolderPageQuery) async throws -> FolderPage {
-        guard query.workspace == workspaceID, let profile = board.profiles.first(where: { $0.id == query.target }),
-              profile.available, profile.folderPaging == true, let grant = profile.grant, query.matches(grant)
+        guard query.workspace == workspaceID, let profile = board.uniqueProfile(query.target),
+              profile.online, profile.folderPaging == true, let grant = profile.grant, query.matches(grant)
         else { throw DeviceFolder.Failure.changed }
         var request = DeviceCall(.browseFolder, workspace: workspaceID)
         request.pageQuery = query
         let reply = try await call(request)
         guard let page = reply.page, page.probe.requester == device, page.probe.query == query,
               page.probe.rechecking == nil, page.entries.count <= 64,
-              board.profiles.contains(where: { $0.id == query.target && $0.available && $0.grant == grant })
+              let current = board.uniqueProfile(query.target), current.online, current.grant == grant
         else { throw DeviceFolder.Failure.changed }
         return page
     }
 
-    private var ownProfile: DeviceProfile? { board.profiles.first { $0.id == device } }
+    private var ownProfile: DeviceProfile? { board.uniqueProfile(device) }
 
     private func releaseFolder() {
         folder = nil
@@ -352,46 +342,28 @@ final class DeviceSession {
         try? keys.delete(account:key)
     }
 
-    private func edit(_ action: DeviceAccessEdit.Action, profile: DeviceProfile,
+    private func edit(_ action: DeviceFolderEdit.Action, profile: DeviceProfile,
                       chat: Chat? = nil, folder: FolderGrant? = nil) async throws {
-        guard let access = profile.access else { throw ServerError.invalidResponse }
+        guard board.uniqueProfile(profile.id)?.folderRevision == profile.folderRevision
+        else { throw ServerError.response(status:409,message:"") }
         var request = DeviceCall(.access, workspace:workspaceID)
-        request.edit = .init(action, target:profile.id,
-            revision:action.monitoring ? access.monitorVersion : access.fileVersion, chat:chat, folder:folder)
+        request.edit = .init(action, target: profile.id, revision: profile.folderRevision, chat: chat, folder: folder)
         _ = try await call(request)
     }
 
-    func allowSystemSampling(_ enabled: Bool, on profile: DeviceProfile) async {
-        await change(enabled ? .monitorOn : .monitorOff, on:profile)
-    }
-
-    func change(_ action: DeviceAccessEdit.Action, on profile: DeviceProfile, chat: Chat? = nil) async {
+    func change(_ action: DeviceFolderEdit.Action, on profile: DeviceProfile, chat: Chat? = nil) async {
         guard workspace != nil, !changingAccess else { return }
         let generation = epoch
         changingAccess = true
         defer { if generation == epoch { changingAccess = false } }
         do {
-            if profile.access == nil && profile.id == device {
-                // Local controls on earlier servers still use self-registration.
-                switch action {
-                case .monitorOn, .monitorOff:
-                    systemGrant = action == .monitorOn ? UUID() : nil
-                    UserDefaults.standard.set(systemGrant?.uuidString, forKey:systemKey)
-                case .filesOn: enabled = true
-                case .filesOff: enabled = false; releaseFolder()
-                case .clearFolder: releaseFolder()
-                default: throw ServerError.invalidResponse
-                }
-                try await register()
-            } else {
-                try await edit(action, profile:profile, chat:chat)
-            }
+            try await edit(action, profile:profile, chat:chat)
             warning = nil
         } catch {
             guard generation == epoch else { return }
             switch error {
             case ServerError.response(409,_): warning = "Access changed or expired. Check the target device and try again."
-            case ServerError.response(426,_): warning = "Update Aides on the target Mac to manage its access."
+            case ServerError.response(426,_): warning = "Update Aides on the target Mac."
             case ServerError.response(503,_):
                 registration.retry()
                 warning = "Device unavailable. Check access and reconnect."
@@ -438,9 +410,10 @@ final class DeviceSession {
                           now: Date = .now) -> Bool {
         guard let current, current.id == chat.id, current.archivedAt == nil,
               current.areaID == chat.areaID, current.projectID == chat.projectID,
-              let profile, profile.access == nil || profile.access?.managed == true else { return false }
-        guard let pending = profile.access?.pending else { return request == nil }
-        return pending.matches(current) && pending.expires > now && request == profile.access?.fileVersion
+              let profile, profile.online else { return false }
+        guard let pending = profile.folderRequest else { return request == nil }
+        return pending.requester != profile.id && pending.matches(current) &&
+            pending.expires > now && request == profile.folderRevision
     }
 
     func choose(_ chat: Chat, request: UUID?, owner: WorkspacePresentation) async {
@@ -466,25 +439,21 @@ final class DeviceSession {
               generation == epoch, owner.window === parent, !Task.isCancelled else { return }
         do {
             guard ChatSession(workspace) == session,
-                  ownProfile?.access?.fileVersion == own.access?.fileVersion, ownProfile?.grant == own.grant,
+                  ownProfile?.folderRevision == own.folderRevision, ownProfile?.grant == own.grant,
                   Self.canChoose(chat, current: workspace.state.chats.first { $0.id == chat.id },
                                  profile: ownProfile, request: request) else {
                 throw ServerError.response(status:409,message:"")
             }
             let next = try DeviceFolder(url:url,workspace:workspaceID,device:device,chat:chat,protected:protected,
-                                        version:own.access?.fileVersion ?? UUID())
+                                        version:own.folderRevision)
             let record = Bookmark(bookmark:try url.bookmarkData(),stamp:next.rootStamp,generation:next.grant.version)
-            if own.access != nil {
-                try await edit(.publishFolder, profile:own, chat:chat, folder:next.grant)
-                guard generation == epoch, ChatSession(workspace) == session,
-                      ownProfile?.grant == next.grant else { throw CancellationError() }
-            }
+            try await edit(.publishFolder, profile:own, chat:chat, folder:next.grant)
+            guard generation == epoch, ChatSession(workspace) == session,
+                  ownProfile?.grant == next.grant else { throw CancellationError() }
             try keys.save(JSONEncoder().encode(record),account:key)
             scopedURL?.stopAccessingSecurityScopedResource()
             scopedURL = url.startAccessingSecurityScopedResource() ? url : nil
             folder = next
-            enabled = true
-            if own.access == nil { try await register() }
             if generation == epoch { warning = nil }
         } catch {
             guard generation == epoch else { return }
@@ -500,8 +469,8 @@ final class DeviceSession {
                  name: String, artifact: UUID?, page: FolderPage?) async -> Bool {
         guard grant.workspace == workspaceID, !registration.readFailed,
               !board.tickets.contains(where: { DeviceFilePlanPresentation.blocksNewPlan($0, run: turn.id) }),
-              let target = board.profiles.first(where: { $0.id == grant.device }),
-              target.grant == grant, target.available else { return false }
+              let target = board.uniqueProfile(grant.device),
+              target.grant == grant, target.online else { return false }
         let usesPage = target.folderPaging == true && [.read, .rename, .organize].contains(action)
         var request = DeviceCall(usesPage ? .planFromPage : .plan, workspace: workspaceID)
         if usesPage {
@@ -558,8 +527,11 @@ final class DeviceSession {
     }
 
     private func executeNext() async throws {
-        guard let folder, var ticket = board.tickets.first(where:{
-            $0.basis.target == device && $0.basis.generation == folder.grant.version && [.approved,.dispatched].contains($0.status)
+        guard !changingAccess, let folder, let own = ownProfile, own.online, own.grant == folder.grant,
+              var ticket = board.tickets.first(where:{
+            $0.basis.target == device && $0.basis.workspace == workspaceID &&
+            $0.basis.resource == folder.grant.id && $0.basis.generation == folder.grant.version &&
+            [.approved,.dispatched].contains($0.status)
         }) else { return }
         let generation = epoch
         if ticket.status == .approved {
@@ -571,7 +543,8 @@ final class DeviceSession {
         var check = request(.check,ticket)
         check.index = i
         let result = try await call(check)
-        guard generation == epoch, enabled, self.folder?.grant == folder.grant,
+        guard generation == epoch, !changingAccess, self.folder?.grant == folder.grant,
+              ownProfile?.online == true, ownProfile?.grant == folder.grant,
               workspace?.isConnectionBusy == false, result.board.tickets.contains(ticket),
               ticket.status == .dispatched, ticket.dispatch != nil else { return }
         var receipt = request(.receipt,ticket)

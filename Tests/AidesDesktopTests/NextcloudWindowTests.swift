@@ -21,7 +21,7 @@ struct NextcloudWindowTests {
         workspace.previewConnection(.init(mode: .local, workspaceID: cursor.workspaceID))
         let device = try #require(workspace.deviceID)
         workspace.files.board.host = device
-        workspace.files.board.profiles = [.init(device, alias: "Studio", enabled: false)]
+        workspace.files.board.profiles = [.init(device, alias: "Studio")]
         #expect(workspace.componentAccountChannel == .local)
         let receipt = try JSONDecoder().decode(ComponentJSON.self, from: JSONEncoder().encode(
             WorkspaceAccountDirectory(workspaceID: cursor.workspaceID, revision: 7, accounts: [])))

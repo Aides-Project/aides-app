@@ -8,9 +8,9 @@ extension OperationFixture {
         try await service.store.update { state in
             var board = DeviceBoard()
             board.host = owner
-            var host = DeviceProfile(owner, alias: "Fixture", enabled: false)
+            var host = DeviceProfile(owner, alias: "Fixture")
             host.verifiedHost = true
-            board.profiles = [host, DeviceProfile(peer, alias: "Paired", enabled: false)]
+            board.profiles = [host, DeviceProfile(peer, alias: "Paired")]
             state.devices = board
         }
     }

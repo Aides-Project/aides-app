@@ -47,7 +47,7 @@ struct EditActionFixture {
             try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: [progress]),
                                                using: client, local: true)
         }
-        workspace.files.board.profiles = [.init(target, alias: "Studio", enabled: false)]
+        workspace.files.board.profiles = [.init(target, alias: "Studio")]
         return thread
     }
 

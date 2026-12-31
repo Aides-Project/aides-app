@@ -91,7 +91,7 @@ import Testing
                                           credential: .init(token: "synthetic", deviceID: UUID()))
             try workspace.activateLoopbackPeer(.init(state: state, cursor: cursor, progress: []), using: client, local: false)
         }
-        workspace.files.board.profiles = [.init(f.target, alias: "Studio", enabled: false)]
+        workspace.files.board.profiles = [.init(f.target, alias: "Studio")]
         state.tasks[0].status = .cancelled
         state.revision += 1
         InterruptedEditTransport.cancelled = state

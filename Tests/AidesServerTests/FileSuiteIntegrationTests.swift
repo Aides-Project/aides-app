@@ -55,7 +55,7 @@ struct FileSuiteIntegrationTests {
             try await store.update { state in
                 var devices = DeviceBoard()
                 devices.host = f.owner
-                devices.profiles = [DeviceProfile(f.owner, alias:"Isolated Mac", enabled:true)]
+                devices.profiles = [DeviceProfile(f.owner, alias:"Isolated Mac")]
                 state.devices = devices
                 state.contextRevision = 0
             }

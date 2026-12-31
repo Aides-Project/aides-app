@@ -7,7 +7,7 @@ import Testing
 
 @MainActor struct DeviceAppearanceTests {
     @Test(arguments: [AppLanguage.english, .simplifiedChinese])
-    func currentDeviceAndAutomaticTargetUseDifferentOptions(_ language: AppLanguage) throws {
+    func targetOptionsPreserveBothDeviceIdentitiesAndTheUnselectedChoice(_ language: AppLanguage) throws {
         let suite = "aides.device-appearance." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -20,15 +20,16 @@ import Testing
             workspace.state.devices = [other, local]
             workspace.deviceID = local.id
             workspace.files.board.host = other.id
-            let access = workspace.deviceAccessOptions
             let targets = workspace.deviceTargetOptions(L10n.text("Automatic"))
-            #expect(access.map(\.value) == [nil, other.id])
             #expect(targets.map(\.value) == [nil, other.id, local.id])
             #expect(targets.first?.title == (language == .english ? "Automatic" : "自动"))
-            #expect(access.first?.title == targets.last?.title)
-            #expect(access.first?.title == workspace.deviceLabel(local.id))
-            #expect(access.last?.title == workspace.deviceLabel(other.id))
-            #expect(access.first?.title != access.last?.title)
+            #expect(targets[1].title == workspace.deviceLabel(other.id))
+            #expect(targets[2].title == workspace.deviceLabel(local.id))
+            #expect(targets[1].title != targets[2].title)
+            let fileOptions = workspace.deviceTargetOptions(L10n.text("Choose device"))
+            #expect(fileOptions.map(\.value) == [nil, other.id, local.id])
+            #expect(fileOptions.first?.title == (language == .english ? "Choose device" : "选择设备"))
+            #expect(fileOptions.dropFirst().map(\.title) == targets.dropFirst().map(\.title))
         }
     }
 

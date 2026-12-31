@@ -8,6 +8,6 @@
   "Hide pairing code": "隐藏配对码",
   "Enter this code only on your other device. It grants workspace access and expires in 10 minutes.": "仅在你自己的另一台设备上输入此配对码。配对后该设备可访问工作区，配对码 10 分钟后过期。",
   "This stops access through that device. Workspace accounts and saved data stay in place.": "将停止通过该设备进行的访问。工作区账户和已保存的资料会保留。",
-  "Device permissions": "设备权限",
+  "Unpair device": "撤销配对",
   "Last seen [[1]]": "上次在线时间为 [[1]]"
 }

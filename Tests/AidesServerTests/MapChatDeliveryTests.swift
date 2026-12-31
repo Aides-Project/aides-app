@@ -30,7 +30,7 @@ struct MapChatDeliveryTests {
             var board = DeviceBoard()
             board.host = host.id
             board.profiles = [host,origin,target].map { device in
-                var profile = DeviceProfile(device.id,alias:device.name,enabled:false)
+                var profile = DeviceProfile(device.id,alias:device.name)
                 profile.verifiedHost = device.id == host.id
                 return profile
             }

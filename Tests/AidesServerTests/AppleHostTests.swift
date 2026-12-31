@@ -73,7 +73,7 @@ struct AppleHostFixture: Sendable {
             var board = DeviceBoard()
             board.host = host.id
             board.profiles = [host,origin,executor].map { device in
-                var info = DeviceProfile(device.id,alias:device.name,enabled:false)
+                var info = DeviceProfile(device.id,alias:device.name)
                 info.verifiedHost = device.id == host.id
                 return info
             }

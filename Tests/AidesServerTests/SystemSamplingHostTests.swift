@@ -43,8 +43,8 @@ private struct MonitorFixture: Sendable {
             var board = DeviceBoard()
             board.host = owner.id
             board.profiles = [owner,peer].map {
-                var profile = DeviceProfile($0.id,alias:"SECRET",enabled:false)
-                profile.systemGrant = $0.id == selector.device ? selector.grant : UUID()
+                var profile = DeviceProfile($0.id, alias:"SECRET",
+                    samplingID:$0.id == selector.device ? selector.grant : UUID())
                 profile.verifiedHost = $0.id == owner.id
                 return profile
             }
@@ -67,35 +67,45 @@ private struct MonitorFixture: Sendable {
         }
     }
 
-    func call(_ input:CJ = .object([:]), small:Bool = false, sender:UUID? = nil,
+    static func sample(collecting: Bool = false, age: TimeInterval = 0) throws -> SystemSample {
+        let cpu = collecting ? #""cpuStatus":"collecting""# : #""cpuStatus":"ready","cpuPercent":25,"windowMs":5000"#
+        let timestamp = Date.now.addingTimeInterval(-age).ISO8601Format()
+        return try AppJSON.decoder().decode(SystemSample.self, from: Data("""
+        {"timestamp":"\(timestamp)",\(cpu),"pressure":"normal","volumeUsedBytes":42,"volumeAvailableBytes":99}
+        """.utf8))
+    }
+
+    func call(_ input:CJ = .object([:]), small:Bool = false, sender:UUID? = nil, collecting: Bool = false,
               readOnly:Bool = true, delivery:ComponentDelivery = .init()) async throws -> CJ {
         let page = small ? widget : self.page
-        let response = try await service.invokePage(.object(["action":.string("invoke"),
-            "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
-            "area":.id(page.area),"operation":.string("sample"),"requestID":.id(UUID()),"readOnly":.bool(readOnly),
-            "input":input]),device:sender ?? peer.id,delivery:delivery)
+        let sample = try Self.sample(collecting: collecting, age: collecting ? 2 : 0)
+        let response = try await SystemSamplingHost.$testSample.withValue(sample) {
+            try await service.invokePage(.object(["action":.string("invoke"),
+                "hostCapabilities":HostCapability.advertisement,"binding":.id(page.id),"version":.int(page.version),
+                "area":.id(page.area),"operation":.string("sample"),"requestID":.id(UUID()),"readOnly":.bool(readOnly),
+                "input":input]),device:sender ?? peer.id,delivery:delivery)
+        }
         return try #require(response["data"])
     }
 }
 
-// The host's shared sampler resets its CPU baseline when the grant changes.
+// Exercise the real gateway with synthetic aggregates on both the host and the paired target.
 @Suite(.serialized)
 struct SystemSamplingHostTests {
     @Test func gatewayOnlyExposesAggregateRowsAndIsolatesHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }
         let f = try await MonitorFixture(root)
-        let first = try await f.call()
+        let first = try await f.call(collecting:true)
         let row = try #require(first["items"]?.list.first)
         #expect(row["cpuStatus"] == .string("collecting"))
         #expect(row["device"] == .string("host"))
-        #expect(row["volumeAvailableBytes"]?.intValue != nil)
+        #expect(row["volumeAvailableBytes"] == .int(99))
         let bytes = try JSONEncoder().encode(first)
         let text = String(decoding:bytes,as:UTF8.self)
         for value in [f.owner.id.uuidString,f.peer.id.uuidString,f.grant.uuidString,"SECRET","Same name","/System","process"] {
             #expect(!text.contains(value))
         }
-        try await Task.sleep(for:.milliseconds(1100))
         let second = try await f.call()
         #expect(second["items"]?.list.count == 2)
         #expect(second["items"]?.list.first?["cpuStatus"] == .string("ready"))
@@ -122,12 +132,17 @@ struct SystemSamplingHostTests {
         let cloud = SystemSelection(device:f.owner.id,grant:f.grant,cloud:true)
         #expect(try SystemSamplingHost.selection(.object(["resources":.array([.string(cloud.selector)])]),
             state:state,cloud:true,target:f.owner.id) == cloud)
+        var ambiguous = state
+        ambiguous.devices?.profiles.append(DeviceProfile(f.owner.id, alias: "Duplicate", samplingID: f.grant))
+        #expect(throws:ComponentAdapterError.denied) {
+            try SystemSamplingHost.selection(settings, state:ambiguous)
+        }
         await #expect(throws:ComponentAdapterError.denied) { try await f.call(.object(["path":.string("/")])) }
         await #expect(throws:ComponentAdapterError.denied) { try await f.call(.object(["device":.id(f.peer.id)])) }
         await #expect(throws:ComponentAdapterError.denied) { try await f.call(readOnly:false) }
         try await f.service.store.update { $0.devices?.profiles[0].lastSeen = .distantPast }
         await #expect(throws:ComponentAdapterError.unavailable) { try await f.call() }
-        try await f.service.store.update { $0.devices?.profiles[0].systemGrant = UUID() }
+        try await f.service.store.update { $0.devices?.profiles[0].samplingID = UUID() }
         await #expect(throws:ComponentAdapterError.denied) { try await f.call() }
     }
 }
@@ -165,13 +180,27 @@ extension SystemSamplingHostTests {
         #expect(probe.grant == f.grant && probe.tickets.count == 1)
         #expect(try await f.poll(f.owner.id) == nil)
         #expect(try await f.poll(f.peer.id) == nil)
-        let sample = await SystemSampler().read(grant:f.grant)
+        let sample = try MonitorFixture.sample()
         let delivery = SystemDelivery(probe:probe,sample:sample)
         await #expect { try await f.poll(f.owner.id,delivery:delivery) } throws: {
             ($0 as? Abort)?.status == .forbidden
         }
         let fake = SystemDelivery(probe:SystemProbe(grant:f.grant,tickets:[UUID()]),sample:sample)
         await #expect { try await f.poll(f.peer.id,delivery:fake) } throws: {
+            ($0 as? Abort)?.status == .forbidden
+        }
+        let stale = SystemDelivery(probe:probe, sample:try MonitorFixture.sample(age:60))
+        let duplicate = SystemProbe(grant:f.grant, tickets:probe.tickets + probe.tickets)
+        let wrongIdentity = SystemProbe(grant:UUID(), tickets:probe.tickets)
+        for invalid in [stale, SystemDelivery(probe:duplicate,sample:sample),
+                        SystemDelivery(probe:wrongIdentity,sample:sample)] {
+            await #expect { try await f.poll(f.peer.id, delivery:invalid) } throws: {
+                ($0 as? Abort)?.status == .forbidden
+            }
+        }
+        var elsewhere = DeviceCall(.poll, workspace:UUID())
+        elsewhere.systemDelivery = delivery
+        await #expect { try await f.service.deviceCall(elsewhere, device:f.peer.id) } throws: {
             ($0 as? Abort)?.status == .forbidden
         }
         #expect(try await f.poll(f.peer.id,delivery:delivery) == nil)
@@ -197,7 +226,7 @@ extension SystemSamplingHostTests {
         defer { active.cancel() }
         let probe = try await f.claim()
         try await f.service.store.update { state in state.components.settings[f.connector.id] = nil }
-        let sample = await SystemSampler().read(grant:f.grant)
+        let sample = try MonitorFixture.sample()
         await #expect {
             try await f.poll(f.peer.id,delivery:SystemDelivery(probe:probe,sample:sample))
         } throws: { ($0 as? Abort)?.status == .forbidden }
@@ -255,23 +284,24 @@ extension SystemSamplingHostTests {
         let claim = try #require(try await service.store.claimQueuedReply())
         let pin = try #require(await service.store.snapshot().context.requests[claim.run.id])
         let gateway = OperationGateway(registry:ComponentRegistry(workspace:service.host.directory))
-        let result = Task { try await gateway.invokeAgent(store:service.store, request:pin, binding:f.connector,
-                                                           operation:"sample", input:.object([:])) }
+        let collecting = mode == "host" || mode == "pairedCollecting"
+        let sample = try MonitorFixture.sample(collecting: collecting)
+        let result = Task {
+            try await SystemSamplingHost.$testSample.withValue(sample) {
+                try await gateway.invokeAgent(store:service.store, request:pin, binding:f.connector,
+                                              operation:"sample", input:.object([:]))
+            }
+        }
         defer { result.cancel() }
         if mode == "wrongTarget" || mode == "missingConsent" {
             await #expect(throws:(any Error).self) { try await result.value }
             #expect(try await f.poll(f.peer.id) == nil)
             return
         }
-        let collecting = mode == "host" || mode == "pairedCollecting"
         var delivered: SystemDelivery?
         if mode != "host" {
             let probe = try await f.claim()
             #expect(probe.grant == f.grant && probe.tickets.count == 1)
-            let cpu = collecting ? #""cpuStatus":"collecting""# : #""cpuStatus":"ready","cpuPercent":25,"windowMs":5000"#
-            let sample = try AppJSON.decoder().decode(SystemSample.self, from: Data("""
-            {"timestamp":"\(Date().ISO8601Format())",\(cpu),"pressure":"normal"}
-            """.utf8))
             delivered = SystemDelivery(probe:probe,sample:sample)
             #expect(try await f.poll(f.peer.id,delivery:delivered) == nil)
         }
@@ -302,35 +332,42 @@ extension SystemSamplingHostTests {
 
 #if DEBUG
 extension SystemSamplingHostTests {
-    @Test func revokedMonitorRejectsInFlightDeliveryAndOldBindingAfterReenable() async throws {
+    @Test func unpairedTargetAndSameNameReplacementCannotUsePreviousTicketsOrBinding() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await MonitorFixture(root, remote: true)
         let workspace = try #require(await f.service.store.snapshot().workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(f.peer.id, alias: "Peer", enabled: false)
-        register.profile?.systemGrant = f.grant
-        register.accessVersion = 1
+        register.profile = .init(f.peer.id, alias: "Peer", samplingID: UUID())
         let initial = try await f.service.deviceCall(register, device: f.peer.id)
-        let version = try #require(initial.board.profiles.last?.access?.monitorVersion)
+        #expect(initial.board.profiles.first(where: { $0.id == f.peer.id })?.samplingID == f.grant)
+        #expect(initial.systemProbe == nil)
+        #expect(try await f.poll(f.peer.id) == nil)
         let read = Task { try await f.call(sender: f.owner.id) }
         defer { read.cancel() }
         let probe = try await f.claim()
-        var revoke = DeviceCall(.access, workspace: workspace)
-        revoke.edit = .init(.monitorOff, target: f.peer.id, revision: version)
-        let cleared = try await f.service.deviceCall(revoke, device: f.owner.id)
-        let sample = await SystemSampler().read(grant: f.grant)
+        _ = try await f.service.revoke(f.peer.id, deviceID: f.owner.id)
+        let delivery = SystemDelivery(probe: probe, sample: try MonitorFixture.sample())
         await #expect {
-            try await f.poll(f.peer.id, delivery: SystemDelivery(probe: probe, sample: sample))
+            try await f.poll(f.peer.id, delivery: delivery)
+        } throws: { ($0 as? Abort)?.status == .unauthorized }
+        let invite = try await f.service.createInvite(deviceID: f.owner.id)
+        let replacement = try await f.service.pair(code: invite.code, name: "Same name").deviceID
+        register.profile = .init(replacement, alias: "Peer", samplingID: f.grant)
+        let newBoard = try await f.service.deviceCall(register, device: replacement).board
+        let profile = try #require(newBoard.profiles.first(where: { $0.id == replacement }))
+        #expect(profile.online && profile.samplingID != f.grant)
+        await #expect {
+            try await f.poll(replacement, delivery: delivery)
         } throws: { ($0 as? Abort)?.status == .forbidden }
-        var enable = DeviceCall(.access, workspace: workspace)
-        let updated = try #require(cleared.board.profiles.last?.access?.monitorVersion)
-        enable.edit = .init(.monitorOn, target: f.peer.id, revision: updated)
-        let enabled = try await f.service.deviceCall(enable, device: f.owner.id)
-        #expect(enabled.board.profiles.last?.systemAvailable == true)
-        #expect(enabled.board.profiles.last?.systemGrant != f.grant)
+        let forged = SystemProbe(grant: profile.samplingID, tickets: probe.tickets)
+        await #expect {
+            try await f.poll(replacement, delivery: SystemDelivery(probe: forged, sample: delivery.sample))
+        } throws: { ($0 as? Abort)?.status == .forbidden }
+        #expect(try await f.poll(replacement) == nil)
         await #expect(throws: (any Error).self) { try await f.call(sender: f.owner.id) }
-        #expect(try await f.poll(f.peer.id) == nil)
+        read.cancel()
+        await #expect(throws: (any Error).self) { try await read.value }
     }
 }
 #endif

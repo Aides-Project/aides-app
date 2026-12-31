@@ -48,18 +48,9 @@ extension Workspace {
         if includeHost, files.board.host == id { roles.append(L10n.text("Workspace host")) }
         return roles.isEmpty ? label : label + " (" + roles.joined(separator: ccText(", ", "、")) + ")"
     }
-}
 
-extension Workspace {
-    /// The access page uses nil for *this* Mac. Chat and file plans use nil
-    /// for automatic routing / no selection and must keep this Mac's UUID.
-    var deviceAccessOptions: [DesktopOption<UUID?>] {
-        let local = deviceID.map { [DesktopOption<UUID?>(nil, deviceLabel($0))] } ?? []
-        return local + state.devices.filter { $0.id != deviceID }.map {
-            DesktopOption<UUID?>($0.id, deviceLabel($0.id))
-        }
-    }
-
+    /// Only an explicit UUID selects a Mac. A nil value is the picker’s
+    /// automatic or unselected option, including on the workspace host.
     func deviceTargetOptions(_ prompt: String) -> [DesktopOption<UUID?>] {
         [DesktopOption<UUID?>(nil, prompt)] + state.devices.map {
             DesktopOption<UUID?>($0.id, deviceLabel($0.id))
@@ -67,57 +58,7 @@ extension Workspace {
     }
 }
 
-struct DeviceControls: View {
-    let workspace: Workspace
-    @ViewState private var editing = false
-    private var files: DeviceSession { workspace.files }
-    @ViewState private var target: UUID?
-    private var selected: UUID? {
-        guard let id = target ?? workspace.deviceID,
-              workspace.state.devices.contains(where: { $0.id == id }) else { return nil }
-        return id
-    }
-
-    init(workspace: Workspace, target: UUID? = nil) {
-        self.workspace = workspace
-        _target = ViewState(initialValue:target == workspace.deviceID ? nil : target)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DesktopPicker(L10n.text("Manage device access"), selection: $target, options: workspace.deviceAccessOptions)
-                .accessibilityIdentifier("device-access-target")
-                .help(workspace.deviceLabel(selected))
-                .accessibilityValue(workspace.deviceLabel(selected))
-                .disabled(editing || files.changingAccess)
-                .onChange(of: workspace.state.devices.map(\.id)) {
-                    if selected == nil { editing = false; target = nil }
-                }
-                .onChange(of: files.board.aliases?.map(\.id)) {
-                    if let selected, files.board.aliases?.contains(where: { $0.id == selected }) != true {
-                        editing = false
-                        target = nil
-                    }
-                }
-            if let selected {
-                DeviceRegistrationStatus(workspace: workspace, device: selected)
-            }
-        }
-        if let profile = files.board.profiles.first(where: { $0.id == selected }) {
-            DevicePermissions(workspace:workspace, profile:profile)
-        }
-        if let selected, let current = files.board.aliases?.first(where: { $0.id == selected }) {
-            DeviceAliasEditor(files: files, current: current, editing: $editing)
-                .id(current.id)
-        } else if files.board.aliases == nil, !files.board.profiles.isEmpty {
-            Text(L10n.text("Update the workspace server to edit device aliases."))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-        }
-        if let warning = files.warning { Text(L10n.lookup(warning)).foregroundStyle(DesktopWarning()) }
-    }
-}
-
-private struct DeviceRegistrationStatus: View {
+struct DeviceRegistrationStatus: View {
     let workspace: Workspace
     let device: UUID
 
@@ -141,7 +82,7 @@ private struct DeviceRegistrationStatus: View {
                     Text(L10n.text("Device status is unavailable. Check this Mac’s connection."))
                 }
             } else if presence == .unsupported {
-                Text(L10n.text("Update Aides on the target Mac to manage its access."))
+                Text(L10n.text("Update Aides on the target Mac."))
             } else if presence == .unregistered && !active {
                 Text(L10n.text("Reconnect the selected Mac to register its capabilities."))
             } else if presence == .offline && !active {
@@ -151,6 +92,7 @@ private struct DeviceRegistrationStatus: View {
             }
             if needsRetry {
                 Button(L10n.text("Retry")) { registration.retry() }
+                    .accessibilityLabel(L10n.text("Retry") + " · " + workspace.deviceLabel(device))
                     .disabled(registration.checking)
                     .accessibilityIdentifier("device-registration-retry")
             }
@@ -160,76 +102,40 @@ private struct DeviceRegistrationStatus: View {
     }
 }
 
-private struct DevicePermissions: View {
+/// The grant belongs to this device, even when there is no pending
+/// request and no chat is open on the Mac reviewing the list.
+struct DeviceFolderSettings: View {
     let workspace: Workspace
     let profile: DeviceProfile
-    private var files: DeviceSession { workspace.files }
-    private var local: Bool { profile.id == workspace.deviceID }
-    private var legacyLocal: Bool { local && profile.access == nil }
-    private var presence: DevicePresence { workspace.presence(of: profile.id) }
-    private var canEnable: Bool {
-        presence == .online && (legacyLocal || profile.access?.managed == true)
-    }
-
-    @ViewBuilder private var initiator: some View {
-        if !local, let actor = workspace.deviceID {
-            Text(verbatim: L10n.text("Initiator") + "　" + workspace.deviceLabel(actor))
-                .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-        }
-    }
 
     var body: some View {
-        if !local && profile.access == nil {
+        let files = workspace.files
+        if let grant = profile.grant {
             VStack(alignment: .leading, spacing: 6) {
-                initiator
-                Text(L10n.text("Update the workspace server to manage other devices."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                initiator
-                if presence == .unknown {
-                    Text(ccText("Showing the last known permissions. You can still revoke access.",
-                                "显示上次读取的权限。你仍可撤销授权。"))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                } else if presence == .online && !canEnable {
-                    Text(L10n.text("Update Aides on the target Mac to manage its access."))
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                if workspace.presence(of: profile.id) == .unknown {
+                    Text(verbatim: ccText("Last shared folder　", "上次共享的文件夹　") + grant.label)
+                } else {
+                    Label { Text(verbatim: grant.label) } icon: { Image(systemName: "folder") }
                 }
-                Toggle(L10n.text("Allow system monitoring"), isOn:Binding(
-                    get:{ profile.systemGrant != nil },
-                    set:{ value in Task { await files.allowSystemSampling(value, on:profile) } }
-                ))
-                .toggleStyle(.switch).accessibilityIdentifier("device-monitoring")
-                .disabled(files.changingAccess || (!canEnable && profile.systemGrant == nil))
-                Text(L10n.text("Allow selected components to read CPU, memory and startup data volume usage. Turning this off invalidates previous selections."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(L10n.text("Allow file actions"), isOn:Binding(
-                    get:{ profile.enabled },
-                    set:{ value in Task { await files.change(value ? .filesOn : .filesOff, on:profile) } }
-                ))
-                .toggleStyle(.switch).accessibilityIdentifier("device-file-actions")
-                .disabled(files.changingAccess || (!profile.enabled && (!canEnable || profile.access?.pending != nil)))
-                Text(L10n.text("Choose a folder in Device files in a chat. Turning this off stops sharing and cancels unfinished file plans."))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                if let grant = profile.grant {
-                    Label(grant.label, systemImage: "folder")
-                    if local, let folder = files.folder, folder.grant == grant {
-                        DisclosureGroup(ccText("Folder location", "文件夹位置")) {
-                            Text(verbatim: folder.url.path).desktopUIFont(.callout).textSelection(.enabled)
-                        }
+                if profile.id == workspace.deviceID, let folder = files.folder, folder.grant == grant {
+                    DisclosureGroup(ccText("Folder location", "文件夹位置")) {
+                        Text(verbatim: folder.url.path).textSelection(.enabled)
                     }
-                    Button(L10n.text("Stop sharing folder")) { Task { await files.change(.clearFolder, on:profile) } }
-                        .disabled(files.changingAccess)
-                    Text(ccText("Stops unfinished plans for this folder. Files stay on the device.",
-                                "未完成的文件夹计划将停止。设备上的文件会保留。"))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
-                FolderHandoff(workspace:workspace, profile:profile)
+                Button(L10n.text("Stop sharing folder")) {
+                    Task { await files.change(.clearFolder, on: profile) }
+                }
+                .accessibilityIdentifier("device-stop-sharing-" + profile.id.uuidString)
+                .accessibilityLabel(L10n.text("Stop sharing folder") + " · " + grant.label +
+                                    " · " + workspace.deviceLabel(profile.id))
+                .disabled(files.changingAccess)
+                Text(ccText("Unfinished plans for this folder will stop. Files stay on the device.",
+                            "此文件夹未完成的计划将停止。设备上的文件会保留。"))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
+            .desktopUIFont(.callout)
         }
+        FolderHandoff(workspace: workspace, profile: profile)
     }
 }
 
@@ -237,6 +143,7 @@ private struct DeviceFolderButton: View {
     let files: DeviceSession
     let chat: Chat
     let request: UUID?
+    let deviceLabel: String
     @ViewState private var owner = WorkspacePresentation()
 
     var body: some View {
@@ -245,6 +152,7 @@ private struct DeviceFolderButton: View {
         }
         .background { WorkspaceWindowAnchor(owner: owner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("device-choose-folder")
+        .accessibilityLabel(L10n.text("Choose a folder on this Mac…") + " · " + deviceLabel)
         .disabled(files.changingAccess)
     }
 }
@@ -254,23 +162,26 @@ private struct FolderHandoff: View {
     let profile: DeviceProfile
 
     var body: some View {
-        if let pending = profile.access?.pending {
+        if let pending = profile.folderRequest {
+            let expired = pending.expires <= .now
             VStack(alignment:.leading, spacing:6) {
                 SettingsDetail(L10n.text("Folder requested by"), value: workspace.deviceLabel(pending.requester))
                 SettingsDetail(L10n.text("Target device"), value: workspace.deviceLabel(profile.id))
                 Text(L10n.text("Expires at \(pending.expires.deviceTimestamp)"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                if let chat = workspace.state.chats.first(where:pending.matches) {
+                if pending.requester != profile.id, workspace.state.devices.contains(where: { $0.id == pending.requester }),
+                   let chat = workspace.state.chats.first(where: pending.matches) {
                     let area = workspace.state.areas.first { $0.id == pending.area }?.name
                     let project = workspace.state.projects.first { $0.id == pending.project }?.name
                     Text(verbatim: [area, project, chat.title].compactMap { $0 }.joined(separator: " → "))
-                    if pending.expires <= .now {
+                    if expired {
                         Text(ccText("This request expired. Request a folder again from the chat.",
                                     "请求已过期。请从对话重新请求选择文件夹。"))
                     } else if profile.id == workspace.deviceID {
-                        Text(L10n.text("Choose a folder here to enable file actions and share its file names. Reading or changing files still requires a separate plan."))
+                        Text(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                        DeviceFolderButton(files: workspace.files, chat: chat, request: profile.access?.fileVersion)
+                        DeviceFolderButton(files: workspace.files, chat: chat, request: profile.folderRevision,
+                                           deviceLabel: workspace.deviceLabel(profile.id))
                             .disabled(workspace.presence(of: profile.id) != .online)
                     } else {
                         Text(L10n.text("On the target Mac, open Settings → Devices and choose a folder. Its bookmark stays on that Mac."))
@@ -279,8 +190,14 @@ private struct FolderHandoff: View {
                 } else {
                     Text(L10n.text("This item is no longer available."))
                 }
-                Button(L10n.text("Cancel folder request")) {
-                    Task { await workspace.files.change(.cancelFolder, on:profile) }
+                // The host clears expired requests and rotates their revision
+                // before any edit. Never submit a cancellation for that copy.
+                if !expired {
+                    Button(L10n.text("Cancel folder request")) {
+                        Task { await workspace.files.change(.cancelFolder, on: profile) }
+                    }
+                    .accessibilityIdentifier("device-cancel-folder-" + profile.id.uuidString)
+                    .accessibilityLabel(L10n.text("Cancel folder request") + " · " + workspace.deviceLabel(profile.id))
                 }
             }
             .disabled(workspace.files.changingAccess)
@@ -506,7 +423,7 @@ struct DeviceFilePanel: View {
     private var scope: BrowseScope? {
         guard Self.isCurrent(chat, session: session, in: workspace),
               !blockedPlan, let profile, workspace.presence(of: profile.id) == .online,
-              profile.available, profile.folderPaging == true,
+              profile.folderPaging == true,
               let grant = profile.grant, grant.matches(live), live.archivedAt == nil,
               let requester = workspace.deviceID else { return nil }
         return BrowseScope(session: ObjectIdentifier(files.registration), requester: requester,
@@ -598,11 +515,11 @@ struct DeviceFilePanel: View {
         let presence = workspace.presence(of: device)
         if presence != .online {
             DeviceRegistrationStatus(workspace: workspace, device: device)
-            if let profile, profile.access?.pending != nil {
+            if let profile, profile.folderRequest != nil {
                 FolderHandoff(workspace: workspace, profile: profile)
             }
         } else if let profile {
-            if let grant = profile.grant, grant.matches(live), profile.enabled {
+            if let grant = profile.grant, grant.matches(live) {
                 Label(grant.label, systemImage: "folder")
                 if let turn { proposal(turn) } else { browsing(profile) }
             }
@@ -616,12 +533,11 @@ struct DeviceFilePanel: View {
 
     @ViewBuilder private var localFolder: some View {
         if let own = files.board.profiles.first(where: { $0.id == workspace.deviceID }) {
-            if own.access?.pending != nil {
+            if own.folderRequest != nil {
                 FolderHandoff(workspace: workspace, profile: own)
-            } else if own.access?.managed == false {
-                Text(L10n.text("Update Aides on the target Mac to manage its access."))
             } else {
-                DeviceFolderButton(files: files, chat: live, request: nil)
+                DeviceFolderButton(files: files, chat: live, request: nil,
+                                   deviceLabel: workspace.deviceLabel(own.id))
                     .disabled(previewing)
                 Text(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -699,10 +615,8 @@ struct DeviceFilePanel: View {
     }
 
     @ViewBuilder private func remoteFolder(_ target: DeviceProfile) -> some View {
-        if target.access?.pending != nil {
+        if target.folderRequest != nil {
             FolderHandoff(workspace:workspace, profile:target)
-        } else if target.access?.managed != true {
-            Text(L10n.text("Update Aides on the target Mac to manage its access."))
         } else {
             Button(L10n.text("Request folder selection")) {
                 Task { await files.change(.requestFolder, on:target, chat:chat) }
@@ -766,7 +680,7 @@ struct DeviceFilePanel: View {
                     }
                 }
                 .buttonStyle(.desktopFlatProminent)
-                .disabled(!profile.available || previewing || files.changingAccess || loading != nil || (needsPage && visiblePage == nil)
+                .disabled(!profile.online || previewing || files.changingAccess || loading != nil || (needsPage && visiblePage == nil)
                           || ((intent == .read || intent == .rename) && !entries.contains { !$0.directory && $0.name == source })
                           || !validDestination)
             }

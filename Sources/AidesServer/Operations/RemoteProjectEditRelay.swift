@@ -119,14 +119,14 @@ final class RemoteEditRelay: Sendable {
         }.map(\.id)
         let retained = Set(active + pending)
         let revoked = saved.filter { !retained.contains($0) }
-        let enabled = (try? state.requireRemoteEditor(target)) != nil
+        let reachable = (try? state.requireRemoteEditor(target)) != nil
         queue.withLock { q in
             q.peers = q.peers.filter { $0.value.until > .now }
-            q.peers[target] = enabled ? Inventory(session: session, available: retained.intersection(available),
-                                                   until: .now + .seconds(12)) : nil
+            q.peers[target] = reachable ? Inventory(session: session, available: retained.intersection(available),
+                                                     until: .now + .seconds(12)) : nil
         }
         if !revoked.isEmpty { return .revoked(revoked) }
-        return enabled ? nil : .idle
+        return reachable ? nil : .idle
     }
 
     /// Only the store actor calls these methods. Never run an authority

@@ -88,7 +88,7 @@ import Testing
         await admin.refresh()
         let workspace = try #require(UUID(uuidString:admin.catalog?.text("workspaceID") ?? ""))
         var register = DeviceCall(.register,workspace:workspace)
-        register.profile = DeviceProfile(host,alias:"Host",enabled:true)
+        register.profile = DeviceProfile(host,alias:"Host")
         register.localProof = try helper(["desktop-proof",workspace.uuidString,host.uuidString])
         let response:DeviceReply = try await local.post(["device-files"],body:register)
         try #require(response.board.host == host)

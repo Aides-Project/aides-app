@@ -27,7 +27,7 @@ import Testing
         files.board.host = host.id
         let listing = ["Draft.pdf","Research.pdf","Guide.pdf"].map { FileEntry($0,stamp:"fixture") }
         let grant = FolderGrant(workspace:UUID(),device:peer.id,area:nil,project:nil,label:"Inbox",listing:listing)
-        files.board.profiles = [.init(host.id,alias:"Studio",enabled:true),.init(peer.id,alias:"MacBook",enabled:true,grant:grant)]
+        files.board.profiles = [.init(host.id,alias:"Studio"),.init(peer.id,alias:"MacBook",grant:grant)]
         let turn = DeviceTurn(id:UUID(),chat:chat.id,origin:peer.id,host:host.id,target:nil,action:.organize,clarify:true,cloud:false)
         files.board.turns = [turn]
         let steps = listing.map { FileStep(source:$0,name:$0.name,folder:"PDF",conflict:$0.name == "Draft.pdf") }
@@ -69,10 +69,8 @@ import Testing
                     workspace.connectionError = ConnectionChangeError.invalidProgress.localizedDescription
                     try shot("recovery",ServerDeviceSettingsView(workspace:workspace),height:700)
                     workspace.connectionError = nil
-                    files.board.profiles[1].enabled = false
                     files.board.profiles[1].grant = nil
                     try shot("devices",ServerDeviceSettingsView(workspace:workspace,devicesOnly:true),height:520)
-                    files.board.profiles[1].enabled = true
                     files.board.profiles[1].grant = grant
                     try shot("target",TargetPicker(workspace:workspace,chat:chat){}.padding(),height:84)
                     try shot("clarify",DeviceFilePanel(workspace:workspace,chat:chat),height:440)

@@ -62,7 +62,7 @@ extension MapPackageTests {
         var board = DeviceBoard()
         board.host = target.id
         board.profiles = [sender,target,reviewer].map { device in
-            var profile = DeviceProfile(device.id,alias:device.name,enabled:false)
+            var profile = DeviceProfile(device.id,alias:device.name)
             profile.verifiedHost = device.id == target.id
             return profile
         }

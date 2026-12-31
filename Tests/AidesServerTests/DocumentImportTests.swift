@@ -169,7 +169,7 @@ struct DocumentImportTests {
         let set = ComponentDataset(area: area, name: "Library", definition: ComponentDataset.documents)
         let revision = try await service.store.update { state in
             state.components.datasets[set.id] = set
-            var profile = DeviceProfile(local.deviceID, alias: "Local", enabled: false)
+            var profile = DeviceProfile(local.deviceID, alias: "Local")
             profile.verifiedHost = true
             var board = DeviceBoard()
             board.host = local.deviceID

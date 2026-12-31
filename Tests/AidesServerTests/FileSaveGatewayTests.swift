@@ -86,7 +86,7 @@ struct FileSaveFixture {
             state.app.devices += [first,second]
             var devices = DeviceBoard()
             devices.host = first.id
-            devices.profiles = [DeviceProfile(first.id, alias: "Test Mac", enabled: true)]
+            devices.profiles = [DeviceProfile(first.id, alias: "Test Mac")]
             state.devices = devices
             state.app.areas.append(area)
             try registry.install(archive,state:&state)

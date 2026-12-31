@@ -45,7 +45,7 @@ import Testing
         let scope = LocationScope(workspace:UUID(),area:UUID(),project:nil)
         workspace.deviceID = device
         workspace.files.board.host = host
-        workspace.files.board.profiles = [.init(host,alias:"Mac Studio",enabled:false),.init(device,alias:"MacBook",enabled:false)]
+        workspace.files.board.profiles = [.init(host,alias:"Mac Studio"),.init(device,alias:"MacBook")]
         let client = ComponentClient(area:scope.area) { _ in throw ServerError.invalidResponse }
         func row(_ provider:FileLocationProvider,_ name:String,account:String? = nil,
                  target: UUID? = nil,status:FileLocationStatus = .available) -> FileLocation {

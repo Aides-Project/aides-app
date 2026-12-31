@@ -12,11 +12,11 @@ struct DeviceRegistrationTests {
     private func board(host: UUID? = nil, verified: Bool = false, lastSeen: Date = .now) -> DeviceBoard {
         var board = DeviceBoard()
         board.host = host
-        var local = DeviceProfile(device, alias: "Same Mac", enabled: false, now: lastSeen)
+        var local = DeviceProfile(device, alias: "Same Mac", now: lastSeen)
         local.verifiedHost = verified
         board.profiles = [local]
         if let host, host != device {
-            var other = DeviceProfile(host, alias: "Same Mac", enabled: false)
+            var other = DeviceProfile(host, alias: "Same Mac")
             other.verifiedHost = true
             board.profiles.append(other)
         }
@@ -44,7 +44,7 @@ struct DeviceRegistrationTests {
         #expect(attempts == [true])
     }
 
-    @Test func ordinaryFailureAndSleepRecoveryWithoutFileAccess() async {
+    @Test func ordinaryFailureAndSleepRecoveryWithoutSharedFolder() async {
         var attempts: [Bool] = []
         let first = await registration.refresh(device: device, local: false, now: start) {
             DeviceReply(DeviceBoard())
@@ -64,6 +64,68 @@ struct DeviceRegistrationTests {
             #expect(result != nil && registration.issue == nil)
         }
         #expect(attempts == [false, false, false, false])
+    }
+
+    @Test func probeFollowsOnlyTheLiveTargetAndSamplingGeneration() {
+        let host = UUID(), ticket = UUID()
+        var devices = board(host: host)
+        let identity = devices.profiles[0].samplingID
+        let probe = SystemProbe(grant: identity, tickets: [ticket])
+        func accepts(_ target: UUID, _ current: SystemProbe) -> Bool {
+            DeviceSession.canAnswer(current, device: target, board: devices)
+        }
+        #expect(accepts(device, probe))
+        #expect(!accepts(host, probe))
+        #expect(!accepts(device, .init(grant: devices.profiles[1].samplingID, tickets: [ticket])))
+        #expect(!accepts(device, .init(grant: identity, tickets: [])))
+        #expect(!accepts(device, .init(grant: identity, tickets: [ticket, ticket])))
+        devices.profiles.append(DeviceProfile(device, alias: "Duplicate"))
+        #expect(!accepts(device, probe))
+        devices.profiles.removeLast()
+        devices.profiles[0].folderRevision = UUID()
+        #expect(accepts(device, probe))
+        devices.profiles[0].lastSeen = .distantPast
+        #expect(!accepts(device, probe))
+        devices.profiles.removeFirst()
+        #expect(!accepts(device, probe))
+        let replacement = DeviceProfile(UUID(), alias: "Same Mac")
+        devices.profiles.append(replacement)
+        #expect(!accepts(replacement.id, probe))
+        let fresh = SystemProbe(grant: replacement.samplingID, tickets: [UUID()])
+        #expect(accepts(replacement.id, fresh))
+        devices.host = replacement.id
+        #expect(!accepts(replacement.id, fresh))
+    }
+
+    @Test func reconnectRequiresCurrentHostBeforeRegistrationAndProbeDelivery() async throws {
+        let host = UUID()
+        let prior = board(host: host)
+        let oldProbe = SystemProbe(grant: prior.profiles[0].samplingID, tickets: [UUID()])
+        var reply = DeviceReply(prior)
+        reply.systemProbe = oldProbe
+        let encoded = try JSONEncoder().encode(reply)
+        var fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields.removeValue(forKey: "folderProtocol")
+        let oldWire = try JSONSerialization.data(withJSONObject: fields)
+        var attempts = 0
+        let denied = await registration.refresh(device: device, local: false) {
+            try JSONDecoder().decode(DeviceReply.self, from: oldWire)
+        } register: { _ in
+            attempts += 1
+            return prior
+        }
+        #expect(denied == nil && registration.readFailed && attempts == 0)
+
+        let current = board(host: host)
+        registration.retry()
+        let recovered = await registration.refresh(device: device, local: false) {
+            DeviceReply(current)
+        } register: { _ in
+            attempts += 1
+            return current
+        }
+        #expect(recovered != nil && registration.issue == nil && attempts == 1)
+        #expect(!DeviceSession.canAnswer(oldProbe, device: device, board: current))
     }
 
     @Test func proofFailurePreservesPresenceAndBacksOffIndependently() async {

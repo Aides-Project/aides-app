@@ -18,8 +18,8 @@ import Testing
         let identity = UUID(), host = UUID(), peer = UUID()
         workspace.deviceID = peer
         workspace.files.board.host = host
-        workspace.files.board.profiles = [.init(host, alias: "Studio", enabled: false),
-                                          .init(peer, alias: "MacBook", enabled: false)]
+        workspace.files.board.profiles = [.init(host, alias: "Studio"),
+                                          .init(peer, alias: "MacBook")]
         let item = ComponentJSON.object(["id": .string(UUID().uuidString), "manifest": .object([
             "id": .string("github"), "name": .string("GitHub"), "version": .string("1.0.0")])])
         let account = ComponentJSON.object(["name": .string("Demo"), "id": .string(UUID().uuidString),

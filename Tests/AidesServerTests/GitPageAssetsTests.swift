@@ -9,8 +9,8 @@ struct GitPageAssetsTests {
         var state = ServerState()
         state.devices = DeviceBoard()
         state.devices?.host = host
-        state.devices?.profiles = [DeviceProfile(UUID(), alias: "Client", enabled: true),
-                                   DeviceProfile(host, alias: "Work Mac", enabled: false)]
+        state.devices?.profiles = [DeviceProfile(UUID(), alias: "Client"),
+                                   DeviceProfile(host, alias: "Work Mac")]
         state.components.directories[connector] = "/synthetic/private/Chosen"
         let git: CJ = .object(["adapter":.string("host"), "capability":.string("command"),
                                "version":.number(1), "profile":.object(["id":.string("git")]),
@@ -28,9 +28,9 @@ struct GitPageAssetsTests {
         #expect(assets(.object(["adapter":.string("host"), "capability":.string("command"),
                                 "version":.number(1), "profile":.object(["id":.string("other")])])).isEmpty)
         let cli: CJ = .object(["adapter":.string("cli")])
-        #expect(assets(cli) == ["$directoryName":.string("Chosen")])
-        state.devices?.profiles[1].enabled = true
         #expect(assets(cli) == assets(git))
+        state.devices?.host = nil
+        #expect(assets(cli) == ["$directoryName":.string("Chosen")])
         state.components.directories[connector] = nil
         #expect(assets(git).isEmpty && assets(cli).isEmpty)
     }

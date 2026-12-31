@@ -17,7 +17,7 @@ struct DeviceFilePlanPresentationTests {
     @Test func liveGrantExpiryReplacementAndSingleViewer() {
         let folder = grant
         var plan = ticket(folder)
-        var profile = DeviceProfile(target, alias: "", enabled: true, grant: folder)
+        var profile = DeviceProfile(target, alias: "", grant: folder)
         func review(failed: Bool = false, now: Date = .now) -> DeviceFilePlanPresentation {
             .init(plan, profile: profile, readFailed: failed, now: now)
         }
@@ -36,9 +36,31 @@ struct DeviceFilePlanPresentationTests {
         #expect(!review().canView(on: caller))
     }
 
+    @Test func approvalAndReadRequireOnlineTargetAndCurrentFolder() {
+        let folder = grant
+        let replacement = FolderGrant(id: folder.id, workspace: workspace, device: target,
+                                      area: nil, project: nil, label: folder.label, listing: [])
+        let invalid: [DeviceProfile] = [
+            .init(target, alias: "", now: .distantPast, grant: folder),
+            .init(target, alias: "", version: 0, grant: folder),
+            .init(caller, alias: "", grant: folder),
+            .init(target, alias: ""),
+            .init(target, alias: "", grant: replacement)
+        ]
+        let pending = ticket(folder)
+        var finished = pending
+        finished.status = .verified
+        finished.outcomes = [.done]
+        for profile in invalid {
+            let review = DeviceFilePlanPresentation(pending, profile: profile, readFailed: false)
+            #expect(!review.canApprove && review.canCancel)
+            #expect(!DeviceFilePlanPresentation(finished, profile: profile, readFailed: false).canView(on: caller))
+        }
+    }
+
     @Test func skippedConflictAndMissingOutcomeCannotClaimSuccess() {
         let folder = grant
-        let profile = DeviceProfile(target, alias: "", enabled: true, grant: folder)
+        let profile = DeviceProfile(target, alias: "", grant: folder)
         var plan = ticket(folder, steps: [.init(name: "One"), .init(name: "Two", conflict: true)])
         func review() -> DeviceFilePlanPresentation { .init(plan, profile: profile, readFailed: false) }
         #expect(review().canApprove)

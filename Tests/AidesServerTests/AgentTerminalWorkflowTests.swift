@@ -214,7 +214,7 @@ struct AgentTerminalWorkflowTests {
         let paired = await service.store.snapshot()
         let workspace = try #require(paired.workspaceID)
         var register = DeviceCall(.register, workspace: workspace)
-        register.profile = .init(owner, alias: "Studio", enabled: false, description: host.deviceDescription)
+        register.profile = .init(owner, alias: "Studio", description: host.deviceDescription)
         register.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
         _ = try await service.deviceCall(register, device: owner)
         let saved = try await service.saveCloudKey(.init(apiKey: "demo-key", replace: false),

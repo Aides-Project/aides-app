@@ -68,7 +68,7 @@ private struct PersonalWorkspace: Sendable {
             state.app.areas = [area]
             state.app.models = [model, translator]
             state.contextRevision = state.contextRevision ?? 0
-            var profile = DeviceProfile(user, alias: "Host", enabled: false)
+            var profile = DeviceProfile(user, alias: "Host")
             profile.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = user

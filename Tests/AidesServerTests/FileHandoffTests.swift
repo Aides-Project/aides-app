@@ -62,7 +62,7 @@ struct FileHandoffTests {
         let binding = try await store.update { state -> UUID in
             var board = DeviceBoard()
             board.host = f.owner
-            board.profiles = [DeviceProfile(f.owner, alias: "Synthetic Mac", enabled: true)]
+            board.profiles = [DeviceProfile(f.owner, alias: "Synthetic Mac")]
             state.devices = board
             state.app.areas.append(owner)
             state.app.settings.defaultModelID = f.model.id

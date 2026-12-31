@@ -7,18 +7,12 @@ import Vapor
 struct RemoteProjectEditRelayTests {
     private let access = ProjectEditAccess(mode: .direct, recursive: true, exclusions: ["private"])
 
-    func enable(_ f: OperationFixture) async throws -> WorkspaceSession {
+    func registerPeer(_ f: OperationFixture) async throws -> WorkspaceSession {
         try await f.registerResourceHost()
-        return try await f.service.store.update { state in
-            guard let workspace = state.workspaceID,
-                  let digest = state.tokenOwners.first(where: { $0.value == f.peer })?.key,
-                  let index = state.devices?.profiles.firstIndex(where: { $0.id == f.peer }) else {
-                throw ProjectIO.changed
-            }
-            state.devices?.profiles[index].access = .init(managed: true)
-            state.devices?.profiles[index].enabled = true
-            return WorkspaceSession(workspace: workspace, device: f.peer, credential: digest)
-        }
+        let state = await f.service.store.snapshot()
+        let workspace = try #require(state.workspaceID)
+        let digest = try #require(state.tokenOwners.first(where: { $0.value == f.peer })?.key)
+        return WorkspaceSession(workspace: workspace, device: f.peer, credential: digest)
     }
 
     func bind(_ f: OperationFixture, _ peer: WorkspaceSession) async throws -> ProjectEditGrant {
@@ -61,7 +55,7 @@ struct RemoteProjectEditRelayTests {
     @Test func callerTargetAndHostRemainSeparateThroughAdmissionAndOneUseDelivery() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let peer = try await enable(f)
+        let peer = try await registerPeer(f)
         let grant = try await bind(f, peer)
         let third = try await f.service.pair(code: f.service.host.createInvite(), name: "Peer")
         let requester = WorkspaceSession(workspace: peer.workspace, device: third.deviceID,
@@ -134,7 +128,7 @@ struct RemoteProjectEditRelayTests {
     @Test func unavailableInventoryAndRevocationDoNotResurrectOrRedirectAJob() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let peer = try await enable(f)
+        let peer = try await registerPeer(f)
         let grant = try await bind(f, peer)
         let selection = try #require(grant.remoteSelection)
         let store = f.service.store
@@ -167,5 +161,102 @@ struct RemoteProjectEditRelayTests {
         pending.cancel()
         await #expect(throws: (any Error).self) { try await pending.value }
         #expect(try Data(contentsOf: f.folder.appending(path: "check.sh")).count > 0)
+    }
+
+    @Test func chatFolderAndProjectSelectionAreIndependentAcrossReconnect() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let peer = try await registerPeer(f)
+        let project = try await bind(f, peer)
+        let selection = try #require(project.remoteSelection)
+        let before = await f.service.store.snapshot()
+        let profile = try #require(before.devices?.profiles.first { $0.id == peer.device })
+        #expect(profile.grant == nil)
+        let folder = FolderGrant(version: profile.folderRevision, workspace: peer.workspace, device: peer.device,
+                                 area: f.chat.areaID, project: f.chat.projectID, label: "Shared", listing: [])
+        var publish = DeviceCall(.access, workspace: peer.workspace)
+        publish.edit = .init(.publishFolder, target: peer.device, revision: profile.folderRevision,
+                             chat: f.chat, folder: folder)
+        let board = try await f.service.deviceCall(publish, device: peer.device).board
+        let linked = try #require(board.profiles.first { $0.id == peer.device })
+        #expect(linked.grant == folder)
+        var clear = DeviceCall(.access, workspace: peer.workspace)
+        clear.edit = .init(.clearFolder, target: peer.device, revision: linked.folderRevision)
+        _ = try await f.service.deviceCall(clear, device: f.owner)
+        await #expect(throws: (any Error).self) { try await f.service.deviceCall(publish, device: peer.device) }
+        var reconnect = DeviceCall(.register, workspace: peer.workspace)
+        reconnect.profile = linked
+        let reconnected = try await f.service.deviceCall(reconnect, device: peer.device)
+        let current = try #require(reconnected.board.profiles.first { $0.id == peer.device })
+        #expect(current.grant == nil && current.folderRevision != linked.folderRevision)
+        let store = f.service.store
+        let inventory = RemoteEditCall.inventory(peer.workspace, [selection], [selection])
+        #expect(try await store.deviceEditCall(inventory, caller: peer) == nil)
+        let active = try await f.service.projectEditFolder(f.project.id, device: f.owner)
+        #expect(active.binding == project.binding && active.available)
+    }
+
+    @Test func newlyPairedDeviceWithSameNameCannotAdoptProjectSelection() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let peer = try await registerPeer(f)
+        let project = try await bind(f, peer)
+        let selection = try #require(project.remoteSelection)
+        let inventory = RemoteEditCall.inventory(peer.workspace, [selection], [selection])
+        _ = try await f.service.revoke(peer.device, deviceID: f.owner)
+        let store = f.service.store
+        await #expect(throws: (any Error).self) { try await store.deviceEditCall(inventory, caller: peer) }
+
+        let paired = try await f.service.pair(code: f.service.host.createInvite(), name: "Peer")
+        let replacement = WorkspaceSession(workspace: peer.workspace, device: paired.deviceID,
+                                           credential: Host.digest(paired.token))
+        var register = DeviceCall(.register, workspace: peer.workspace)
+        register.profile = DeviceProfile(paired.deviceID, alias: "Paired")
+        _ = try await f.service.deviceCall(register, device: paired.deviceID)
+        #expect(try await store.deviceEditCall(inventory, caller: replacement) == .revoked([selection]))
+        let state = await store.snapshot()
+        #expect(state.editFolders?[project.project] == nil)
+        #expect(state.editRevisions?[project.project] != project.binding.revision)
+        #expect(!state.context.remoteEdits.available(paired.deviceID, selection: selection, state: state))
+        let replay = ProjectEditFolderChange(area: project.area, target: paired.deviceID,
+                                             previous: nil, ticket: selection, access: project.binding.access)
+        await #expect(throws: (any Error).self) {
+            try await f.service.setProjectEditFolder(project.project, change: replay, device: f.owner)
+        }
+    }
+
+    @Test func credentialChangeDoesNotTransferAnInFlightPermitOrReceipt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let peer = try await registerPeer(f)
+        let grant = try await bind(f, peer)
+        let selection = try #require(grant.remoteSelection)
+        let store = f.service.store
+        let original = await store.snapshot()
+        let relay = original.context.remoteEdits
+        let job = RemoteEditJob(id: UUID(), workspace: peer.workspace, area: grant.area, project: grant.project,
+                                requester: f.owner, selection: selection, binding: grant.binding, payload: Data())
+        try relay.submit(job, state: original) { _, _, _ in }
+        defer { relay.discard(job.id) }
+        #expect(try await store.nextDeviceEdit(peer) == .job(job))
+
+        let rotated = WorkspaceSession(workspace: peer.workspace, device: peer.device,
+                                       credential: Host.digest(Host.token()))
+        try await store.update { state in
+            state.tokenOwners[peer.credential] = nil
+            state.tokenOwners[rotated.credential] = rotated.device
+        }
+        let live = await store.snapshot()
+        #expect(throws: (any Error).self) { try relay.validateReceiver(job.id, state: live) }
+        let poll = RemoteEditCall.inventory(peer.workspace, [selection], [selection])
+        #expect(try await store.deviceEditCall(poll, caller: rotated) == nil)
+        let permit = RemoteEditCall.permit(job.id, UUID(), String(repeating: "a", count: 64))
+        for caller in [peer, rotated] {
+            await #expect(throws: (any Error).self) { try await store.deviceEditCall(permit, caller: caller) }
+            await #expect(throws: (any Error).self) {
+                try await store.deviceEditCall(.deliver(job.id, Data()), caller: caller)
+            }
+        }
+        #expect(try relay.result(job.id) == nil)
     }
 }

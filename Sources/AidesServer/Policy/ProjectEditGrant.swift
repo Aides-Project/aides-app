@@ -58,10 +58,12 @@ extension ServerState {
     func requireRemoteEditor(_ target: UUID, online: Bool = true) throws {
         try requirePairedDevice(target)
         guard let board = devices, let host = board.host, host != target,
-              board.profiles.contains(where: {
-                  $0.id == target && $0.enabled && $0.access?.managed == true && $0.verifiedHost != true &&
-                  (!online || $0.online)
-              }) else { throw ProjectIO.changed }
+              tokenOwners.values.contains(target) else { throw ProjectIO.changed }
+        // Project editing has its own native selection and revision. An
+        // unrelated shared chat folder is neither required nor sufficient.
+        guard let peer = board.uniqueProfile(target),
+              peer.version == 1, peer.verifiedHost != true,
+              !online || peer.online else { throw ProjectIO.changed }
         try ResourceChoice.host(host, in: self)
     }
 

@@ -36,9 +36,9 @@ enum HomeReplayTasks {
         try await service.store.update { state in
             var board = DeviceBoard()
             board.host = owner
-            var host = DeviceProfile(owner, alias: "Studio", enabled: false)
+            var host = DeviceProfile(owner, alias: "Studio")
             host.verifiedHost = true
-            board.profiles = [host, DeviceProfile(peer, alias: "MacBook", enabled: false)]
+            board.profiles = [host, DeviceProfile(peer, alias: "MacBook")]
             board.aliases = [DeviceAlias(owner, value: "Studio"), DeviceAlias(peer, value: "MacBook")]
             state.devices = board
             state.app.models = [model]

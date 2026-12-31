@@ -19,7 +19,7 @@ final class PairedAppleHost: XCTestCase {
         let state = await service.store.snapshot()
         let workspace = try XCTUnwrap(state.workspaceID)
         var request = DeviceCall(.register, workspace: workspace)
-        request.profile = DeviceProfile(fixture.owner, alias: "Studio", enabled: false)
+        request.profile = DeviceProfile(fixture.owner, alias: "Studio")
         request.localProof = try service.host.createDesktopProof(workspace: workspace, device: fixture.owner)
         let proof = try await service.deviceCall(request, device: fixture.owner)
         XCTAssertEqual(proof.board.host, fixture.owner)

@@ -138,7 +138,7 @@ struct EcoQ06Tests {
         let area = try #require(f.project.areaID)
         let workspace = try #require(await store.snapshot().workspaceID)
         var register = DeviceCall(.register, workspace:workspace)
-        register.profile = DeviceProfile(f.owner, alias:"Mac", enabled:true)
+        register.profile = DeviceProfile(f.owner, alias:"Mac")
         register.localProof = try f.service.host.createDesktopProof(workspace:workspace, device:f.owner)
         let registrationResult = try await f.service.deviceCall(register, device:f.owner)
         try #require(registrationResult.board.host == f.owner)

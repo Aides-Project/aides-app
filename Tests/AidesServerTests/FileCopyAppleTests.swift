@@ -39,7 +39,7 @@ private struct CopyPeer: Sendable {
         let registry = ComponentRegistry(workspace:f.service.host.directory)
         let workspace = try await f.service.store.update { state in
             state.app.devices.append(target)
-            state.devices?.profiles.append(DeviceProfile(target.id,alias:"Test Mac",enabled:false))
+            state.devices?.profiles.append(DeviceProfile(target.id,alias:"Test Mac"))
             try registry.install(package,state:&state)
             let id = try #require(state.installed?.first { $0.value.manifest.id == "testfiles" }?.key)
             try state.bind(.init(area:f.page.area,component:id,kind:.connector,entry:"files"))

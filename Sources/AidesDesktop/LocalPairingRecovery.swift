@@ -27,7 +27,7 @@ struct LocalPairingRecoveryButton: View {
                     }
                     .disabled(target != request)
                 } message: { target in
-                    Text(verbatim: L10n.text("Only the owner of this local workspace should continue. This grants full workspace access with a new device identity. Previous device permissions and pending actions won’t transfer.")
+                    Text(verbatim: L10n.text("Only the owner of this local workspace should continue. This grants full workspace access with a new device identity. Shared folders and pending actions from the old device identity won’t transfer.")
                         + (target.retained == nil ? "" : "\n" + L10n.text("This will switch from the current server to the saved workspace."))
                         + "\n\n" + (target.retained?.name ?? workspace.localWorkspace?.name ?? L10n.text("Local workspace"))
                         + "\n" + target.identity.path + "\n" + target.identity.id.uuidString)

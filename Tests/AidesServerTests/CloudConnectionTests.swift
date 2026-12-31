@@ -193,7 +193,7 @@ import Vapor
             _ = try await service.enableCloudConnection(api.id, deviceID: device)
             let workspace = try #require(await service.store.snapshot().workspaceID)
             var registration = DeviceCall(.register, workspace: workspace)
-            registration.profile = .init(device, alias: "Local", enabled: false)
+            registration.profile = .init(device, alias: "Local")
             registration.localProof = try service.host.createDesktopProof(workspace: workspace, device: device)
             _ = try await service.deviceCall(registration, device: device)
             let url = try await service.chatGPT.start(deviceID: device, replace: false)

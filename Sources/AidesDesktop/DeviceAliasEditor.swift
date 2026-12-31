@@ -24,8 +24,8 @@ struct DeviceAliasDraft {
 struct DeviceAliasEditor: View {
     let files: DeviceSession
     let current: DeviceAlias
-    @Binding var editing: Bool
     @ViewState private var draft: DeviceAliasDraft?
+    private var editing: Bool { draft != nil }
     @ViewState private var failed = false
     @ViewState private var saving = false
     @ViewState private var reloadAfter: Int?
@@ -41,10 +41,8 @@ struct DeviceAliasEditor: View {
             ), onBegin: {
                 guard draft == nil else { return }
                 draft = DeviceAliasDraft(current)
-                editing = true
             }, onRevert: { [previous = draft] in
                 draft = previous
-                editing = previous != nil
             })
             .accessibilityIdentifier(editing ? "device-alias-input" : "device-alias-edit")
             .disabled(saving || (!editing && files.changingAccess))
@@ -109,7 +107,6 @@ struct DeviceAliasEditor: View {
 
     private func finish() {
         draft = nil
-        editing = false
         reloadAfter = nil
         failed = false
     }

@@ -56,7 +56,7 @@ private struct RSSFixture: Sendable {
             "widgets/card.json":Data(widget.utf8)])
         installation = try await service.store.update { [owner,remote,area,other] state in
             state.app.devices += [owner,remote]
-            var profile = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            var profile = DeviceProfile(owner.id,alias:"Host")
             profile.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = owner.id

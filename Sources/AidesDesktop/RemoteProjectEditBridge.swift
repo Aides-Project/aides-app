@@ -9,10 +9,9 @@ final class RemoteProjectEditBridge {
     typealias Send = @MainActor (RemoteEditCall) async throws -> RemoteEditReply
     typealias Execute = @Sendable (RemoteEditDiskRequest, @escaping RemoteProjectEditHelper.Permit) async throws -> Data
 
-    struct Session {
+    struct Session: Equatable {
         let scope: Scope
         let revision: UUID
-        let enabled: Bool
     }
 
     private let vault: RemoteProjectEditVault
@@ -66,18 +65,14 @@ final class RemoteProjectEditBridge {
 
     private func check(_ original: Session) throws {
         try Task.checkCancellation()
-        guard !stopped, let now = current(), now.scope.workspace == original.scope.workspace,
-              now.scope.target == original.scope.target, now.enabled == original.enabled,
-              now.revision == original.revision, now.scope.protected == original.scope.protected,
-              now.scope.support == original.scope.support else { throw CancellationError() }
+        guard !stopped, current() == original else { throw CancellationError() }
     }
 
     func poll() async throws -> Bool {
         guard !stopped, active == nil, let session = current() else { throw CancellationError() }
         let scope = session.scope
-        let inventory = try await vault.inventory(scope, enabled: session.enabled)
+        let inventory = try await vault.inventory(scope)
         try check(session)
-        if !session.enabled && inventory.known.isEmpty { return false }
         let until = ContinuousClock.now + .seconds(8)
         let reply = try await exchange(.inventory(scope.workspace, inventory.known, inventory.available),
                                        session: session)
@@ -89,7 +84,7 @@ final class RemoteProjectEditBridge {
             try await vault.revoke(ids, from: inventory, scope: scope)
             return true
         case .job(let job):
-            guard active == nil, session.enabled, job.workspace == scope.workspace,
+            guard active == nil, job.workspace == scope.workspace,
                   job.binding.target == scope.target, job.payload.count <= RemoteEditTransfer.limit,
                   !recent.contains(job.id) else { throw ServerError.invalidResponse }
             recent.append(job.id)

@@ -88,12 +88,12 @@ struct PairedDecisionHTTPTests {
             let choice = try CJ.object(await f.projectChoice())
             let path = "resource-choices"
             #expect(try await left.send(path, choice)["status"] == .int(200))
+            let before = await f.service.store.snapshot()
+            let revision = try #require(before.devices?.profiles.first { $0.id == f.owner }?.folderRevision)
+            var edit = DeviceCall(.access, workspace: try #require(before.workspaceID))
+            edit.edit = DeviceFolderEdit(.requestFolder, target: f.owner, revision: revision, chat: f.chat)
             #expect(try await right.send("devices/" + f.owner.uuidString, method: "DELETE")["status"] == .int(200))
             #expect(try await left.send(path, choice)["status"] == .int(409))
-
-            let workspace = try #require(await f.service.store.snapshot().workspaceID)
-            var edit = DeviceCall(.access, workspace: workspace)
-            edit.edit = DeviceAccessEdit(.filesOff, target: f.owner, revision: UUID())
             #expect(try await left.send("device-files", .encoding(edit))["status"] == .int(409))
 
             let message: [String:CJ] = ["text": .string("Synthetic"), "modelID": .id(f.model.id)]

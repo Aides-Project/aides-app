@@ -42,10 +42,10 @@ def exercise(root, products, windows):
         assert len({p.workspace for p in peers}) == 1
         proof = subprocess.check_output([str(server.binary), "desktop-proof", a.workspace, a.id],
                                         env=server.environment, text=True, timeout=10, stderr=subprocess.PIPE)
-        profile = dict(id=a.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
-        board = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
-                                           accessVersion=1, localProof=proof.strip()))["board"]
-        assert board["host"] == a.id
+        profile = dict(id=a.id, alias="Same Mac", version=1, lastSeen="2026-01-01T00:00:00Z")
+        reply = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
+                                           localProof=proof.strip()))
+        assert reply["folderProtocol"] == 1 and reply["board"]["host"] == a.id
         area = uid()
         a.ask("area", body=dict(id=area, name="Synthetic", icon="book"))
         receipt = edit(a, "install", zip=base64.b64encode(archive).decode())

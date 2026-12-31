@@ -69,7 +69,7 @@ struct LegacyCalendarPresentationTests {
         let workspace = Workspace(preview: true)
         workspace.state.areas = [replay.area]
         workspace.deviceID = UUID()
-        workspace.files.board.profiles = [.init(UUID(), alias: "Peer", enabled: false, description: .init(family: .book))]
+        workspace.files.board.profiles = [.init(UUID(), alias: "Peer", description: .init(family: .book))]
         let center = CenterModel(workspace: workspace, client: replay.client(scoped: false))
         await center.load()
         #expect(workspace.files.board.host == nil)

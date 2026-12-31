@@ -35,11 +35,13 @@ actor SystemSampleRelay {
 
     func poll(_ call:DeviceCall, from device:UUID, in store:StateStore<ServerState>,
               board:DeviceBoard) async throws -> SystemProbe? {
-        guard let profile = board.profiles.first(where:{ $0.id == device }), profile.systemAvailable,
-              let grant = profile.systemGrant, board.host != device else {
+        if pending.isEmpty && call.systemDelivery == nil { return nil }
+        guard board.host != device,
+              let profile = board.uniqueProfile(device), profile.online else {
             if call.systemDelivery != nil { throw ComponentAdapterError.denied }
             return nil
         }
+        let grant = profile.samplingID
         func matches(_ ticket:Ticket) -> Bool {
             ticket.server == ObjectIdentifier(store) && ticket.device == device &&
                 ticket.grant == grant && ticket.deadline > .now && ticket.result == nil

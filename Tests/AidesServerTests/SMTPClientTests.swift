@@ -126,7 +126,7 @@ struct SMTPClientTests {
         let registry = ComponentRegistry(workspace:host.directory)
         let installation = try await service.store.update { state in
             state.app.devices.append(owner)
-            var device = DeviceProfile(owner.id,alias:"Host",enabled:false)
+            var device = DeviceProfile(owner.id,alias:"Host")
             device.verifiedHost = true
             state.devices = DeviceBoard()
             state.devices?.host = owner.id

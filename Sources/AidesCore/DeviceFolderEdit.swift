@@ -1,18 +1,5 @@
 import Foundation
 
-/// Managed by the workspace. File and monitoring grants have separate versions so
-/// an edit to one cannot overwrite (or invalidate) a concurrent edit to the other.
-package struct DeviceAccess: Codable, Sendable {
-    package var managed: Bool
-    package var monitorVersion = UUID()
-    package var fileVersion = UUID()
-    package var monitorEditor: UUID?
-    package var fileEditor: UUID?
-    package var pending: FolderRequest?
-
-    package init(managed: Bool) { self.managed = managed }
-}
-
 /// The target Mac owns the bookmark. A request carries only the frozen chat
 /// scope and the requesting device, never a path or a bookmark from a peer.
 package struct FolderRequest: Codable, Sendable {
@@ -35,13 +22,12 @@ package struct FolderRequest: Codable, Sendable {
     }
 }
 
-package struct DeviceAccessEdit: Codable, Sendable {
+package struct DeviceFolderEdit: Codable, Sendable {
     package enum Action: String, Codable, Sendable {
-        case monitorOn, monitorOff, filesOn, filesOff, clearFolder, requestFolder, cancelFolder, publishFolder
+        case requestFolder, publishFolder, clearFolder, cancelFolder
 
-        package var monitoring: Bool { self == .monitorOn || self == .monitorOff }
         package var requiresOnlineTarget: Bool {
-            self == .monitorOn || self == .filesOn || self == .publishFolder || self == .requestFolder
+            self == .publishFolder || self == .requestFolder
         }
     }
 

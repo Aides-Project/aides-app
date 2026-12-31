@@ -173,7 +173,7 @@ struct ComponentResourceChoiceTests {
         try await f.service.store.update { state in
             var board = DeviceBoard()
             board.host = f.owner
-            board.profiles = [DeviceProfile(f.owner, alias: "Fixture", enabled: false)]
+            board.profiles = [DeviceProfile(f.owner, alias: "Fixture")]
             state.devices = board
         }
         try await denied(ticket, device: f.owner)
@@ -189,7 +189,7 @@ struct ComponentResourceChoiceTests {
         let workspace = try #require(await f.service.store.snapshot().workspaceID)
         func prove(_ actor: UUID) async throws {
             var registration = DeviceCall(.register, workspace: workspace)
-            registration.profile = DeviceProfile(actor, alias: "Fixture", enabled: false)
+            registration.profile = DeviceProfile(actor, alias: "Fixture")
             registration.localProof = try f.service.host.createDesktopProof(workspace: workspace, device: actor)
             _ = try await f.service.deviceCall(registration, device: actor)
         }

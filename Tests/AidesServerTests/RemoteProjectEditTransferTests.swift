@@ -10,7 +10,7 @@ struct RemoteProjectEditTransferTests {
     func encodedRoundTripKeepsEachMessageBelowTwoMB() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let peer = try await setup.enable(f)
+        let peer = try await setup.registerPeer(f)
         let grant = try await setup.bind(f, peer)
         let selection = try #require(grant.remoteSelection)
         let input = Data(repeating: 255, count: (3 << 20) + 1)
@@ -47,7 +47,7 @@ struct RemoteProjectEditTransferTests {
     @Test func onlyTheCurrentTargetCanAdvanceOneLiveSequence() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let peer = try await setup.enable(f)
+        let peer = try await setup.registerPeer(f)
         let grant = try await setup.bind(f, peer)
         let selection = try #require(grant.remoteSelection)
         let gateway = OperationGateway(registry: ComponentRegistry(workspace: f.service.host.directory))
@@ -100,7 +100,7 @@ struct RemoteProjectEditTransferTests {
     @Test func partialResultsReserveTheirWholeBudgetAndDiscardReleasesIt() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let peer = try await setup.enable(f)
+        let peer = try await setup.registerPeer(f)
         let grant = try await setup.bind(f, peer)
         let selection = try #require(grant.remoteSelection)
         let state = await f.service.store.snapshot()

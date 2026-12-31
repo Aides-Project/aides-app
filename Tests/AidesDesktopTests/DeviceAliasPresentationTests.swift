@@ -53,7 +53,7 @@ struct DeviceAliasPresentationTests {
         let remote = workspace.deviceLabel(b.id)
         #expect(remote.hasPrefix("desk [") && remote.contains(b.id.uuidString.prefix(6)))
         #expect(workspace.deviceLabel(c.id).contains(c.id.uuidString.prefix(6)))
-        workspace.files.board.profiles = [.init(b.id, alias: "desk", enabled: false)]
+        workspace.files.board.profiles = [.init(b.id, alias: "desk")]
         #expect(workspace.deviceLabel(b.id) == remote)
         workspace.files.board.aliases?[1] = DeviceAlias(b.id, value: "楼上")
         #expect(workspace.deviceLabel(b.id) == "楼上")

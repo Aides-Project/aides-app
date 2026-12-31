@@ -136,10 +136,10 @@ def exercise(products, root):
         assert a.workspace == b.workspace == c.workspace
         proof = subprocess.check_output([server.binary, "desktop-proof", a.workspace, a.id],
                                         env=server.environment, text=True, timeout=10, stderr=subprocess.PIPE)
-        profile = dict(id=a.id, alias="Same Mac", version=1, enabled=False, lastSeen="2026-01-01T00:00:00Z")
-        board = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
-                                           accessVersion=1, localProof=proof.strip()))["board"]
-        assert board["host"] == a.id
+        profile = dict(id=a.id, alias="Same Mac", version=1, lastSeen="2026-01-01T00:00:00Z")
+        reply = a.ask("device", body=dict(action="register", workspace=a.workspace, profile=profile,
+                                           localProof=proof.strip()))
+        assert reply["folderProtocol"] == 1 and reply["board"]["host"] == a.id
         owner, home = uid(), uid()
         model = api(b, "models", dict(name="Mock", kind="mock", model="test", endpoint=""))["models"][-1]["id"]
         api(a, "areas", dict(id=owner, name="Work", icon="book"))

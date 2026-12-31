@@ -17,13 +17,12 @@ struct FolderPageRelayTests {
         }
         for id in [f.owner, f.peer, third] {
             var register = DeviceCall(.register, workspace: workspace)
-            register.profile = DeviceProfile(id, alias: "Same", enabled: false)
+            register.profile = DeviceProfile(id, alias: "Same")
             register.profile?.folderPaging = true
-            register.accessVersion = 1
             _ = try await service.deviceCall(register, device: id)
         }
         let before = await service.store.snapshot()
-        let revision = try #require(before.devices?.profiles.first { $0.id == target }?.access?.fileVersion)
+        let revision = try #require(before.devices?.profiles.first { $0.id == target }?.folderRevision)
         let grant = FolderGrant(version: revision, workspace: workspace, device: target, area: f.chat.areaID,
                                 project: f.chat.projectID, label: "Synthetic", listing: Array(items.prefix(64)), more: true)
         var publish = DeviceCall(.access, workspace: workspace)
@@ -105,7 +104,7 @@ struct FolderPageRelayTests {
         }
         await #expect(throws: (any Error).self) { try await service.deviceCall(browse(64), device: third) }
         var clear = DeviceCall(.access, workspace: workspace)
-        clear.edit = .init(.clearFolder, target: target, revision: try #require(originalProfile.access?.fileVersion))
+        clear.edit = .init(.clearFolder, target: target, revision: originalProfile.folderRevision)
         let revoked = try await service.deviceCall(clear, device: third)
         #expect(revoked.board.tickets.last?.status == .denied)
         await #expect(throws: (any Error).self) { try await service.deviceCall(browse(0), device: f.owner) }

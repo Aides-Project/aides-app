@@ -452,9 +452,18 @@ private struct PairedDeviceSettings: View {
                 Text(L10n.text("The paired device changed. Check the list before revoking access."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
+            if let warning = workspace.files.warning {
+                Text(L10n.lookup(warning)).foregroundStyle(DesktopWarning())
+            }
+            if workspace.files.board.aliases == nil, !workspace.files.board.profiles.isEmpty {
+                Text(L10n.text("Update the workspace server to edit device aliases."))
+                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            }
             ForEach(workspace.state.devices) { device in
                 row(device)
             }
+            .onPreferenceChange(SettingsDraftKey.self) { aliasDirty = $0 }
+            .onPreferenceChange(SettingsBusyKey.self) { aliasBusy = $0 }
         } header: {
             SettingsPairLayout(labelWidthLimit: 200) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -494,37 +503,31 @@ private struct PairedDeviceSettings: View {
             Text(verbatim: review.consequence + "\n" +
                  L10n.text("This stops access through that device. Workspace accounts and saved data stay in place."))
         }
-        Section {
-            DeviceControls(workspace: workspace)
-                .onPreferenceChange(SettingsDraftKey.self) { aliasDirty = $0 }
-                .onPreferenceChange(SettingsBusyKey.self) { aliasBusy = $0 }
-        } header: { DesktopSectionHeader(L10n.text("Device permissions")) }
-        .disabled(submitting || workspace.isWorking)
     }
 
     private func row(_ device: PairedDevice) -> some View {
         let name = workspace.deviceLabel(device.id)
         let profile = workspace.files.board.profiles.first(where: { $0.id == device.id })
-        let presence = workspace.presence(of: device.id)
         return VStack(alignment: .leading, spacing: 6) {
             SettingsPairLayout {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(name, systemImage: device.id == workspace.files.board.host ? "server.rack" : "desktopcomputer")
-                    Text(verbatim: presence.label)
-                        .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    if presence != .unknown, let grant = profile?.grant {
-                        Label(grant.label, systemImage: "folder").desktopUIFont(.callout)
-                    }
+                    DeviceRegistrationStatus(workspace: workspace, device: device.id)
                 }
-                Button(L10n.text("Revoke"), role: .destructive) {
+                Button(L10n.text("Unpair device"), role: .destructive) {
                     changed = false
                     revoking = DeviceRevocation(device, in: workspace)
                 }
                 .disabled(aliasDirty)
-                .accessibilityLabel(L10n.text("Revoke \(name)"))
+                .accessibilityLabel(L10n.text("Unpair device") + " · " + name)
                 .accessibilityIdentifier("devices-revoke-" + device.id.uuidString)
             }
+            if let alias = workspace.files.board.aliases?.first(where: { $0.id == device.id }) {
+                DeviceAliasEditor(files: workspace.files, current: alias)
+                    .id(alias.id)
+            }
             if let profile {
+                DeviceFolderSettings(workspace: workspace, profile: profile)
                 DisclosureGroup(ccText("Device details", "设备详情")) {
                     VStack(alignment: .leading, spacing: 4) {
                         if let family = profile.description?.family {
@@ -534,11 +537,8 @@ private struct PairedDeviceSettings: View {
                             Text(verbatim: platform.rawValue)
                         }
                         Text(L10n.text("Last seen \(profile.lastSeen.deviceTimestamp)"))
-                        if profile.verifiedHost == true && presence != .unknown {
+                        if profile.verifiedHost == true && workspace.presence(of: device.id) != .unknown {
                             Text(L10n.text("Local proof verified"))
-                        }
-                        if let grant = profile.grant, presence == .unknown {
-                            Text(verbatim: ccText("Last shared folder　", "上次共享的文件夹　") + grant.label)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

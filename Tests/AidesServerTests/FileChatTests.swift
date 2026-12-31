@@ -57,7 +57,7 @@ struct FileChatTests {
         let binding = try await service.store.update { state -> UUID in
             var board = DeviceBoard()
             board.host = fixture.owner
-            board.profiles = [DeviceProfile(fixture.owner, alias: "Fixture", enabled: true)]
+            board.profiles = [DeviceProfile(fixture.owner, alias: "Fixture")]
             state.devices = board
             state.contextRevision = 0
             try registry.install(package, state: &state)

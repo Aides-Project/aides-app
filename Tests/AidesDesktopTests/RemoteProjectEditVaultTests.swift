@@ -55,10 +55,8 @@ struct RemoteProjectEditVaultTests {
         let name = try await f.save()
         #expect(name == f.root.lastPathComponent)
         let vault = f.vault()
-        let disabled = try await vault.inventory(f.scope, enabled: false)
-        #expect(disabled.known == [f.selection] && disabled.available.isEmpty)
-        let inventory = try await vault.inventory(f.scope, enabled: true)
-        #expect(inventory.available == [f.selection])
+        let inventory = try await vault.inventory(f.scope)
+        #expect(inventory.known == [f.selection] && inventory.available == inventory.known)
         let read = ProjectEditAccess(mode: .readOnly, recursive: false, exclusions: ["private"])
         let lease = try await vault.lease(f.job(access: read), scope: f.scope)
         #expect(lease.request.access == f.access)
@@ -74,13 +72,18 @@ struct RemoteProjectEditVaultTests {
         }
         try FileManager.default.moveItem(at: f.root, to: f.base.appending(component: "moved"))
         try f.create()
-        let replaced = try await vault.inventory(f.scope, enabled: true)
+        let replaced = try await vault.inventory(f.scope)
         #expect(replaced.known == [f.selection] && replaced.available.isEmpty)
         await #expect(throws: (any Error).self) { try await vault.lease(f.job(), scope: f.scope) }
         await #expect(throws: (any Error).self) { try await f.save() }
         await #expect(throws: (any Error).self) { try await vault.revoke([UUID()], from: inventory, scope: f.scope) }
+        let other = RemoteProjectEditVault.Scope(workspace: f.workspace, target: UUID(), support: f.base, protected: [])
+        await #expect(throws: (any Error).self) {
+            try await vault.revoke([f.selection], from: inventory, scope: other)
+        }
+        #expect(try await vault.inventory(f.scope).known == [f.selection])
         try await vault.revoke([f.selection], from: inventory, scope: f.scope)
-        #expect(try await vault.inventory(f.scope, enabled: true).known.isEmpty)
+        #expect(try await vault.inventory(f.scope).known.isEmpty)
         #expect(f.keys.withLock { $0[f.scope.account(f.selection)] == nil })
         await #expect(throws: (any Error).self) { try await f.save(pin: lease.request.root) }
     }

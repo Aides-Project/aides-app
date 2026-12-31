@@ -26,9 +26,7 @@ struct ComponentSystemMonitorTests {
         var onRequest: (() -> Void)?
 
         init() {
-            var device = DeviceProfile(target.device, alias: "Fixture", enabled: false)
-            device.systemGrant = target.grant
-            profiles = [device]
+            profiles = [DeviceProfile(target.device, alias: "Fixture", samplingID: target.grant)]
         }
 
         var page: ComponentJSON {
@@ -104,15 +102,13 @@ struct ComponentSystemMonitorTests {
         }
     }
 
-    @Test func noRedirectOrLateSampleAfterGrantChange() async throws {
+    @Test func noRedirectOrLateSampleAfterIdentityChange() async throws {
         let fixture = Fixture()
         await fixture.client.refresh()
         let session = try #require(fixture.session)
         fixture.onRequest = { [unowned fixture] in
-            fixture.profiles[0].systemGrant = UUID()
-            var substitute = DeviceProfile(UUID(), alias: "Fixture", enabled: true)
-            substitute.systemGrant = fixture.target.grant
-            fixture.profiles.append(substitute)
+            fixture.profiles[0].samplingID = UUID()
+            fixture.profiles.append(DeviceProfile(UUID(), alias: "Fixture", samplingID: fixture.target.grant))
         }
         await #expect(throws: CancellationError.self) {
             try await session.poll(client: fixture.client, binding: fixture.binding, current: { fixture.session == session },

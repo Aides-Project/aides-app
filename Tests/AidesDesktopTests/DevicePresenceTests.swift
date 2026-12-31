@@ -12,8 +12,8 @@ struct DevicePresenceTests {
         workspace.deviceID = local.id
         workspace.state.devices = [local, remote]
         workspace.files.board.profiles = [
-            DeviceProfile(local.id, alias: "", enabled: false),
-            DeviceProfile(remote.id, alias: "", enabled: true, now: .distantPast)
+            DeviceProfile(local.id, alias: ""),
+            DeviceProfile(remote.id, alias: "", now: .distantPast)
         ]
         let registration = workspace.files.registration
         #expect(workspace.presence(of: UUID()) == .checking)
@@ -42,12 +42,12 @@ struct DevicePresenceTests {
     }
 
     @Test func registrationFailureIsLocalAndProofDoesNotChangePresence() {
-        let profile = DeviceProfile(UUID(), alias: "", enabled: false)
-        #expect(!profile.available)
+        let profile = DeviceProfile(UUID(), alias: "")
+        #expect(profile.online && profile.grant == nil)
         #expect(DevicePresence(profile, issue: .proof, current: true) == .online)
         #expect(DevicePresence(profile, issue: .registration, current: true) == .unknown)
         #expect(DevicePresence(profile, issue: .registration, current: false) == .online)
-        let newer = DeviceProfile(profile.id, alias: "", enabled: true, version: 2)
+        let newer = DeviceProfile(profile.id, alias: "", version: 2)
         #expect(DevicePresence(newer, issue: nil, current: false) == .unsupported)
     }
 }

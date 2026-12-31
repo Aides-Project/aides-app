@@ -102,7 +102,7 @@ struct WorkspaceOriginalReadTests {
         let binding = try await service.store.update { state -> UUID in
             var board = DeviceBoard()
             board.host = fixture.owner
-            board.profiles = [DeviceProfile(fixture.owner, alias: "Test Mac", enabled: true)]
+            board.profiles = [DeviceProfile(fixture.owner, alias: "Test Mac")]
             state.devices = board
             state.app.areas.append(area)
             try registry.install(archive, state: &state)

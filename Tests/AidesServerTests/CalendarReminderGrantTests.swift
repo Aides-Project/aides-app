@@ -37,7 +37,7 @@ struct CalendarReminderGrantTests {
             var board = DeviceBoard()
             board.host = fixture.owner
             board.profiles = [fixture.owner, fixture.peer].map { id in
-                var device = DeviceProfile(id, alias: "Mac", enabled: false)
+                var device = DeviceProfile(id, alias: "Mac")
                 device.verifiedHost = id == fixture.owner
                 return device
             }

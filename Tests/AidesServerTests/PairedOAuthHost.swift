@@ -33,7 +33,7 @@ final class PairedOAuthHost: XCTestCase {
         } else {
             owner = try await service.pair(code: host.createInvite(), name: "Host A").deviceID
             var request = DeviceCall(.register, workspace: workspace)
-            request.profile = DeviceProfile(owner, alias: "Fixture", enabled: false)
+            request.profile = DeviceProfile(owner, alias: "Fixture")
             request.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
             let proof = try await service.deviceCall(request, device: owner)
             XCTAssertEqual(proof.board.host, owner)

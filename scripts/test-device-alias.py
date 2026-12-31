@@ -12,7 +12,9 @@ helpers = runpy.run_path(str(Path(__file__).with_name("test-paired-oauth.py")))
 
 
 def ask(peer, action="poll", **fields):
-    return peer.ask("device", body=dict(action=action, workspace=peer.workspace, **fields))["board"]
+    reply = peer.ask("device", body=dict(action=action, workspace=peer.workspace, **fields))
+    assert reply["folderProtocol"] == 1
+    return reply["board"]
 
 
 def alias(board, peer):
@@ -52,8 +54,8 @@ def exercise(products, root):
                 assert value["editor"] == editor.id and value["value"] == "书房"
                 assert value["revision"] != previous["revision"]
                 assert alias(ask(c), target) == value
-                profile = dict(id=target.id, alias="Old", enabled=False, version=1, lastSeen="2025-01-01T00:00:00Z")
-                board = ask(target, "register", profile=profile, accessVersion=1)
+                profile = dict(id=target.id, alias="Old", version=1, lastSeen="2025-01-01T00:00:00Z")
+                board = ask(target, "register", profile=profile)
                 assert next(p for p in board["profiles"] if p["id"] == target.id)["alias"] == "书房"
                 with ThreadPoolExecutor(max_workers=3) as pool:
                     futures = [pool.submit(change, peer, value, name) for peer, name in zip(peers, "ABC")]
@@ -62,7 +64,7 @@ def exercise(products, root):
                 winner = next(result["ok"]["board"] for result in results if "ok" in result)
                 assert winner["accessSequence"] == board["accessSequence"] + 1
                 assert all(alias(ask(peer), target) == alias(winner, target) for peer in peers)
-                assert alias(ask(target, "register", profile=profile, accessVersion=1), target) == alias(winner, target)
+                assert alias(ask(target, "register", profile=profile), target) == alias(winner, target)
             server.stop()
             server.start()
             assert alias(ask(c), b) == alias(winner, b)

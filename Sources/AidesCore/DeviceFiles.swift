@@ -54,30 +54,68 @@ package struct FolderGrant: Codable, Equatable, Sendable, Identifiable {
 package struct DeviceProfile: Codable, Sendable, Identifiable {
     package let id: UUID
     package var alias: String
-    package var enabled: Bool
     package var version: Int
     package var lastSeen: Date
     package var grant: FolderGrant?
     package var description: DeviceDescription?
-    // Independent of file access. An older client advertises no sampling grant.
-    package var systemGrant: UUID?
-    package var access: DeviceAccess?
+    // The host owns these generations. Registration only updates presence and description.
+    package var samplingID: UUID
+    package var folderRevision: UUID
+    package var folderRequest: FolderRequest?
     package var folderPaging: Bool?
     package var online: Bool { version == 1 && abs(lastSeen.timeIntervalSinceNow) < 30 }
-    package var systemAvailable: Bool {
-        systemGrant != nil && online
-    }
     // Set by the server only, never trusted on input.
     package var verifiedHost: Bool?
-    package var available: Bool { enabled && online }
-    package init(_ id:UUID,alias:String,enabled:Bool,version:Int = 1,now:Date = .now,grant:FolderGrant? = nil,description:DeviceDescription? = nil) {
+
+    package init(_ id: UUID, alias: String, version: Int = 1, now: Date = .now,
+                 grant: FolderGrant? = nil, description: DeviceDescription? = nil,
+                 samplingID: UUID = UUID(), folderRevision: UUID = UUID(), folderRequest: FolderRequest? = nil) {
         self.id = id
         self.alias = alias
-        self.enabled = enabled
         self.version = version
         self.description = description
         self.lastSeen = now
         self.grant = grant
+        self.samplingID = samplingID
+        self.folderRevision = folderRevision
+        self.folderRequest = folderRequest
+    }
+
+    package init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        alias = try values.decode(String.self, forKey: .alias)
+        version = try values.decode(Int.self, forKey: .version)
+        lastSeen = try values.decode(Date.self, forKey: .lastSeen)
+        description = try values.decodeIfPresent(DeviceDescription.self, forKey: .description)
+        folderPaging = try values.decodeIfPresent(Bool.self, forKey: .folderPaging)
+        verifiedHost = try values.decodeIfPresent(Bool.self, forKey: .verifiedHost)
+
+        // Never restore an old request from stale fields on a current record.
+        if values.contains(.samplingID) || values.contains(.folderRevision) || values.contains(.folderRequest) {
+            samplingID = try values.decode(UUID.self, forKey: .samplingID)
+            folderRevision = try values.decode(UUID.self, forKey: .folderRevision)
+            folderRequest = try values.decodeIfPresent(FolderRequest.self, forKey: .folderRequest)
+        } else {
+            struct Legacy: Decodable {
+                struct Folder: Decodable {
+                    let fileVersion: UUID?
+                    let pending: FolderRequest?
+                }
+                let enabled: Bool?
+                let systemGrant: UUID?
+                let access: Folder?
+            }
+            let legacy = try Legacy(from: decoder)
+            samplingID = legacy.systemGrant ?? UUID()
+            folderRevision = legacy.access?.fileVersion ?? UUID()
+            folderRequest = legacy.access?.pending
+            // The old client could request a folder before it had a binding.
+            // Only a previously valid binding can survive the migration.
+            guard legacy.enabled == true else { return }
+        }
+        let folder = try values.decodeIfPresent(FolderGrant.self, forKey: .grant)
+        grant = folder?.device == id ? folder : nil
     }
 }
 
@@ -213,6 +251,18 @@ package struct DeviceBoard: Codable, Sendable {
     package var turns: [DeviceTurn] = []
     package var tickets: [FileTicket] = []
     package init() {}
+
+    // Resolve identity before checking version, presence or grant. A stale
+    // duplicate must not select the row that happens to pass those checks.
+    package func uniqueProfileIndex(_ device: UUID) -> Int? {
+        guard let i = profiles.firstIndex(where: { $0.id == device }),
+              !profiles[(i + 1)...].contains(where: { $0.id == device }) else { return nil }
+        return i
+    }
+
+    package func uniqueProfile(_ device: UUID) -> DeviceProfile? {
+        uniqueProfileIndex(device).map { profiles[$0] }
+    }
 }
 
 package struct DeviceCall: Codable, Sendable {
@@ -226,8 +276,7 @@ package struct DeviceCall: Codable, Sendable {
     package var pageQuery: FolderPageQuery?
     package var pageID: UUID?
     package var page: FolderPage?
-    package var accessVersion: Int?
-    package var edit: DeviceAccessEdit?
+    package var edit: DeviceFolderEdit?
     package var profile: DeviceProfile?
     package var systemDelivery: SystemDelivery?
     package var localProof: String?
@@ -250,15 +299,40 @@ package struct DeviceCall: Codable, Sendable {
 }
 
 package struct DeviceReply: Codable, Sendable {
+    package struct UnsupportedFolderProtocol: Error {}
+
+    package let folderProtocol: Int
     package var pageProbes: [FolderPageProbe]?
     package var page: FolderPage?
     package var systemProbe: SystemProbe?
     package var board: DeviceBoard
     package var data: Data?
-    package init(_ board:DeviceBoard,data:Data? = nil) { self.board = board; self.data = data }
+    package init(_ board: DeviceBoard, data: Data? = nil) {
+        folderProtocol = 1
+        self.board = board
+        self.data = data
+    }
+
+    package init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let version = values.contains(.folderProtocol) ? try values.decode(Int.self, forKey: .folderProtocol) : nil
+        guard let version, version == 1 else {
+            // An unversioned response identifies a legacy host only if its board is intact.
+            // Never publish that board or use any attached probes.
+            if version == nil { _ = try values.decode(DeviceBoard.self, forKey: .board) }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath + [CodingKeys.folderProtocol],
+                debugDescription: "Unsupported device folder protocol.", underlyingError: UnsupportedFolderProtocol()))
+        }
+        folderProtocol = version
+        board = try values.decode(DeviceBoard.self, forKey: .board)
+        pageProbes = try values.decodeIfPresent([FolderPageProbe].self, forKey: .pageProbes)
+        page = try values.decodeIfPresent(FolderPage.self, forKey: .page)
+        systemProbe = try values.decodeIfPresent(SystemProbe.self, forKey: .systemProbe)
+        data = try values.decodeIfPresent(Data.self, forKey: .data)
+    }
 }
 
-/// A binding selects exactly one startup data volume and one device grant.
+/// A binding selects exactly one startup data volume and one sampling generation.
 /// This is private binding metadata. Never place it in a model prompt.
 package struct SystemSelection: Equatable, Sendable {
     package let device: UUID

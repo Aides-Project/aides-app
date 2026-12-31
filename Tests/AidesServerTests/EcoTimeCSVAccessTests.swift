@@ -72,7 +72,7 @@ struct EcoTimeCSVAccessTests {
         state.app.devices = [host, origin]
         var board = DeviceBoard()
         board.host = host.id
-        var profile = DeviceProfile(host.id, alias: "Host", enabled: true)
+        var profile = DeviceProfile(host.id, alias: "Host")
         profile.verifiedHost = true
         board.profiles = [profile]
         state.devices = board

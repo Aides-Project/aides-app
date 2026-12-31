@@ -213,7 +213,7 @@ struct OAuthGrantTests {
             let remote = PairedDevice(name:"Other")
             try await store.update { state in
                 state.app.devices.append(remote)
-                var profile = DeviceProfile(device,alias:"Host",enabled:false)
+                var profile = DeviceProfile(device,alias:"Host")
                 profile.verifiedHost = true
                 state.devices = DeviceBoard()
                 state.devices?.host = device

@@ -297,8 +297,8 @@ struct ProjectEditFolderSheet: View {
                 Text(discoveryError).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { discover = UUID() }
             } else if peers.isEmpty || !canChoose {
-                Text(ccText("To use another Mac, open Aides there and turn on Allow file actions in Settings → Devices.",
-                            "要使用其他 Mac，请在该设备上打开 Aides，在设置 → 设备中开启“允许文件操作”。"))
+                Text(ccText("To use another Mac, open Aides there and connect it to this workspace.",
+                            "要使用其他 Mac，请在该设备上打开 Aides 并连接到此工作区。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         } else {

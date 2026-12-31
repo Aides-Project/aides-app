@@ -2,11 +2,7 @@ import AidesCore
 import SwiftUI
 
 extension Workspace {
-    /// Local revocation takes effect before registration reaches the host.
-    /// Never count an obsolete board row as consent from this Mac.
-    var systemMonitorProfiles: [DeviceProfile] {
-        files.board.profiles.filter { $0.id != deviceID || $0.systemGrant == files.systemGrant }
-    }
+    var systemMonitorProfiles: [DeviceProfile] { files.board.profiles }
 }
 
 extension SystemSelection {
@@ -28,15 +24,14 @@ extension SystemSelection {
 
     func available(in profiles: [DeviceProfile]) -> Bool {
         let matches = profiles.filter { $0.id == device }
-        return matches.count == 1 && matches[0].systemGrant == grant && matches[0].systemAvailable
+        return matches.count == 1 && matches[0].samplingID == grant && matches[0].online
     }
 
     static func choices(_ profiles: [DeviceProfile]) -> [Self] {
         let groups = Dictionary(grouping: profiles, by: \.id)
         return profiles.compactMap { profile in
-            guard groups[profile.id]?.count == 1, profile.systemAvailable, let grant = profile.systemGrant
-            else { return nil }
-            return Self(device: profile.id, grant: grant, cloud: false)
+            guard groups[profile.id]?.count == 1, profile.online else { return nil }
+            return Self(device: profile.id, grant: profile.samplingID, cloud: false)
         }
     }
 }
@@ -44,8 +39,8 @@ extension SystemSelection {
 extension BindingDraft {
     var systemSelection: SystemSelection? { SystemSelection(binding: value) }
 
-    /// Bind the exact grant the user saw. Re-authorizing even the same device
-    /// issues a different grant and never inherits its previous cloud consent.
+    /// A new pairing or sampling identity requires a fresh connector selection
+    /// and never inherits the previous selection's cloud consent.
     mutating func selectSystem(_ id: String, profiles: [DeviceProfile]) {
         let next = SystemSelection.choices(profiles).first { $0.selector == id }
         guard next != systemSelection?.local else { return }
@@ -83,7 +78,7 @@ struct ComponentSystemPicker: View {
             ), options: Self.options(choices: choices, target: target, label: { workspace.deviceLabel($0) }))
             .accessibilityIdentifier("system-monitor-device")
             if !available {
-                Text(L10n.text("Open Settings → Devices, select the Mac to monitor and allow system monitoring. Then select it here."))
+                Text(L10n.text("Choose an online Mac in this workspace to monitor."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -95,7 +90,7 @@ struct ComponentSystemPicker: View {
             .toggleStyle(.switch)
             .disabled(!available && draft.systemSelection?.cloud != true)
             .accessibilityIdentifier("system-monitor-cloud")
-            Text(L10n.text("Cloud models can receive CPU, memory and startup disk usage only when you explicitly reference this connector in chat. Changing the device turns sharing off."))
+            Text(L10n.text("When sharing is on, cloud models can receive CPU, memory and startup disk usage from this device through this connector. Changing the device turns sharing off."))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -844,8 +844,7 @@ extension ServerState {
         }
         guard git || executions.contains(where: { $0["adapter"] == .string("cli") }) else { return [:] }
         var assets: [String:CJ] = ["$directoryName":.string(URL(fileURLWithPath: directory).lastPathComponent)]
-        // Git's folder grant is separate from the device's general file action switch.
-        if let id = devices?.host, let profile = devices?.profiles.first(where: { $0.id == id && (git || $0.enabled) }) {
+        if let id = devices?.host, let profile = devices?.uniqueProfile(id) {
             assets["$workspaceHost"] = .string(profile.alias)
         }
         return assets

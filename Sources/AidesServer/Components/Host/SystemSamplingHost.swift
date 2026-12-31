@@ -15,14 +15,25 @@ enum SystemSamplingHost {
               let raw = resources.first?.stringValue, let selected = SystemSelection(raw),
               !cloud || selected.cloud, target == nil || target == selected.device,
               state.app.devices.contains(where:{ $0.id == selected.device }),
-              let profile = state.devices?.profiles.first(where:{ $0.id == selected.device }),
-              profile.systemGrant == selected.grant else { throw ComponentAdapterError.denied }
-        guard profile.systemAvailable else { throw ComponentAdapterError.unavailable }
+              let targetProfile = state.devices?.uniqueProfile(selected.device),
+              targetProfile.samplingID == selected.grant else { throw ComponentAdapterError.denied }
+        guard targetProfile.online else { throw ComponentAdapterError.unavailable }
         return selected
     }
 
     private static let sampler = SystemSampler()
     private static let history = SystemTrends()
+
+    #if DEBUG
+    @TaskLocal static var testSample: SystemSample?
+    #endif
+
+    private static func localSample(for selected: SystemSelection) async -> SystemSample {
+        #if DEBUG
+        if let testSample { return testSample }
+        #endif
+        return await sampler.read(grant:selected.grant)
+    }
 
     static func execute(_ request: HostRequest) async throws -> CJ {
         guard matches(request.execution), request.profile == nil, request.input == .object([:]),
@@ -46,7 +57,7 @@ enum SystemSamplingHost {
         try await request.check()
         let sample: SystemSample
         if local {
-            sample = await sampler.read(grant:selected.grant)
+            sample = await localSample(for:selected)
         } else {
             sample = try await SystemSampleRelay.shared.sample(request, selected:selected)
         }

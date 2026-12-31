@@ -192,9 +192,8 @@ extension Workspace {
     var canChooseEditFolderHere: Bool {
         guard let device = deviceID, let host = files.board.host else { return false }
         if isLocalMode { return device == host }
-        return device != host && files.enabled && !files.changingAccess && files.board.profiles.contains {
-            $0.id == device && $0.available && $0.access?.managed == true && $0.verifiedHost != true
-        }
+        guard let profile = files.board.uniqueProfile(device) else { return false }
+        return device != host && !files.changingAccess && profile.online && profile.verifiedHost != true
     }
 
     func resourceChoice(_ request: ComponentJSON, session: ChatSession, target: UUID) async throws -> ComponentJSON {

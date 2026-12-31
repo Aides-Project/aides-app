@@ -29,8 +29,8 @@ class Client:
         self.headers["Authorization"] = "Bearer " + credential["token"]
         self.id = credential["deviceID"]
         self.workspace = self.call("/sync/bootstrap")["cursor"]["workspaceID"]
-        self.device("register", accessVersion=1, profile=dict(
-            id=self.id, alias="Same Mac", version=1, enabled=False,
+        self.device("register", profile=dict(
+            id=self.id, alias="Same Mac", version=1,
             lastSeen="2025-01-01T00:00:00Z", folderPaging=True))
 
     def call(self, path, body=None, status=200):
@@ -47,7 +47,10 @@ class Client:
             connection.close()
 
     def device(self, action, status=200, **fields):
-        return self.call("/device-files", dict(action=action, workspace=self.workspace, **fields), status)
+        reply = self.call("/device-files", dict(action=action, workspace=self.workspace, **fields), status)
+        if status == 200:
+            assert reply["folderProtocol"] == 1
+        return reply
 
 
 def exercise(root, host, proxy):
@@ -64,7 +67,8 @@ def exercise(root, host, proxy):
 
         current = profile(target.device("poll")["board"])
         assert current.get("folderPaging"), "Rebuild AidesServer with folder paging support"
-        version = current["access"]["fileVersion"]
+        assert not current.get("grant") and not current.get("folderRequest")
+        version = current["folderRevision"]
         resource = str(uuid.uuid4()).upper()
         grant = dict(id=resource, version=version, workspace=a.workspace, device=target.id, label="Fixture",
                      listing=items[:64], offset=0, more=True)
@@ -107,8 +111,8 @@ def exercise(root, host, proxy):
             second = browse(caller, 64)
             browse(c, 128)
             for operation in ("read", "rename"):
-                state = caller.call("/chats/" + chat + "/messages",
-                                    dict(text="Review synthetic files", modelID=model))
+                message = helpers["mock_turn"](model, "fixture", "Review synthetic files")
+                state = caller.call("/chats/" + chat + "/messages", message)
                 run = state["tasks"][-1]["id"]
                 for _ in range(100):
                     task = next(t for t in caller.call("/state")["tasks"] if t["id"] == run)
@@ -147,8 +151,11 @@ def exercise(root, host, proxy):
                     submit(other, "view", done, status=403)
                     assert submit(caller, "view", done) == fields["data"]
             print("PASS HTTPS independent browsing, item 65 read and rename plan, cross-device approval")
-        c.device("access", edit=dict(action="clearFolder", target=target.id,
-                                     revision=profile(original)["access"]["fileVersion"]))
+        cleared = c.device("access", edit=dict(action="clearFolder", target=target.id,
+                                               revision=profile(original)["folderRevision"]))
+        after = profile(cleared["board"])
+        assert not after.get("grant") and after["samplingID"] == current["samplingID"]
+        assert after["folderRevision"] != profile(original)["folderRevision"]
         caller.device("planFromPage", status=409, **plan)
 
 
