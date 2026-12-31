@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum DesktopSurface {
@@ -123,6 +124,44 @@ struct DesktopIconButtonStyle: ButtonStyle {
             }
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
+    }
+}
+
+/// A single material spans the rail and list. AppKit handles activation,
+/// screen changes and live resize without a SwiftUI notification observer.
+private struct DesktopNavigationMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+struct DesktopNavigationBackground: View {
+    let expanded: Bool
+    let reduceTransparency: Bool
+    let palette: DesktopPalette
+
+    var body: some View {
+        Group {
+            if !expanded {
+                palette.surface.color
+            } else if reduceTransparency || palette.increased {
+                palette.sidebar.color
+            } else {
+                DesktopNavigationMaterial()
+                    .overlay {
+                        if !palette.dark { Color.white.opacity(0.63) }
+                    }
+                    .transition(.identity)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

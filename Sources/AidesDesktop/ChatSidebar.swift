@@ -271,7 +271,7 @@ struct SidebarListRow<Content: View>: View {
                         }
                     }
             } else if let shortcut {
-                button.focused($focusedControl, equals: .row).focusable(true).modifier(shortcut)
+                button.modifier(SidebarPageInteraction(shortcut: shortcut, selected: selected))
             } else {
                 button.focused($focusedControl, equals: .row)
             }

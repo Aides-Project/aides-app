@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SwiftUI
 import Testing
 @testable import AidesDesktop
@@ -36,6 +36,7 @@ struct DesktopThemeTests {
         #expect(choices.map { $0.title(in: .english) } == ["Sunlit Isle", "Blueprint", "Study"])
         #expect(choices.map { $0.title(in: .simplifiedChinese) } == ["晴屿", "蓝图", "书房"])
         var values = EnvironmentValues()
+        values.appearsActive = true
         for mode in DesktopAppearance.allCases {
             for system in [ColorScheme.light, .dark] {
                 values.colorScheme = mode.colorScheme ?? system
@@ -51,7 +52,8 @@ struct DesktopThemeTests {
         }
     }
 
-    @Test func allThemeRolesAndControlStatesMeetContrastTargets() {
+    @Test(arguments: [true, false])
+    func allThemeRolesAndControlStatesMeetContrastTargets(active: Bool) {
         func resolve(_ color: Color) -> DesktopPalette.RGB {
             let value = color.resolve(in: EnvironmentValues())
             #expect(value.opacity == 1)
@@ -60,7 +62,7 @@ struct DesktopThemeTests {
         for theme in DesktopTheme.allCases {
             for dark in [false, true] {
                 for increased in [false, true] {
-                    let p = theme.palette(dark: dark, increased: increased)
+                    let p = DesktopPalette(theme: theme, dark: dark, active: active, increased: increased)
                     for fill in [p.surface, p.sidebar, p.shade, p.selection.fill, p.hover.fill, p.bubble.fill] {
                         for ink in [p.text.color, p.secondary.color, p.link, p.warning, p.deletion, p.addition] {
                             #expect(resolve(ink).contrast(with: fill) >= 4.5)
@@ -87,5 +89,70 @@ struct DesktopThemeTests {
         #expect(DesktopTypography().controlHeight(28) == 28)
         #expect(DesktopTypography(ui: 20).controlHeight(28) == 35)
         #expect(DesktopTypography(ui: 20, code: 26, content: 28).controlHeight(28) == 35)
+    }
+
+    /// Exercise the real AppKit layer without activating a window, sampling
+    /// another app, changing display settings, or switching Spaces.
+    @MainActor
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WINDOW_STYLE"] == "1"))
+    func navigationUsesOneStableBehindWindowLayerOnlyWhenExpanded() async throws {
+        _ = NSApplication.shared
+        let size = NSSize(width: 248, height: 240)
+        let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        func panel(_ theme: DesktopTheme, dark: Bool, active: Bool = true,
+                   expanded: Bool = true, reduced: Bool = false, increased: Bool = false) -> some View {
+            let palette = DesktopPalette(theme: theme, dark: dark, active: active, increased: increased)
+            return DesktopNavigationBackground(expanded: expanded, reduceTransparency: reduced, palette: palette)
+                .frame(width: size.width, height: size.height)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.appearsActive, active)
+        }
+        let host = NSHostingView(rootView: panel(.sunlitIsle, dark: false))
+        window.contentView = host
+        func layers() async throws -> [NSVisualEffectView] {
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            var views: [NSView] = [host]
+            var matches: [NSVisualEffectView] = []
+            while let item = views.popLast() {
+                if let effect = item as? NSVisualEffectView { matches.append(effect) }
+                views += item.subviews
+            }
+            return matches
+        }
+        for theme in DesktopTheme.allCases {
+            for dark in [false, true] {
+                host.rootView = panel(theme, dark: dark)
+                let effects = try await layers()
+                try #require(effects.count == 1)
+                let effect = effects[0]
+                #expect(effect.material == .sidebar)
+                #expect(effect.blendingMode == .behindWindow)
+                #expect(effect.state == .followsWindowActiveState)
+                #expect(effect.bounds.size == size)
+                host.rootView = panel(theme, dark: dark, active: false)
+                #expect(try await layers() == [effect])
+                host.rootView = panel(theme, dark: dark)
+                #expect(try await layers() == [effect])
+                // Simulate one notification sequence. This checks layer
+                // identity only, not physical fullscreen compositing.
+                for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+                             NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+                    NotificationCenter.default.post(name: name, object: window)
+                }
+                #expect(try await layers() == [effect])
+                host.rootView = panel(theme, dark: dark, expanded: false)
+                #expect(try await layers().isEmpty)
+                host.rootView = panel(theme, dark: dark, reduced: true)
+                #expect(try await layers().isEmpty)
+                host.rootView = panel(theme, dark: dark, increased: true)
+                #expect(try await layers().isEmpty)
+            }
+        }
+        #expect(!window.isVisible)
     }
 }

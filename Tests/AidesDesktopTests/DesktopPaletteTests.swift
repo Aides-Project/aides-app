@@ -19,9 +19,9 @@ struct DesktopPaletteTests {
                        RGB(1, 0.22, 0.18), RGB(0.5, 0.5, 0.52)]
         var minText = 21.0, minFocus = 21.0
         for accent in accents {
-            for flags in 0..<4 {
+            for flags in 0..<8 {
                 let palette = DesktopPalette(accent: accent, dark: flags & 1 != 0,
-                                             increased: flags & 2 != 0)
+                                             active: flags & 2 != 0, increased: flags & 4 != 0)
                 var pairs = [palette.bubble, palette.selection, palette.hover]
                 for state in 0..<32 {
                     pairs.append(palette.action(hovered: state & 1 != 0, pressed: state & 2 != 0,
@@ -79,16 +79,32 @@ struct DesktopPaletteTests {
         }
     }
 
-    @Test func activationDoesNotRecolorTheWorkspace() {
+    @MainActor
+    @Test func accentAndSelectionLoseSaturationAndRecoverWhenTheWindowReactivates() {
+        func chroma(_ color: RGB) -> Double {
+            max(color.r, color.g, color.b) - min(color.r, color.g, color.b)
+        }
         var values = EnvironmentValues()
-        values.desktopAccent = DesktopAccent(.purple)
-        for scheme in [ColorScheme.light, .dark] {
-            values.colorScheme = scheme
-            values.appearsActive = true
-            let active = values.desktopPalette
-            values.appearsActive = false
-            #expect(values.desktopPalette == active)
-            #expect(active.dark == (scheme == .dark))
+        let themes = DesktopTheme.allCases.map(DesktopAccent.init(theme:))
+        for accent in themes + [DesktopAccent(.purple)] {
+            values.desktopAccent = accent
+            for scheme in [ColorScheme.light, .dark] {
+                values.colorScheme = scheme
+                values.appearsActive = true
+                let active = values.desktopPalette
+                values.appearsActive = false
+                let inactive = values.desktopPalette
+                #expect(chroma(inactive.accent) < chroma(active.accent))
+                #expect(chroma(inactive.selection.fill) < chroma(active.selection.fill))
+                #expect(inactive.action() != active.action())
+                #expect(inactive.bubble != active.bubble)
+                #expect(inactive.action(destructive: true) == active.action(destructive: true))
+                #expect(inactive.text == active.text)
+                #expect(inactive.surface == active.surface)
+                #expect(ChatPaper(palette: inactive) == ChatPaper(palette: active))
+                values.appearsActive = true
+                #expect(values.desktopPalette == active)
+            }
         }
     }
 

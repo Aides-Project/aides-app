@@ -5,6 +5,21 @@ import SwiftUI
 import Testing
 @testable import AidesDesktop
 
+/// Keep ImageRenderer samples in the palette's sRGB space. NSBitmapImageRep
+/// colorAt can reinterpret a CGImage in the device profile before conversion.
+@MainActor
+func desktopSample(_ image: CGImage, x: Int, y: Int) throws -> NSColor {
+    let patch = try #require(image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+        bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setBlendMode(.copy)
+    context.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let pixel = try #require(context.data?.assumingMemoryBound(to: UInt8.self))
+    return NSColor(srgbRed: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255,
+                   blue: CGFloat(pixel[2]) / 255, alpha: CGFloat(pixel[3]) / 255)
+}
+
 @MainActor
 struct ApprovalMenuTests {
     @Test func explicitApprovalIsScopedToOneDraftAndDoesNotStartAnOperation() async throws {
@@ -148,18 +163,70 @@ struct ApprovalMenuTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
-    func chatAndSidebarDrawUniformOpaqueSurfaces() throws {
-        for scheme in [ColorScheme.light, .dark] {
+    func chatPaperUsesPointSpacingAndFadesBehindTheReadingColumn() throws {
+        for theme in DesktopTheme.allCases {
+            for dark in [false, true] {
+                for scale in [CGFloat(1), 2] {
+                    func contrast(increased: Bool) throws -> CGFloat {
+                        let palette = theme.palette(dark: dark, increased: increased)
+                        let view = ChatPaper(palette: palette)
+                            .frame(width: 264, height: 224)
+                            .environment(\.displayScale, scale)
+                        let renderer = ImageRenderer(content: view)
+                        renderer.scale = scale
+                        let pixels = try #require(renderer.cgImage)
+                        func sample(_ x: Int, _ y: Int = 112) throws -> CGFloat {
+                            let color = try desktopSample(pixels, x: x * Int(scale), y: y * Int(scale))
+                            #expect(color.alphaComponent == 1)
+                            return color.redComponent
+                        }
+                        let edge = try sample(12), adjacent = try sample(36)
+                        let center = try sample(132), bottom = try sample(12, 208)
+                        let paper = try sample(24)
+                        #expect(abs(paper - palette.chat.r) < 0.01)
+                        #expect(dark ? edge > paper : edge < paper)
+                        #expect(abs(edge - paper) > abs(adjacent - paper))
+                        #expect(abs(adjacent - paper) > abs(center - paper))
+                        #expect(abs(bottom - paper) < abs(edge - paper))
+                        // Check the next 24 pt interval and its gap. Compare
+                        // positions and contrast, not subpixel edge coverage.
+                        let previous = try sample(12, 88)
+                        let gap = try sample(12, 100)
+                        #expect(abs(gap - paper) < 0.01)
+                        #expect(dark ? previous > gap : previous < gap)
+                        #expect(abs(previous - gap) > abs(center - paper))
+                        return abs(edge - paper)
+                    }
+                    let regular = try contrast(increased: false)
+                    let increased = try contrast(increased: true)
+                    #expect(increased > 0 && increased < regular)
+                }
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
+    func collapsedAndAccessibilityBackgroundsStayUniformAndOpaque() throws {
+        for theme in DesktopTheme.allCases {
             for scale in [CGFloat(1), 2] {
-                for color in [DesktopSurface.chat(in: scheme), DesktopSurface.sidebar(in: scheme)] {
-                    let renderer = ImageRenderer(content: color.frame(width: 264, height: 224))
-                    renderer.scale = scale
-                    let pixels = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-                    let center = try #require(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2))
-                    #expect(center.alphaComponent == 1)
-                    for (x, y) in [(12, 112), (24, 112), (36, 112), (132, 208)] {
-                        let pixel = try #require(pixels.colorAt(x: x * Int(scale), y: y * Int(scale)))
-                        #expect(pixel == center)
+                for dark in [false, true] {
+                    for (expanded, reduced, increased) in [(false, false, false), (true, true, false), (true, false, true)] {
+                        let palette = theme.palette(dark: dark, increased: increased)
+                        let background = DesktopNavigationBackground(expanded: expanded, reduceTransparency: reduced,
+                                                                       palette: palette)
+                        let renderer = ImageRenderer(content: background.frame(width: 264, height: 224))
+                        renderer.scale = scale
+                        let pixels = try #require(renderer.cgImage)
+                        let center = try desktopSample(pixels, x: pixels.width / 2, y: pixels.height / 2)
+                        let expected = expanded ? palette.sidebar : palette.surface
+                        #expect(center.alphaComponent == 1)
+                        #expect(abs(center.redComponent - expected.r) < 0.01)
+                        #expect(abs(center.greenComponent - expected.g) < 0.01)
+                        #expect(abs(center.blueComponent - expected.b) < 0.01)
+                        for (x, y) in [(12, 112), (24, 112), (36, 112), (132, 208)] {
+                            let pixel = try desktopSample(pixels, x: x * Int(scale), y: y * Int(scale))
+                            #expect(pixel == center)
+                        }
                     }
                 }
             }
@@ -169,6 +236,118 @@ struct ApprovalMenuTests {
 
 #if DEBUG
 extension ApprovalMenuTests {
+    private final class PaperWindow: NSWindow {
+        override var occlusionState: NSWindow.OcclusionState { [.visible] }
+    }
+
+    private final class PaperHost<Content: View>: NSHostingView<Content> {
+        private(set) var draws = 0
+        private(set) var layouts = 0
+
+        override func draw(_ dirtyRect: NSRect) {
+            draws += 1
+            super.draw(dirtyRect)
+        }
+
+        override func layout() {
+            layouts += 1
+            super.layout()
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
+    func paperKeepsItsViewportCoordinatesAcrossDraftScrollAndReplyUpdates() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace(preview: true)
+        let model = ModelProfile(name: "Test model", kind: .mock, endpoint: "", model: "paper-fixture")
+        workspace.state = AppState()
+        workspace.state.models = [model]
+        let suite = "AidesDesktopTests.paper.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let size = CGSize(width: 960, height: 560)
+        for dark in [false, true] {
+            let theme: DesktopTheme = dark ? .blueprint : .study
+            let blank = Chat(title: "Draft", role: .task)
+            var chat = Chat(title: "Meeting notes", role: .task)
+            chat.modelID = model.id
+            chat.messages = (1...12).flatMap { index in
+                [Message("Item \(index)", role: .user), Message("Reviewed item \(index).", role: .assistant)]
+            }
+            workspace.state.chats = [chat]
+            func viewport(_ value: Chat) -> some View {
+                let draft = ChatView.Composition(selectModel: { _ in }, send: { _, _, _, _ in
+                    Issue.record("Unexpected submission from a paper test")
+                })
+                return ChatView(workspace: workspace, chat: value, draft: .constant(""),
+                                draftAttachments: .constant([]), composition: value.messages.isEmpty ? draft : nil)
+                    .id(value.id)
+                    .frame(width: size.width, height: size.height)
+                    .background { ChatPaper(palette: theme.palette(dark: dark)).equatable() }
+                    .scrollContentBackground(.hidden)
+                    .environment(\.desktopAccent, DesktopAccent(theme: theme))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                    .defaultAppStorage(defaults)
+            }
+            let host = PaperHost(rootView: viewport(blank))
+            let window = PaperWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled,
+                                     backing: .buffered, defer: false)
+            window.contentView = host
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+            defer { window.close() }
+            func capture(_ name: String) async throws -> [CGFloat] {
+                try await Task.sleep(for: .milliseconds(180))
+                host.layoutSubtreeIfNeeded()
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                if let path = ProcessInfo.processInfo.environment["AIDES_DESKTOP_RESTORE_PROOF"] {
+                    let directory = URL(fileURLWithPath: path, isDirectory: true)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                    try png.write(to: directory.appending(path: "\(theme.rawValue)-\(name).png"))
+                }
+                // The right margin is outside the text, timeline and scroll bar.
+                return try [924, 936, 900].map { x in
+                    let point = bitmap.colorAt(x: x * bitmap.pixelsWide / 960, y: 112 * bitmap.pixelsHigh / 560)
+                    return try #require(point?.usingColorSpace(.sRGB)).redComponent
+                }
+            }
+            let paper = try await capture("draft")
+            #expect(abs(paper[0] - paper[1]) > 0.02)
+            host.rootView = viewport(chat)
+            #expect(try await capture("chat") == paper)
+            var views: [NSView] = [host]
+            var scrolls: [NSScrollView] = []
+            while let view = views.popLast() {
+                if let scroll = view as? NSScrollView { scrolls.append(scroll) }
+                views += view.subviews
+            }
+            let scroll = try #require(scrolls.first { ($0.documentView?.bounds.height ?? 0) > size.height })
+            let clip = scroll.contentView
+            let start = clip.bounds.minY
+            clip.scroll(to: CGPoint(x: 0, y: start > 120 ? 13 : 193))
+            scroll.reflectScrolledClipView(clip)
+            #expect(try await capture("scrolled") == paper)
+            #expect(abs(clip.bounds.minY - start) > 100)
+            workspace.state.chats[0].messages.append(Message("The review is complete.", role: .assistant))
+            host.rootView = viewport(workspace.state.chats[0])
+            #expect(try await capture("updated") == paper)
+            #expect(workspace.state.metrics.requests == 0)
+            if !dark {
+                // Observe one idle interval without forcing display. AppKit may coalesce
+                // callbacks or skip drawing an invisible window, so report raw counts only.
+                let before = (draw: host.draws, layout: host.layouts)
+                let idle = ContinuousClock.now
+                try await Task.sleep(for: .milliseconds(300))
+                print("Paper host idle \(idle.duration(to: .now)): draws \(host.draws - before.draw), "
+                      + "layouts \(host.layouts - before.layout), counts before interval \(before)")
+            }
+        }
+    }
+
     enum Scenario: CaseIterable, Sendable { case existing, draft, draftConflict, changedBeforeSend }
 
     @Test(.timeLimit(.minutes(1)), arguments: Scenario.allCases)

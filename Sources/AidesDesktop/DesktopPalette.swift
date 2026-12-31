@@ -19,6 +19,14 @@ struct DesktopPalette: Equatable, Sendable {
             RGB(r + fraction * (other.r - r), g + fraction * (other.g - g), b + fraction * (other.b - b))
         }
 
+        /// Use the original neutral accent for background windows. Theme
+        /// swatches like a pale selection need to keep their own brightness.
+        fileprivate func windowTint(active: Bool, accent: Bool = false) -> RGB {
+            guard !active else { return self }
+            let gray = r * 0.2126 + g * 0.7152 + b * 0.0722
+            return mix(accent ? RGB(0.48, 0.48, 0.50) : RGB(gray, gray, gray), 0.72)
+        }
+
         private var luminance: Double {
             func linear(_ c: Double) -> Double {
                 c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
@@ -45,40 +53,40 @@ struct DesktopPalette: Equatable, Sendable {
     let increased: Bool
     let dark: Bool
 
-    init(theme: DesktopTheme, dark: Bool, increased: Bool = false) {
+    init(theme: DesktopTheme, dark: Bool, active: Bool = true, increased: Bool = false) {
         let colors = theme.swatches(dark: dark)
         self.theme = theme
         self.dark = dark
         self.increased = increased
         surface = colors.surface
-        sidebar = colors.sidebar
+        sidebar = colors.sidebar.windowTint(active: active)
         text = colors.text
         secondarySeed = colors.secondary
-        accent = colors.accent
-        selectionFill = colors.selection
-        shade = colors.shade
-        edge = increased ? colors.surface.mix(colors.text, 0.55) : colors.edge
-        glyph = colors.glyph
-        linkSeed = colors.link
-        focusSeed = colors.focus
+        accent = colors.accent.windowTint(active: active, accent: true)
+        selectionFill = colors.selection.windowTint(active: active)
+        shade = colors.shade.windowTint(active: active)
+        edge = increased ? colors.surface.mix(colors.text, 0.55) : colors.edge.windowTint(active: active)
+        glyph = colors.glyph.windowTint(active: active)
+        linkSeed = colors.link.windowTint(active: active)
+        focusSeed = colors.focus.windowTint(active: active)
     }
 
     // Explicit accent injection for stand-alone renderers and their tests.
-    init(accent: RGB, dark: Bool, increased: Bool = false) {
+    init(accent: RGB, dark: Bool, active: Bool = true, increased: Bool = false) {
         theme = .sunlitIsle
         self.dark = dark
         self.increased = increased
         surface = dark ? RGB(0.10, 0.10, 0.11) : RGB(1, 1, 1)
         text = dark ? RGB(0.97, 0.97, 0.98) : RGB(0.10, 0.10, 0.11)
-        self.accent = accent
+        self.accent = accent.windowTint(active: active, accent: true)
         sidebar = surface.mix(text, 0.05)
         shade = sidebar
         edge = surface.mix(text, increased ? 0.55 : 0.14)
         secondarySeed = surface.mix(text, 0.65)
         glyph = text
-        linkSeed = accent
-        focusSeed = accent
-        selectionFill = surface.mix(accent, increased ? 0.18 : 0.16)
+        linkSeed = self.accent
+        focusSeed = self.accent
+        selectionFill = surface.mix(self.accent, increased ? 0.18 : 0.16)
     }
 
     func readable(_ hue: RGB, on fill: RGB, target: Double, minimumMix: Double) -> RGB {
@@ -149,15 +157,15 @@ struct DesktopAccent: Equatable, Sendable {
 extension EnvironmentValues {
     @Entry var desktopAccent = DesktopAccent(theme: .sunlitIsle)
 
-    // Activation changes during Space transitions. Leave focus indications to
-    // individual controls so switching windows doesn't recolor the workspace.
+    // A sheet and its parent can have different activation states.
     var desktopPalette: DesktopPalette {
         let dark = colorScheme == .dark
         if let theme = desktopAccent.theme {
-            return theme.palette(dark: dark, increased: colorSchemeContrast == .increased)
+            return DesktopPalette(theme: theme, dark: dark, active: appearsActive,
+                                  increased: colorSchemeContrast == .increased)
         }
         return DesktopPalette(accent: dark ? desktopAccent.dark : desktopAccent.light,
-                              dark: dark, increased: colorSchemeContrast == .increased)
+                              dark: dark, active: appearsActive, increased: colorSchemeContrast == .increased)
     }
 }
 
