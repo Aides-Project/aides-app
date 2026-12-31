@@ -1047,5 +1047,34 @@
         "模型无法生成可选的格式化视图时，仍可阅读纯文本答复。"
       ]
     }
+  },
+  {
+    "version": "0.9.2",
+    "en": {
+      "added": [
+        "The Mac installer now uses lossless LZMA compression. Aides checks both the previous and new disk image formats in its update tests."
+      ],
+      "improved": [
+        "The desktop app and its helpers take up less space. Local models keep the same MLX runtime settings.",
+        "The bundled Office helper is smaller and still works offline with Word documents, Excel spreadsheets and PowerPoint presentations."
+      ],
+      "fixed": [
+        "The file conversion helper no longer includes unrelated parts of the app that made downloads larger.",
+        "Release packages no longer include unnecessary debugging symbols in the app and its native helpers."
+      ]
+    },
+    "zh": {
+      "added": [
+        "Mac 安装包改用无损 LZMA 压缩。更新测试同时覆盖新旧两种磁盘映像格式。"
+      ],
+      "improved": [
+        "桌面应用和辅助程序占用的空间更少，本地模型的 MLX 运行设置保持不变。",
+        "内置 Office 辅助程序体积更小，仍可离线处理 Word 文档、Excel 表格和 PowerPoint 演示文稿。"
+      ],
+      "fixed": [
+        "文件转换工具不再打包无关的应用模块，减少了不必要的下载内容。",
+        "正式安装包已去除应用和原生辅助程序中多余的调试符号。"
+      ]
+    }
   }
 ]
