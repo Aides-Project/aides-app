@@ -73,7 +73,7 @@ requires confirmation. Older clients without Sparkle use the latest stable
 [GitHub Release](https://github.com/Aides-Project/aides-app/releases/latest)
 to download a matching DMG manually.
 
-Versions 0.6.0 through 0.9.0 keep the same GitHub feed and check the GitHub Releases API
+Versions 0.6.0 through 0.9.1 keep the same GitHub feed and check the GitHub Releases API
 when Sparkle is unavailable. They use ad hoc signing without Apple notarization.
 The first notarized transition release must keep both GitHub entry points
 working. Its signed appcast points to the same DMG on the download domain.
@@ -185,7 +185,7 @@ node --test scripts/macos/deliver/*.test.mjs
 ```
 
 On Apple silicon, CI builds inert test applications in a temporary directory.
-They exercise the GitHub feeds for 0.7.4 (16), 0.8.0 (17), 0.8.1 (19), 0.8.2 (20), 0.8.3 (21), 0.8.4 (22), 0.8.5 (23), 0.8.6 (24) and 0.9.0 (25).
+They exercise the GitHub feeds for 0.7.4 (16), 0.8.0 (17), 0.8.1 (19), 0.8.2 (20), 0.8.3 (21), 0.8.4 (22), 0.8.5 (23), 0.8.6 (24), 0.9.0 (25) and 0.9.1 (26).
 Separate fixtures simulate a production transition and a later release. Sparkle signs and verifies
 the test disk images and feeds. An independent Ed25519 check rejects the test releases under the production
 public key. The test never installs a package or writes to Keychain.
@@ -195,11 +195,11 @@ AIDES_ENABLE_SPARKLE=1 swift package --force-resolved-versions resolve
 node scripts/macos/deliver/sparkle-check.mjs
 ```
 
-## GitHub release for 0.9.0
+## GitHub release for 0.9.1
 
-Only `0.9.0` and `v0.9.0` select `AIDES_RELEASE_CHANNEL=github`. Push one tag
+Only `0.9.1` and `v0.9.1` select `AIDES_RELEASE_CHANNEL=github`. Push one tag
 after the exact default-branch commit passes CI. The workflow checks the
-signed 0.8.6 (24) predecessor, assigns a build of at least 25 and uses
+signed 0.9.0 (25) predecessor, assigns a build of at least 26 and uses
 the existing Sparkle key pair in `macos-release`. The app uses ad hoc signing.
 Keep the release record in the workflow artifact for delivery retries.
 The original [0.8.1 English notes](deliver/0.8.1.md) are archival. For new

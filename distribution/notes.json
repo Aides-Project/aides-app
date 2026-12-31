@@ -996,5 +996,56 @@
         "主机无法满足指定的来源限制时，会保留草稿，不会扩大访问范围后发送。"
       ]
     }
+  },
+  {
+    "version": "0.9.1",
+    "en": {
+      "added": [
+        "Ask for a separate check of each document you’ve approved. Supported local and API models can combine the findings in one answer with citations to the original documents.",
+        "Choose a target Mac for one message from the + menu. You can request a folder on that Mac or select one there for the current Area and project.",
+        "Review and approve a specific file operation from either paired Mac. Folder access and permission to share data with a model remain separate decisions.",
+        "Recognize your Mac by its model icon in server, device, storage and execution views. Paired Macs can show their own hardware profiles."
+      ],
+      "improved": [
+        "Paired Macs support device files and system monitoring without separate capability switches. Pairing alone does not share a folder or start collecting readings.",
+        "Aides can follow several pages of chat history, workspace search results and component records before answering a question.",
+        "Local models can filter a table by one column and return a value from another. Replies distinguish a skipped lookup from a permission denial.",
+        "Resume paused work with the original model and review changes to the request before the next action runs.",
+        "Chat approval menus now start with the available choices. High-risk actions still require confirmation.",
+        "Navigate the sidebar with the keyboard and use the same send icon in chat, follow-ups and Home."
+      ],
+      "fixed": [
+        "A model change on another Mac can no longer silently redirect a message that you prepared for a different model.",
+        "An interrupted send now checks for an existing result before retrying, so a confirmed action is not repeated.",
+        "Long local generations now report progress while MLX is working, reducing false timeouts during an active reply.",
+        "Document citations stay with the findings they support when multiple checks finish in a different order.",
+        "Local table results now identify the workspace tool that supplied the data instead of showing a device alias.",
+        "Plain-text answers remain readable when a model cannot produce an optional formatted view."
+      ]
+    },
+    "zh": {
+      "added": [
+        "可要求逐份核查已批准的文档。支持此功能的本地和 API 模型可将结果汇总到同一答复，并引用原始文档。",
+        "在「+」菜单中为单条消息选择目标 Mac。可请求该 Mac 上的文件夹，或在目标 Mac 上为当前领域和项目选择文件夹。",
+        "在任一配对 Mac 上均可审核并批准具体文件操作。访问文件夹和向模型共享数据仍需分别授权。",
+        "在服务器、设备、存储和执行视图中通过机型图标辨认 Mac。配对 Mac 可显示各自的机型。"
+      ],
+      "improved": [
+        "配对 Mac 无需再单独开启设备文件和系统监控功能。仅完成配对不会共享文件夹，也不会开始采集读数。",
+        "答复前，Aides 可连续查阅多页聊天历史、工作区搜索结果和组件记录。",
+        "本地模型可按一列筛选表格并返回另一列的值。答复会区分未执行查找和没有访问权限。",
+        "继续暂停的任务时沿用原模型，并在执行下一步操作前重新核对请求变更。",
+        "聊天审批菜单优先显示可选操作，高风险操作仍需确认。",
+        "改进了侧栏键盘导航，聊天、追问和主页使用统一的发送图标。"
+      ],
+      "fixed": [
+        "另一台 Mac 上的模型切换不再导致待发消息被悄然转交给其他模型。",
+        "发送中断后，重试前会检查已有结果，避免重复执行已确认完成的操作。",
+        "MLX 在生成长答复时持续报告进度，减少仍在生成时被误判为超时的情况。",
+        "多份文档的核查顺序与完成顺序不同时，引用仍会对应各自支持的结论。",
+        "本地表格结果现在标明提供数据的工作区工具，不再误显示为设备别名。",
+        "模型无法生成可选的格式化视图时，仍可阅读纯文本答复。"
+      ]
+    }
   }
 ]
