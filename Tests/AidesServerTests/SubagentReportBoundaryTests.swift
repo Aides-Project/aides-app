@@ -69,6 +69,44 @@ struct SubagentReportBoundaryTests {
         }
     }
 
+    @Test func documentChecksRequireOneLiveApprovedSetOfSources() throws {
+        let menu = ["D1", "D3", "D10"]
+        let valid = #"{"check":["D10","D1"]}"#
+        let jobs = try #require(try SubagentProtocol.spawn(valid, local: true, continuing: true, documents: menu))
+        #expect(jobs.compactMap(\.source) == ["D1", "D10"])
+        #expect(jobs.allSatisfy { $0.goal == "Check this document" && $0.read == nil })
+        let single = try #require(try SubagentProtocol.spawn(#"{"check":["D3"]}"#, local: true,
+                                                              continuing: true, documents: menu))
+        #expect(single.count == 1 && single.first?.source == "D3")
+        for (local, continuing, visible) in [(false, true, menu), (true, false, menu), (true, true, []),
+                                            (true, true, ["D1"]), (true, true, ["D1","D1","D10"])] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.spawn(valid, local: local, continuing: continuing, documents: visible)
+            }
+        }
+        #expect(try SubagentProtocol.spawn(#"{"action":"answer"}"#, local: true,
+                                          continuing: true, documents: menu) == nil)
+    }
+
+    @Test func noPartialCheckFromMalformedOrMixedActions() throws {
+        let sources = ["D1", "D3"]
+        for raw in [
+            #"{"check":[]}"#, #"{"check":null}"#, #"{"check":"D1"}"#,
+            #"{"check":["D1","D1"]}"#, #"{"check":["D1","\u00441"]}"#,
+            #"{"check":["D1","D2"]}"#, #"{"check":["D1","message"]}"#,
+            #"{"check":["D1"," D3"]}"#, #"{"check":["D1",{"source":"D3","goal":"secret"}]}"#,
+            #"{"check":["D1"],"check":["D3"]}"#, #"{"check":["D1"],"action":"display"}"#,
+            #"{"check":["D1"],"requests":[]}"#, #"{"check":["D1"],"spawn":{"D3":"Read"}}"#,
+            #"{"check":["D1"],"goal":"override"}"#, #"{"check":["D1"]} note"#,
+            #"{"action":"check","check":["D1"]}"#, #"{"check":["D1"],"action":"answer"}"#
+        ] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.spawn(raw, local: true, continuing: true, documents: sources)
+            }
+        }
+        #expect(!SubagentProtocol.invalidChoiceEnvelope(#"{"check":["D1"],"action":"display"}"#, documents: sources))
+    }
+
     @Test func keyedDocumentsAreScopedAndAtomic() throws {
         let selected = ["D1", "D3"]
         let valid = #"{"spawn":{"D3":"Read final total","D1":"Read original count"}}"#

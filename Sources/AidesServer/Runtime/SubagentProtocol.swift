@@ -27,7 +27,7 @@ enum SubagentProtocol {
            !entries.isEmpty, entries.allSatisfy({ documents.contains($0.key) && $0.value.objectValue != nil }) {
             return true
         }
-        return fields["action"] != nil && fields["requests"] == nil && fields["spawn"] == nil &&
+        return fields["action"] != nil && fields["requests"] == nil && fields["spawn"] == nil && fields["check"] == nil &&
             fields != ["action": .string("answer")]
     }
 
@@ -51,6 +51,24 @@ enum SubagentProtocol {
     static func spawn(_ output: String, local: Bool, continuing: Bool = false,
                       documents: [String] = []) throws -> [Assignment]? {
         let fields = try object(output)
+        // "check" explicitly requests the same single-source fact check
+        // for each named document. No target or goal is taken from data.
+        if let check = fields["check"] {
+            guard local, continuing, fields.count == 1, let ids = check.arrayValue,
+                  !ids.isEmpty, ids.count <= documents.count else { throw Invalid() }
+            let menu = Set(documents)
+            guard menu.count == documents.count else { throw Invalid() }
+            var requested = Set<String>()
+            for id in ids {
+                guard let key = id.stringValue, key.wholeMatch(of: /D[1-9][0-9]*/) != nil,
+                      menu.contains(key), requested.insert(key).inserted else { throw Invalid() }
+            }
+            // Use the published order even for a reversed or sparse subset.
+            // Normal dispatch and restoration still validate every goal.
+            return documents.filter(requested.contains).map {
+                Assignment(goal: "Check this document", read: nil, source: $0)
+            }
+        }
         guard let value = fields["spawn"] else { return nil }
         // This syntax belongs to the live, reviewed on-device document
         // menu. Decode the complete object before selecting any worker.
