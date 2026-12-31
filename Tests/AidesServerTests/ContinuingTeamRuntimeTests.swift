@@ -1105,6 +1105,22 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(scenario, route: .mlx)
     }
 
+    @Test(arguments: Route.allCases)
+    func syntheticAPIObserverPairsEachDecisionAndReplyExactlyOnce(_ route: Route) async throws {
+        let events = Mutex<[UUID: [Bool]]>([:])
+        try await ModelGateway.$observeAPI.withValue({ id, frame, limit, answer in
+            #expect(ModelGateway.currentCallID == id)
+            #expect(frame.currentMessage.text == Self.question && limit > 0)
+            events.withLock { $0[id, default: []].append(answer != nil) }
+        }) {
+            try await exercise(.direct, route: route, window: 32_768)
+        }
+        let pairs = events.withLock { $0 }
+        #expect(pairs.count == (route == .api ? 2 : 0))
+        #expect(pairs.values.allSatisfy { $0 == [false, true] })
+        #expect(ModelGateway.currentCallID == nil)
+    }
+
     @Test(arguments: Route.allCases, [Scenario.direct, .invalid, .solo, .headlessSolo, .invalidAgain])
     func noWorkerStarted(_ route: Route, _ scenario: Scenario) async throws {
         try await exercise(scenario, route: route, window: 32_768)

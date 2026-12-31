@@ -14,6 +14,7 @@ struct ModelGateway: Sendable {
     @TaskLocal static var currentCallID: UUID?
     @TaskLocal static var observeStop: (@Sendable (UUID, String) -> Void)?
     @TaskLocal static var observeLocal: (@Sendable (UUID, ModelContext, Int, String?) -> Void)?
+    @TaskLocal static var observeAPI: (@Sendable (UUID, ModelContext, Int, String?) -> Void)?
     var completeBenchmarkReply = false
     // Only installed by the in-process synthetic receiver on its own gateway.
     // No environment switch, headers, credentials, or generated text.
@@ -165,11 +166,27 @@ struct ModelGateway: Sendable {
             }
         } else {
             let request = try await request(for: policy, input: input, purpose: purpose)
-            if purpose == .reply && policy.agentToolStep == nil {
-                output = try await guarded.generateStreaming(request, onText: onText)
-            } else {
-                output = try await guarded.generate(request)
+            let streaming = purpose == .reply && policy.agentToolStep == nil
+            @Sendable func sendPrepared() async throws -> ModelOutput {
+                if streaming { return try await guarded.generateStreaming(request, onText: onText) }
+                return try await guarded.generate(request)
             }
+            #if DEBUG
+            if model.kind == .openAI, let observer = Self.observeAPI {
+                // An in-process synthetic receiver sees only the public
+                // context and completion. Keep the actual dispatch guard.
+                output = try await Self.$currentCallID.withValue(id) {
+                    observer(id, request.context, request.maxOutputTokens, nil)
+                    let answer = try await sendPrepared()
+                    observer(id, request.context, request.maxOutputTokens, answer.text)
+                    return answer
+                }
+            } else {
+                output = try await sendPrepared()
+            }
+            #else
+            output = try await sendPrepared()
+            #endif
         }
         return CallResult(id: id, output: output)
     }
