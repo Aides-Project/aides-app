@@ -302,6 +302,40 @@ struct SubagentReportBoundaryTests {
         }
     }
 
+    @Test func restoredDocumentInstructionIsNeitherASiblingCopyNorAFollowUpGrant() throws {
+        let first = UUID(), second = UUID()
+        var trace = ContextTrace()
+        var dependencies = PlanDependencies()
+        var blocks = [ContextBlock]()
+        for (id, key, content) in [(first, "R1", "Blue."), (second, "R2", "This document is amber.")] {
+            trace.sources.append(.init(id: key, kind: .reference, location: .init(id, version: 1), label: key))
+            dependencies.blocks[key] = [.document(id, 1, .full)]
+            blocks.append(.init(.reference, citation: key, label: key, text: content))
+        }
+        let input = ModelContext(applicationInstructions: "Verify",
+                                 currentMessage: .init(role: .user, text: "Compare both."))
+            .including(blocks, localOnly: true, removalOrder: [])
+        let parent = ContextPlan(purpose: .reply, input: input, trace: trace, dependencies: dependencies)
+        let progress = SubagentProgress(id: UUID(), ordinal: 1, local: true, source: .document,
+                                        sourceOrdinal: 1, continuing: true)
+        var job = SubagentJob(progress: progress, material: .document(first), goal: "Check this document")
+        let old = try JSONEncoder().encode(job)
+        #expect(!String(decoding: old, as: UTF8.self).contains("fixedGoal"))
+        let custom = try JSONDecoder().decode(SubagentJob.self, from: old)
+        #expect(!custom.permitsAssignment(in: parent))
+
+        job.fixedGoal = .checkDocument
+        var restored = try JSONDecoder().decode(SubagentJob.self, from: JSONEncoder().encode(job))
+        #expect(restored.permitsAssignment(in: parent))
+        #expect(!restored.permitsGoal(restored.goal, in: parent))
+        #expect(!restored.permitsGoal("Include amber", in: parent))
+        restored.goal += "."
+        #expect(!restored.permitsAssignment(in: parent))
+        restored = job
+        restored.priorChecks.insert("earlier")
+        #expect(!restored.permitsAssignment(in: parent))
+    }
+
     @Test func revalidationBindsLocationVersionAndCitationNotTheDisplayName() throws {
         let first = SourceLocation(UUID(), version: 2, position: "1")
         let second = SourceLocation(UUID(), version: 3, position: "1")

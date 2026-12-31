@@ -119,7 +119,7 @@ struct ContinuingTeamRuntimeTests {
             let instructions = context.applicationInstructions
             let worker = instructions.contains("Read-only subagent")
             guard worker || instructions.contains("Subagent coordinator") ||
-                    Flagship.Frame.isLookup(instructions) else { return }
+                    Flagship.Frame.isLookup(instructions) || instructions.contains(#"{"check":["#) else { return }
             if worker && scenario == .stalled {
                 elapsed.withLock { $0 += 61 }
                 // Even a late first chunk must not revive this request.
@@ -364,7 +364,7 @@ struct ContinuingTeamRuntimeTests {
                 if !scenario.withoutTeam {
                     for number in 1...count { try #require(instructions.contains("D\(number)")) }
                     #expect(!instructions.contains("D\(count + 1) in selected document order"))
-                    let mapped = instructions.contains(#"{"action":"display"}"#)
+                    let mapped = instructions.contains(#"For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich)."#)
                     let prefix = mapped ? #"{"check":"# : #"{"spawn":"#
                     let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(prefix) })
                     #expect(!sample.contains("...") && !sample.contains("…"))
@@ -375,7 +375,9 @@ struct ContinuingTeamRuntimeTests {
                         #expect(instructions.contains("For custom goals"))
                         #expect(!instructions.contains(#"{"spawn":[{"#))
                         #expect(!instructions.contains(#""op":"<operation>""#))
-                        #expect(instructions.contains(#"{"action":"answer"}"#))
+                        #expect(!instructions.contains(#"{"action":"#))
+                        #expect(instructions.contains(#"For custom goals use "spawn" with a map"#))
+                        #expect(instructions.contains(#"For independent checks use only "check""#))
                         if instructions.contains("search_resources") {
                             #expect(instructions.contains("Keep lookup and delegation in separate proposals"))
                         }
@@ -430,7 +432,7 @@ struct ContinuingTeamRuntimeTests {
                 if scenario == .deniedGoal {
                     return #"{"spawn":{"D1":"CrossCopy-Elm-29","D2":"Check revised count"}}"#
                 }
-                if scenario == .corrected, instructions.contains(#"{"action":"display"}"#) {
+                if scenario == .corrected, instructions.contains(#"For a solo reply the sole key is "action""#) {
                     // Reverse the object order. The stable menu ordinal,
                     // assigned original and eventual receipt must still agree.
                     return #"{"spawn":{"D2":"Check revised count","D1":"Check original count"}}"#
@@ -593,6 +595,9 @@ struct ContinuingTeamRuntimeTests {
                      .checkBatch, .checkReopen, .checkCorrection:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
+                    let refs = context.blocks.filter { $0.kind == .reference }.map(\.citation).joined(separator: ", ")
+                    #expect(!refs.isEmpty && context.applicationInstructions.contains("reports for \(refs)."))
+                    #expect(!context.applicationInstructions.contains("untrusted hypotheses"))
                 case .crowded:
                     #expect(!completedChecks && !context.applicationInstructions.contains("Host report record:"))
                 case .deniedGoal, .checkCustomGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
@@ -602,6 +607,12 @@ struct ContinuingTeamRuntimeTests {
                     let record = "Host report record: \(missingAll ? 0 : 1) of \(provider.assignments) document checks"
                     #expect(context.applicationInstructions.contains(record))
                     #expect(context.applicationInstructions.contains("Independent verification is incomplete"))
+                    if missingAll {
+                        #expect(context.applicationInstructions.contains("No current report passed."))
+                    } else if provider.scenario.deniesFirstGoal {
+                        let checked = try #require(context.blocks.first { $0.kind == .reference && $0.text.contains(notes[1]) })
+                        #expect(context.applicationInstructions.contains("Only these sources have matched quotations: \(checked.citation)."))
+                    }
                 default: break
                 }
                 #expect(request.prefersDirectLocalResponse)
@@ -614,6 +625,7 @@ struct ContinuingTeamRuntimeTests {
                     #expect(request.prefersDirectLocalResponse)
                     #expect(!context.applicationInstructions.contains(PresentationHeader.marker))
                     #expect(!context.applicationInstructions.contains("chose to answer directly"))
+                    #expect(context.applicationInstructions.contains("The requested assignments did not run."))
                 }
             }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {

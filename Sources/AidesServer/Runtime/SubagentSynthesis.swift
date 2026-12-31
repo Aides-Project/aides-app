@@ -80,7 +80,11 @@ extension TurnSession {
                        return nil
                    })) == Set(selected),
                    let packet = staged.items.last, packet.required, packet.source.position == "subagents" {
-                    staged.documentChecks = (.init(packet.source, packet.text), jobs.count, completed.count)
+                    let verified = Set(completed.compactMap { job -> UUID? in
+                        if case let .document(id) = job.material { return id }
+                        return nil
+                    })
+                    staged.documentChecks = (.init(packet.source, packet.text), jobs.count, verified)
                 }
                 self = staged
                 return
