@@ -23,7 +23,6 @@ DESKTOP = {
     "com.apple.security.personal-information.location": True,
     "com.apple.security.personal-information.photos-library": True,
 }
-LANGUAGES = ("en", "zh-Hans")
 PROFILE = "embedded.provisionprofile"
 SERVICE_KEYS = {"AidesAppleServiceSigning", "AidesAppleServiceTeam", "AidesMusicKitEnabled",
                 "AidesWeatherKitEnabled", "AidesWeatherKitProfileSHA256", "AidesWeatherKitProfileExpires"}
@@ -155,6 +154,23 @@ def validate_info(info):
         require(int(info["CFBundleVersion"]) >= 27, "Aides 0.9.2 requires build 27 or later")
 
 
+def reviewed_strings(root):
+    """macOS permission prompts use separately reviewed InfoPlist.strings.
+
+    Never source a permission description from in-app message translations.
+    """
+    result = {}
+    for folder in sorted(root.glob("*.lproj")):
+        tag = folder.stem
+        file = folder / "InfoPlist.strings"
+        require(re.fullmatch(r"[a-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", tag)
+                and not folder.is_symlink() and folder.is_dir()
+                and not file.is_symlink() and file.is_file(), "Invalid privacy localization")
+        result[tag] = file
+    require({"en", "zh-Hans"} <= result.keys(), "Missing reviewed privacy localization")
+    return result
+
+
 def prepare(app, target):
     weather, music, profile, development = configuration()
     contents = app / "Contents"
@@ -173,11 +189,10 @@ def prepare(app, target):
         info["AidesWeatherKitProfileExpires"] = data["ExpirationDate"]
     if weather or music:
         plist.write_bytes(plistlib.dumps(info))
-    for locale in LANGUAGES:
-        name = locale + ".lproj"
-        directory = contents / "Resources" / name
+    for locale, file in reviewed_strings(HERE / "Resources").items():
+        directory = contents / "Resources" / (locale + ".lproj")
         directory.mkdir()
-        shutil.copyfile(HERE / "Resources" / name / "InfoPlist.strings", directory / "InfoPlist.strings")
+        shutil.copyfile(file, directory / "InfoPlist.strings")
     target.write_bytes(plistlib.dumps(grants))
 
 
@@ -192,10 +207,11 @@ def verify(app, *, configured=False):
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     validate_info(info)
     localized = {key: value for key, value in info.items() if key.endswith("UsageDescription")}
-    for locale in LANGUAGES:
-        name = locale + ".lproj"
-        path = contents / "Resources" / name / "InfoPlist.strings"
-        require(path.read_bytes() == (HERE / "Resources" / name / "InfoPlist.strings").read_bytes(),
+    expected = reviewed_strings(HERE / "Resources")
+    installed = reviewed_strings(contents / "Resources")
+    require(installed.keys() == expected.keys(), "Unexpected privacy localization")
+    for locale, path in installed.items():
+        require(path.read_bytes() == expected[locale].read_bytes(),
                 f"Unexpected privacy localization for {locale}")
         entries = plistlib.loads(output("/usr/bin/plutil", "-convert", "xml1", "-o", "-", path))
         require(set(entries) == set(localized) and all(v.strip() for v in entries.values()),

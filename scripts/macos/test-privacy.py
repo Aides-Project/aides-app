@@ -55,6 +55,23 @@ print(Bundle.main.object(forInfoDictionaryKey: "NSContactsUsageDescription") as?
 
 
 class ServiceConfiguration(unittest.TestCase):
+    def test_only_reviewed_privacy_directories_are_discovered(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for tag in ("en", "zh-Hans", "pt-PT"):
+                path = root / (tag + ".lproj")
+                path.mkdir()
+                (path / "InfoPlist.strings").write_text("fixture")
+            (root / "Language.ar.json").write_text("{}")
+            self.assertEqual(set(privacy["reviewed_strings"](root)), {"en", "zh-Hans", "pt-PT"})
+            (root / "fr.lproj").symlink_to(root / "pt-PT.lproj")
+            with self.assertRaisesRegex(ValueError, "privacy localization"):
+                privacy["reviewed_strings"](root)
+            (root / "fr.lproj").unlink()
+            (root / "en.lproj" / "InfoPlist.strings").unlink()
+            with self.assertRaisesRegex(ValueError, "privacy localization"):
+                privacy["reviewed_strings"](root)
+
     def test_location_purposes(self):
         info = plistlib.loads((here / "Info.plist").read_bytes())
         privacy["validate_info"](info)

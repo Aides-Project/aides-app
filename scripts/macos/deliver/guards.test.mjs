@@ -112,16 +112,24 @@ function image(t) {
 test('both desktop bundle layouts require every translation in the active resource directory',mac,t=>{
   const {dir,run} = fixture(t)
   const source = join(desktop,'Resources')
-  const name = 'AccountMetadata.zh-Hans.json'
+  const name = 'Language.en.json'
   for (const nested of [false,true]) {
     const bundle = join(dir,nested ? 'mac.bundle' : 'flat.bundle')
     const resources = nested ? join(bundle,'Contents/Resources') : bundle
     copyDesktop(resources)
-    if (nested) cpSync(join(source,name),join(bundle,name))
     const verify = () => run('verify-desktop-resources.sh',[bundle])
     const valid = verify()
     assert.equal(valid.status,0,valid.stderr)
     assert.match(valid.stdout,/Verified artwork seed/)
+    const unexpected = join(resources,'Language.pt-QM.json')
+    writeFileSync(unexpected,'{}')
+    assert.equal(verify().status,1)
+    rmSync(unexpected)
+    if (nested) {
+      cpSync(join(source,name),join(bundle,name))
+      assert.equal(verify().status,1)
+      rmSync(join(bundle,name))
+    }
     writeFileSync(join(resources,name),'{}')
     assert.equal(verify().status,1)
     rmSync(join(resources,name))
@@ -365,6 +373,10 @@ test('renderer code and licenses must match this checkout with no shadow or exte
   const {dir,write}=fixture(t)
   const script='scripts/macos/verify-desktop-resources.sh'
   write(script,readFileSync(join(scripts,'verify-desktop-resources.sh')))
+  write('scripts/localization/validate.py',readFileSync(join(scripts,'../localization/validate.py')))
+  for (const folder of ['Sources/AidesDesktop/Resources','test.bundle/Contents/Resources']) {
+    write(folder+'/Language.en.json',JSON.stringify({name:'English',messages:{Ready:'Ready'},errors:{}}))
+  }
   const bundle=join(dir,'test.bundle')
   const verify=()=>spawnSync('/bin/bash',[join(dir,script),bundle],{encoding:'utf8'})
   for (const name of ['Draw.js','Canvas.wasm','Three-License.txt']) {

@@ -12,7 +12,9 @@ if [[ -e "$bundle/Contents" || -L "$bundle/Contents" ]]; then
         exit 1
     fi
 fi
-python3 -I - "$script_dir/../../Sources/AidesDesktop/Resources" "$bundle" "$resources" <<'PY'
+source_resources="$script_dir/../../Sources/AidesDesktop/Resources"
+python3 -I "$script_dir/../localization/validate.py" "$source_resources"
+python3 -I - "$source_resources" "$bundle" "$resources" <<'PY'
 from pathlib import Path
 import sys
 
@@ -39,7 +41,8 @@ for path in source.rglob("*"):
 if not expected:
     sys.exit("Missing desktop source resources.")
 for path in bundle.rglob("*"):
-    if path.is_symlink() or (path.suffix.lower() in active and path not in expected):
+    language = path.name.casefold().startswith("language.")
+    if path.is_symlink() or ((language or path.suffix.lower() in active) and path not in expected):
         sys.exit("Unexpected desktop resource: " + path.name)
 PY
 node "$script_dir/artwork-seed.mjs" verify "$resources/ComponentArtworkSeed"
