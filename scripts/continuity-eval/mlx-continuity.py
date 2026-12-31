@@ -25,6 +25,8 @@ entries reflect actual gateway events. Receipts come from committed excerpts
 and are compared with the exact final reference bytes. --variant values and
 reverse change only synthetic data or document order. The two *-stage runs
 are diagnostics with a preset phase and cannot count as autonomous passes.
+documents-input and reverse-input only inspect the initial approved plan.
+They do not generate, dispatch, or stand in for an end-to-end model trial.
 """
 import argparse
 import json
@@ -91,7 +93,8 @@ def main():
     parser.add_argument("--trial", choices=("ordinary", "team", "translate", "restricted", "pages", "documents"))
     parser.add_argument("--peer", action="store_true")
     parser.add_argument("--variant", default="original",
-                        choices=("original", "values", "reverse", "lookup-stage", "documents-stage"))
+                        choices=("original", "values", "reverse", "lookup-stage", "documents-stage",
+                                 "documents-input", "reverse-input"))
     parser.add_argument("--inspect", action="store_true")
     parser.add_argument("--direct-reply", action="store_true")
     mode = parser.add_mutually_exclusive_group(required=True)

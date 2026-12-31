@@ -444,6 +444,7 @@ struct OfflineMLXContinuityProbe {
             let outcome: String
         }
         var validation = [Validation]()
+        var preview: FirstFrame?
         /// Compare only disposable, synthetic first frames. Normalize handles
         /// on a diagnostic string copy, never on the request or the returned action.
         struct FirstFrame: Encodable, Sendable {
@@ -454,6 +455,7 @@ struct OfflineMLXContinuityProbe {
             let bytes: Int
             let requestDigest, instructionDigest, questionDigest, replacingOffersDigest: String
             let handles: [Handle]
+            let offerNameDigests, blockBodyDigests, blockLabelDigests: [String]
 
             init?(_ input: ModelContext) {
                 guard let text = try? input.reviewableText() else { return nil }
@@ -462,7 +464,15 @@ struct OfflineMLXContinuityProbe {
                 requestDigest = fingerprint(text)
                 instructionDigest = fingerprint(input.applicationInstructions)
                 questionDigest = fingerprint(input.currentMessage.text)
-                let tokens = input.blocks.flatMap { $0.offers ?? [] }.map(\.handle)
+                let offers = input.blocks.flatMap { $0.offers ?? [] }
+                let tokens = offers.map(\.handle)
+                offerNameDigests = offers.map { fingerprint($0.name) }
+                blockLabelDigests = input.blocks.map { fingerprint($0.label) }
+                blockBodyDigests = input.blocks.map { block in
+                    var copy = block
+                    copy.offers = nil
+                    return fingerprint(copy.text)
+                }
                 handles = tokens.map {
                     Handle(digest: fingerprint($0), bytes: $0.utf8.count, occurrences:
                         $0.isEmpty ? 0 : text.components(separatedBy: $0).count - 1)
@@ -729,6 +739,7 @@ struct OfflineMLXContinuityProbe {
         let timeline: [Timing]
         let progress: [String]
         let workers: [Worker]
+        let preview: Audit.FirstFrame?
         let workerCallIDs: [UUID]
         let validation: [Audit.Validation]
         let originalOrder: [Int]
@@ -848,11 +859,13 @@ struct OfflineMLXContinuityProbe {
     }
 
     /// Synthetic isolation only. A fresh, explicitly shared two-document turn.
-    /// Preserve a real, metered parent lookup, but do NOT execute or rewrite
+    /// For *-input, stop at the validated initial plan, before any model call.
+    /// Otherwise preserve a real, metered lookup but do NOT execute or rewrite
     /// its output. The pair below is the test input to the delegation stage.
     /// Never count this run as autonomous planning, even if the answers match.
     private static func documentsStage(_ claim: ClaimedReply, gateway: ModelGateway,
-                                       registry: ComponentRegistry, documents: [UUID]) async throws -> WorkStatus {
+                                       registry: ComponentRegistry, documents: [UUID],
+                                       inputOnly: Capture? = nil) async throws -> WorkStatus {
         let store = gateway.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
@@ -890,6 +903,15 @@ struct OfflineMLXContinuityProbe {
         let plan = try request.incorporating(steering, model: model)
         var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
         policy.timeLookup(until: deadline, clock: clock, continuing: pin.permitsContinuedPlanning)
+        if let inputOnly {
+            let state = await latest()
+            try policy.validate(state)
+            try policy.checkDeadline()
+            let frame = try #require(Audit.FirstFrame(plan.input))
+            try #require(!state.context.calls.values.contains { $0.taskID == pin.taskID })
+            inputOnly.data.withLock { $0.preview = frame }
+            return try #require(state.runs.first { $0.id == pin.taskID }?.status)
+        }
         let parent = try await prep.lookup(policy, deadline: deadline)
         try await gateway.account(parent, owner: claim.owner)
         let after = await latest()
@@ -1087,10 +1109,12 @@ struct OfflineMLXContinuityProbe {
             let team = trial == .team || trial == .documents
             let sources: [RealComponentFixture.Enabled]
             let documents: [UUID]
+            let reverse = options.variant == "reverse" || options.variant == "reverse-input"
+            let inputOnly = options.variant == "documents-input" || options.variant == "reverse-input"
             if trial == .documents {
                 sources = []
                 let ordered = try await Self.logs(f)
-                documents = options.variant == "reverse" ? Array(ordered.reversed()) : ordered
+                documents = reverse ? Array(ordered.reversed()) : ordered
             } else {
                 if options.variant == "values" { sources = try await Self.installChangedLists(f) }
                 else { sources = try await [f.install(.tasks), f.install(.notes)] }
@@ -1229,8 +1253,9 @@ struct OfflineMLXContinuityProbe {
                 }
             }) {
                 try await Self.dispatch(task: task, trial: trial, tables: admitted, audit: audit, mark: mark) {
-                    if options.variant == "documents-stage" {
-                        return try await Self.documentsStage(claim, gateway: gateway, registry: registry, documents: documents)
+                    if options.variant == "documents-stage" || inputOnly {
+                        return try await Self.documentsStage(claim, gateway: gateway, registry: registry,
+                                                             documents: documents, inputOnly: inputOnly ? audit : nil)
                     }
                     return await runtime.run()
                 }
@@ -1242,6 +1267,10 @@ struct OfflineMLXContinuityProbe {
             let workers = progress.summary?.subagents ?? []
             try #require(workers.allSatisfy { $0.local && $0.sentToCloud != true })
             let captured = audit.data.withLock { $0 }
+            if inputOnly {
+                try #require(captured.preview != nil && captured.frames.isEmpty && captured.rows.isEmpty)
+                try #require(workers.isEmpty && !end.context.calls.values.contains { $0.taskID == task })
+            }
             for check in captured.validation {
                 try #require(workers.contains { $0.id == check.workerID && $0.ordinal == check.ordinal &&
                                                $0.round >= check.round })
@@ -1374,9 +1403,10 @@ struct OfflineMLXContinuityProbe {
                 status: status, calls: calls, timeline: timeline.withLock { $0 },
                 progress: progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") },
                 workers: workers.map(Worker.init),
+                preview: captured.preview,
                 workerCallIDs: calls.filter { $0.worker != nil }.map(\.id),
                 validation: captured.validation,
-                originalOrder: options.variant == "reverse" ? [2, 1] : documents.indices.map { $0 + 1 },
+                originalOrder: reverse ? [2, 1] : documents.indices.map { $0 + 1 },
                 receipts: receipts, elapsedMS: elapsed, answer: owner.answer,
                 noSubtasksDispatched: both, negotiated: true,
                 inspected: options.inspect ? frames.withLock { $0 } : nil, audit: captured.frames, variant: options.variant,
