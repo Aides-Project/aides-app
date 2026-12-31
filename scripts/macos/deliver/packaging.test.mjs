@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { copyFileSync, readdirSync, symlinkSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { sha } from './artifacts.mjs'
@@ -171,4 +171,54 @@ test('the signed canvas helper is pinned, unentitled and self-tested without the
   assert.match(check().stderr,/isolation check failed/)
   rmSync(runner)
   assert.notEqual(check().status,0)
+})
+
+test('release staging compacts only native copies and accepts restored signed products', {
+  skip: process.platform !== 'darwin' || process.arch !== 'arm64'
+}, t=>{
+  const dir=mkdtempSync(join(tmpdir(),'aides binaries-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const env={PATH:path,TMPDIR:dir}
+  const products=join(dir,'raw'), staged=join(dir,'staged'), restored=join(dir,'restored')
+  const names=['AidesDesktop','AidesServer','AidesComponentRunner','AidesCanvasRunner','AidesFormatRunner']
+  const exec=(file,...args)=>execFileSync(file,args,{env,cwd:dir,stdio:'pipe',encoding:'utf8'})
+  const stage=(src,dest)=>run('stage-executables.sh',[src,dest],env,dir)
+  const digest=base=>names.map(name=>sha(readFileSync(join(base,name))))
+  mkdirSync(products)
+  const helper=join(products,names[0])
+  writeFileSync(join(dir,'entry.c'),'static int local_symbol(void) { return 42; }\nint main(void) { return local_symbol()!=42; }\n')
+  exec('xcrun','clang','-g','entry.c','-o',helper)
+  for(const name of names.slice(1)) copyFileSync(helper,join(products,name))
+  writeFileSync(join(products,'AidesOffice'),'not a native input')
+  const original=digest(products)
+  const first=stage(products,staged)
+  assert.equal(first.status,0,first.stderr)
+  assert.deepEqual(readdirSync(staged).sort(),[...names].sort())
+  assert.deepEqual(digest(products),original)
+  assert.match(exec('nm',helper),/local_symbol/)
+  for (const name of names) {
+    const file=join(staged,name)
+    assert.doesNotMatch(exec('nm',file),/local_symbol/)
+    exec('codesign','-fs','-',file)
+    exec(file)
+  }
+  const signed=digest(staged)
+  const second=stage(staged,restored)
+  assert.equal(second.status,0,second.stderr)
+  assert.deepEqual(digest(staged),signed)
+  assert.notEqual(stage(restored,staged).status,0)
+  assert.deepEqual(digest(staged),signed)
+  for (const name of names) {
+    const file=join(restored,name)
+    exec('codesign','-fs','-',file)
+    exec(file)
+  }
+  const canvas=join(products,'AidesCanvasRunner')
+  rmSync(canvas)
+  symlinkSync(helper,canvas)
+  assert.notEqual(stage(products,join(dir,'link')).status,0)
+  rmSync(canvas)
+  writeFileSync(canvas,'invalid',{mode:0o755})
+  assert.notEqual(stage(products,join(dir,'invalid')).status,0)
+  assert.equal(sha(readFileSync(helper)),original[0])
 })

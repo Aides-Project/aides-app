@@ -35,6 +35,14 @@ for helper in AidesServer AidesComponentRunner AidesCanvasRunner AidesFormatRunn
     test "$(lipo -archs "$helper_dir/$helper")" = arm64
 done
 bash "$(dirname "$0")/canvas-runner.sh" verify "$app/Contents"
+codesign --verify --deep --strict "$app"
+python3 -I "$(dirname "$0")/test-data.py" "$helper_dir/AidesFormatRunner"
+# Exercise the packaged JS runtime without giving the helper a broker or any credentials.
+component_result="$(env -i "$helper_dir/AidesComponentRunner" <<'JSON'
+{"source":"function main(input, sdk) { return input.value + sdk.runtime.version; }","input":{"value":41}}
+JSON
+)"
+[[ "$component_result" == '=42' ]] || { echo 'Component runner smoke test failed.' >&2; exit 1; }
 python3 "$(dirname "$0")/test-office.py" "$helper_dir/AidesOffice"
 if [[ -x "$helper_dir/AidesLinuxVM" || "${AIDES_ENABLE_LINUX_VM:-0}" == 1 ]]; then
     bash "$(dirname "$0")/verify-linux-vm.sh" "$app/Contents"
