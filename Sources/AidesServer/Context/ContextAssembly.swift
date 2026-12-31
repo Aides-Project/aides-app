@@ -327,6 +327,13 @@ extension TurnSession {
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         if !lookup {
             plan.summarizesTeam = request.continuingTeam && teamSummary
+            if request.basis?.defaultTools == true, !request.permitsSubagents, let evidence {
+                for read in evidence.reads {
+                    guard let target = read.target, let op = try? catalog.operation(target),
+                          op.workspaceSafeList, ReadConditions.pagedList(op) else { continue }
+                    plan.checkedListResults.formUnion(read.points)
+                }
+            }
             plan.fittedReads = evidence
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
@@ -343,7 +350,8 @@ extension TurnSession {
                 request.selection == nil && request.projectWork == nil && request.basis != nil &&
                 request.editIntent == nil && request.editBlock == nil && request.handoffDigest == nil &&
                 request.sensitiveReply == nil && !dependencies.deviceOperation
-            plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas, locale: request.componentLocale)
+            plan.selectPresentation(for: model, reportCanvas: request.selection?.reportCanvas,
+                                    locale: request.componentLocale, team: request.continuingTeam)
         }
         // Only describe the already fitted frame. Never feed the hint back
         // into selection, ranking or pricing of the original evidence.

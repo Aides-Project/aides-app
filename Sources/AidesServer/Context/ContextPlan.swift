@@ -204,12 +204,26 @@ struct ContextPlan: Sendable {
     // A final synthesis follows its own separately metered plan, workers
     // and coordination. Leave the local reply window for the visible answer.
     var summarizesTeam = false
+    // A zero-row result is still a completed, checked read. Key the
+    // preference to its receipt, not the mere availability of a table.
+    var checkedListResults = Set<VerifiedEvidence.Point>()
+
+    var includesCheckedList: Bool {
+        guard !checkedListResults.isEmpty else { return false }
+        return input.blocks.contains { block in
+            guard block.kind == .reference,
+                  let source = trace.sources.first(where: { $0.id == block.citation && $0.kind == .reference })
+            else { return false }
+            return checkedListResults.contains(.init(source.location, block.text))
+        }
+    }
 
     /// A negotiated structured response or a verified operation can use a
     /// direct template. The wording of the question never selects one.
     var prefersDirectLocalResponse: Bool {
         guard purpose == .reply else { return false }
         if presentationOffer?.allowsTextPreview == false || summarizesTeam { return true }
+        if sideQuestionID == nil && input.attachments.isEmpty && includesCheckedList { return true }
         return verifiedReport && sideQuestionID == nil && input.attachments.isEmpty &&
             input.excerpts.isEmpty && input.blocks.allSatisfy { $0.kind == .progress } &&
             verifiedIDs.isEmpty && unresolved == 0
@@ -327,12 +341,21 @@ struct ContextPlan: Sendable {
     /// This is the same already approved, fitted context on every transport.
     /// Guidance is strictly optional, and never exposed to the lookup loop.
     mutating func selectPresentation(for model: ModelProfile, reportCanvas: CanvasSummarySelection? = nil,
-                                     locale: String? = nil) {
+                                     locale: String? = nil, team: Bool = false) {
         guard plainInput == nil, ChatProjection.available,
               let choice = PresentationSelection.select(self, model: model, reportCanvas: reportCanvas, locale: locale) else { return }
-        guard let enriched = try? input.appendingInstructions(choice.guidance),
-              ContextBudget(model: model, purpose: purpose).accommodates(enriched),
-              let bytes = try? enriched.inputBytes() else { return }
+        let budget = ContextBudget(model: model, purpose: purpose)
+        guard var enriched = try? input.appendingInstructions(choice.guidance),
+              budget.accommodates(enriched) else { return }
+        // Keep the complete optional display contract. A factual synthesis
+        // needs no envelope, nonce, or internal control fields in plain text.
+        if model.kind == .mlx, canvasInput == nil, reportCanvas == nil, team || includesCheckedList,
+           let plain = try? enriched.appendingInstructions(
+                "Default to a direct plain answer. Omit the display header and JSON unless a rich display is requested."
+           ), budget.accommodates(plain) {
+            enriched = plain
+        }
+        guard let bytes = try? enriched.inputBytes() else { return }
         plainInput = input
         input = enriched
         presentationOffer = choice.offer

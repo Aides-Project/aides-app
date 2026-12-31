@@ -5,6 +5,44 @@ import Testing
 @testable import AidesServer
 
 struct CompactLocalReplyTests {
+    @Test(arguments: ["North", "Absent"])
+    func listTemplateRequiresAFittedReceipt(_ title: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let binding = RecordBindingTests()
+        let (seed, claim) = try await binding.prepare(f, "Check North and Absent.", ordinary: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        let initial = try turn.plan(.reply, model: f.model)
+        #expect(!initial.includesCheckedList && !initial.prefersDirectLocalResponse)
+        guard case let .request(plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Missing list proposal")
+            return
+        }
+        #expect(!plan.prefersDirectLocalResponse)
+        let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+        let arguments = #"{"limit":1,"filter":{"title":"\#(title)"}}"#
+        _ = try await turn.evaluate(binding.read(handle, arguments, column: "note"), latest: latest)
+        var restored = seed
+        let checkpoint = try turn.evidence()
+        try await restored.restore(checkpoint, latest: latest)
+        for var current in [turn, restored] {
+            var final = try current.plan(.reply, model: f.model)
+            let block = try #require(final.input.blocks.first { $0.kind == .reference })
+            let result = try ComponentJSONDocument.decode(Data(block.text.utf8), path: "test")
+            #expect(result["total"]?.intValue == (title == "Absent" ? 0 : 1))
+            #expect(final.includesCheckedList && final.prefersDirectLocalResponse)
+            final.sideQuestionID = UUID()
+            #expect(!final.prefersDirectLocalResponse)
+            final.sideQuestionID = nil
+            let point = try #require(final.checkedListResults.first)
+            final.checkedListResults = [.init(point.location, block.text + " ")]
+            #expect(!final.includesCheckedList && !final.prefersDirectLocalResponse)
+        }
+        #expect(await latest().agentReceipts(claim.run.id).count == 1)
+    }
+
     @Test func noPromptShapeOrThreadLengthForcesTheTemplate() {
         for ask in ["Reply only with OK.", "写一份五月三日的邀请函。", "Compute 41 × 31.", "如果船班晚点呢？"] {
             for count in [0, 2, 4] {
