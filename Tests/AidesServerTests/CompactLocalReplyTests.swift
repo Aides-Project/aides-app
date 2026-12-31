@@ -88,6 +88,8 @@ struct CompactLocalReplyTests {
             #expect(offer.kinds.contains("table") && offer.kinds.contains("chart"))
             #expect(delivered.input.applicationInstructions.contains("Host table record:"))
             #expect(delivered.input.applicationInstructions.contains("No assistants were dispatched."))
+            #expect(delivered.input.applicationInstructions.contains("workspace host's table tools"))
+            #expect(delivered.input.applicationInstructions.contains("Attribute values to their tables."))
             #expect(delivered.input.applicationInstructions.contains(offer.header))
             #expect(delivered.input.blocks.first { $0.kind == .reference }?.text == block.text)
             let data = #"{"status":"open"}"#

@@ -363,7 +363,7 @@ struct ContextPlan: Sendable {
             // establish the origin of these results. A menu alone cannot.
             let direction = team
                 ? "Default to a direct plain answer. Omit the display header and JSON unless a rich display is requested."
-                : "Host table record: These results came directly from table tools. No assistants were dispatched. Follow the requested format. By default give the values directly in plain text, without a JSON wrapper or display header. Use the optional display protocol only for requested rich output."
+                : "Host table record: The workspace host's table tools returned these results. No assistants were dispatched. Attribute values to their tables. Omit device labels. Follow the requested format. Default to plain text without JSON or a header. Use the display protocol only for requested rich output."
             if let plain = try? enriched.appendingInstructions(direction), budget.accommodates(plain) {
                 enriched = plain
             }
