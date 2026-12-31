@@ -18,16 +18,16 @@ struct ContinuingTeamRuntimeTests {
         case generating, stalled
         case direct, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
-        case repairReports, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
+        case repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
             switch self {
-            case .repairReports, .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: true
+            case .repairReports, .repairEnvelope, .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: true
             default: false
             }
         }
 
-        var sendsCorrection: Bool { self == .repairReports || self == .repeatBadReport }
+        var sendsCorrection: Bool { self == .repairReports || self == .repairEnvelope || self == .repeatBadReport }
 
         func failedReport(_ index: Int, round: Int) -> Bool {
             if round == 1 { return checksReportCorrection && !(self == .mixedRepair && index == 1) }
@@ -43,7 +43,7 @@ struct ContinuingTeamRuntimeTests {
         }
 
         var withoutTeam: Bool { self == .solo || self == .headlessSolo }
-        var pairedHost: Bool { self == .direct || self == .repairReports || self == .solo }
+        var pairedHost: Bool { self == .direct || self == .repairReports || self == .repairEnvelope || self == .solo }
     }
     private static let question = "Translate 只在本机 and reconcile the dispatch notes. Explain any revisions."
     private static let notes = [
@@ -186,6 +186,15 @@ struct ContinuingTeamRuntimeTests {
             }
             if scenario == .cancelChild {
                 try await waitForPending(1)
+            }
+            if scenario == .repairEnvelope && round == 1 {
+                // Neither a broken envelope nor an extra field is valid,
+                // even when every quoted byte matches this child's source.
+                let raw = try SubagentProtocol.json(CJ.object([
+                    "report": .string("ForgedFinding"), "quotes": .array([.string(notes[doc])]),
+                    "source": .string("D\(doc + 1)")
+                ]))
+                return index == 0 ? String(raw.dropLast()) : raw
             }
             if scenario.failedReport(index, round: round) && index == 0 { return "unframed-rejected-finding" }
             if (scenario == .rejectedQuote && index == 1) || scenario.failedReport(index, round: round) {
@@ -400,7 +409,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .crowded { return partial }
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
-            if scenario.checksReportCorrection && scenario != .repairReports { return incomplete }
+            if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope { return incomplete }
             return scenario == .cancelChild || scenario == .rejectedQuote ? unavailable : answer
         }
     }
@@ -464,6 +473,9 @@ struct ContinuingTeamRuntimeTests {
             #expect(location.contextLength == window)
             #expect(request.apiKey == nil && request.cloudMethod == nil)
             let context = request.context
+            if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
+                #expect(request.prefersDirectLocalResponse)
+            }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {
                 #expect(context.applicationInstructions.contains("search_web"))
                 #expect(context.applicationInstructions.contains("terminal_start"))
@@ -913,7 +925,7 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(.extended, route: route)
     }
 
-    @Test(arguments: Route.allCases, [Scenario.repairReports, .repeatBadReport])
+    @Test(arguments: Route.allCases, [Scenario.repairReports, .repairEnvelope, .repeatBadReport])
     func rejectedReportsMayBeCorrectedOnce(_ route: Route, _ scenario: Scenario) async throws {
         try await exercise(scenario, route: route)
     }

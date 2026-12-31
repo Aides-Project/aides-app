@@ -30,7 +30,7 @@ extension SubagentSession {
             instructions += """
 
             The host received a report but could not verify its format or verbatim evidence for these IDs: \(eligible.joined(separator: ", ")).
-            If useful, request one correction from any of those jobs with {"correct":[\(eligible.joined(separator: ","))]}. Use only IDs marked canCorrect. Each receives its unchanged goal and originals, with no new read. Otherwise wait or answer.
+            These jobs have no verified current report. If their checks are needed, request a fresh report once with {"correct":[\(eligible.joined(separator: ","))]}. Include only the needed IDs marked canCorrect. Each receives its unchanged goal and original, with no new read. Waiting ends this opportunity. If no further checks are needed, use {"action":"answer"}.
             """
         }
         let plan = try await policy(job: nil, round: round, instructions: instructions,

@@ -201,12 +201,15 @@ struct ContextPlan: Sendable {
     var inlineComparison: InlineComparisonStep?
     var projectDraftsAllowed = false
     var verifiedReport = false
+    // A final synthesis follows its own separately metered plan, workers
+    // and coordination. Leave the local reply window for the visible answer.
+    var summarizesTeam = false
 
     /// A negotiated structured response or a verified operation can use a
     /// direct template. The wording of the question never selects one.
     var prefersDirectLocalResponse: Bool {
         guard purpose == .reply else { return false }
-        if presentationOffer?.allowsTextPreview == false { return true }
+        if presentationOffer?.allowsTextPreview == false || summarizesTeam { return true }
         return verifiedReport && sideQuestionID == nil && input.attachments.isEmpty &&
             input.excerpts.isEmpty && input.blocks.allSatisfy { $0.kind == .progress } &&
             verifiedIDs.isEmpty && unresolved == 0

@@ -264,7 +264,8 @@ extension TurnSession {
         if request.deviceTurn != nil {
             instructions += "\n" + (request.continuingTeam ? DeviceTurn.teamInstructions : DeviceTurn.instructions)
         }
-        if !lookup && selected.contains(where: { $0.source.position == "subagents" && $0.kind == .progress }) {
+        let teamSummary = !lookup && selected.contains { $0.source.position == "subagents" && $0.kind == .progress }
+        if teamSummary {
             instructions += """
 
             You are responsible for the final answer. Reconcile the independent checks against original evidence. \
@@ -325,6 +326,7 @@ extension TurnSession {
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
         if !lookup {
+            plan.summarizesTeam = request.continuingTeam && teamSummary
             plan.fittedReads = evidence
             plan.verifiedIDs = verifiedIDs
             plan.unresolved = missingCount
