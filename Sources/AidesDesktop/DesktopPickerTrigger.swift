@@ -47,17 +47,27 @@ final class DesktopPickerTrigger: DesktopPickerButton {
                    choose: @escaping (AnyHashable) -> Void) {
         self.choose = choose
         let selected = items.first { $0.id == selection }
-        let display = selected ?? DesktopPickerItem(DesktopOption(selection, placeholder))
+        var display = selected ?? DesktopPickerItem(DesktopOption(selection, placeholder,
+                                                                 disabled: style.componentSettings))
+        // When an authorized subtitle is the only visible difference, keep it
+        // on the closed button as well. Never fall back to displaying a raw ID.
+        if style.componentSettings, let selected, let detail = selected.detail, !detail.isEmpty,
+           items.contains(where: { $0.id != selected.id && $0.title == selected.title }) {
+            display = DesktopPickerItem(DesktopOption(selection, selected.title + " (" + detail + ")",
+                systemImage: selected.systemImage, swatch: selected.swatch, disabled: selected.disabled))
+        }
         let enabled = enabled && items.contains { !$0.disabled }
         let changed = accessibilityLabel() != title || self.items != items || self.style != style || self.current != display
         self.style = style
         self.items = items
         current = display
-        toolTip = display.title
+        let detail = style.componentSettings ? display.detail : nil
+        toolTip = [display.title, detail].compactMap { $0 }.joined(separator: "\n")
         setAccessibilityElement(true)
         setAccessibilityRole(.popUpButton)
         setAccessibilityLabel(title)
         setAccessibilityValue(display.title)
+        setAccessibilityHelp(detail)
         setAccessibilityEnabled(enabled)
         setAccessibilityExpanded(popup != nil)
         invalidateIntrinsicContentSize()
@@ -77,9 +87,14 @@ final class DesktopPickerTrigger: DesktopPickerButton {
     }
 
     override var intrinsicContentSize: NSSize {
+        fittingSize(forWidth: nil)
+    }
+
+    func fittingSize(forWidth proposed: CGFloat?) -> NSSize {
         guard let style, let current else { return .zero }
-        return NSSize(width: min(style.idealWidth(current, trigger: true), style.font.pointSize * 24),
-                      height: style.triggerHeight)
+        let limit = style.font.pointSize * (style.componentSettings ? 32 : 24)
+        let width = min(style.idealWidth(current, trigger: true), limit, proposed ?? limit)
+        return NSSize(width: width, height: style.height(current, width: width, trigger: true))
     }
 
     override func draw(_ dirtyRect: NSRect) {

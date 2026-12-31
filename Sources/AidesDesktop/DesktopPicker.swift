@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Component settings need to show the full distinguishing suffix of a
+    /// resource name. Keep the compact, single-line treatment everywhere else.
+    @Entry var componentSettingsPicker = false
+}
+
 struct DesktopOption<Value: Hashable> {
     let value: Value
     let title: String
@@ -23,6 +29,7 @@ struct DesktopOption<Value: Hashable> {
 }
 
 struct DesktopPicker<Value: Hashable>: View {
+    @Environment(\.componentSettingsPicker) private var componentSettings
     let title: String
     @Binding var selection: Value
     let options: [DesktopOption<Value>]
@@ -50,7 +57,7 @@ struct DesktopPicker<Value: Hashable>: View {
 
     var body: some View {
         if showsLabel, !title.isEmpty {
-            DesktopPickerLayout {
+            DesktopPickerLayout(columnGap: componentSettings ? 16 : 12, rowGap: componentSettings ? 8 : 6) {
                 label
                 control
             }
@@ -72,11 +79,14 @@ struct DesktopPicker<Value: Hashable>: View {
 /// A short value can become a long one on confirmation. Keep the same
 /// first responder when that change moves the control below its label.
 private struct DesktopPickerLayout: Layout {
+    let columnGap: CGFloat
+    let rowGap: CGFloat
+
     private func sizes(width: CGFloat?, subviews: Subviews) -> (CGSize, CGSize, Bool) {
         let proposal = ProposedViewSize(width: width, height: nil)
         let label = subviews[0].sizeThatFits(.unspecified)
         let value = subviews[1].sizeThatFits(.unspecified)
-        let stacked = width.map { $0 < label.width + 12 + value.width } ?? false
+        let stacked = width.map { $0 < label.width + columnGap + value.width } ?? false
         if stacked {
             return (subviews[0].sizeThatFits(proposal), subviews[1].sizeThatFits(proposal), true)
         }
@@ -85,8 +95,8 @@ private struct DesktopPickerLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let (label, value, stacked) = sizes(width: proposal.width, subviews: subviews)
-        let ideal = stacked ? max(label.width, value.width) : label.width + 12 + value.width
-        let height = stacked ? label.height + 6 + value.height : max(label.height, value.height)
+        let ideal = stacked ? max(label.width, value.width) : label.width + columnGap + value.width
+        let height = stacked ? label.height + rowGap + value.height : max(label.height, value.height)
         return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? ideal, height: height)
     }
 
@@ -95,7 +105,7 @@ private struct DesktopPickerLayout: Layout {
         let top = stacked ? bounds.minY : bounds.midY - label.height / 2
         subviews[0].place(at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(label))
         let x = stacked ? bounds.minX : bounds.maxX - value.width
-        let y = stacked ? top + label.height + 6 : bounds.midY - value.height / 2
+        let y = stacked ? top + label.height + rowGap : bounds.midY - value.height / 2
         subviews[1].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(value))
     }
 }
@@ -132,7 +142,8 @@ private struct DesktopPickerBridge<Value: Hashable>: NSViewRepresentable {
         let options = picker.options
         let style = DesktopPickerStyle(palette: environment.desktopPalette,
                                        typography: environment.desktopTypography,
-                                       rtl: environment.layoutDirection == .rightToLeft)
+                                       rtl: environment.layoutDirection == .rightToLeft,
+                                       componentSettings: environment.componentSettingsPicker)
         view.setAccessibilityIdentifier(picker.identifier)
         view.configure(title: picker.title, placeholder: picker.placeholder ?? picker.title,
                        items: options.map { DesktopPickerItem($0) }, selection: AnyHashable(picker.selection),
@@ -144,8 +155,7 @@ private struct DesktopPickerBridge<Value: Hashable>: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: DesktopPickerTrigger, context: Context) -> CGSize? {
-        let size = nsView.intrinsicContentSize
-        return CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
+        nsView.fittingSize(forWidth: proposal.width)
     }
 
     static func dismantleNSView(_ view: DesktopPickerTrigger, coordinator: ()) {

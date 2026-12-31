@@ -9,24 +9,28 @@ struct DesktopEditableField: View {
     private let kind: DesktopInputKind
     private let secure: Bool
     private let lines: ClosedRange<Int>
+    private let displayValue, editingHint: String?
     private let onBegin, onRevert: (() -> Void)?
 
     init(_ title: String, text: Binding<String>, placeholder: String = "",
          kind: DesktopInputKind = .regular, secure: Bool = false, lines: ClosedRange<Int> = 3...8,
-         onBegin: (() -> Void)? = nil, onRevert: (() -> Void)? = nil) {
+         onBegin: (() -> Void)? = nil, displayValue: String? = nil, editingHint: String? = nil,
+         onRevert: (() -> Void)? = nil) {
         self.title = title
         _text = text
         self.placeholder = placeholder
         self.kind = kind
         self.secure = secure
         self.lines = lines
+        self.displayValue = displayValue
+        self.editingHint = editingHint
         self.onBegin = onBegin
         self.onRevert = onRevert
     }
 
     var body: some View {
         DesktopEditableValue(
-            title, value: text, secure: secure, multiline: kind == .multiline, onBegin: onBegin,
+            title, value: secure ? text : displayValue ?? text, secure: secure, multiline: kind == .multiline, onBegin: onBegin,
             onRevert: onRevert ?? { [original = text] in
                 if text != original { text = original }
             }
@@ -47,7 +51,7 @@ struct DesktopEditableField: View {
                         .overlay(alignment: .topLeading) {
                             TextEditor(text: $text)
                             if text.isEmpty {
-                                Text(verbatim: placeholder)
+                                Text(verbatim: editingHint ?? placeholder)
                                     .foregroundStyle(DesktopSecondary())
                                     .padding(.horizontal, 5)
                                     .allowsHitTesting(false)
@@ -61,6 +65,10 @@ struct DesktopEditableField: View {
             .labelsHidden()
             .multilineTextAlignment(.leading)
             .desktopInput(kind)
+            if let editingHint, !text.isEmpty {
+                Text(verbatim: editingHint).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                    .padding(.top, 4)
+            }
         }
     }
 }
@@ -76,6 +84,7 @@ struct DesktopEditableValue<Editor: View>: View {
     private let editor: () -> Editor
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var type
+    @Environment(\.componentSettingsPicker) private var componentSettings
     @Environment(\.isEnabled) private var enabled
     @ViewState private var session: DesktopEditSession?
     @ViewState private var startEditing: Bool
@@ -102,8 +111,8 @@ struct DesktopEditableValue<Editor: View>: View {
 
     var body: some View {
         let label = DesktopEditSession.display(value, secure: secure, chinese: chinese)
-        DesktopValueLayout(editing: session != nil, multiline: multiline || label.contains(where: \.isNewline),
-                           minimumEditorWidth: type.uiSize * 10) {
+        DesktopValueLayout(editing: session != nil, multiline: (multiline && (!componentSettings || session != nil)) || label.contains(where: \.isNewline),
+                           minimumEditorWidth: type.uiSize * 10, componentSettings: componentSettings) {
             Text(verbatim: title)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 0) {
@@ -288,6 +297,7 @@ private struct DesktopEditEvents: NSViewRepresentable {
 private struct DesktopValueLayout: Layout {
     let editing, multiline: Bool
     let minimumEditorWidth: CGFloat
+    let componentSettings: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(width: proposal.width, views: subviews, origin: nil)
@@ -303,9 +313,13 @@ private struct DesktopValueLayout: Layout {
         let total = width.flatMap { $0.isFinite ? $0 : nil } ?? 360
         let row = max(0, total - icon.width - 8)
         let name = title.sizeThatFits(.init(width: row, height: nil))
-        let free = max(0, row - name.width - 12)
-        let stacked = multiline || free < (editing ? minimumEditorWidth : value.sizeThatFits(.unspecified).width)
-        let content = value.sizeThatFits(.init(width: stacked ? total : free, height: nil))
+        let spacing: CGFloat = componentSettings ? 16 : 12
+        let gap: CGFloat = componentSettings ? 8 : 4
+        let free = max(0, row - name.width - spacing)
+        let ideal = editing ? minimumEditorWidth : value.sizeThatFits(.unspecified).width
+        let stacked = multiline || free < ideal
+        let trailing = componentSettings && !stacked && !editing
+        let content = value.sizeThatFits(.init(width: stacked ? total : (trailing ? ideal : free), height: nil))
         let top = max(icon.height, name.height, stacked ? 0 : content.height)
         if let origin {
             func put(_ item: LayoutSubview, _ size: CGSize, _ x: CGFloat, _ y: CGFloat) {
@@ -313,9 +327,10 @@ private struct DesktopValueLayout: Layout {
             }
             put(title, name, 0, (top - name.height) / 2)
             put(button, icon, total - icon.width, (top - icon.height) / 2)
-            put(value, content, stacked ? 0 : name.width + 12, stacked ? top + 4 : (top - content.height) / 2)
+            let left = trailing ? row - content.width : name.width + spacing
+            put(value, content, stacked ? 0 : left, stacked ? top + gap : (top - content.height) / 2)
         }
-        return CGSize(width: total, height: stacked ? top + 4 + content.height : top)
+        return CGSize(width: total, height: stacked ? top + gap + content.height : top)
     }
 }
 

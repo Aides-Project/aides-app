@@ -7,9 +7,13 @@ struct DesktopPickerStyle: Equatable {
     let palette: DesktopPalette
     let typography: DesktopTypography
     let rtl: Bool
+    var componentSettings = false
 
     var font: NSFont { .systemFont(ofSize: typography.uiSize, weight: .regular) }
-    var detailFont: NSFont { .systemFont(ofSize: typography.pointSize(for: .callout), weight: .regular) }
+    var detailFont: NSFont {
+        .systemFont(ofSize: typography.pointSize(for: componentSettings && typography.uiSize >= 16 ? .caption : .callout),
+                    weight: .regular)
+    }
     var glyph: CGFloat { typography.uiSize + 3 }
     var triggerHeight: CGFloat { max(30, ceil(typography.uiSize * 1.5) + 12) }
 
@@ -17,8 +21,20 @@ struct DesktopPickerStyle: Equatable {
         triggerHeight + 3 + (item.detail == nil ? 0 : ceil(detailFont.pointSize * 1.5))
     }
 
+    func height(_ item: DesktopPickerItem, width: CGFloat, trigger: Bool) -> CGFloat {
+        let minimum = trigger ? triggerHeight : rowHeight(item)
+        guard componentSettings else { return minimum }
+        let text = SettingsText(item, style: self, width: width, trigger: trigger)
+        return max(minimum, text.height + 12)
+    }
+
+    private func iconInset(_ item: DesktopPickerItem, trigger: Bool) -> CGFloat {
+        let unavailable = componentSettings && !trigger && item.disabled
+        return unavailable || item.swatch != nil || item.systemImage != nil ? glyph + 8 : 0
+    }
+
     func idealWidth(_ item: DesktopPickerItem, trigger: Bool) -> CGFloat {
-        let icon = item.swatch != nil || item.systemImage != nil ? glyph + 8 : 0
+        let icon = iconInset(item, trigger: trigger)
         let text = (item.title as NSString).size(withAttributes: [.font: font]).width
         let secondary = trigger ? 0 : ((item.detail ?? "") as NSString).size(withAttributes: [.font: detailFont]).width
         return ceil(20 + icon + max(text, secondary) + 12 + glyph)
@@ -65,25 +81,32 @@ struct DesktopPickerStyle: Equatable {
         let accent = NSColor(palette.link)
         let secondary = NSColor(palette.secondary.color)
         let ink = interactive ? (trigger || selected || active ? accent : NSColor(palette.text.color)) : secondary
-        let hasIcon = item.swatch != nil || item.systemImage != nil
-        let inset: CGFloat = hasIcon ? glyph + 8 : 0
+        let inset = iconInset(item, trigger: trigger)
         let leading = rtl ? bounds.maxX - 10 - glyph : bounds.minX + 10
         let trailing = rtl ? bounds.minX + 10 : bounds.maxX - 10 - glyph
         let icon = CGRect(x: leading, y: bounds.midY - glyph / 2, width: glyph, height: glyph)
-        if let swatch = item.swatch {
+        if componentSettings && !trigger && item.disabled {
+            symbol("minus.circle", color: secondary, in: icon)
+        } else if let swatch = item.swatch {
             NSColor(swatch).setFill()
             NSBezierPath(ovalIn: icon.insetBy(dx: 1, dy: 1)).fill()
         } else if let name = item.systemImage {
             symbol(name, color: ink, in: icon)
         }
         let x = rtl ? trailing + glyph + 12 : leading + inset
-        let width = max(0, bounds.width - 20 - inset - glyph - 12)
-        let detail = trigger ? nil : item.detail
-        let center = detail == nil ? bounds.midY : bounds.midY + ceil(detailFont.pointSize * 0.7)
-        label(item.title, font: font, ink: ink, x: x, center: center, width: width)
-        if let detail {
-            label(detail, font: detailFont, ink: secondary, x: x,
-                  center: bounds.midY - ceil(font.pointSize * 0.7), width: width)
+        if componentSettings {
+            let title = trigger ? ink : NSColor(palette.text.color)
+            SettingsText(item, style: self, width: bounds.width, trigger: trigger,
+                         ink: item.disabled ? secondary : title).draw(x: x, center: bounds.midY)
+        } else {
+            let width = max(0, bounds.width - 20 - inset - glyph - 12)
+            let detail = trigger ? nil : item.detail
+            let center = detail == nil ? bounds.midY : bounds.midY + ceil(detailFont.pointSize * 0.7)
+            label(item.title, font: font, ink: ink, x: x, center: center, width: width)
+            if let detail {
+                label(detail, font: detailFont, ink: secondary, x: x,
+                      center: bounds.midY - ceil(font.pointSize * 0.7), width: width)
+            }
         }
         let mark = CGRect(x: trailing, y: bounds.midY - glyph / 2, width: glyph, height: glyph)
         if trigger {
@@ -114,5 +137,41 @@ struct DesktopPickerStyle: Equatable {
         ])
         let height = ceil(text.size().height)
         text.draw(in: CGRect(x: x, y: floor(center - height / 2), width: width, height: height))
+    }
+
+    /// Measure and draw using the same paragraph layout. A trailing identifier
+    /// can be the only visible difference between two otherwise identical names.
+    private struct SettingsText {
+        private let value: NSAttributedString
+        private let width: CGFloat
+        let height: CGFloat
+
+        init(_ item: DesktopPickerItem, style: DesktopPickerStyle, width: CGFloat,
+             trigger: Bool, ink: NSColor = .labelColor) {
+            self.width = max(1, width - 20 - style.iconInset(item, trigger: trigger) - style.glyph - 12)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = style.rtl ? .right : .left
+            let label = NSMutableAttributedString(string: item.title, attributes: [
+                .font: style.font, .foregroundColor: ink, .paragraphStyle: paragraph
+            ])
+            if !trigger, let detail = item.detail, !detail.isEmpty {
+                label.append(NSAttributedString(string: "\n", attributes: [.font: style.font, .paragraphStyle: paragraph]))
+                let caption = NSMutableParagraphStyle()
+                caption.alignment = paragraph.alignment
+                caption.paragraphSpacingBefore = 4
+                label.append(NSAttributedString(string: detail, attributes: [
+                    .font: style.detailFont, .foregroundColor: NSColor(style.palette.secondary.color),
+                    .paragraphStyle: caption
+                ]))
+            }
+            value = label
+            height = ceil(label.boundingRect(with: CGSize(width: self.width, height: .greatestFiniteMagnitude),
+                                             options: [.usesLineFragmentOrigin, .usesFontLeading]).height)
+        }
+
+        func draw(x: CGFloat, center: CGFloat) {
+            value.draw(with: CGRect(x: x, y: floor(center - height / 2), width: width, height: height),
+                       options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
     }
 }

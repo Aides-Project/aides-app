@@ -153,6 +153,7 @@ struct SettingsPairLayout: Layout {
     /// Long descriptions can wrap in a bounded label column before the
     /// control group needs to move below it.
     var labelWidthLimit: CGFloat? = nil
+    var stackedSpacing: CGFloat = 6
 
     private func frames(_ width: CGFloat?, _ views: Subviews) -> [CGRect] {
         guard views.count == 2 else { return stackedFrames(width, views) }
@@ -176,7 +177,7 @@ struct SettingsPairLayout: Layout {
         var top: CGFloat = 0
         return views.map { view in
             let size = view.sizeThatFits(proposal)
-            defer { top += size.height + 6 }
+            defer { top += size.height + stackedSpacing }
             return CGRect(origin: CGPoint(x: 0, y: top), size: size)
         }
     }

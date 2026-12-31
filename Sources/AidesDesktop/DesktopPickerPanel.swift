@@ -30,7 +30,7 @@ private final class PickerRow: DesktopPickerButton {
     required init?(coder: NSCoder) { nil }
 
     override func mouseEntered(with event: NSEvent) {
-        super.mouseEntered(with: event)
+        if !style.componentSettings || !item.disabled { super.mouseEntered(with: event) }
         onHover?(event)
     }
 
@@ -88,10 +88,17 @@ final class DesktopPickerPanel: NSPanel {
                   choose: @escaping (AnyHashable) -> Void) {
         let ideal = items.map { style.idealWidth($0, trigger: false) }.max() ?? 0
         let width = max(anchor.width, 184, min(ideal + 10, style.font.pointSize * 26))
-        let height = items.reduce(CGFloat.zero) { $0 + style.rowHeight($1) }
-        let size = CGSize(width: width, height: min(height + 10, style.triggerHeight * 9))
-        setFrame(DesktopPickerStyle.panelFrame(anchor: anchor, window: window, screen: screen,
-                                               desired: size, rtl: style.rtl), display: false)
+        func placement(_ height: CGFloat) -> CGRect {
+            DesktopPickerStyle.panelFrame(anchor: anchor, window: window, screen: screen,
+                                          desired: CGSize(width: width, height: height), rtl: style.rtl)
+        }
+        let maximum = placement(style.triggerHeight * 9)
+        // Allow for the panel inset and the screen/window limits before measuring
+        // wrapped options. A legacy (non-overlay) scroller can narrow them further.
+        let available = maximum.width - 10
+        var heights = items.map { style.height($0, width: available, trigger: false) }
+        let height = heights.reduce(0, +)
+        setFrame(placement(min(height + 10, maximum.height)), display: false)
         let surface = NSView(frame: CGRect(origin: .zero, size: frame.size))
         surface.wantsLayer = true
         surface.layer?.backgroundColor = NSColor(style.palette.surface.color).cgColor
@@ -110,16 +117,21 @@ final class DesktopPickerPanel: NSPanel {
         scroll.autohidesScrollers = true
         scroll.verticalScrollElasticity = .none
         surface.addSubview(scroll)
-        let document = PickerDocument(frame: NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: height))
+        let rowWidth = scroll.contentSize.width
+        if style.componentSettings && rowWidth != available {
+            heights = items.map { style.height($0, width: rowWidth, trigger: false) }
+        }
+        let document = PickerDocument(frame: NSRect(x: 0, y: 0, width: rowWidth, height: heights.reduce(0, +)))
         scroll.documentView = document
         var y: CGFloat = 0
         rows.forEach {
             $0.onChoose = nil
             $0.onHover = nil
         }
-        rows = items.map { item in
-            let frame = CGRect(x: 0, y: y, width: document.frame.width, height: style.rowHeight(item))
-            let row = PickerRow(frame: frame, item: item, style: style, selected: item.id == selection)
+        rows = zip(items, heights).map { item, rowHeight in
+            let frame = CGRect(x: 0, y: y, width: document.frame.width, height: rowHeight)
+            let selected = item.id == selection && !(style.componentSettings && item.disabled)
+            let row = PickerRow(frame: frame, item: item, style: style, selected: selected)
             row.onChoose = choose
             row.onHover = { [weak self, weak row] event in
                 if let row { self?.trackPointer(event, on: row) }
