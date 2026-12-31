@@ -149,6 +149,48 @@ enum SubagentProtocol {
         return try Report(report: text(fields["report"], bytes: 1440, local: local), quotes: quotes)
     }
 
+    #if DEBUG
+    /// Observe only the outcome of a received worker call. The diagnostic
+    /// pass is read-only and never supplies a report to the executor.
+    @TaskLocal static var observeReport: (@Sendable (UUID, Int, Int, String) -> Void)?
+
+    static func reportIssue(_ output: String, sources: [(String, String)], local: Bool) -> String? {
+        do {
+            _ = try report(output, sources: sources, local: local)
+            return nil
+        } catch is Invalid {
+            // Explain the existing strict rejection, with no alternative
+            // JSON decoder or partial extraction from model reasoning.
+        } catch { return "protected" }
+        guard output.utf8.count <= 4096 else { return "objectBytes" }
+        let fields: [String: CJ]
+        do {
+            let root = try ComponentJSONDocument.decode(Data(output.utf8), path: "agent", maxDepth: 6)
+            guard let object = root.objectValue else { return "objectType" }
+            fields = object
+        } catch let error as StorageError where error.errorDescription == "duplicate: agent" { return "duplicateKey" }
+        catch let error as StorageError where error.errorDescription == "size: agent" { return "depth" }
+        catch let error as StorageError where error.errorDescription == "object: agent" { return "objectType" }
+        catch { return "invalidJSON" }
+        guard fields.count == 2, fields["report"] != nil, fields["quotes"] != nil else { return "keys" }
+        guard let quotes = fields["quotes"]?.arrayValue else { return "quoteArray" }
+        guard (1...3).contains(quotes.count) else { return "quoteCount" }
+        func issue(_ value: CJ?, field: String, limit: Int) -> String? {
+            guard let value = value?.stringValue else { return field + "Type" }
+            if value.utf8.count > limit { return field + "Bytes" }
+            if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return field + "Empty" }
+            return value.utf8.contains(0) ? field + "NUL" : nil
+        }
+        var seen = Set<String>()
+        for quote in quotes {
+            if let reason = issue(quote, field: "quote", limit: 480) { return reason }
+            guard let text = quote.stringValue, seen.insert(text).inserted else { return "duplicateQuote" }
+            if !sources.contains(where: { Data($0.1.utf8).range(of: Data(text.utf8)) != nil }) { return "quoteMismatch" }
+        }
+        return issue(fields["report"], field: "report", limit: 1440) ?? "invalidReport"
+    }
+    #endif
+
     static func json(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

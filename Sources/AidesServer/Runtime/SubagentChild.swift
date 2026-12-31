@@ -93,12 +93,29 @@ extension SubagentSession {
         let sources = try references.isEmpty
             ? SubagentMessage(parent.input.currentMessage.text).quoteSources(job.messageSource ?? "message")
             : references.map { ($0.citation, $0.text) }
+        #if DEBUG
+        var outcome: String?
+        defer {
+            if let observe = SubagentProtocol.observeReport {
+                let status = outcome ?? SubagentProtocol.reportIssue(output, sources: sources, local: model.kind.isLocal)
+                observe(call.id, job.progress.ordinal, job.progress.round, status ?? "wrongSource")
+            }
+        }
+        #endif
         do {
-            if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] { return .next }
+            if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] {
+                #if DEBUG
+                outcome = "readNext"
+                #endif
+                return .next
+            }
             let report = try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)
             if let section = job.messageSource, !report.quotes.contains(where: { $0.citation == section }) {
                 throw SubagentProtocol.Invalid()
             }
+            #if DEBUG
+            outcome = "accepted"
+            #endif
             return .report(report, call: continuing ? call.id : nil)
         } catch is SubagentProtocol.Invalid where continuing && job.invalidReportCall == nil && job.correctionRound == nil {
             // Only a settled, revalidated return with a format or quotation

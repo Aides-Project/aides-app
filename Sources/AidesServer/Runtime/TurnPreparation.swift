@@ -271,7 +271,13 @@ struct TurnPreparation: Sendable {
                     decision.finish()
                     phase = .searching
                 } else {
+                    #if DEBUG
+                    let facts = try await ModelGateway.$currentCallID.withValue(result.id) {
+                        try await turn.evaluate(result.output.text, latest: latestState, correctingLists: true)
+                    }
+                    #else
                     let facts = try await turn.evaluate(result.output.text, latest: latestState, correctingLists: true)
+                    #endif
                     turn.listCorrection = nil
                     if facts.answer {
                         let menu = staged.subagentMenu

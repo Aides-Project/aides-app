@@ -9,6 +9,11 @@ struct ModelGateway: Sendable {
     let localModels: LocalModelLibrary
     let client: ModelClient
     #if DEBUG
+    // Synthetic in-process receivers can correlate a frame with its own
+    // ledger entry. No payload, credential or timestamp matching is needed.
+    @TaskLocal static var currentCallID: UUID?
+    @TaskLocal static var observeStop: (@Sendable (UUID, String) -> Void)?
+    @TaskLocal static var observeLocal: (@Sendable (UUID, ModelContext, Int, String?) -> Void)?
     var completeBenchmarkReply = false
     // Only installed by the in-process synthetic receiver on its own gateway.
     // No environment switch, headers, credentials, or generated text.
@@ -122,8 +127,32 @@ struct ModelGateway: Sendable {
                 if !requireComplete { request.localDraft = localDraft }
                 request.recordsLocalFailureUsage = true
                 do {
+                    #if DEBUG
+                    let frame = request
+                    return try await Self.$currentCallID.withValue(id) {
+                        Self.observeLocal?(id, frame.context, frame.maxOutputTokens, nil)
+                        let value: ModelOutput
+                        do {
+                            if nameDraft { value = try await guarded.generate(frame) }
+                            else { value = try await guarded.generateStreaming(frame, onText: onText) }
+                        } catch {
+                            if let usage = error as? StoppedLocalDraft {
+                                Self.observeStop?(id, usage.reachedLimit ? "output-limit" : "invalid")
+                            } else if let failure = error as? ModelExecutionError {
+                                Self.observeStop?(id, failure == .outputLimit ? "output-limit" :
+                                    (failure == .unexpectedResponse ? "invalid" : "other"))
+                            } else {
+                                Self.observeStop?(id, "other")
+                            }
+                            throw error
+                        }
+                        Self.observeLocal?(id, frame.context, frame.maxOutputTokens, value.text)
+                        return value
+                    }
+                    #else
                     if nameDraft { return try await guarded.generate(request) }
                     return try await guarded.generateStreaming(request, onText: onText)
+                    #endif
                 } catch let usage as StoppedLocalDraft {
                     try await account(usage, id: id, owner: policy.claim.owner)
                     // Only a committed change to a replaceable draft may

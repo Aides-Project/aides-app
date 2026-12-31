@@ -19,6 +19,8 @@ enum ListReadProbe {
         case barrierRejected, invoking, returned
     }
     @TaskLocal static var observe: (@Sendable (UUID, Event) -> Void)?
+    // In-process capture of the committed excerpt for a synthetic test run.
+    @TaskLocal static var observeReceipt: (@Sendable (UUID, CJ) -> Void)?
 }
 #endif
 
@@ -1348,7 +1350,7 @@ struct TurnSession: Sendable {
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([pin.taskID.uuidString, key, "preview"]))
             let preview = String(decoding: bytes.prefix(8192),as:UTF8.self)
             let digest = LocalImport.digest(bytes)
-            try await componentStore.update { state in
+            let committed = try await componentStore.update { state in
                 _ = try access.gateway.policy.scope(for: pin, in: state)
                 var stamp: [String: CJ] = ["source":.string("agent"),"task":.id(pin.taskID),
                     "binding":.id(target.id),"status":.string("excerpt"),"actionKey":.string(key),
@@ -1357,8 +1359,15 @@ struct TurnSession: Sendable {
                     stamp["previewDataset"] = .id(dataset)
                     stamp["previewRevision"] = .int(revision)
                 }
-                state.components.receipts[id] = .object(stamp)
+                let row = CJ.object(stamp)
+                state.components.receipts[id] = row
+                return row
             }
+            #if DEBUG
+            if page != nil { ListReadProbe.observeReceipt?(id, committed) }
+            #else
+            _ = committed
+            #endif
         }
         let digest = LocalImport.digest(bytes)
         let position = "operation/" + operation.id + "/" + String(operation.revision ?? -1) + "/" + digest
