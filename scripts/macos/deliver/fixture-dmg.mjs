@@ -2,15 +2,19 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 
+const creator = join(import.meta.dirname, '..', 'create-dmg.sh')
+
 // Only for disposable Sparkle fixtures. Each attempt gets a fresh path.
 // hdiutil can wait indefinitely for its helper even after SIGTERM.
-export async function fixtureDMG(dir, image, version, timeoutMs = 60000) {
+export async function fixtureDMG(dir, image, version, { timeoutMs = 60000, legacyUDZO = false } = {}) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     const dist = mkdtempSync(join(dir, 'dist-'))
     const file = join(dist, 'Aides-' + version + '-arm64.dmg')
     const completed = await new Promise((resolve, reject) => {
-      const child = spawn('hdiutil', ['create', '-volname', 'Aides', '-srcfolder', image,
-        '-format', 'UDZO', '-size', '32768k', file], { detached: true, stdio: ['ignore', 'ignore', 'inherit'] })
+      const [command, ...args] = legacyUDZO
+        ? ['hdiutil', 'create', '-volname', 'Aides', '-srcfolder', image, '-format', 'UDZO', '-size', '32768k', file]
+        : ['/bin/bash', creator, image, file]
+      const child = spawn(command, args, { detached: true, stdio: ['ignore', 'ignore', 'inherit'] })
       let timedOut = false
       const timer = setTimeout(() => {
         timedOut = true

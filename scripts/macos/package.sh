@@ -217,9 +217,7 @@ if [[ "$identity" == - ]]; then
     printf 'This DMG uses ad hoc signing and has no Apple notarization.\n' >&2
 fi
 dmg="$stage/$file_name"
-# Leave space for filesystem metadata when the updater adds nested signed bundles.
-image_kib="$(du -sk "$stage/image" | cut -f 1)"
-hdiutil create -volname Aides -srcfolder "$stage/image" -size "$((image_kib * 2 + 32768))k" -format UDZO "$dmg" >/dev/null
+bash "$script_dir/create-dmg.sh" "$stage/image" "$dmg"
 if [[ "$identity" != - ]]; then
     "${sign[@]}" "$dmg"
 fi

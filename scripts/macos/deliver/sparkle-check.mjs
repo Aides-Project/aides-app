@@ -16,7 +16,7 @@ const scratch=mkdtempSync(join(tmpdir(),'aides-synthetic-feed-'))
 const {privateKey,publicKey}=generateKeyPairSync('ed25519')
 const privateSeed=privateKey.export({type:'pkcs8',format:'der'}).subarray(-32).toString('base64')
 const key=publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64')
-async function stage(tag,build,channel='production') {
+async function stage(tag,build,channel='production',options) {
   const v=version(tag)
   const url=channel==='github'?oldBase+'latest/download/appcast.xml':base+'appcast.xml'
   const dir=join(scratch,channel,v),image=join(dir,'image')
@@ -31,7 +31,7 @@ async function stage(tag,build,channel='production') {
   execFileSync('xcrun',['clang','-x','c','-arch','arm64','-mmacosx-version-min=15.0','-o',join(mac,'AidesDesktop'),'-'],
     {input:'int main(void){return 0;}\n'})
   execFileSync('codesign',['--force','--sign','-',app])
-  const {dist,file}=await fixtureDMG(dir,image,v)
+  const {dist,file}=await fixtureDMG(dir,image,v,options)
   execFileSync('bash',[join(tools,'appcast.sh'),file,'Aides-Project/aides-app',tag],
     {env:{...process.env,AIDES_RELEASE_CHANNEL:channel,AIDES_SPARKLE_PRIVATE_KEY:privateSeed}})
   record(file,tag,build,'15.0','arm64',publicKey,channel)
@@ -40,7 +40,8 @@ async function stage(tag,build,channel='production') {
   return result
 }
 try {
-  const old=await stage('0.7.4',16,'github'),next=await stage('0.8.0',17,'github')
+  // Rehearse a transition from a historical zlib image to today's format.
+  const old=await stage('0.7.4',16,'github',{legacyUDZO:true}),next=await stage('0.8.0',17,'github')
   assert.ok(feed(next.xml,publicKey).build>feed(old.xml,publicKey).build)
   assert.equal(next.m.downloadURL,oldBase+'download/0.8.0/Aides-0.8.0-arm64.dmg')
   assert.equal(next.m.releaseNotesURL,oldBase+'tag/0.8.0')

@@ -35,8 +35,11 @@ test('only stalled test images retry, with a new output path and a strict limit'
   process.env.PATH=join(dir,'bin')+':'+prior
   t.after(()=>{process.env.PATH=prior})
   const attempts=join(dir,'attempts')
-  const run=()=>fixtureDMG(dir,dir,'0.9.1',1800)
-  stub('hdiutil',`shift 9
+  const source=join(dir,'image')
+  mkdirSync(source)
+  const run=()=>fixtureDMG(dir,source,'0.9.1',{timeoutMs:1800})
+  stub('hdiutil',`[[ $# = 10 && $1 = create && $4 = -srcfolder && $5 = "${source}" && $6 = -format && $7 = ULMO && $8 = -size ]] || exit 2
+    shift 9
     if [[ ! -f "${attempts}" ]]; then echo "$1" > "${attempts}"; exec sleep 15; fi
     echo "$1" >> "${attempts}"
     echo complete > "$1"`)
@@ -51,6 +54,20 @@ test('only stalled test images retry, with a new output path and a strict limit'
   stub('hdiutil',`echo stalled >> "${attempts}"; sleep 10`)
   await assert.rejects(run(),/timed out twice/)
   assert.deepEqual(readFileSync(attempts,'utf8').trim().split('\n').slice(2),['failed','stalled','stalled'])
+})
+
+test('image creation preserves existing outputs and never retries a failed release',mac,t=>{
+  const {dir,write,stub,run}=fixture(t)
+  write('image folder/Aides.app/payload')
+  write('existing.dmg','previous')
+  symlinkSync('missing.dmg',join(dir,'link.dmg'))
+  stub('hdiutil','echo called >> attempts; exit 23')
+  const create=name=>run('create-dmg.sh',['image folder',name])
+  for(const name of ['existing.dmg','link.dmg','wrong.zip']) assert.equal(create(name).status,64)
+  assert.equal(readFileSync(join(dir,'existing.dmg'),'utf8'),'previous')
+  assert.equal(existsSync(join(dir,'attempts')),false)
+  assert.equal(create('new.dmg').status,23)
+  assert.equal(readFileSync(join(dir,'attempts'),'utf8'),'called\n')
 })
 
 const canvas = '#!/bin/bash\necho OK\n'
