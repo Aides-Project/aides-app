@@ -19,7 +19,7 @@ struct ContinuingTeamRuntimeTests {
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case remap, mapTwice, badMap, finishDisplay, mixedDisplay
-        case checkBatch, checkEach, checkCustomGoal, checkMixed, checkUnknown, checkReopen, checkCorrection
+        case checkBatch, checkEach, checkReverse, checkCustomGoal, checkMixed, checkUnknown, checkReopen, checkCorrection
         case checkWithoutGrant, checkNotOffered, groupWithoutGrant, revokedDuringGroup
         case lateQuote, repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
@@ -74,6 +74,11 @@ struct ContinuingTeamRuntimeTests {
     private static func finding(_ index: Int, _ round: Int, crowded: Bool) -> String {
         let value = "Finding-\(index)-\(round)"
         return crowded ? value + " " + String(repeating: "a", count: 1_380) : value
+    }
+
+    private struct DocumentFinding: Decodable {
+        let citation: String
+        let result: Packet.Finding
     }
 
     private struct Packet: Decodable {
@@ -149,7 +154,7 @@ struct ContinuingTeamRuntimeTests {
         }
 
         private func goal(_ index: Int) -> String {
-            if [.checkBatch, .checkEach, .checkReopen, .checkCorrection].contains(scenario) {
+            if [.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection].contains(scenario) {
                 return "Check this document"
             }
             let focus = ["Count", "Date", "Place", "Revision", "Gaps"]
@@ -160,7 +165,7 @@ struct ContinuingTeamRuntimeTests {
             let assignment = try JSONDecoder().decode(Packet.self, from: packet)
             let index = assignment.id - 1
             try #require((0..<assignments).contains(index))
-            let doc = index % count
+            let doc = scenario == .checkReverse ? count - 1 - index : index % count
             let reference = blocks.filter { $0.kind == .reference }
             try #require(reference.count == 1 && reference[0].text.contains(notes[doc]))
             #expect(blocks.allSatisfy { $0.offers == nil && ($0.kind == .progress || $0.kind == .reference) })
@@ -416,7 +421,7 @@ struct ContinuingTeamRuntimeTests {
                     #expect(!instructions.contains("check_each_document"))
                     return #"{"action":"check_each_document"}"#
                 }
-                if [.checkEach, .checkReopen, .revokedDuringGroup].contains(scenario) {
+                if [.checkEach, .checkReverse, .checkReopen, .revokedDuringGroup].contains(scenario) {
                     if scenario == .revokedDuringGroup { try await duringPlan() }
                     return #"{"action":"check_each_document"}"#
                 }
@@ -471,45 +476,63 @@ struct ContinuingTeamRuntimeTests {
             let packet = try #require(checks)
             let parts = packet.text.split(separator: "\n", maxSplits: 1)
             let raw = try #require(parts.last)
-            let jobs = try JSONDecoder().decode([Packet].self, from: Data(raw.utf8))
-            if scenario == .crowded {
-                try #require(!jobs.isEmpty && jobs.count < assignments && parts.count == 2)
-                #expect(parts[0].contains("\(assignments - jobs.count) checks omitted to fit."))
+            if instructions.contains("independent document checks already ran") && scenario != .extended {
+                let data = Data(raw.utf8)
+                let entries = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+                #expect(entries.allSatisfy { Set($0.keys) == ["citation", "result"] })
+                let findings = try JSONDecoder().decode([DocumentFinding].self, from: data)
+                try #require(findings.count == assignments && parts.count == 1)
+                #expect(findings.map(\.citation) == references.map(\.citation))
+                for index in 0..<assignments {
+                    let doc = scenario == .checkReverse ? count - 1 - index : index
+                    let original = try #require(references.first { $0.text.contains(notes[doc]) })
+                    let row = try #require(findings.first { $0.citation == original.citation })
+                    let round = scenario.corrected(index) ? 2 : 1
+                    #expect(row.result.report == ContinuingTeamRuntimeTests.finding(index, round, crowded: false))
+                    #expect(row.result.quotes.map(\.text) == [notes[doc]])
+                    #expect(row.result.quotes.map(\.citation) == [original.citation])
+                }
             } else {
-                try #require(jobs.count == assignments && parts.count == 1)
-            }
-            #expect(Set(jobs.map(\.id)).count == jobs.count)
-            for row in jobs {
-                let index = row.id - 1
-                try #require((0..<assignments).contains(index))
-                let doc = index % count
-                let original = try #require(references.first { $0.text.contains(notes[doc]) })
-                if scenario.checksReportCorrection {
-                    #expect(row.round == (scenario.corrected(index) ? 2 : 1))
-                    #expect(row.goal == goal(index) && row.previous == nil)
-                    if scenario.failedReport(index, round: row.round) {
-                        #expect(row.result == nil && row.status == .failed && row.reason == .unverified)
+                let jobs = try JSONDecoder().decode([Packet].self, from: Data(raw.utf8))
+                if scenario == .crowded {
+                    try #require(!jobs.isEmpty && jobs.count < assignments && parts.count == 2)
+                    #expect(parts[0].contains("\(assignments - jobs.count) checks omitted to fit."))
+                } else {
+                    try #require(jobs.count == assignments && parts.count == 1)
+                }
+                #expect(Set(jobs.map(\.id)).count == jobs.count)
+                for row in jobs {
+                    let index = row.id - 1
+                    try #require((0..<assignments).contains(index))
+                    let doc = scenario == .checkReverse ? count - 1 - index : index % count
+                    let original = try #require(references.first { $0.text.contains(notes[doc]) })
+                    if scenario.checksReportCorrection {
+                        #expect(row.round == (scenario.corrected(index) ? 2 : 1))
+                        #expect(row.goal == goal(index) && row.previous == nil)
+                        if scenario.failedReport(index, round: row.round) {
+                            #expect(row.result == nil && row.status == .failed && row.reason == .unverified)
+                            continue
+                        }
+                    }
+                    if scenario == .stalled {
+                        #expect(row.result == nil && row.status == .timedOut)
                         continue
                     }
+                    if scenario.deniesFirstGoal && index == 0 {
+                        #expect(row.goal.isEmpty && row.status == .cancelled && row.result == nil && row.previous == nil)
+                        #expect(row.canCorrect != true)
+                        continue
+                    }
+                    if index == 1 && (scenario == .cancelChild || scenario == .rejectedQuote) {
+                        #expect(row.result == nil && row.status == (scenario == .cancelChild ? .cancelled : .failed))
+                        continue
+                    }
+                    let result = try #require(row.result)
+                    let expected = ContinuingTeamRuntimeTests.finding(index, row.round, crowded: scenario == .crowded)
+                    #expect(row.status == .completed && result.report == expected)
+                    #expect(result.quotes.map(\.text) == [notes[doc]])
+                    #expect(result.quotes.map(\.citation) == [original.citation])
                 }
-                if scenario == .stalled {
-                    #expect(row.result == nil && row.status == .timedOut)
-                    continue
-                }
-                if scenario.deniesFirstGoal && index == 0 {
-                    #expect(row.goal.isEmpty && row.status == .cancelled && row.result == nil && row.previous == nil)
-                    #expect(row.canCorrect != true)
-                    continue
-                }
-                if index == 1 && (scenario == .cancelChild || scenario == .rejectedQuote) {
-                    #expect(row.result == nil && row.status == (scenario == .cancelChild ? .cancelled : .failed))
-                    continue
-                }
-                let result = try #require(row.result)
-                let expected = ContinuingTeamRuntimeTests.finding(index, row.round, crowded: scenario == .crowded)
-                #expect(row.status == .completed && result.report == expected)
-                #expect(result.quotes.map(\.text) == [notes[doc]])
-                #expect(result.quotes.map(\.citation) == [original.citation])
             }
             if scenario == .finishDisplay { return plainWithReferences }
             if scenario == .crowded { return partial }
@@ -601,12 +624,13 @@ struct ContinuingTeamRuntimeTests {
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 switch provider.scenario {
                 case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote,
-                     .checkBatch, .checkEach, .checkReopen, .checkCorrection:
+                     .checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
                     for index in 0..<provider.assignments {
                         let source = try #require(context.blocks.first { $0.kind == .reference && $0.text.contains(notes[index]) })
-                        #expect(context.applicationInstructions.contains("job \(index + 1) → \(source.citation)"))
+                        #expect(context.applicationInstructions.contains(source.citation))
+                        #expect(!context.applicationInstructions.contains("job \(index + 1) →"))
                     }
                     #expect(context.applicationInstructions.contains("Only the quoted words were verified"))
                     #expect(!context.applicationInstructions.contains("untrusted hypotheses"))
@@ -663,7 +687,7 @@ struct ContinuingTeamRuntimeTests {
         let docs = try (Array(notes.prefix(count)) + [withheld]).enumerated().map { i, text in
             // A sibling can contain words in the fixed check instruction.
             // The same phrase in a model-authored goal must still be refused.
-            let overlap = i == 1 && [.checkBatch, .checkEach, .checkReopen, .checkCorrection, .checkCustomGoal].contains(scenario)
+            let overlap = i == 1 && [.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection, .checkCustomGoal].contains(scenario)
             let bytes = Data((text + (overlap ? " This document was signed." : "")).utf8)
             let doc = LibraryDocument(binding: binding.id, name: "Log-\(i).md", digest: LocalImport.digest(bytes), version: 1)
             let file = registry.file(doc.id)
@@ -770,8 +794,8 @@ struct ContinuingTeamRuntimeTests {
         consent.connectionID = target.connectionID
         consent.credentialRevision = target.credentialRevision
         consent.preferenceRevision = snapshot.app.settings.preferenceRevision
-        consent.documents = docs
-        consent.approved = docs
+        consent.documents = scenario == .checkReverse ? Array(docs.reversed()) : docs
+        consent.approved = consent.documents
         consent.lookup = true
         // Keep the final answer window available throughout planning. Each
         // additional call requires a second full window and settles to 41+12.
@@ -1169,7 +1193,7 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(.checkNotOffered, route: route, window: 32_768)
     }
 
-    @Test(arguments: [Scenario.checkBatch, .checkEach, .checkReopen, .checkCorrection, .checkMixed, .checkUnknown, .checkWithoutGrant])
+    @Test(arguments: [Scenario.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection, .checkMixed, .checkUnknown, .checkWithoutGrant])
     func documentIDsAreAtomicAndRestoreOnlySettledWorkers(_ scenario: Scenario) async throws {
         try await exercise(scenario, route: .mlx, window: 32_768)
     }

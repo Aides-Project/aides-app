@@ -27,6 +27,51 @@ extension TurnSession {
                            text: text, required: true, localOnly: local))
     }
 
+    private func documentOutcomes(_ jobs: [SubagentJob], model: ModelProfile) -> [UUID: Int]? {
+        let completed = jobs.filter { $0.progress.stage == .completed }
+        guard model.kind == .mlx, request.continuingTeam,
+              let selected = request.selection?.documents, selected.count == jobs.count,
+              Set(selected).count == jobs.count,
+              jobs.allSatisfy({ $0.progress.isFinished && $0.progress.continuing }),
+              Set(completed.compactMap(\.resultCall)).count == completed.count,
+              completed.allSatisfy({ ($0.progress.modelCalls ?? 0) > 0 && $0.result != nil }),
+              Set(jobs.compactMap({ job -> UUID? in
+                  if case let .document(id) = job.material { return id }
+                  return nil
+              })) == Set(selected) else { return nil }
+        var verified = [UUID: Int]()
+        for job in completed {
+            if case let .document(id) = job.material { verified[id] = job.progress.ordinal }
+        }
+        return verified
+    }
+
+    /// Scheduling order can differ from the parent's citation order. Only
+    /// the latter identifies an original in the final answer. The coordinator
+    /// and durable records keep the full job identities and assignments.
+    private struct DocumentFinding: Encodable {
+        let citation: String
+        let result: SubagentProtocol.Report
+    }
+
+    private func documentFindings(_ jobs: [SubagentJob], in source: ContextPlan) throws -> String? {
+        var reports = [String: SubagentProtocol.Report]()
+        for job in jobs {
+            let blocks = try job.references(in: source)
+            guard job.previous == nil, blocks.count == 1, let key = blocks.first?.citation,
+                  let result = job.result, !result.quotes.isEmpty,
+                  result.quotes.allSatisfy({ $0.citation == key }), reports[key] == nil else { return nil }
+            reports[key] = result
+        }
+        let findings = source.input.blocks.compactMap { block -> DocumentFinding? in
+            guard block.kind == .reference, let result = reports.removeValue(forKey: block.citation)
+            else { return nil }
+            return DocumentFinding(citation: block.citation, result: result)
+        }
+        guard reports.isEmpty, findings.count == jobs.count else { return nil }
+        return try SubagentProtocol.json(findings)
+    }
+
     /// All fits are local, and only a complete job and its checked references
     /// can survive one. Do not sacrifice approved originals for a report.
     fileprivate mutating func mergeChecks(_ jobs: [SubagentJob], source: ContextPlan, model: ModelProfile,
@@ -43,7 +88,13 @@ extension TurnSession {
                     staged.items[index].required = true
                 }
                 let missing = jobs.count - candidates.count
-                var text = try SubagentProtocol.json(candidates.map(\.update))
+                let outcomes = missing == 0 && !compacted ? documentOutcomes(jobs, model: model) : nil
+                var text: String
+                if outcomes?.count == jobs.count, let findings = try documentFindings(jobs, in: source) {
+                    text = findings
+                } else {
+                    text = try SubagentProtocol.json(candidates.map(\.update))
+                }
                 if missing > 0 {
                     // Non-completed jobs were already counted by collaborate.
                     staged.analysisGaps += jobs.filter { $0.progress.stage == .completed }.count -
@@ -71,23 +122,9 @@ extension TurnSession {
                 // Previous findings are useful evidence, but cannot stand in
                 // for a successful dispatch and report in the current round.
                 staged.documentChecks = nil
-                let completed = jobs.filter { $0.progress.stage == .completed }
-                if model.kind == .mlx, request.continuingTeam, missing == 0, !compacted,
-                   let selected = request.selection?.documents, selected.count == jobs.count,
-                   Set(selected).count == jobs.count,
-                   jobs.allSatisfy({ $0.progress.isFinished && $0.progress.continuing }),
-                   Set(completed.compactMap(\.resultCall)).count == completed.count,
-                   completed.allSatisfy({ ($0.progress.modelCalls ?? 0) > 0 && $0.result != nil }),
-                   Set(jobs.compactMap({ job -> UUID? in
-                       if case let .document(id) = job.material { return id }
-                       return nil
-                   })) == Set(selected),
-                   let packet = staged.items.last, packet.required, packet.source.position == "subagents" {
-                    var verified = [UUID: Int]()
-                    for job in completed {
-                        if case let .document(id) = job.material { verified[id] = job.progress.ordinal }
-                    }
-                    staged.documentChecks = (.init(packet.source, packet.text), jobs.count, verified)
+                if let outcomes, let packet = staged.items.last, packet.required,
+                   packet.source.position == "subagents" {
+                    staged.documentChecks = (.init(packet.source, packet.text), jobs.count, outcomes)
                 }
                 self = staged
                 return

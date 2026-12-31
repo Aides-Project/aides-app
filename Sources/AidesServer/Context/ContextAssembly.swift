@@ -356,7 +356,8 @@ extension TurnSession {
                         return "job \(ordinal) → \(source.citation)"
                     }.joined(separator: ", ")
                     if Set(checks.verified.keys) == Set(documents) {
-                        fact = "Host dispatch record: \(checks.count) independent document checks already ran for this request. Matched quotations: \(links). Only the quoted words were verified. Check whether each report actually answers the question before attributing any finding to it."
+                        let citations = originals.filter { checks.verified[$0.id] != nil }.map(\.citation)
+                        fact = "Host dispatch record: \(checks.count) independent document checks already ran for this request. Matched quotations: \(citations.joined(separator: ", ")). Only the quoted words were verified. Check conclusions against the originals. Cite the documents by name, without numbering the assistants."
                     } else {
                         // A zero here is a count of usable reports, never an
                         // assertion that no model ran or no original exists.
