@@ -115,11 +115,15 @@ struct ModelGateway: Sendable {
                 #else
                 let requireComplete = needsFinal
                 #endif
+                // Document workers and their coordinator return strict JSON.
+                // Keep sampling unchanged for the planner and the final reply.
+                let structuredCheck = purpose == .lookup && policy.subagent != nil &&
+                    (input.localDocumentCheck || policy.localDocumentCoordination)
                 // A negotiated reply is either JSON or the single sentence for
                 // a host-verified table. Both must fit the same reply budget.
                 var request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
-                    requiresCompleteOutput: requireComplete,
+                    requiresCompleteOutput: requireComplete, greedyLocalDecoding: structuredCheck,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
                 if purpose == .reply, let offer = policy.plan.presentationOffer {
                     request.localCanvasHeader = offer.creationHeader

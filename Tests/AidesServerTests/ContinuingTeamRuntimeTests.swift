@@ -603,7 +603,10 @@ struct ContinuingTeamRuntimeTests {
             #expect(request.apiKey == nil && request.cloudMethod == nil)
             let context = request.context
             let worker = context.applicationInstructions.contains("Read-only subagent")
+            let coordinator = context.applicationInstructions.contains("Subagent coordinator.")
             #expect(context.localDocumentCheck == worker)
+            #expect(request.greedyLocalDecoding == (worker || coordinator))
+            if worker || coordinator { #expect(request.requiresCompleteOutput) }
             if worker {
                 let body = try context.currentTextWithReferences()
                 let questionIndex = try #require(body.range(of: question))

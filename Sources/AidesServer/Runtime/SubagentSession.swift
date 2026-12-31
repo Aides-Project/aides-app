@@ -56,8 +56,9 @@ extension SubagentSession {
                 """
             }
         }
-        let plan = try await policy(job: nil, round: round, instructions: instructions,
+        var plan = try await policy(job: nil, round: round, instructions: instructions,
                                     packet: SubagentProtocol.json(jobs.map(\.update)), references: [])
+        plan.localDocumentCoordination = documentDisplay
         return try await coordinationCommand(plan, round: round, documentDisplay: documentDisplay)
     }
 

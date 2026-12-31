@@ -36,6 +36,9 @@ struct DispatchPolicy: Sendable {
     }
     var clock = LookupClock()
     var subagent: SubagentDispatch?
+    // Only the coordinator for a team working entirely from reviewed local
+    // documents sets this. Dispatch authority still comes from subagent.
+    var localDocumentCoordination = false
     var comparison: HomeComparisonStep?
     // The host re-derives this bounded view from the accepted message at
     // every authorization check. The planner cannot supply replacement text.
