@@ -105,9 +105,6 @@ struct ApprovalMenu: View {
         .accessibilityIdentifier("approval-menu")
         .desktopPopover(isPresented: $choosing, width: 350) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(L10n.text("This chat’s approval mode applies on every workspace device."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                Text(workspace.executionDevice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ForEach(ChatApprovalChoice.options(for: current), id: \.self) { option in
                     Button {
                         choosing = false

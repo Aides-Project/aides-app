@@ -79,7 +79,14 @@ struct ComposerWithoutPickerTests {
                 defer { view.window.close() }
                 let draft = zh ? "请整理一下计划。" : "Summarize the plan."
                 try await view.settle { view.find(ComposerTextView.self).count == 1 }
+                try await view.waitForElement {
+                    $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == false
+                }
                 let editor = try await FollowUpInteractionTests().type(draft, in: view)
+                try await view.waitForElement {
+                    $0.accessibilityIdentifier?() == "chat-send-draft" && $0.isAccessibilityEnabled?() == true &&
+                        title($0) == ChatView.sendLabel(for: peer.model)
+                }
                 let folder = directory.appending(path: zh ? "zh-light" : "en-dark")
                 try await view.waitForElement {
                     $0.accessibilityIdentifier?() == "chat-attachments" && $0.isAccessibilityEnabled?() == true
@@ -87,6 +94,7 @@ struct ComposerWithoutPickerTests {
                 try #require(workspace.turnSelections[chat.id] == nil)
                 try view.capture(to: folder.appending(path: "composer.png"))
                 checkNoPicker(view.window)
+                try await checkApproval(view, chat: chat, workspace: workspace, folder: folder)
                 try await checkOptions(view, folder: folder)
                 #expect(peer.contextRequests == 0)
                 #expect(!elements(view.window).contains { $0.accessibilityIdentifier?() == "chat-local-lookup-review" })
@@ -269,6 +277,55 @@ struct ComposerWithoutPickerTests {
         try capture(panel, to: folder.appending(path: "more.png"))
         anchor.dismiss()
         try await view.settle { panel.parent == nil }
+    }
+
+    private func checkApproval(_ view: ChatTimelineFixture, chat: Chat, workspace: Workspace, folder: URL) async throws {
+        try #require(workspace.approvalChoice(for: chat) == .project)
+        try await view.press("approval-menu")
+        try await view.settle { view.window.childWindows?.contains { $0.isVisible } == true }
+        let popup = try #require(view.window.childWindows?.first { $0.isVisible })
+        popup.alphaValue = 0
+        let choices = ChatApprovalChoice.options(for: chat)
+        let footer = L10n.text("Choose a check folder in Project Settings.")
+        try await view.settle {
+            let text = elements(popup).map { title($0) }.joined(separator: "\n")
+            return choices.allSatisfy { text.contains(L10n.text($0.label)) } && text.contains(footer)
+        }
+        let nodes = elements(popup)
+        let visible = nodes.map { title($0) }.joined(separator: "\n")
+        // The separate confirmation still needs both warnings. Only the picker omits them.
+        let scope = L10n.text("This chat’s approval mode applies on every workspace device.")
+        #expect(!visible.contains(scope))
+        #expect(!visible.contains(workspace.executionDevice))
+        try capture(popup, to: folder.appending(path: "approval.png"))
+        let full = try #require(nodes.first {
+            $0.accessibilityRole?() == .button && title($0).contains(L10n.text(ApprovalMode.full.label))
+        })
+        try #require(full.accessibilityPerformPress?() == true)
+        try await view.settle { view.window.attachedSheet != nil }
+        let alert = try #require(view.window.attachedSheet)
+        alert.alphaValue = 0
+        try await view.settle {
+            let text = elements(alert).map { title($0) }.joined(separator: "\n")
+            return text.contains(scope) && text.contains(workspace.executionDevice)
+        }
+        try capture(alert, to: folder.appending(path: "approval-confirmation.png"))
+        // The confirmation is an AppKit alert. Press its actual Cancel
+        // button, not a text node with the same accessible name.
+        var views = [try #require(alert.contentView)]
+        var button: NSButton?
+        while let view = views.popLast() {
+            if let action = view as? NSButton, action.title == L10n.text("Cancel") {
+                button = action
+                break
+            }
+            views += view.subviews
+        }
+        let cancel = try #require(button)
+        try #require(cancel.isEnabled)
+        cancel.performClick(nil)
+        try await view.settle { view.window.attachedSheet == nil }
+        #expect(workspace.approvalChoice(for: chat) == .project)
     }
 
     private func checkAttachments(_ view: ChatTimelineFixture, folder: URL) async throws {
