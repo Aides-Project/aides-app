@@ -201,17 +201,21 @@ def race_resume(server, client, peer, task, chat, wait, records):
     phases = [e["phase"] for e in events]
     owner = events[-1]["attemptID"]
     require(phases.count("resumed") == phases.count("started") == phases.count("completed") == 1
-            and "adjusted" in phases and owner != wait["attemptID"], "The retry lost its owner or verified gap")
+            and phases.count("adjusted") == 1 and owner != wait["attemptID"], "The retry lost its owner or verified gap")
     calls, checkpoint = task_records(server, task)
     fresh = [record for key, record in calls.items() if key not in records[0]]
+    # Continued planning asks the model to explicitly finish after the recovered search.
     require(checkpoint is None and all(calls[key] == record for key, record in records[0].items())
-            and sorted(c["purpose"] for c in fresh) == ["lookup", "reply"]
+            and sorted(c["purpose"] for c in fresh) == ["lookup", "lookup", "reply"]
             and all(c["attemptID"] == owner and c.get("receivedAt") for c in fresh),
-            "More than one lookup remained or a stale call changed the new attempt")
+            "Expected one retry, one planning decision and one reply without changing prior calls")
+    reply = next(c for c in fresh if c["purpose"] == "reply")
+    require(all(c["receivedAt"] <= reply["dispatchedAt"] for c in fresh if c["purpose"] == "lookup"),
+            "The resumed reply was dispatched before planning finished")
     messages = fixtures["find"](peer.state()["threads"], id=chat)["messages"]
     require([m["id"] for m in messages] == [wait["originMessageID"], task] and "重新连接" in result["result"],
             "Retry duplicated the question or lost the recovered evidence")
-    print("PASS interrupted lookup #2, durable checkpoint, two-client race, one remaining lookup, one reply")
+    print("PASS interrupted lookup #2, durable checkpoint, two-client race, recovered evidence, explicit finish, one reply")
 
 
 def lookup_scope(cases, client, peer, project, model, key=None):

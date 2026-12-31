@@ -226,8 +226,14 @@ public struct ModelClient: Sendable {
             }
             let spec = try handle("验收标准.md")
             let record = try handle("report.md")
-            // A restored attempt gets new handles and one remaining delivery.
+            // A restored attempt gets new handles. Stop planning once the retry fills the gap.
             let restored = interrupt && spec.contains("-") && record.contains("-")
+            if restored && catalog.text.contains("search_resources \(record): hit") {
+                guard catalog.text.contains("重新连接"), !catalog.text.contains("Missing evidence:") else {
+                    throw ModelExecutionError.unexpectedResponse
+                }
+                return output(#"{"action":"answer"}"#)
+            }
             if !restored && catalog.label == "Lookup 1 · catalog" {
                 return output("""
                 {"requests":[{"op":"search_resources","handle":"\(spec)","query":"断网恢复"},
