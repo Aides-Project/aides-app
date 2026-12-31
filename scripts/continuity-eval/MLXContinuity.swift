@@ -880,6 +880,72 @@ struct OfflineMLXContinuityProbe {
         let milestone: String
         var tokens: Int?
     }
+    /// Inspect the decoded *delivery*, not the model's proposal. ChatReplyBody
+    /// displays the blocks instead of the durable summary. A locator, citation
+    /// or privately gated value is not proof that its contents were shown.
+    struct Delivery: Encodable {
+        struct Block: Encodable {
+            let kind, path: String
+            var text: String?
+            var columns: [String]?
+            var rows: [[ComponentJSON]]?
+            var totalRows: Int?
+
+            init(_ block: MessageBlock) {
+                kind = MessageBlock.supportedKinds.contains(block.kind) ? block.kind : "fallback"
+                if block.kind == "citation" {
+                    path = "citation"
+                } else if block.artifact != nil || block.id.hasPrefix("src1:") {
+                    path = "requiresSource"
+                } else if block.kind == "markdown", let body = block.text, !body.isEmpty {
+                    path = "markdown"
+                    text = body
+                } else if block.kind == "table", block.text == nil,
+                          let payload = block.payload, let table = ChatTable(payload) {
+                    path = "table"
+                    columns = table.columns
+                    rows = table.rows
+                    totalRows = table.totalRows
+                } else if kind == "fallback" || kind == "table" || kind == "markdown" {
+                    path = "fallback"
+                    text = block.fallback
+                } else {
+                    // No active payloads, attachment reads or inferred values.
+                    path = "unverified"
+                }
+            }
+        }
+
+        struct View: Encodable {
+            let mode: String
+            let blocks: [Block]
+            let wireBlockCount: Int
+            let presentationPreserved: Bool
+
+            init(wire: Message?, decoded: Message?, task: UUID) {
+                wireBlockCount = wire?.presentation?.blocks.count ?? 0
+                presentationPreserved = wire?.presentation == decoded?.presentation
+                guard let decoded, wire?.id == task, decoded.id == task,
+                      decoded.role == .assistant, decoded.privateReplyExpiry == nil else {
+                    mode = decoded?.privateReplyExpiry == nil ? "missing" : "transient"
+                    blocks = []
+                    return
+                }
+                if let presentation = decoded.presentation {
+                    mode = "blocks"
+                    blocks = presentation.blocks.map(Block.init)
+                } else {
+                    // The caller already asserts identical durable text on all
+                    // four projections. Keep it once, in Report.answer.
+                    mode = "summary"
+                    blocks = []
+                }
+            }
+        }
+
+        let owner, peer, legacyOwner, legacyPeer: View
+    }
+
     struct Report: Encodable {
         let trial: Trial
         let peer: Bool
@@ -907,6 +973,7 @@ struct OfflineMLXContinuityProbe {
         let audit: [Audit.Detail]
         let variant: String
         let operations: [Operation]
+        var delivery: Delivery? = nil
     }
 
     private static func markers(_ text: String) -> [String] {
@@ -1624,13 +1691,14 @@ struct OfflineMLXContinuityProbe {
             }
             if !team { try #require(workers.isEmpty && entries.allSatisfy { $0.subagent == nil }) }
             if trial == .restricted { try #require(receipts.isEmpty) }
-            func visible(_ device: UUID, negotiated: Bool) throws -> (answer: String?, noWorkers: Bool?) {
+            func visible(_ device: UUID, negotiated: Bool) throws -> (answer: String?, noWorkers: Bool?, view: Delivery.View) {
                 let transmitted = ChatProjection.$enabled.withValue(negotiated) {
                     ChatProjection.$turnEnabled.withValue(negotiated) { end.chatState(for: device) }
                 }
                 let encoded = try AppJSON.encoder().encode(transmitted)
                 let receiver = AppJSON.decoder()
                 if negotiated { receiver.userInfo[.negotiatedChatTurn] = true }
+                else { receiver.userInfo[.legacyChatProjection] = true }
                 let view = try receiver.decode(AppState.self, from: encoded)
                 let chat = try #require(view.chats.first { $0.id == f.chat.id })
                 try #require(chat.messages.filter { $0.role == .user }.map(\.text) == [trial.question])
@@ -1654,7 +1722,9 @@ struct OfflineMLXContinuityProbe {
                     try #require(message?.id == task && entries.allSatisfy { $0.subagent == nil })
                     try #require(end.confirmedNoSubtasksDispatched(task) == true)
                 }
-                return (message?.text, decoded.noSubtasksDispatched)
+                let wire = transmitted.chats.first { $0.id == f.chat.id }?.messages.last { $0.role == .assistant }
+                return (message?.text, decoded.noSubtasksDispatched,
+                        Delivery.View(wire: wire, decoded: message, task: task))
             }
             let previousOwner = try visible(f.owner, negotiated: false)
             let previousPeer = try visible(f.peer, negotiated: false)
@@ -1664,6 +1734,8 @@ struct OfflineMLXContinuityProbe {
             try #require(owner.answer == other.answer && (status != .completed || owner.answer != nil))
             try #require(owner.noWorkers == other.noWorkers)
             let both: Bool? = owner.noWorkers == true && other.noWorkers == true ? true : nil
+            let delivery = Delivery(owner: owner.view, peer: other.view,
+                                    legacyOwner: previousOwner.view, legacyPeer: previousPeer.view)
             return Report(trial: trial, peer: options.peer, model: model.model, window: snapshot.window,
                 policy: pin.basis?.selectionPolicy, defaultTools: pin.basis?.defaultTools == true,
                 continuingTeam: pin.continuingTeam, listAccess: admitted.values.map(\.rawValue).sorted(),
@@ -1677,7 +1749,7 @@ struct OfflineMLXContinuityProbe {
                 receipts: receipts, elapsedMS: elapsed, answer: owner.answer,
                 noSubtasksDispatched: both, negotiated: true,
                 inspected: options.inspect ? frames.withLock { $0 } : nil, audit: captured.frames, variant: options.variant,
-                operations: captured.operations)
+                operations: captured.operations, delivery: delivery)
         }
         try JSONEncoder().encode(report).write(to: root.appending(path: "report.json"), options: .withoutOverwriting)
     }
