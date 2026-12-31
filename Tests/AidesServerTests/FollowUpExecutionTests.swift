@@ -4,18 +4,8 @@ import AidesCore
 import Foundation
 import Synchronization
 import Testing
-import struct Vapor.Abort
 
 extension OperationFixture {
-    func expectFinalSlotConflict(_ parent: ClaimedReply, _ note: String) async throws {
-        do {
-            try await sendFollowUp(to:parent,mode:.steer,note)
-            Issue.record("No generation slot remained, but the host accepted a new Steer.")
-        } catch let failure as Abort {
-            #expect(failure.status == .conflict)
-        }
-    }
-
     /// Use exactly the target advertised to the submitting peer. No model or
     /// authorization state is changed to manufacture a successful follow-up.
     @discardableResult
@@ -88,7 +78,7 @@ struct FollowUpExecutionTests {
         #expect(state.context.calls.values.filter { $0.taskID == parent.run.id }.count == (duringReply ? 2 : 1))
     }
 
-    @Test func lastReplySlotRefusesAnUpdateWithoutDroppingTheTask() async throws {
+    @Test func repeatedCorrectionsRetireEachLateDraftWithoutDroppingTheTask() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -107,11 +97,10 @@ struct FollowUpExecutionTests {
                 let index = calls.withLock { let n = $0; $0 += 1; return n }
                 #expect(request.context.currentMessage.text == original)
                 #expect(request.context.userUpdates == Array(notes.prefix(index)))
-                if index == 0 {
+                if index < notes.count {
                     try await f.sendFollowUp(to:parent,mode:.steer,notes[index])
                     return ModelOutput(text:"Stale draft",inputTokens:12,outputTokens:2)
                 }
-                try await f.expectFinalSlotConflict(parent,notes[1])
                 return ModelOutput(text:"Rain.\nIs it still falling?",inputTokens:15,outputTokens:5)
             })
         let gateway = ModelGateway(host:f.service.host,store:store,chatGPT:f.service.chatGPT,
@@ -121,13 +110,16 @@ struct FollowUpExecutionTests {
                                registry:.init(workspace:f.service.host.directory),useLoop:true).run()
         }
         try #require(await execute(parent) == .completed)
-        #expect(calls.withLock { $0 } == OperationLimits.replies)
+        #expect(calls.withLock { $0 } == 3)
         #expect(try await store.claimQueuedReply() == nil)
         let final = await store.snapshot()
         #expect(final.runs.count == 1)
         #expect(final.app.chats.first?.messages.contains { $0.text == "Stale draft" } == false)
         #expect(final.app.chats.first?.messages.last?.text == "Rain.\nIs it still falling?")
-        #expect(final.chatState(for:f.peer).chatFollowUps.map(\.status) == [.applied])
+        #expect(final.chatState(for:f.peer).chatFollowUps.map(\.status) == [.applied, .applied])
+        #expect(final.context.traces[parent.run.id]?.calls == 3)
+        #expect(final.app.metrics.requests == 3 && final.app.metrics.inputTokens == 39)
+        #expect(final.app.metrics.outputTokens == 9)
     }
 
     @Test(arguments:["queue", "steer", "steerThenQueue"])

@@ -1,11 +1,9 @@
 import AidesCore
 import Foundation
-import Vapor
 
 /// A changed generation invalidates an unsent proposal, not the attempt or
 /// its receipts. Queue entries and display-only changes never participate.
 struct SteeringChanged: Error {}
-struct SteeringLimit: Error {}
 
 struct SteeringSnapshot: Sendable, Equatable {
     struct Entry: Sendable, Equatable, Encodable {
@@ -97,17 +95,6 @@ extension ServerState {
         else { throw ComponentAdapterError.denied }
     }
 
-    // Uncertain handoffs count. Neither a new attempt nor a follow-up
-    // creates fresh slots for a steered task.
-    func hasReplySlot(_ id: UUID) -> Bool {
-        var used = 0
-        for call in context.calls.values where call.taskID == id && call.purpose == .reply {
-            used += 1
-            if used >= OperationLimits.replies { return false }
-        }
-        return true
-    }
-
     /// A crash can leave the task waiting even after a decision or dispatch
     /// was saved. Inspect only that review under the journal lease. Opening
     /// the actual results panel reconciles it.
@@ -128,12 +115,13 @@ extension ServerState {
     mutating func reviewSteering(at index: Int, edit: ProjectEditBatch?) throws {
         let run = runs[index]
         guard let request = context.requests[run.id], !request.hasQuestion,
-              let latest = request.followUps?.last, latest.display.mode == .steer,
-              latest.display.status == .received, request.steering.sequence == latest.display.sequence
+              let items = request.followUps, let latest = items.last,
+              latest.display.sequence == items.count, latest.display.status == .received, latest.steeringText != nil
         else { throw ObsoleteAttempt() }
-        guard hasReplySlot(run.id) else {
-            throw Abort(.conflict, reason: "The last reply is in progress. Queue this message or send it after the task finishes.")
-        }
+        // Retire the pending proposal in the amendment transaction, before
+        // either peer can approve it. An already dispatched operation still
+        // owns its receipt and must be reconciled under its original identity.
+        if run.hostReview?.status == .pending { expireHostReview(task: run.id) }
         let pendingApproval = ["ask", "manual", "reviewSuggested", "reviewUnavailable", "componentApproval",
                                "projectEditApproval"].contains(run.error ?? "")
         // A pending edit binds exact targets and bytes. Even an amendment

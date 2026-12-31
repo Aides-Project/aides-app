@@ -145,9 +145,9 @@ struct SteerRuntimeTests {
 }
 
 extension SteerRuntimeTests {
-    /// Simulate the private records of a host interrupted after every allowed
-    /// reply handoff. A retry must not keep the chat's queue waiting forever.
-    @Test func exhaustedHandoffsResolveWithoutPayingAgain() async throws {
+    /// Two settled, discarded drafts remain chargeable. Neither can answer
+    /// a subsequent amendment, nor prevent the queue from proceeding.
+    @Test func correctedTaskKeepsSettledHandoffsAndReleasesItsQueue() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -160,21 +160,26 @@ extension SteerRuntimeTests {
         _ = try await f.sendFollowUp(to: parent, mode: .steer, "Use two lines.")
         let child = try await f.sendFollowUp(to: parent, mode: .queue, "Start another note.")
         try await store.update { state in
-            for _ in 0..<OperationLimits.replies {
+            for _ in 0..<2 {
                 let id = UUID()
                 try state.reserveCall(id, for: parent, purpose: .reply, modelID: f.model.id)
                 state.context.calls[id]?.dispatchedAt = .now
+                let old = CallResult(id: id, output: .init(text: "Discard me.", inputTokens: 12, outputTokens: 3))
+                let received = state.receive(old, for: parent.owner)
+                try #require(received)
             }
+            state.revise()
         }
         let gateway = ModelGateway(host: service.host, store: store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: ModelClient())
         let runtime = AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
             registry: .init(workspace: service.host.directory), useLoop: true)
-        #expect(await runtime.run() == .failed)
+        try #require(await runtime.run() == .completed)
         let state = await store.snapshot()
-        #expect(state.runs.first?.error?.contains("reply limit") == true)
-        #expect(state.context.calls.count == OperationLimits.replies)
-        #expect(state.chatState(for: f.peer).chatFollowUps.first?.status == .unapplied)
+        #expect(state.context.calls.values.filter { $0.purpose == .reply && $0.receivedAt != nil }.count == 3)
+        #expect(state.context.traces[parent.run.id]?.calls == 3)
+        #expect(state.chatState(for: f.peer).chatFollowUps.first?.status == .applied)
+        #expect(state.app.chats.first?.messages.contains { $0.text == "Discard me." } == false)
         let next = try #require(try await store.claimQueuedReply())
         #expect(next.run.id == child.queuedTaskID)
     }
@@ -243,7 +248,7 @@ extension SteerRuntimeTests {
         let state = await reopened.store.snapshot()
         let item = try #require(state.context.requests[claim.run.id]?.pendingQuestion)
         #expect(item.display.id == update.id && item.sideDispatchID == call && item.sideReplyID == nil)
-        #expect(state.context.calls[call]?.receivedAt == nil && state.hasReplySlot(claim.run.id))
+        #expect(state.context.calls[call]?.receivedAt == nil && state.context.calls.count == 1)
         #expect(throws: ObsoleteAttempt.self) {
             try state.confirmMainContinuation(claim.run.id, since: state.app.revision)
         }

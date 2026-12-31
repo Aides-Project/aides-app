@@ -39,14 +39,14 @@ extension ServerState {
             }
         } else if request.queuedAfter != nil || request.queueHistoryRevision != nil { throw invalid }
         guard let items = request.followUps else { return }
-        guard items.count <= 24, items.reduce(0, { $0 + $1.display.text.utf8.count }) <= 32768 else { throw invalid }
         var ids = Set<UUID>()
         for (index, item) in items.enumerated() {
             let receipt = item.display
             guard receipt.sequence == index + 1, receipt.taskID == run.id, receipt.chatID == run.chatID,
                   receipt.originMessageID == original.id, ids.insert(receipt.id).inserted,
                   receipt.id == ChatSubmission.messageID(device: item.deviceID, chat: run.chatID, request: item.requestID),
-                  !receipt.text.isEmpty, receipt.text.count <= 4000, item.digest.utf8.count == 64,
+                  (try? AidesService.required(receipt.text, max: 4000)) == receipt.text,
+                  item.digest.utf8.count == 64,
                   matchesReview(item) else { throw invalid }
             if item.independentQuestion == true {
                 guard receipt.mode == .steer, item.cloudModel == nil else { throw invalid }

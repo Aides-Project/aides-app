@@ -60,7 +60,7 @@ struct SideQuestionBoundaryTests {
     }
 
     @Test(arguments: [false, true])
-    func interruptedMainReservesTheLastSlotEvenAcrossResume(_ beforeInterrupt: Bool) async throws {
+    func interruptedMainRemainsUnconfirmedAcrossExplicitResume(_ beforeInterrupt: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
@@ -91,7 +91,7 @@ struct SideQuestionBoundaryTests {
         try #require(await runtime.run() == .completed)
         let state = await store.snapshot()
         let calls = state.context.calls.filter { $0.value.taskID == parent.run.id && $0.value.purpose == .reply }
-        #expect(calls.count == OperationLimits.replies && calls[first]?.receivedAt == nil)
+        #expect(calls.count == 2 && calls[first]?.receivedAt == nil)
         #expect(calls.values.filter { $0.receivedAt != nil }.count == 1)
         let side = state.context.requests[parent.run.id]?.followUps?.first { $0.display.mode == .steer }
         #expect(side?.sideDispatchID == nil && side?.display.answer == nil)

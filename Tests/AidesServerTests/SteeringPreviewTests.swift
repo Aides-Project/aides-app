@@ -126,7 +126,7 @@ struct SteeringPreviewTests {
             #expect(state.context.traces[claim.run.id]?.calls == 2)
             #expect(state.context.traces[claim.run.id]?.inputTokens == 21)
             #expect(state.app.metrics.requests == 2 && state.app.metrics.outputTokens == 7)
-            #expect(!state.hasReplySlot(claim.run.id))
+            #expect(calls.filter { $0.receivedAt != nil && $0.outputTokens == 2 }.count == 1)
         }
     }
 

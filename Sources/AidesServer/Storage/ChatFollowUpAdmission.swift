@@ -92,7 +92,9 @@ extension ContextRequest {
     /// on receipt. No selection, source or authority is sent to the client.
     /// Device, attempt, consent and operation checks still run on submission.
     func followUpModes(in state: ServerState) -> [ChatFollowUpMode]? {
-        guard selection?.areaChange == nil, selection?.chatBrowse == nil, selection?.agentTools == nil, homeResearch == nil, selection?.delivery == nil, !usesPreferredName, let basis, sensitiveReply == nil, handoffDigest == nil,
+        guard let basis, basis.selectionPolicy == AppState.currentInputPolicy,
+              selection?.areaChange == nil, selection?.chatBrowse == nil, selection?.agentTools == nil,
+              homeResearch == nil, selection?.delivery == nil, !usesPreferredName, sensitiveReply == nil, handoffDigest == nil,
               state.context.mail[taskID] == nil,
               selection?.handoffChatID == nil, selection?.canvasRevision == nil, selection?.canvasSummary == nil,
               selection?.analysisDocuments == nil, selection?.reportCanvas == nil, selection?.analysisConnector == nil
@@ -106,14 +108,18 @@ extension ContextRequest {
             guard permitsCloudFollowUp(contextRevision: state.contextRevision),
                   basis.attachmentDigest == nil, projectWork == nil, editIntent == nil,
                   deviceTurn?.target == nil, deviceTurn?.action == nil else { return [] }
-            // Freezing a v3 directory discloses no data. After a lookup,
-            // keep the reviewed exchange intact. Only queue a separately
-            // admitted question with its own recipient and source snapshot.
-            if (lookupCount ?? 0) > 0 || basis.operationGrants != nil && !basis.defaultTools {
-                return basis.defaultTools ? [.queue] : []
-            }
+            // An ordinary lookup consumes no consent for future amendments.
+            // Each addition needs its own approval for the frozen recipient.
+            if !basis.defaultTools && !continuingTeam && ((lookupCount ?? 0) > 0 || basis.operationGrants != nil) { return [] }
         }
-        if hostActionAttempt != nil { return [.queue] }
+        if let hostActionAttempt {
+            // Only a live worker can adopt a correction after host I/O.
+            // An interrupted handoff has no worker to resume or replay it.
+            guard basis.defaultTools, hostActionAttempt == attemptID,
+                  let offset = state.homeRunOffset(taskID), state.runs[offset].status == .running,
+                  let receipt = state.runs[offset].hostReview, receipt.attempt == hostActionAttempt,
+                  receipt.status != .unknown else { return [.queue] }
+        }
         if (deviceTurn?.target != nil && projectWork == nil && editIntent == nil) ||
             editIntent.map({ state.editFolders?[$0.project]?.remoteSelection != nil }) == true {
             return [.queue]
@@ -121,18 +127,29 @@ extension ContextRequest {
         return nil
     }
 
-    /// An empty review and a preference-only review carry no source grants.
-    /// Match the entire frozen selection so new fields fail closed.
+    /// Match the whole selection so a document, connector or new field
+    /// cannot be silently carried into the separately reviewed amendment.
     func permitsCloudFollowUp(contextRevision: Int?) -> Bool {
         guard let selection else { return true }
         guard let basis, let contextRevision,
               (selection.approvePreference == true) == (basis.cloudPreferenceRevision != nil) else { return false }
         var allowed = TurnSelection(revision: contextRevision)
+        // The original task keeps its frozen limit and its existing charges.
+        // A follow-up has no field that can renew or extend that allowance.
+        allowed.executionTokenLimit = selection.executionTokenLimit
         allowed.modelID = modelID
         allowed.connectionID = connectionID
         allowed.credentialRevision = credentialRevision
         allowed.preferenceRevision = preferenceRevision
         allowed.approvePreference = selection.approvePreference
+        if continuingTeam {
+            // Only the already reviewed original can be delegated. As soon
+            // as an amendment is saved, permitsSubagents closes all child
+            // dispatches. The approved parent alone receives the new text.
+            allowed.lookup = true
+            allowed.subagents = true
+            allowed.sharedSubagentInput = selection.sharedSubagentInput
+        }
         return (try? TaskBasis.fingerprint(allowed)) == basis.selectionDigest
     }
 }
@@ -206,10 +223,9 @@ private extension ServerState {
                       }) else { throw FollowUpError.unsupported }
             }
         }
+        // Bound each message on admission. Queue entries are separate turns,
+        // and the model's actual context budget applies to the steering text.
         let additions = pin.followUps ?? []
-        guard additions.count < 24, additions.reduce(text.utf8.count,{ $0 + $1.display.text.utf8.count }) <= 32768 else {
-            throw Abort(.conflict, reason: "The follow-up limit was reached. Wait for this task to finish.")
-        }
         let id = ChatSubmission.messageID(device:device, chat:input.chatID, request:input.requestID)
         guard !app.chats[chat].messages.contains(where: { $0.id == id }),
               !runs.contains(where: { $0.submissionID == input.requestID && context.requests[$0.id]?.deviceID == device })
@@ -237,7 +253,12 @@ private extension ServerState {
         var receipt = ChatFollowUp(id:id, chatID:input.chatID, taskID:task, originMessageID:pin.origin,
             attemptID:input.attemptID, mode:input.mode, text:text, sequence:additions.count + 1,
             status:queued == nil ? .received : .queued, queuedTaskID:queued)
-        if input.mode == .steer { receipt.progress = progress }
+        if input.mode == .steer {
+            // New amendments always belong to the main task. reviewSteering
+            // rejects incompatible legacy questions before this can commit.
+            receipt.progress = progress
+            receipt.replacesDraft = true
+        }
         let incoming = RunFollowUp(deviceID: device, requestID: input.requestID, digest: digest, display: receipt,
                                    cloudModel: input.approveCloud ? basis.target : nil,
                                    cloudPreferenceRevision: input.cloudPreferenceRevision)
@@ -247,13 +268,6 @@ private extension ServerState {
         context.requests[task]?.followUps = additions + [incoming]
         context.followUpOwners[FollowUpKey(device: device, request: input.requestID)] = task
         context.followUpRevision = app.revision + 1
-        if input.mode == .steer {
-            try reviewSteering(at: index, edit: edit)
-            // Independent questions and status-only observations do not
-            // participate in the main request, even on a second client.
-            if context.requests[task]?.steering.sequence == receipt.sequence {
-                context.requests[task]?.followUps?[additions.count].display.replacesDraft = true
-            }
-        }
+        if input.mode == .steer { try reviewSteering(at: index, edit: edit) }
     }
 }

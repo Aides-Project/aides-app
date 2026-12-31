@@ -7,7 +7,7 @@ import Testing
 
 struct ProgressFollowUpTests {
     @Test(arguments: [false, true], [false, true])
-    func statusWordingUsesTheNormalReplacementBudget(_ edit: Bool, _ mixed: Bool) async throws {
+    func statusWordingKeepsTheAmendedTaskAndFollowsReceiptOrder(_ edit: Bool, _ mixed: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -19,6 +19,7 @@ struct ProgressFollowUpTests {
         let update = mixed ? "进度怎么样？先告诉我，然后继续完成原计划，" +
             (edit ? change : "保留最后的海报编号。") : "到哪一步了？"
         let expected = edit && !mixed ? [update, change] : [update]
+        let later = ["What is the status?", "请再改为 KP77。", "插问：五加七是多少？"]
         let input = NewMessage(text: goal, modelID: model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
@@ -31,7 +32,7 @@ struct ProgressFollowUpTests {
             localGenerate: { request, _, emit in
                 let step = calls.withLock { $0.append(request.context.userUpdates); return $0.count }
                 #expect(request.context.currentMessage.text == goal)
-                let code = edit && step == 2 ? "GH42" : "AZ73"
+                let code = step == 3 ? "KP77" : edit && step == 2 ? "GH42" : "AZ73"
                 await emit("1. 晨光")
                 if step == 1 {
                     let ack = try await f.sendFollowUp(to: parent, mode: .steer, update)
@@ -41,9 +42,7 @@ struct ProgressFollowUpTests {
                     #expect(ack.status == .received && steering.entries.map(\.text) == [update])
                     if edit && !mixed { try await f.sendFollowUp(to: parent, mode: .steer, change, by: f.owner) }
                 } else if step == 2 {
-                    try await f.expectFinalSlotConflict(parent, "What is the status?")
-                    try await f.expectFinalSlotConflict(parent, "请再改为 KP77。")
-                    try await f.expectFinalSlotConflict(parent, "插问：五加七是多少？")
+                    for text in later { try await f.sendFollowUp(to: parent, mode: .steer, text) }
                 }
                 return ModelOutput(text: "1. 晨光\n2. 清雨\n3. 落霞\n" + code, inputTokens: 12, outputTokens: 8)
             })
@@ -52,19 +51,19 @@ struct ProgressFollowUpTests {
                                    localModels: library.library, client: client)
         let outcome = await AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
                                          registry: registry, useLoop: true).run()
-        #expect(calls.withLock { $0 } == [[], expected])
+        #expect(calls.withLock { $0 } == [[], expected, expected + later])
         try #require(outcome == .completed)
         let state = await store.snapshot()
         let receipts = state.chatState(for: f.peer).chatFollowUps.filter { $0.mode == .steer }
-        #expect(receipts.map(\.text) == expected && receipts.allSatisfy { $0.status == .applied && $0.answer == nil })
+        #expect(receipts.map(\.text) == expected + later && receipts.allSatisfy { $0.status == .applied && $0.answer == nil })
         let replies = state.context.calls.values.filter { $0.taskID == parent.run.id && $0.purpose == .reply }
-        #expect(replies.count == 2)
+        #expect(replies.count == 3)
         #expect(state.context.traces[parent.run.id]?.calls == replies.count)
         let successor = try #require(try await store.claimQueuedReply())
         #expect(successor.run.id == queued.queuedTaskID)
         let snapshot = await store.snapshot()
         let base = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: snapshot)
-        #expect(base.history.contains { $0.role == .assistant && $0.text.contains(edit ? "GH42" : "AZ73") })
+        #expect(base.history.contains { $0.role == .assistant && $0.text.contains("KP77") })
         #expect(base.history.contains { $0.role == .user && $0.text.contains(update) })
     }
 

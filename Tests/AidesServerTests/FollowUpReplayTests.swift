@@ -115,8 +115,8 @@ struct FollowUpReplayTests {
             field ? "1. 取票。2. 排队。3. 签到。4. 领取资料。5. 确认分组。6. 检查座位。入场编号 KD82。" :
             "1. 取票。2. 排队。3. 出示编号 MU58。" + (sample == "combined" ? "WY14" : "")
         let delivery = marker + "\n\n" + answer
-        let refused = "插问：海水为什么是咸的？"
         let lateRevision = "插问一个小问题：18 加 5 是多少？请先答这一点，再继续原来的清单，不要省略最后的编号。"
+        let updates = afterDispatch ? [supplement, lateRevision] : [supplement]
         let store = f.service.store
         let library = try await ReviewTestLibrary(root:f.root,store:store)
         let model = try #require(await store.snapshot().app.models.first { $0.kind == .mlx && $0.canRun })
@@ -141,7 +141,6 @@ struct FollowUpReplayTests {
             localGenerate:{ request,_,emit in
                 let input = request.context
                 let body = try input.reviewableText()
-                #expect(!body.contains(refused) && !body.contains(lateRevision))
                 let output: String
                 if input.blocks.contains(where:{ $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog") }) {
                     #expect(!body.contains(marker))
@@ -155,7 +154,7 @@ struct FollowUpReplayTests {
                     #expect(user.localOnly == true && assistant.localOnly == true)
                     #expect(user.text.contains(original))
                     #expect(!user.text.contains(marker) && !input.applicationInstructions.contains(marker))
-                    let expected = try ModelContext.priorUserText(original, updates: [supplement])
+                    let expected = try ModelContext.priorUserText(original, updates: updates)
                     #expect(user.text == expected && assistant.text == delivery)
                     #expect(body.components(separatedBy: marker).count == 2)
                     output = "Successor complete."
@@ -168,13 +167,13 @@ struct FollowUpReplayTests {
                         await emit("1. 取票。")
                         try await addQuestion()
                         output = "Superseded main reply"
+                    } else if afterDispatch && count == 2 {
+                        #expect(input.userUpdates == [supplement] && !body.contains(lateRevision))
+                        try await f.sendFollowUp(to:parent,mode:.steer,lateRevision,by:f.owner)
+                        output = "Superseded main reply"
                     } else {
-                        #expect(input.userUpdates == [supplement] && body.contains(supplement))
+                        #expect(input.userUpdates == updates && body.contains(supplement))
                         #expect(!body.contains("Superseded main reply"))
-                        if afterDispatch {
-                            try await f.expectFinalSlotConflict(parent, refused)
-                            try await f.expectFinalSlotConflict(parent, lateRevision)
-                        }
                         output = delivery
                     }
                 }
@@ -187,7 +186,7 @@ struct FollowUpReplayTests {
                 registry:.init(workspace:service.host.directory),useLoop:true).run()
         }
         try #require(await run(f.service,library.library,parent) == .completed)
-        let order = afterDispatch ? ["main", "main"] : ["main"]
+        let order = afterDispatch ? ["main", "main", "main"] : ["main"]
         #expect(steps.withLock { $0 } == order)
         let live = restart ? try await AidesService(host:f.service.host) : f.service
         let models = restart ? try await ReviewTestLibrary(root:f.root,store:live.store).library : library.library
@@ -198,17 +197,18 @@ struct FollowUpReplayTests {
         let pin = try #require(state.context.requests[parent.run.id])
         let item = try #require(pin.followUps?.first)
         #expect(!item.legacyDelivery && item.steeringText == supplement)
-        #expect(pin.steering.entries.map(\.text) == [supplement])
+        #expect(pin.steering.entries.map(\.text) == updates)
         #expect(pin.steering.blocks(.createReport))
         let calls = state.context.calls.filter { $0.value.taskID == parent.run.id && $0.value.purpose == .reply }
         #expect(calls.count == order.count && calls.values.allSatisfy { $0.receivedAt != nil })
         let delivered = try #require(pin.steeredReplyID)
         #expect(calls[delivered]?.receivedAt != nil)
-        #expect(accepted.map(\.text) == (restart ? [supplement] : [supplement,next]))
+        #expect(accepted.filter { $0.mode == .steer }.map(\.text) == updates)
+        #expect(accepted.filter { $0.mode == .queue }.map(\.text) == (restart ? [] : [next]))
         #expect(state.app.chats.first?.messages.first { $0.id == parent.run.id }?.text == delivery)
         if restart { try await submit(live,text:next) }
         let successor = try #require(try await live.store.claimQueuedReply())
-        if !restart { #expect(successor.run.id == accepted.last?.queuedTaskID) }
+        if !restart { #expect(successor.run.id == accepted.first { $0.mode == .queue }?.queuedTaskID) }
         do {
             let ready = await live.store.snapshot()
             let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })

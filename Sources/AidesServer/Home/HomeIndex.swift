@@ -387,7 +387,7 @@ extension ServerState {
                     }), let request = context.requests[ref.taskID], let attempt = request.attemptID,
                     request.followUpTarget == attempt, request.followUpModes(in: self)?.contains(.steer) != false,
                     request.basis?.selectedConnectors?.isEmpty != false, request.deviceTurn?.target == nil,
-                    (request.followUps?.count ?? 0) < 24, runs[task.offset].editInquiry == nil
+                    runs[task.offset].editInquiry == nil
                     else { continue }
                     continuations.append(.init(conversationID: conversation.id, task: ref, viewer: device,
                                                origin: request.deviceID, attemptID: attempt))

@@ -137,8 +137,8 @@ struct DefaultToolContinuityTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 
-    @Test(arguments: [false, true])
-    func cloudDirectoryAloneDoesNotCloseFollowUp(_ afterLookup: Bool) async throws {
+    @Test(arguments: [false, true], [ChatFollowUpMode.steer, .queue])
+    func cloudDirectoryAloneDoesNotCloseFollowUp(_ afterLookup: Bool, _ mode: ChatFollowUpMode) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -173,12 +173,13 @@ struct DefaultToolContinuityTests {
         let pin = try #require(state.context.requests[claim.run.id])
         #expect(pin.basis?.operationGrants?.count == 2)
         let modes = pin.followUpModes(in: state)
-        if afterLookup { #expect(modes == [.queue]) } else { #expect(modes == nil) }
+        #expect(modes == nil)
         let follow = ChatFollowUpRequest(workspaceID: start.cursor.workspaceID, chatID: f.chat.id,
             taskID: claim.run.id, originMessageID: claim.origin, attemptID: claim.owner.attemptID,
-            requestID: UUID(), mode: afterLookup ? .queue : .steer, text: "Use short sentences.",
+            requestID: UUID(), mode: mode, text: "Use short sentences.",
             expectedRoute: route, approveCloud: true, cloudPreferenceRevision: start.state.settings.preferenceRevision)
-        _ = try await service.followUp(in: f.chat.id, input: follow, deviceID: f.peer)
+        let accepted = try await service.followUp(in: f.chat.id, input: follow, deviceID: f.peer)
+        #expect(accepted.chatFollowUps.first?.status == (mode == .steer ? .received : .queued))
         #expect(await service.store.snapshot().agentReceipts(claim.run.id).isEmpty)
     }
 }
