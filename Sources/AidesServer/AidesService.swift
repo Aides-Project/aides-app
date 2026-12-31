@@ -93,18 +93,19 @@ struct AidesService: Sendable {
         // A journal can already identify a child attempt even when a
         // provider handoff was never recorded. Do not open a second team.
         let pendingPair = recovered.runs.contains {
-            !$0.status.isTerminal && recovered.context.requests[$0.id]?.hasReviewedTeamInput == true
+            !$0.status.isTerminal && recovered.context.requests[$0.id]?.requiresFreshTeamReview == true
         }
         let startedPairs: Set<UUID> = pendingPair ? try await store.inspect { state, tx in
             let ledger = TaskLedger(tx)
             return try Set(state.runs.compactMap { run -> UUID? in
-                guard !run.status.isTerminal, state.context.requests[run.id]?.hasReviewedTeamInput == true,
+                guard !run.status.isTerminal, state.context.requests[run.id]?.requiresFreshTeamReview == true,
                       try ledger.summary(run.id)?.subagentAttempt != nil else { return nil }
                 return run.id
             })
         } : []
         if !startedPairs.isEmpty || recovered.runs.contains(where: {
-            $0.status == .running || (!$0.status.isTerminal && recovered.retryRequiresNewMessage($0.id))
+            $0.status == .running || (!$0.status.isTerminal && $0.hostReview?.status != .unknown &&
+                recovered.retryRequiresNewMessage($0.id))
         }) || !recovered.interruptedMailApprovals.isEmpty ||
             !recovered.interruptedGmailReviews.isEmpty || !recovered.interruptedFileHandoffs.isEmpty {
             try await store.update { state in
@@ -297,6 +298,7 @@ struct AidesService: Sendable {
                  areaChangeRoute: Bool = false) async throws -> AppState {
         guard supplied.inputPolicyVersion == AppState.currentInputPolicy ||
                 (supplied.inputPolicyVersion == nil && supplied.selection?.messageOnly == true &&
+                 supplied.selection?.executionTokenLimit == nil &&
                  supplied.selection?.compatibleWithMessageOnly == true) else {
             throw Abort(.conflict, reason: "Update the sending app and review this message and its sources again.")
         }
@@ -364,11 +366,15 @@ struct AidesService: Sendable {
         guard !preferredNameRoute else {
             throw Abort(.gone, reason: "Preferred names are no longer available for new replies.")
         }
+        // All paired HTTP submissions share the composer's model selection,
+        // including dedicated review and tool routes. A route cannot opt out.
+        let composerRoute = WorkspaceSession.current != nil
         let labels = attachments.map(\.label)
         let messageID = input.requestID.map { ChatSubmission.messageID(device: deviceID, chat: id, request: $0) } ?? UUID()
         let original = Message(text, role: .user, attachments: labels.isEmpty ? nil : labels, id: messageID)
         let replyID = UUID()
-        let snapshots = try await stageSnapshots(input, for: id, message: original.id, reply: replyID, device: deviceID)
+        let snapshots = try await stageSnapshots(input, for: id, message: original.id, reply: replyID,
+                                                 device: deviceID, composerRoute: composerRoute)
         defer { withExtendedLifetime(snapshots) {} }
         return try await store.update { state in
             if try state.acceptedSubmission(input.requestID, digest: digest, chatID: id, deviceID: deviceID) {
@@ -377,19 +383,7 @@ struct AidesService: Sendable {
             guard let index = state.app.chats.firstIndex(where: { $0.id == id && $0.archivedAt == nil }) else {
                 throw Abort(.notFound)
             }
-            let selectedID = input.modelID ?? state.app.chats[index].modelID ?? state.app.settings.defaultModelID
-            if state.app.models.contains(where: { $0.id == selectedID && $0.needsMLXReplacement }) {
-                throw Abort(.conflict, reason: LocalModelMigration.required)
-            }
-            guard let model = state.app.models.first(where: { $0.id == selectedID && state.app.canUse($0, interactively: true) }),
-                  input.modelID != nil || model.kind.isLocal else {
-                throw Abort(.badRequest, reason: "Choose a chat model before sending.")
-            }
-            if let route = input.expectedRoute {
-                guard route.modelID == model.id, route.available(in: state.app) else {
-                    throw Abort(.conflict, reason: "The model or its connection changed. Choose a model again.")
-                }
-            }
+            let model = try input.selectedModel(for: state.app.chats[index], in: state.app, composerRoute: composerRoute)
             if !model.kind.isLocal {
                 _ = try Self.required(text, max: 20_000)
                 guard input.approveCloud == true || input.sensitiveReply != nil else {
@@ -417,7 +411,13 @@ struct AidesService: Sendable {
                 if let existing = state.app.chats[index].messages.first(where: { previous in
                     previous.attachments?.contains(where: { ids.contains($0.id) }) == true
                 }) {
-                    guard existing.text == text, existing.attachments == labels,
+                    // A keyed retry must have matched acceptedSubmission above.
+                    // An attachment identifier alone cannot identify its sender.
+                    guard input.requestID == nil,
+                          let prior = state.runs.first(where: { $0.chatID == id && $0.inputMessageID == existing.id }),
+                          prior.submissionID == nil, prior.modelID == model.id,
+                          state.context.requests[prior.id]?.deviceID == deviceID,
+                          existing.text == text, existing.attachments == labels,
                           state.matchesSnapshotRetry(attachments, message: existing, in: state.app.chats[index]) else {
                         throw Abort(.conflict, reason: "Select the attachments again before sending another message.")
                     }
@@ -446,7 +446,7 @@ struct AidesService: Sendable {
             let scope = try state.resolve(state.app.chats[index])
             let message = try snapshots.attach(to: original, scope: scope, state: &state)
             state.app.chats[index].messages.append(message)
-            if input.modelID != nil { state.app.chats[index].modelID = model.id }
+            state.app.chats[index].modelID = model.id
             try state.enqueueMessage(message, input: input, replyID: replyID, deviceID: deviceID,
                                      scope: scope, model: model, hostInfo: host.deviceDescription,
                                      projectWork: projectWork, submissionDigest: digest,
@@ -546,5 +546,28 @@ struct AidesService: Sendable {
         let value = try optional(value, max: max)
         guard !value.isEmpty else { throw Abort(.badRequest, reason: "Enter a value.") }
         return value
+    }
+}
+
+extension NewMessage {
+    /// A new chat may have no saved model yet. A concurrent change to an
+    /// existing selection invalidates the composer's confirmation. Check the
+    /// same target before preparing retained files and when committing.
+    func selectedModel(for chat: Chat, in app: AppState, composerRoute: Bool) throws -> ModelProfile {
+        guard let modelID, let model = app.models.first(where: { $0.id == modelID }) else {
+            throw Abort(.badRequest, reason: "Choose a chat model before sending.")
+        }
+        if model.needsMLXReplacement { throw Abort(.conflict, reason: LocalModelMigration.required) }
+        if composerRoute && (expectedRoute == nil || (chat.modelID != nil && chat.modelID != modelID)) {
+            throw Abort(.conflict, reason: "The model or its connection changed. Choose a model again.")
+        }
+        if let expectedRoute {
+            guard ChatModelRoute(model, in: app) == expectedRoute else {
+                throw Abort(.conflict, reason: "The model or its connection changed. Choose a model again.")
+            }
+        } else if !app.canUse(model, interactively: true) {
+            throw Abort(.badRequest, reason: "Choose a chat model before sending.")
+        }
+        return model
     }
 }

@@ -7,8 +7,9 @@ import Observation
 struct ChatSubmissionApproval: Equatable {
     let version: UUID?
     let draft: ApprovalMode?
-    // Per-send client constraint. Never encoded as a server permission.
-    var thisMacOnly = false
+    // The model ID alone does not identify the account or credential
+    // generation shown when the user pressed Send.
+    var route: ChatModelRoute? = nil
     var changeChoice: UUID? = nil
     var comparison: ChatComparisonGrant? = nil
     var whole: ChatWholeGrant? = nil
@@ -32,6 +33,7 @@ final class Workspace {
         guard selection?.stagesHostTools != true else { return false }
         if acceptsCurrentInput { return true }
         return state.inputPolicyVersion == nil && selection?.messageOnly == true &&
+            selection?.executionTokenLimit == nil &&
             selection?.compatibleWithMessageOnly == true
     }
 
@@ -76,6 +78,31 @@ final class Workspace {
 
     @ObservationIgnored var testingAppleRegistry: (() -> AppleServiceRegistry)?
     @ObservationIgnored var testingHomeCenter: HomeAgentNotices.Center?
+    @ObservationIgnored var testingSubmissionDirectory: URL?
+    @ObservationIgnored private var testingConnections: [(ConnectionRequests, Task<Void, Never>)]?
+
+    /// A journal restart can retire several leases within one URLProtocol
+    /// fixture. Join their separate polls and requests, including on failure.
+    func withTestTransport(_ session: URLSession, _ body: @MainActor () async throws -> Void) async throws {
+        guard testingAppleRegistry != nil, testingConnections == nil, client == nil else {
+            throw ServerError.invalidAddress
+        }
+        testingConnections = []
+        defer { testingConnections = nil }
+        func finish() async {
+            stopTestPeer()
+            for (lease, poll) in testingConnections ?? [] {
+                await poll.value
+                await lease.drain()
+            }
+        }
+        do { try await ServerClient.$testSession.withValue(session) { try await body() } }
+        catch {
+            await finish()
+            throw error
+        }
+        await finish()
+    }
 
     /// Exercise the real subscription and device lifecycle with an isolated
     /// transport and synthetic Apple adapters. Never open a saved connection.
@@ -210,6 +237,9 @@ final class Workspace {
         var source: UUID?
     }
     private var pendingSends: [UUID: PendingSend] = [:]
+    private var submissionJournal: ChatSubmissionJournal?
+    private var submissionIDs: [UUID: UUID] = [:]
+    private var submissionReadFailed = false
     private(set) var pendingFollowUps: [UUID: ChatFollowUpDelivery] = [:]
     var cloudError: String?
     var error: String?
@@ -719,6 +749,7 @@ final class Workspace {
         let service = ServerClient(endpoint: endpoint, credential: credential)
         replaceSession(service, with: initial)
         deviceID = credential.deviceID
+        restoreSubmissions(device: credential.deviceID)
         address = endpoint.url.absoluteString
         isConnected = true
         localRecovery = nil
@@ -761,11 +792,14 @@ final class Workspace {
     }
 
     private func subscribe(_ service: ServerClient, after sync: WorkspaceSync?) {
-        subscriptions.start(using: .server(service), after: sync,
+        let poll = subscriptions.start(using: .server(service), after: sync,
                             state: { [weak self] in self?.state },
                             revision: { [weak self] in self?.state.revision }) { [weak self] in
             self?.receive($0)
         }
+        #if DEBUG
+        if let lease = client?.requests { testingConnections?.append((lease, poll)) }
+        #endif
     }
 
     private func replaceSession(_ service: ServerClient, with initial: WorkspaceSubscriptions.Baseline) {
@@ -818,6 +852,9 @@ final class Workspace {
         client?.requests?.invalidate()
         if client != nil { connectionRevision += 1 }
         client = nil
+        submissionJournal = nil
+        submissionIDs.removeAll()
+        submissionReadFailed = false
         drafts = ReplyDrafts()
         taskProgress = nil
         replyOrigins = nil
@@ -1355,7 +1392,7 @@ final class Workspace {
     func submissionApproval(for chat: Chat) -> ChatSubmissionApproval {
         let current = state.chats.first { $0.id == chat.id } ?? chat
         return .init(version: current.approval?.version, draft: draftApprovals[chat.id],
-                     changeChoice: changeDraftIDs[chat.id])
+                     route: chatRoutesSeen[chat.id], changeChoice: changeDraftIDs[chat.id])
     }
 
     private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool,
@@ -1406,6 +1443,7 @@ final class Workspace {
         switch (options.subagentVersion, options.sharedSubagentVersion) {
         // Hosts before teams and the first explicitly reviewed builds
         // both preserve nil selection without automatic delegation.
+        // Continuing teams require a current host with /local-reply.
         case (nil, nil), (1, 1): return .messages
         default:
             throw ServerError.response(status: 409,
@@ -1413,10 +1451,75 @@ final class Workspace {
         }
     }
 
+    private var submissionDirectory: URL? {
+        guard !isPreview, previewHost == nil else { return nil }
+        #if DEBUG
+        if let testingSubmissionDirectory { return testingSubmissionDirectory }
+        guard testingAppleRegistry == nil, ServerClient.testSession == nil, LocalPairingFixture.current == nil else { return nil }
+        #endif
+        // Only a normal, opened application connection owns this root.
+        guard hasLoadedConnection else { return nil }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Application Support/Aides Desktop", directoryHint: .isDirectory)
+    }
+
+    private func restoreSubmissions(device: UUID) {
+        submissionJournal = nil
+        submissionIDs.removeAll()
+        submissionReadFailed = false
+        guard let directory = submissionDirectory else { return }
+        guard let workspace = currentWorkspaceID else {
+            submissionReadFailed = true
+            return
+        }
+        submissionJournal = ChatSubmissionJournal(directory: directory, workspace: workspace, device: device)
+        refreshSubmissionIDs()
+    }
+
+    private func refreshSubmissionIDs() {
+        guard let journal = submissionJournal else { return }
+        do {
+            submissionIDs = try journal.load()
+            submissionReadFailed = false
+        } catch {
+            submissionReadFailed = true
+        }
+    }
+
+    private static var submissionStorageNotice: String {
+        ccText("Couldn’t update delivery checks on this Mac. Check local storage and the chat before sending again.",
+               "无法在这台 Mac 上更新送达记录。请先检查本机存储和聊天记录，再重新发送。")
+    }
+
+    private func changeSubmission(_ chat: UUID, expected: UUID?, to request: UUID?) throws {
+        guard let journal = submissionJournal else { return }
+        guard journal.workspace == currentWorkspaceID, journal.device == deviceID else { throw CancellationError() }
+        do {
+            submissionIDs = try journal.replace(chat: chat, expected: expected, with: request)
+            submissionReadFailed = false
+        } catch {
+            refreshSubmissionIDs()
+            throw ServerError.response(status: 409, message: Self.submissionStorageNotice)
+        }
+    }
+
+    @discardableResult
+    private func releaseSubmission(_ chat: UUID, request: UUID) -> Bool {
+        guard pendingSubmission(in: chat)?.request == request else { return false }
+        do { try changeSubmission(chat, expected: request, to: nil) }
+        catch {
+            self.error = Self.submissionStorageNotice
+            return false
+        }
+        if pendingSends[chat]?.attempt.requestID == request { pendingSends[chat] = nil }
+        return true
+    }
+
     private func submitMessage(in id: UUID, from source: UUID, _ input: MessageRequest,
+                               baseline: ChatReviewBaseline,
                                comparison: ChatComparisonGrant?, whole: ChatWholeGrant?,
                                shared: ChatSharedSubagentGrant?,
-                               changeChoice: UUID?, thisMacOnly: Bool) async throws {
+                               changeChoice: UUID?) async throws {
         let session = try authenticated()
         guard let device = session.credential?.deviceID, let chat = state.chats.first(where: { $0.id == id }) else {
             throw ServerError.invalidResponse
@@ -1431,30 +1534,38 @@ final class Workspace {
         let next = try ChatSubmissionAttempt(workspace: currentWorkspaceID, device: device, chat: chat, body: identity)
         let labels = input.attachments?.map(\.label) ?? []
         func reconcile(_ attempt: ChatSubmissionAttempt) async throws -> Bool {
+            // A reconnect may already have delivered the original receipt.
+            if let pending = pendingSubmission(in: id), pending.request == attempt.requestID, pending.receipt != nil {
+                releaseSubmission(id, request: attempt.requestID)
+                return true
+            }
             let latest: AppState = try await session.get(["state"])
             try requireCurrentSession(session)
             apply(latest)
             switch attempt.readback(in: latest, text: input.text, labels: labels) {
             case .accepted:
-                pendingSends[id] = nil
+                releaseSubmission(id, request: attempt.requestID)
                 return true
             case .missing:
                 return false
             case .uncertain:
-                if pendingSends[id]?.comparison != true { pendingSends[id] = nil }
                 throw ServerError.response(status: 409, message: L10n.text("A similar message appeared. Check the conversation before sending again."))
             }
         }
         var attempt = next
-        if let previous = pendingSends[id]?.attempt, previous.matches(next) {
+        if let previous = pendingSends[id]?.attempt, previous.matches(next),
+           pendingSubmission(in: id)?.request == previous.requestID {
             if try await reconcile(previous) { return }
             attempt = previous
-        } else if pendingComparison(in: id) {
-            // Changing any projected field makes this a different message.
-            // Refresh the receipt, but never overwrite the unresolved ID.
-            let latest: AppState = try await session.get(["state"])
-            try requireCurrentSession(session)
-            apply(latest)
+        } else if let pending = pendingSubmission(in: id) {
+            // A changed recipient, source or draft is a new submission.
+            // Resolve the prior request without sending to the new recipient
+            // or consuming this editor's draft as if it had been sent there.
+            if pending.receipt == nil {
+                let latest: AppState = try await session.get(["state"])
+                try requireCurrentSession(session)
+                apply(latest)
+            }
             throw ServerError.response(status: 409, message: ccText(
                 "Check the earlier request before sending a different one.",
                 "请先核对上次请求是否送达，再发送不同的内容。"))
@@ -1490,7 +1601,8 @@ final class Workspace {
             var menu = input.selection
             menu?.sharedSubagentInput = nil
             guard comparison == nil, whole == nil, input.selection?.sharedSubagentInput?.matches(input.text) == true,
-                  ChatReviewBaseline(menu).matches(turnSelections[source]),
+                  input.selection?.sharedSubagentInput?.continuing == shared.continuing,
+                  ChatReviewBaseline(menu).matches(shared.reviewedSelection ?? turnSelections[source]),
                   input.operation == nil, input.targetDevice == nil, input.sensitiveReply == nil,
                   input.approveCloud == !input.expectedRoute.kind.isLocal,
                   shared.permits(input.text, in: self, source: source, chat: id,
@@ -1501,7 +1613,6 @@ final class Workspace {
             throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
         }
         let localSolo = try await localSoloAction(session, chat: chat, source: source, input: input)
-        try checkProcessing(route: input.expectedRoute, thisMacOnly: thisMacOnly)
         var body = input
         body.requestID = attempt.requestID
         // A readback or options refresh above may have yielded to another window.
@@ -1520,8 +1631,21 @@ final class Workspace {
         }
         // Options and previous receipt checks may all suspend.
         // Re-read the live snapshot immediately before handing off the body.
+        try requireCurrentSession(session)
+        try Task.checkCancellation()
         try checkInput(body.selection)
+        guard chatRoutesSeen[source] == body.expectedRoute, body.expectedRoute.available(in: state),
+              baseline.matches(turnSelections[source]), files.targets[source] == body.targetDevice,
+              let current = state.chats.first(where: { $0.id == id }), current.archivedAt == nil,
+              current.areaID == chat.areaID, current.projectID == chat.projectID,
+              current.approval?.version == body.expectedApproval,
+              current.modelID == chat.modelID, current.modelID == nil || current.modelID == body.modelID
+        else { throw ChatModelProblem.changed }
         let needsReceipt = comparison != nil || whole != nil || shared != nil || changeChoice != nil
+        // Persist before entering URLSession, including the in-flight window.
+        // A retry may reuse only the original, still-pending request.
+        try changeSubmission(id, expected: attempt.requestID == next.requestID ? nil : attempt.requestID,
+                             to: attempt.requestID)
         pendingSends[id] = PendingSend(attempt: attempt, comparison: needsReceipt,
             retainedDraftDigest: comparison?.hasWithheld == true ? comparison?.originalDigest : nil,
             source: input.selection == nil ? nil : source)
@@ -1540,22 +1664,23 @@ final class Workspace {
                 // This endpoint already enforces the exclusive selection on
                 // older hosts. It must never fall back to a regular message.
                 try await update(path, body)
-                verifyReceipt = needsReceipt
+                verifyReceipt = needsReceipt || (submissionJournal != nil && acceptsCurrentInput)
             } else {
                 let reply: AppState = try await session.post(path, body: ExplicitInput(body))
                 try requireCurrentSession(session)
                 // The same address may now serve a different host version.
                 // Check the reply itself: apply can ignore an older revision.
-                verifyReceipt = needsReceipt || reply.inputPolicyVersion != body.inputPolicyVersion
+                verifyReceipt = submissionJournal != nil || needsReceipt ||
+                    reply.inputPolicyVersion != body.inputPolicyVersion
                 apply(reply)
             }
             if verifyReceipt, pendingSubmission(in: id)?.receipt == nil {
                 throw ServerError.invalidResponse
             }
-            pendingSends[id] = nil
-        } catch let ServerError.response(status, message) where (400..<500).contains(status) &&
-            (status != 408 || (comparison == nil && shared == nil && changeChoice == nil)) {
-            pendingSends[id] = nil
+            releaseSubmission(id, request: attempt.requestID)
+        } catch let ServerError.response(status, message) where (400..<500).contains(status) && status != 408 {
+            try requireCurrentSession(session)
+            releaseSubmission(id, request: attempt.requestID)
             if status == 400, input.expectedRoute.kind.isLocal,
                message == "Review the exact turns to use, or use only this message." {
                 throw ServerError.response(status: status, message: ccText(
@@ -1589,27 +1714,74 @@ final class Workspace {
     // acknowledgement and the immediate readback failed. Only the exact
     // same-device receipt establishes delivery, even for identical text.
     func pendingSubmission(in chat: UUID) -> (request: UUID, receipt: Message?)? {
-        guard let attempt = pendingSends[chat]?.attempt, attempt.workspace == currentWorkspaceID,
-              attempt.device == deviceID else { return nil }
-        let id = ChatSubmission.messageID(device: attempt.device, chat: chat, request: attempt.requestID)
+        guard let deviceID else { return nil }
+        let request: UUID
+        if let journal = submissionJournal {
+            guard journal.workspace == currentWorkspaceID, journal.device == deviceID,
+                  let saved = submissionIDs[chat] else { return nil }
+            request = saved
+        } else {
+            guard let attempt = pendingSends[chat]?.attempt, attempt.workspace == currentWorkspaceID,
+                  attempt.device == deviceID else { return nil }
+            request = attempt.requestID
+        }
+        let id = ChatSubmission.messageID(device: deviceID, chat: chat, request: request)
         let receipt = state.chats.first { $0.id == chat }?.messages.last { $0.role == .user && $0.id == id }
-        return (attempt.requestID, receipt)
+        return (request, receipt)
+    }
+
+    /// Only live attempts retain a body fingerprint. A restored UUID can
+    /// authorize a readback but cannot identify even an identical draft.
+    func restoredSubmission(in chat: UUID) -> Bool {
+        guard let pending = pendingSubmission(in: chat) else { return false }
+        return pendingSends[chat]?.attempt.requestID != pending.request
+    }
+
+    private func readSubmission(in chat: UUID, request: UUID) async throws -> Bool {
+        guard let pending = pendingSubmission(in: chat), pending.request == request else { return false }
+        if pending.receipt != nil { return true }
+        let session = try authenticated()
+        let latest: AppState = try await session.get(["state"])
+        try requireCurrentSession(session)
+        apply(latest)
+        guard let updated = pendingSubmission(in: chat), updated.request == request else { return false }
+        return updated.receipt != nil
+    }
+
+    func recheckSubmission(in chat: UUID, request: UUID) async -> Bool {
+        var confirmed = false
+        await perform {
+            confirmed = try await readSubmission(in: chat, request: request)
+        }
+        return confirmed
+    }
+
+    private func checkSubmissionStorage() throws {
+        if submissionReadFailed { refreshSubmissionIDs() }
+        guard !submissionReadFailed else {
+            throw ServerError.response(status: 409, message: Self.submissionStorageNotice)
+        }
     }
 
     func pendingComparison(in chat: UUID) -> Bool {
-        pendingSends[chat]?.comparison == true && pendingSubmission(in: chat) != nil
+        guard let live = pendingSends[chat], live.comparison else { return false }
+        return pendingSubmission(in: chat)?.request == live.attempt.requestID
     }
 
     func retainedComparison(in chat: UUID, request: UUID, matches original: String) -> Bool {
         guard let send = pendingSubmission(in: chat), send.request == request, send.receipt != nil,
+              pendingSends[chat]?.attempt.requestID == request,
               let digest = pendingSends[chat]?.retainedDraftDigest else { return false }
         return digest == ChatComparisonReview.digest(original)
     }
 
     func dismissSubmission(in chat: UUID, request: UUID) -> Bool {
         guard !isWorking, let status = pendingSubmission(in: chat), status.request == request else { return false }
-        let pending = pendingSends.removeValue(forKey: chat)
-        if status.receipt != nil, let source = pending?.source { clearSources(in: source) }
+        let pending = pendingSends[chat]
+        guard releaseSubmission(chat, request: request) else { return false }
+        if status.receipt != nil, pending?.attempt.requestID == request, let source = pending?.source {
+            clearSources(in: source)
+        }
         return true
     }
 
@@ -1661,34 +1833,9 @@ final class Workspace {
 
     /// No fallback to /messages, and no retry on a lost acknowledgement.
     /// A subsequent explicit retry reuses the same request ID after readback.
-    // The selected provider runs on the workspace host, which may be
-    // another Mac. Apply the same veto to the review and to the actual
-    // outbound payload, including retries after a receipt readback.
-    func runsOnThisMac(_ provider: ProviderKind) -> Bool {
-        isLocalMode && provider.isLocal
-    }
-
-    var locationConflict: String {
-        isLocalMode
-            ? ccText("Draft kept. Choose a model that runs on this Mac.",
-                     "草稿已保留。请选择能在这台 Mac 上运行的模型。")
-            : ccText("Draft kept. To use this Mac only, use a local model in a local workspace.",
-                     "草稿已保留。请在这台 Mac 的本地工作区使用本机模型。")
-    }
-
-    func processingIssue(provider: ProviderKind, thisMacOnly: Bool = false) -> String? {
-        thisMacOnly && !runsOnThisMac(provider) ? locationConflict : nil
-    }
-
-    private func checkProcessing(route: ChatModelRoute, thisMacOnly: Bool) throws {
-        if let issue = processingIssue(provider: route.kind, thisMacOnly: thisMacOnly) {
-            throw ServerError.response(status: 400, message: issue)
-        }
-    }
-
     func sendFollowUp(_ text: String, to target: ChatFollowUpTarget, mode: ChatFollowUpMode,
                       review: ChatFollowUpReview? = nil, retryID: UUID? = nil,
-                      homeDraft: HomeTaskDraft? = nil, thisMacOnly: Bool = false,
+                      homeDraft: HomeTaskDraft? = nil,
                       offer: ((FollowUpAlternative) -> Void)? = nil) async -> Bool {
         var sent = false
         await perform {
@@ -1697,12 +1844,14 @@ final class Workspace {
             let message = text.trimmed
             let changed = ServerError.response(status:409, message:L10n.text("Review the active task and send again."))
             try checkInput(nil)
+            try checkSubmissionStorage()
+            let seen = chatRoutesSeen[id]
             guard target.allows(mode), pendingSubmission(in: id) == nil, pendingFollowUps[id]?.id == retryID,
+                  seen == nil || seen == target.route,
                   !message.isEmpty, let device = session.credential?.deviceID,
                   let chat = state.chats.first(where: { $0.id == id }),
                   !nameDrafts.contains(id), !hasRetiredSources(in: id), !hasChange(in: id), turnSelections[id] == nil, projectSelections[id] == nil, files.targets[id] == nil,
                   target.current(in: self) else { throw changed }
-            try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             guard ModelContent.classify(message) == .ordinary else {
                 throw ServerError.response(status:400, message:L10n.text("Follow-ups are unavailable for this task or message."))
             }
@@ -1735,13 +1884,13 @@ final class Workspace {
                 attempt.editor = homeDraft
                 homeDraft?.pending = attempt.id
             }
-            try checkProcessing(route: target.route, thisMacOnly: thisMacOnly)
             try checkInput(nil)
+            guard chatRoutesSeen[id] == seen else { throw ChatModelProblem.changed }
             let body = target.request(attempt.id, mode:mode, text:message, review:review)
             pendingFollowUps[id] = attempt
             do {
                 try await update(chatRoutes.path(.followUp, in: id), ExplicitInput(body))
-            } catch let ServerError.response(status, message) where (400..<500).contains(status) {
+            } catch let ServerError.response(status, message) where (400..<500).contains(status) && status != 408 {
                 pendingFollowUps[id] = nil
                 if status == 409, mode == .steer, let offer, let alternative = FollowUpAlternative(rawValue: message) {
                     offer(alternative)
@@ -1779,6 +1928,15 @@ final class Workspace {
         var sent = false
         await perform {
             let source = draftID ?? chatID
+            try checkSubmissionStorage()
+            if restoredSubmission(in: chatID), let request = submissionIDs[chatID] {
+                let received = try await readSubmission(in: chatID, request: request)
+                throw ServerError.response(status: 409, message: received
+                    ? ccText("The host received your previous message. Review it before sending another.",
+                             "主机已收到上条消息。请先核对，再发送新消息。")
+                    : ccText("Delivery is still unconfirmed. Check the chat before sending again.",
+                             "仍未确认上条消息是否送达。请先核对聊天记录，再重新发送。"))
+            }
             guard !hasRetiredSources(in: source), !hasRetiredSources(in: chatID) else {
                 throw ServerError.response(status: 409, message: Self.expiredSourcesNotice)
             }
@@ -1786,15 +1944,15 @@ final class Workspace {
                 throw ServerError.response(status:409, message:L10n.text("Check the previous follow-up before sending again."))
             }
             guard let route = chatRoutesSeen[source], route.modelID == modelID,
+                  approval?.route == nil || approval?.route == route,
                   approveCloud == !route.kind.isLocal, route.available(in: state),
                   let model = state.chatModels.first(where: { $0.id == modelID }),
                   ChatSendCheck.attachments(attachments, model: model) == nil else {
                 throw ChatModelProblem.changed
             }
-            let thisMacOnly = approval?.thisMacOnly == true
-            try checkProcessing(route: route, thisMacOnly: thisMacOnly)
             let staged = turnSelections[source]
-            try checkInput(approval?.whole?.choice ?? staged)
+            let selection = approval?.reviewedSelection ?? staged
+            try checkInput(selection)
             if try checkChange(in: chatID, from: source, choice: approval?.changeChoice,
                                selection: staged, route: route) != nil {
                 guard !message.trimmed.isEmpty, attachments.isEmpty, approval?.draft == nil,
@@ -1817,7 +1975,6 @@ final class Workspace {
                     throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
                 }
             }
-            let selection = whole?.choice ?? staged
             if comparison == nil, whole == nil, shared == nil, pendingComparison(in: chatID) {
                 throw ServerError.response(status: 409, message: ccText(
                     "Check the earlier request before sending another message.",
@@ -1839,7 +1996,7 @@ final class Workspace {
                                      route: route, attached: !attachments.isEmpty)
                 else { throw ServerError.response(status: 409, message: ChatComparisonReview.changed) }
                 // Never write this one-message authorization back to the menu.
-                sending?.sharedSubagentInput = SharedSubagentInput(message)
+                sending?.sharedSubagentInput = SharedSubagentInput(message, continuing: shared.continuing)
             } else if selection?.subagents == true {
                 // Neither an old caller nor a retry can bypass either review.
                 throw ServerError.response(status: 409, message: ChatComparisonReview.changed)
@@ -1898,8 +2055,8 @@ final class Workspace {
                         ? turnSelections[source]?.preferenceRevision : nil,
                     attachments: attachments.isEmpty ? nil : attachments, operation: operation, expectedRoute: route, targetDevice:files.targets[source],
                     expectedApproval: version, sensitiveReply: consent
-                ), comparison: comparison, whole: whole, shared: shared,
-                changeChoice: approval?.changeChoice, thisMacOnly: thisMacOnly
+                ), baseline: baseline, comparison: comparison, whole: whole, shared: shared,
+                changeChoice: approval?.changeChoice
             )
             let kept = attachments.filter { $0.keepSnapshot == true }
             if !kept.isEmpty {

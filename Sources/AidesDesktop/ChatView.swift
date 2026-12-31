@@ -9,17 +9,12 @@ struct ChatView: View {
     @Binding var draftAttachments: [ChatFileAttachment]
     let composition: Composition?
     var draftDestination: Binding<DraftDestination?>? = nil
-    var modelHere: Binding<Bool>? = nil
-    @ViewState private var localModelHere = false
-    private var deviceOnly: Binding<Bool> { modelHere ?? $localModelHere }
-    private var locationBlocked: Bool {
-        deviceOnly.wrappedValue && !(selectedModel.map { workspace.runsOnThisMac($0.kind) } ?? false)
-    }
     var comparisonOriginals: Binding<[ComparisonOriginal]>? = nil
     var comparisonGuard: Binding<ComparisonDraftGuard>? = nil
     @ViewState private var localGuard = ComparisonDraftGuard()
     @ViewState private var wholeReview: ChatWholeReview?
     @ViewState private var sharedReview: ChatSharedSubagentReview?
+    @ViewState private var teamRequest: ChatTeamRequest?
     private var protection: Binding<ComparisonDraftGuard> { comparisonGuard ?? $localGuard }
     @ViewState private var localOriginals = [ComparisonOriginal]()
     @ViewState private var comparisonReview: ChatComparisonReview?
@@ -362,6 +357,7 @@ struct ChatView: View {
                                 ChatTranscriptMessage(workspace: workspace, chat: chat, message: message,
                                                       streaming: streaming, target: menu,
                                                       results: streaming ? nil : results(for: message, in: replies),
+                                                      confirmedNoSubtasks: replies.confirmedNoSubtasks.contains(message.id),
                                                       canReference: selectedModel?.kind.isLocal == true && chat.archivedAt == nil &&
                                                           workspace.canStageReference(in: chat.id, message: true),
                                                       canReview: turnTarget != nil && !workspace.isWorking,
@@ -640,12 +636,13 @@ struct ChatView: View {
             if let homeEdit { homeTaskNotice(homeEdit, current: target == homeEdit) }
             if let delivery = workspace.pendingFollowUps[chat.id], !sendingFollowUp {
                 recovery(for: delivery, target: target)
-            } else if let initial = interruptedSubmission {
-                initialMessageNotice(request: initial.request, receipt: initial.receipt)
-            } else if !workspace.isWorking, workspace.pendingComparison(in: chat.id),
-                      let initial = workspace.pendingSubmission(in: chat.id) {
-                // The same scope may be retried after readback. A different
-                // message needs the previous delivery explicitly resolved.
+            } else if workspace.restoredSubmission(in: chat.id), let prior = workspace.pendingSubmission(in: chat.id) {
+                RestoredMessageCheck(workspace: workspace, chat: chat.id, request: prior.request,
+                                     received: prior.receipt != nil, editor: editor)
+                    .id(prior.request)
+            } else if !workspace.isWorking, let initial = workspace.pendingSubmission(in: chat.id) {
+                // Only an exact retry may continue after readback. Changing
+                // the model or message does not resolve the original attempt.
                 initialMessageNotice(request: initial.request, receipt: initial.receipt)
             } else if homeEdit != nil && target == nil {
                 EmptyView()
@@ -689,11 +686,6 @@ struct ChatView: View {
                 .onChange(of: draft) { textRequest = nil; rejectedFollowUp = nil }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 3)
-            if modelPrompt == .ready, let selectedModel, homeEdit == nil || target != nil {
-                modelDestination(selectedModel, canChoose: idle)
-            } else if deviceOnly.wrappedValue {
-                thisMacToggle
-            }
             ChatComposerToolbar(minimumModelWidth: typography.uiSize * 7.5) {
                 HStack(spacing: 2) {
                     if homeEdit == nil {
@@ -716,62 +708,6 @@ struct ChatView: View {
         }
     }
 
-    private var thisMacToggle: some View {
-        Toggle(isOn: deviceOnly) {
-            Text(verbatim: ccText("Run this message’s model on this Mac only", "本条模型仅在这台 Mac 运行"))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .toggleStyle(.checkbox)
-        .desktopUIFont(.caption)
-        .disabled(workspace.isWorking || sendingFollowUp)
-        .accessibilityIdentifier("chat-model-this-mac-only")
-    }
-
-    private func modelDestination(_ model: ModelProfile, canChoose: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    destinationLabel(model)
-                    if homeEdit == nil { thisMacToggle }
-                }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 5) {
-                    destinationLabel(model)
-                    if homeEdit == nil { thisMacToggle }
-                }
-            }
-            if !locationBlocked && !workspace.runsOnThisMac(model.kind) {
-                Text(verbatim: ccText(
-                    "Your selections control where this goes. Wording in the message won’t change them.",
-                    "处理位置和接收范围以这里的选择为准。正文里的限制不会更改这些设置。"))
-                    .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat-model-destination-scope")
-            }
-            if locationBlocked {
-                Text(verbatim: workspace.locationConflict)
-                    .desktopUIFont(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("chat-model-location-conflict")
-                if canChoose && workspace.isLocalMode && availableModels.contains(where: { $0.kind.isLocal }) {
-                    Button(ccText("Choose a local model", "选择本机模型")) { showModelPicker() }
-                        .buttonStyle(.link)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func destinationLabel(_ model: ModelProfile) -> some View {
-        Label {
-            Text(verbatim: workspace.modelDestination(model))
-        } icon: {
-            Image(systemName: model.kind.isLocal ? "desktopcomputer" : "cloud")
-        }
-        .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityIdentifier("chat-model-destination")
-    }
-
     private func showModelPicker() {
         editor.save()
         modelDialog = ChatSession(workspace)
@@ -780,10 +716,17 @@ struct ChatView: View {
     private var modelPicker: some View {
         let model = modelPrompt == .ready ? selectedModel : nil
         let title = model?.localPickerName ?? L10n.text("Choose model")
+        let details = model.map { profile in
+            let host = ModelHost.label(workspace)
+            let provider = workspace.state.billingLabel(for: profile)
+            let via = workspace.isLocalMode ? provider : ccText("\(provider) via \(host)", "\(provider)，经由\(host)")
+            return [title, profile.model == title ? nil : profile.model,
+                    profile.kind.isLocal ? host : via].compactMap { $0 }.joined(separator: "\n")
+        }
         return ChatToolbarSelector(title: title) { showModelPicker() }
-        .help(model.map { "\($0.localPickerName)\n\(workspace.state.billingLabel(for: $0))" } ?? L10n.text("Choose a model before sending"))
+        .help(details ?? L10n.text("Choose a model before sending"))
         .accessibilityLabel(L10n.text("Chat model"))
-        .accessibilityValue(model.map { L10n.text("\($0.localPickerName), \(workspace.state.billingLabel(for: $0))") } ?? L10n.text("Not selected"))
+        .accessibilityValue(details ?? L10n.text("Not selected"))
         .accessibilityIdentifier("chat-model-button")
         .disabled(workspace.isWorking || ChatSession(workspace) == nil)
     }
@@ -810,11 +753,11 @@ struct ChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // With no active task or known receipt, keep the ordinary retry path:
-    // it rechecks the original request ID before issuing any new POST.
+    // Only a live attempt can still compare the draft and recipient. After
+    // reopening we have just a request ID, useful solely for readback.
     private var interruptedSubmission: (request: UUID, receipt: Message?)? {
-        guard !workspace.isWorking, let send = workspace.pendingSubmission(in: chat.id),
-              pendingReply != nil || send.receipt != nil else { return nil }
+        guard let send = workspace.pendingSubmission(in: chat.id),
+              workspace.restoredSubmission(in: chat.id) || pendingReply != nil || send.receipt != nil else { return nil }
         return send
     }
 
@@ -982,8 +925,8 @@ struct ChatView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(ChatToolbarButtonStyle())
-        .help(ccText("Attachments and devices", "附件与设备"))
-        .accessibilityLabel(ccText("Attachments and devices", "附件与设备"))
+        .help(ccText("Attachments, devices and subtasks", "附件、设备与子任务"))
+        .accessibilityLabel(ccText("Attachments, devices and subtasks", "附件、设备与子任务"))
         .disabled(workspace.isWorking || isPickingFiles || messageOnly || toolSelected)
         .background { WorkspaceWindowAnchor(owner: attachmentOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-attachments")
@@ -992,11 +935,36 @@ struct ChatView: View {
         .sheet(item: $projectAccess, onDismiss: editor.restore) { ProjectEditFolderSheet(workspace: workspace, context: $0) }
         .sheet(isPresented: $devicePanel, onDismiss: editor.restore) { DeviceFilePanel(workspace: workspace, chat: chat) }
         .sheet(isPresented: $importingJUnit, onDismiss: editor.restore) { ChatJUnitImportSheet() }
+        .sheet(item: $teamRequest, onDismiss: editor.restore) { request in
+            ChatTeamReviewSheet(request: request, chat: chat, current: canConfirmTeam(request), load: {
+                guard canConfirmTeam(request) else { throw ChatModelProblem.changed }
+                return try await workspace.authenticated().post(
+                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+            }) { approval in
+                guard teamRequest?.id == request.id else { return }
+                defer { teamRequest = nil }
+                guard let approval else { return }
+                guard canConfirmTeam(request) else { workspace.error = ChatComparisonReview.changed; return }
+                if let scoped = approval.comparison { protection.wrappedValue.remember(scoped) }
+                submitDraft(approval)
+            }
+            .id(request.id)
+            .environment(\.desktopTypography, typography)
+        }
         .desktopPopover(isPresented: $showsFilesMenu, width: 294) {
             VStack(alignment: .leading, spacing: 8) {
                 TargetPicker(workspace: workspace, chat: chat) { showsFilesMenu = false }
                 if ChatPresentationMode.enabled {
                     ChatComponentEntryButton { showsFilesMenu = false }
+                }
+                if chat.role == .task && homeEdit == nil && pendingReply == nil {
+                    Button { reviewTeam() } label: {
+                        Label(ccText("Read-only subtasks for this message…", "允许本次只读分工…"),
+                              systemImage: "person.2")
+                    }
+                    .desktopLink()
+                    .disabled(!canSendDraft || workspace.isPreview)
+                    .accessibilityIdentifier("chat-review-subtasks-once")
                 }
                 Button { editor.save(); showsFilesMenu = false; devicePanel = true } label: {
                     Label(L10n.text("Device files"), systemImage: "folder")
@@ -1113,14 +1081,14 @@ struct ChatView: View {
     }
 
     private var canSendDraft: Bool {
-        policyAllowsDraft && !locationBlocked && homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
+        policyAllowsDraft && homeEdit == nil && workspace.isConnected && !workspace.isConnectionBusy && workspace.connectionError == nil &&
             workspace.pendingFollowUps[chat.id] == nil && interruptedSubmission == nil && !draftNeedsReview &&
             !workspace.isWorking && pendingReply == nil && !sendingFollowUp && !isPickingFiles && !draft.trimmed.isEmpty &&
             modelPrompt == .ready && contextReady && attachmentWarning == nil && !staleProjectCheck
     }
 
     private func canSendFollowUp(retryID: UUID?) -> Bool {
-        workspace.acceptsCurrentInput && !locationBlocked && workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
+        workspace.acceptsCurrentInput && workspace.pendingFollowUps[chat.id]?.id == retryID && interruptedSubmission == nil && !draftNeedsReview &&
             !sendingFollowUp && !workspace.isWorking && ChatSession(workspace) != nil &&
             plainTextOnly && !draft.trimmed.isEmpty
     }
@@ -1131,10 +1099,6 @@ struct ChatView: View {
               canSendFollowUp(retryID: retryID), followUpReview == nil, let session = ChatSession(workspace),
               editor.field?.hasMarkedText() != true else { return }
         if let event = NSApp.currentEvent, event.type == .keyDown && event.isARepeat { return }
-        if let issue = workspace.processingIssue(provider: target.route.kind, thisMacOnly: deviceOnly.wrappedValue) {
-            workspace.error = issue
-            return
-        }
         if !target.route.kind.isLocal {
             guard let review = ChatFollowUpReview(target: target, mode: mode, text: draft.trimmed,
                                                   session: session, retryID: retryID) else {
@@ -1157,22 +1121,20 @@ struct ChatView: View {
     private func submitFollowUp(to target: ChatFollowUpTarget, mode: ChatFollowUpMode, session: ChatSession,
                                 review: ChatFollowUpReview? = nil, retryID: UUID? = nil) {
         let original = draft
-        let here = deviceOnly.wrappedValue
         sendingFollowUp = true
         rejectedFollowUp = nil
         Task {
             defer { sendingFollowUp = false }
-            guard session == ChatSession(workspace), here == deviceOnly.wrappedValue, plainTextOnly else { return }
+            guard session == ChatSession(workspace), plainTextOnly else { return }
             var offer: Workspace.FollowUpAlternative?
             let accepted = await workspace.sendFollowUp(original, to: target, mode: mode, review: review,
-                                                        retryID: retryID, homeDraft: homeDraft, thisMacOnly: here) {
+                                                        retryID: retryID, homeDraft: homeDraft) {
                 offer = $0
             }
             guard draft == original else { return }
             if accepted {
                 guard homeDraft == nil || homeDraft?.pending != nil else { return }
                 draft = ""
-                if here { deviceOnly.wrappedValue = false }
                 if homeEdit != nil { finishHomeEdit(true) }
             } else if workspace.pendingFollowUps[chat.id] == nil { rejectedFollowUp = (target, offer) }
         }
@@ -1209,13 +1171,45 @@ struct ChatView: View {
             ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + workspace.state.billingLabel(for: model)
     }
 
-    private func sendDraft(_ approval: ChatSubmissionApproval) {
-        guard canSendDraft, comparisonReview == nil, wholeReview == nil, sharedReview == nil, referenceRequest == nil, !toolSelected,
-              let selectedModel else { return }
-        if let issue = workspace.processingIssue(provider: selectedModel.kind, thisMacOnly: deviceOnly.wrappedValue) {
-            workspace.error = issue
+    private func canConfirmTeam(_ request: ChatTeamRequest) -> Bool {
+        canSendDraft && teamRequest?.id == request.id && chat.archivedAt == nil &&
+            request.matchesSources(sources.options) &&
+            request.current(in: workspace, chat: chat, target: turnTarget, text: draft,
+                            guardState: protection.wrappedValue, attached: !draftAttachments.isEmpty)
+    }
+
+    private func reviewTeam() {
+        guard canSendDraft, teamRequest == nil, comparisonReview == nil, wholeReview == nil,
+              sharedReview == nil, referenceRequest == nil, !workspace.isPreview, workspace.acceptsCurrentInput,
+              editor.field?.hasMarkedText() != true, let selectedModel, let target = turnTarget else { return }
+        showsFilesMenu = false
+        switch ChatCheckReview(draft) {
+        case .invalidPair:
+            protection.wrappedValue.protect()
+            workspace.error = ChatTeamRequest.invalidPair
+            return
+        case .pair:
+            // Once a split has been requested, even cancellation or loss of
+            // the host must not let ordinary Return send a private draft.
+            protection.wrappedValue.protect()
+        case .shared:
+            guard !protection.wrappedValue.active else { workspace.error = ChatWholeReview.blockedNotice; return }
+        }
+        guard workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty),
+              referenceLocation.matches(chat, in: workspace), !workspace.hasChange(in: chat.id) else {
+            workspace.error = ChatTeamRequest.incompatible
             return
         }
+        editor.save()
+        teamRequest = ChatTeamRequest(target: target, original: draft, recipient: recipient(selectedModel),
+            approval: workspace.submissionApproval(for: chat), location: referenceLocation,
+            protection: protection.wrappedValue, localHost: workspace.isLocalMode,
+            previous: workspace.turnSelections[chat.id], shown: sources.options)
+    }
+
+    private func sendDraft(_ approval: ChatSubmissionApproval) {
+        guard canSendDraft, teamRequest == nil, comparisonReview == nil, wholeReview == nil, sharedReview == nil, referenceRequest == nil, !toolSelected,
+              let selectedModel else { return }
         let checks = workspace.turnSelections[chat.id]?.subagents == true ? ChatCheckReview(draft) : nil
         if case let .pair(pair)? = checks, let selection = workspace.turnSelections[chat.id] {
             guard editor.field?.hasMarkedText() != true else { return }
@@ -1243,9 +1237,7 @@ struct ChatView: View {
             return
         }
         if case .invalidPair? = checks {
-            workspace.error = ccText(
-                "Draft kept. Start the originals on separate lines with I1: and I2: and include text after each label.",
-                "草稿已保留。请让两份原文各起一行，分别以 I1: 和 I2: 开头。两个标记后都要有正文。")
+            workspace.error = ChatTeamRequest.invalidPair
             return
         }
         if protection.wrappedValue.active {
@@ -1285,12 +1277,11 @@ struct ChatView: View {
         submitDraft(approval)
     }
 
-    private func submitDraft(_ permission: ChatSubmissionApproval) {
-        var approval = permission
-        approval.thisMacOnly = deviceOnly.wrappedValue
+    private func submitDraft(_ approval: ChatSubmissionApproval) {
         let marker = protection.wrappedValue
         guard canSendDraft, marker.accepts(approval, original: draft),
-              let selectedModel, let session = ChatSession(workspace) else { return }
+              let selectedModel, let session = ChatSession(workspace),
+              let route, approval.route == route else { return }
         sources.mention = nil
         let original = draft
         let message = approval.comparison?.text ?? original.trimmed
@@ -1298,7 +1289,7 @@ struct ChatView: View {
         let chatID = chat.id
         let reviewed = ChatReviewBaseline(workspace.turnSelections[chatID])
         Task {
-            guard ChatSession(workspace) == session, canSendDraft, approval.thisMacOnly == deviceOnly.wrappedValue,
+            guard ChatSession(workspace) == session, canSendDraft,
                   original.utf8.elementsEqual(draft.utf8),
                   reviewed.matches(workspace.turnSelections[chatID]),
                   marker == protection.wrappedValue, marker.accepts(approval, original: draft) else { return }
@@ -1316,14 +1307,80 @@ struct ChatView: View {
                 }
                 if marker == protection.wrappedValue, draft.utf8.elementsEqual(original.utf8) {
                     draft = ""
-                    if approval.thisMacOnly && draftAttachments.map(\.id) == attachments.map(\.id) {
-                        deviceOnly.wrappedValue = false
-                    }
                     if marker.active { protection.wrappedValue.release() }
                 }
                 if draftAttachments.map(\.id) == attachments.map(\.id) { draftAttachments = [] }
             }
         }
+    }
+}
+
+/// The restored identity cannot establish whether any part of today's
+/// draft, including its attachments and selections, was sent previously.
+private struct RestoredMessageCheck: View {
+    let workspace: Workspace
+    let chat: UUID
+    let request: UUID
+    let received: Bool
+    let editor: ChatComposerFocus
+    @ViewState private var checked = false
+
+    private func recoveryControl(_ button: some View, enabled: Bool,
+                                 action: @escaping () -> Void) -> some View {
+        button
+            .focusable(enabled)
+            .onKeyPress(keys: [.return, .space], phases: .down) { press in
+                guard press.modifiers.isEmpty, enabled else { return .ignored }
+                action()
+                return .handled
+            }
+            .disabled(!enabled)
+    }
+
+    var body: some View {
+        let session = ChatSession(workspace)
+        let idle = !workspace.isWorking && !workspace.isConnectionBusy
+        let recheck: () -> Void = {
+            Task { @MainActor in
+                guard let session, session == ChatSession(workspace), !workspace.isWorking,
+                      workspace.restoredSubmission(in: chat) else { return }
+                checked = false
+                let found = await workspace.recheckSubmission(in: chat, request: request)
+                checked = !found && workspace.error == nil && session == ChatSession(workspace)
+            }
+        }
+        let end = {
+            guard !workspace.isConnectionBusy, session == ChatSession(workspace),
+                  workspace.restoredSubmission(in: chat),
+                  workspace.dismissSubmission(in: chat, request: request) else { return }
+            editor.restore()
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: received
+                ? ccText("The host received your previous message. Ending the check keeps your current draft.",
+                         "主机已收到上次发送的消息。结束核对后，当前草稿会保留。")
+                : ccText("Delivery of your previous message is unconfirmed. Checking again won’t resend it. Ending the check won’t recall it. Sending it again could create a duplicate.",
+                         "上次发送的消息是否送达还不确定。重新核对不会重发。结束核对无法撤回已发消息，再发相同内容可能重复。"))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-submission-status")
+            if checked && !received {
+                Text(verbatim: ccText("No receipt found yet.", "暂未查到送达回执。"))
+                    .foregroundStyle(DesktopWarning())
+                    .accessibilityIdentifier("chat-submission-unconfirmed")
+            }
+            HStack(spacing: 14) {
+                if !received {
+                    let button = Button(ccText("Check Again", "重新核对"), action: recheck)
+                    recoveryControl(button, enabled: idle && session != nil, action: recheck)
+                        .accessibilityIdentifier("chat-submission-recheck")
+                }
+                let button = Button(ccText("End Check", "结束核对"), action: end).desktopLink()
+                recoveryControl(button, enabled: idle, action: end)
+                    .accessibilityIdentifier("chat-submission-resolve")
+            }
+        }
+        .desktopUIFont(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -1408,6 +1465,7 @@ private struct ChatTranscriptMessage: View {
     let streaming: Bool
     let target: ChatMenuTarget
     let results: ChatReplyResultSlot?
+    let confirmedNoSubtasks: Bool
     let canReference: Bool
     let canReview: Bool
     let reference: () -> Void
@@ -1440,6 +1498,17 @@ private struct ChatTranscriptMessage: View {
 
     var body: some View {
         let metrics = ChatReadingMetrics(typography)
+        // Keep the host receipt out of the answer's selectable/copyable text.
+        // The result slot is bound by ChatReplyRows to the visible original.
+        if !streaming, confirmedNoSubtasks {
+            Text(verbatim: ccText("The host confirmed that no subtasks were started.", "本次未启动子任务（主机已确认）。"))
+                .desktopUIFont(.callout)
+                .foregroundStyle(DesktopSecondary())
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, metrics.actionsGap)
+                .accessibilityIdentifier("chat-no-subtasks-dispatched")
+        }
         ChatReadingStack(metrics: metrics) {
             ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
         }

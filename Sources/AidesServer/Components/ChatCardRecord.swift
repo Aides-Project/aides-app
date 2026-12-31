@@ -70,9 +70,10 @@ struct ChatCardRecord: Codable, Sendable {
             let cloud = !basis.target.provider.isLocal
             if let target { try state.requirePairedDevice(target) }
             if AppleHost.matches(execution) {
-                let grant = try AppleHost.selection(item.descriptor, caller: "agent", binding: binding,
+                // Recheck the execution target against the frozen source.
+                // Temporary card pickup separately checks the original requester.
+                _ = try AppleHost.selection(item.descriptor, caller: "agent", binding: binding,
                     settings: settings, state: state, cloud: cloud, target: target)
-                if DictionaryChat.matches(execution), grant.device != request.deviceID { throw denied }
             } else if SystemSamplingHost.matches(execution) {
                 _ = try SystemSamplingHost.selection(settings, state: state, cloud: cloud, target: target)
             } else if let target, target != request.deviceTurn?.host { throw denied }

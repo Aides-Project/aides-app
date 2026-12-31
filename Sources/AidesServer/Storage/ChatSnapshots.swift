@@ -33,16 +33,19 @@ extension AidesService {
     /// File I/O happens before the mutation. Acceptance revalidates model,
     /// authorization, device, scope and duplicates inside the transaction.
     func stageSnapshots(_ input: NewMessage, for chatID: UUID, message: UUID, reply: UUID,
-                        device: UUID) async throws -> ChatSnapshots {
+                        device: UUID, composerRoute: Bool) async throws -> ChatSnapshots {
         let selected = input.attachments?.filter { $0.keepSnapshot == true } ?? []
         guard !selected.isEmpty else { return .init(items: []) }
         let state = await store.snapshot()
         try state.requirePairedDevice(device)
-        guard ChatProjection.available, ChatProjection.enabled,
-              let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }),
-              let modelID = input.modelID ?? chat.modelID ?? state.app.settings.defaultModelID,
-              let model = state.app.models.first(where: { $0.id == modelID }),
-              model.supportsLocalFiles, state.app.canUse(model, interactively: true),
+        guard let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }) else {
+            throw Abort(.notFound)
+        }
+        let model = try input.selectedModel(for: chat, in: state.app, composerRoute: composerRoute)
+        if let selection = input.selection {
+            try state.validateSelection(selection, chat: chat, model: model)
+        }
+        guard ChatProjection.available, ChatProjection.enabled, model.supportsLocalFiles,
               model.acceptsLocalImages || !selected.contains(where: { $0.image != nil }) else {
             throw Abort(.badRequest, reason: "Choose a local model and a compatible host to keep snapshots.")
         }

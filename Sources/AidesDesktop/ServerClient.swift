@@ -97,23 +97,40 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 @MainActor
 final class ConnectionRequests {
     private var pending: [UUID: () -> Void] = [:]
+    private var drains: [CheckedContinuation<Void, Never>] = []
     private var revoked: (() -> Void)?
 
     init(revoked: @escaping () -> Void) { self.revoked = revoked }
 
     func invalidate() {
+        guard revoked != nil else { return }
         revoked = nil
         for cancel in pending.values { cancel() }
-        pending.removeAll()
+    }
+
+    /// A cancelled operation may still be entering URLSession. Owners of a
+    /// short-lived transport must wait for those calls before destroying it.
+    func drain() async {
+        guard !pending.isEmpty else { return }
+        await withCheckedContinuation { drains.append($0) }
     }
 
     func run<Value: Sendable>(_ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
         guard revoked != nil else { throw CancellationError() }
         try Task.checkCancellation()
         let id = UUID()
-        let work = Task { try await operation() }
+        let work = Task {
+            try Task.checkCancellation()
+            return try await operation()
+        }
         pending[id] = { work.cancel() }
-        defer { pending[id] = nil }
+        defer {
+            pending[id] = nil
+            if pending.isEmpty {
+                for waiter in drains { waiter.resume() }
+                drains.removeAll()
+            }
+        }
         let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
         guard let revoked, !Task.isCancelled else { throw CancellationError() }
         if case .failure(let error) = result, (error as? ServerError)?.isUnauthorized == true {
@@ -261,6 +278,7 @@ struct ServerClient: Sendable {
             request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
         }
 
+        try Task.checkCancellation()
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }
         let decoder = JSONDecoder()
@@ -293,6 +311,9 @@ struct ServerClient: Sendable {
         }
         do {
             return try decoder.decode(Response.self, from: data)
+        } catch DecodingError.dataCorrupted(let context)
+                    where route == ["device-files"] && context.underlyingError is DeviceReply.UnsupportedFolderProtocol {
+            throw ServerError.response(status: 426, message: "Update Aides on the workspace host.")
         } catch {
             throw ServerError.invalidResponse
         }

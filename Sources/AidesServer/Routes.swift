@@ -248,12 +248,12 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         let device = try await service.authenticatedDevice(request)
         let input = try chatSubmission(request, for: .comparison)
         // Keep the original value for digest-based lost-ack retries.
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     api.on(.POST, ":id", "shared-checks", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
         let input = try chatSubmission(request, for: .shared)
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     // Separate path so an older host that ignores new JSON fields
     // cannot reinterpret an exclusive submission as an ordinary one.
@@ -290,7 +290,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard input.selection?.messageOnly == true else {
             throw Abort(.badRequest, reason: "Only this message cannot be combined with other sources or actions.")
         }
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     api.on(.POST, ":id", "selected-messages", body: .collect(maxSize: "2mb")) { request in
         let device = try await service.authenticatedDevice(request)
@@ -298,7 +298,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard input.selection?.selectedOnly == true else {
             throw Abort(.badRequest, reason: "Review the selected materials before sending.")
         }
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     // Keep nil selection: replacing it with an empty grant would change
     // history, named-file and follow-up behavior. The route also prevents
@@ -311,7 +311,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
               input.approveCloud == false, input.cloudPreferenceRevision == nil, input.requestID != nil,
               let route = input.expectedRoute, route.kind.isLocal, route.modelID == input.modelID
         else { throw Abort(.badRequest) }
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     api.on(.POST, ":id", "messages", body: .collect(maxSize: "768kb")) { request in
         let device = try await service.authenticatedDevice(request)
@@ -327,7 +327,7 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
             let state = await service.store.snapshot()
             return try legacyMessageReceipt(request, input: input, device: device, state: state)
         }
-        let result = try await service.message(in: id(request), input: input, deviceID: device)
+        let result = try await composerSubmission(request, input: input, device: device, service: service)
         #if DEBUG
         if let model = result.models.first(where:{ $0.id == input.modelID }), model.kind == .mock {
             request.storage[FixtureSubmission.self] = model.model
@@ -342,12 +342,37 @@ private func registerChatRoutes(_ api: RoutesBuilder, service: AidesService) {
         guard input.attachments?.isEmpty == false else {
             throw Abort(.badRequest, reason: "Attach at least one item.")
         }
-        return try await json(service.message(in: id(request), input: input, deviceID: device))
+        return try await json(composerSubmission(request, input: input, device: device, service: service))
     }
     api.post(":id", "archive") { request in
         let device = try await service.authenticatedDevice(request)
         return try await json(service.archive(id: id(request), report: decode(ArchiveChat.self, request).report, deviceID: device))
     }
+}
+
+/// A versioned pre-upgrade request can only recover its original receipt.
+/// Never supply today's model, credentials or policy on an old sender's behalf.
+private func composerSubmission(_ request: Request, input: NewMessage, device: UUID,
+                                service: AidesService) async throws -> AppState {
+    let chat = try id(request)
+    guard let version = input.inputPolicyVersion, (1..<AppState.currentInputPolicy).contains(version) else {
+        return try await service.message(in: chat, input: input, deviceID: device)
+    }
+    let state = await service.store.snapshot()
+    let selection = input.selection
+    let endpoint = request.url.path.split(separator: "/").last
+    guard let key = input.requestID, input.agentToolProof == nil,
+          (selection?.selectedOnly == true) == (endpoint == "selected-messages"),
+          (selection?.messageOnly == true) == (endpoint == "message-only"),
+          selection?.agentTools == nil, selection?.chatBrowse == nil,
+          selection?.areaChange == nil, selection?.handoffChatID == nil, selection?.preferredName == nil,
+          let body = request.body.data,
+          let raw = try JSONSerialization.jsonObject(with: Data(body.readableBytesView)) as? NSDictionary,
+          ((raw["explicitInput"] as? NSDictionary) ?? raw)
+            .isEqual(try JSONSerialization.jsonObject(with: AppJSON.encoder().encode(input))),
+          try state.acceptedSubmission(key, digest: TaskBasis.fingerprint(input), chatID: chat, deviceID: device)
+    else { throw Abort(.conflict, reason: "Update the sending app and review this message and its sources again.") }
+    return state.chatState(for: device)
 }
 
 /// An old submission digest did not cover the endpoint. Only acknowledge

@@ -7,7 +7,8 @@ import Testing
 struct AppleDictionaryAdapterTests {
     private let workspace = UUID(), area = UUID(), installation = UUID(), binding = UUID()
     private let target = UUID(), generation = UUID()
-    private let adapter = AppleDictionaryAdapter(reader: AppleDictionaryReader(define: { _, _ in "水果" }))
+    private let adapter = AppleDictionaryAdapter(reader: AppleDictionaryReader(
+        detect: { text, _ in CFRange(location: 0, length: text.utf16.count) }, define: { _, _ in "水果" }))
 
     private func call(resource: String = "", selection: Bool = false,
                       origin: UUID? = nil, target: UUID? = nil, generation: UUID? = nil, installation: UUID? = nil,
@@ -47,14 +48,28 @@ struct AppleDictionaryAdapterTests {
         }
     }
 
-    @Test func agentLookupCannotRelayToAnotherDevice() async throws {
+    @Test(arguments: ["view", "agent"])
+    func pairedOriginUsesOnlyTheBoundTargetAndLiveLease(_ caller: String) async throws {
         let id = try await select().resourceID
-        let remote = call(resource: id, origin: UUID(), caller: "agent")
-        let request = AppleServiceRequest(invocation: remote, expires: .distantFuture, validate: {})
-        await #expect(throws: AppleFailure.unauthorized) { try await adapter.execute(request) }
-        let explicit = call(resource: id, origin: UUID(), caller: "view")
-        let result = try await adapter.execute(.init(invocation: explicit, expires: .distantFuture, validate: {}))
-        #expect(result["definition"] == .string("水果"))
+        let peer = UUID()
+        let registry = AppleServiceRegistry([adapter], session: { .interactive }, permits: { _, _ in true })
+        for origin in [target, peer] {
+            let lookup = call(resource: id, origin: origin, caller: caller)
+            let wrong = await registry.invoke(lookup, workspace: workspace, device: peer, expires: .distantFuture) {}
+            #expect(wrong.failure == .unauthorized && wrong.value == nil)
+            let result = await registry.invoke(lookup, workspace: workspace, device: target, expires: .distantFuture) {}
+            #expect(result.value?["definition"] == .string("水果"))
+            let replay = await registry.invoke(lookup, workspace: workspace, device: target, expires: .distantFuture) {}
+            #expect(replay.failure == .conflict && replay.value == nil)
+        }
+        let redirected = call(resource: id, origin: peer, target: peer, caller: caller)
+        await #expect(throws: AppleFailure.unauthorized) {
+            try await adapter.execute(.init(invocation: redirected, expires: .distantFuture, validate: {}))
+        }
+        let remote = call(resource: id, origin: peer, caller: caller)
+        await #expect(throws: AppleFailure.revoked) {
+            try await adapter.execute(.init(invocation: remote, expires: .distantFuture) { throw AppleFailure.revoked })
+        }
     }
 
     @Test func sourceCannotBeReplayedInAnotherScope() async throws {
@@ -78,7 +93,7 @@ struct AppleDictionaryAdapterTests {
         }
         let id = try await select().resourceID
         let lease = Lease()
-        let stale = AppleServiceRequest(invocation: call(resource: id), expires: .distantFuture) {
+        let stale = AppleServiceRequest(invocation: call(resource: id, origin: UUID(), caller: "agent"), expires: .distantFuture) {
             try await lease.check()
         }
         await #expect(throws: AppleFailure.revoked) { try await adapter.execute(stale) }

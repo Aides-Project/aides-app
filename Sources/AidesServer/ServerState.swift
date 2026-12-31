@@ -40,14 +40,15 @@ struct ServerState: Codable, Sendable {
     var workspaceSourceKey: Data? = WorkspaceSourceAuth.newKey()
     var handoffs: AreaHandoffStore?
     var oauthDelivery = OAuthDelivery()
+    /// Prevent old offers and outstanding actions from surviving an A → B → A host change.
+    var hostToolRevision: UUID?
     var devices: DeviceBoard? {
         didSet {
-            // Turning off device file actions, removing a peer or reverting
-            // to an older client invalidates its outstanding selections too.
-            // A later registration must never revive the old edit authority.
+            // Project bookmarks belong to a paired resource owner. Changing
+            // its independent chat folder or heartbeat does not revoke them.
             if let previous = oldValue {
-                let active = Set((devices?.profiles ?? []).filter { $0.enabled && $0.access?.managed == true }.map(\.id))
-                let lost = Set(previous.profiles.filter { $0.enabled && $0.access?.managed == true }.map(\.id))
+                let active = Set((devices?.profiles ?? []).filter { $0.version == 1 }.map(\.id))
+                let lost = Set(previous.profiles.map(\.id))
                     .subtracting(active).subtracting([previous.host].compactMap { $0 })
                 if !lost.isEmpty {
                     for (id, grant) in editFolders ?? [:] where lost.contains(grant.grantor) && grant.remoteSelection != nil {
@@ -62,6 +63,7 @@ struct ServerState: Codable, Sendable {
             // A previous host can still be paired and even become host again.
             // Its unfinished picker requests must not revive on that switch.
             if let prior = oldValue?.host, prior != devices?.host {
+                hostToolRevision = UUID()
                 // Never revive a grant by rotating the workspace host back.
                 for project in editFolders?.keys ?? [:].keys {
                     editRevisions?[project] = UUID()
@@ -120,7 +122,8 @@ struct ServerState: Codable, Sendable {
             tokenOwners.values.contains { $0 != deviceID } || pendingChatAttachments?.isEmpty == false ||
             cloudCredentialIDs?.isEmpty == false
         return !accounts.identities.isEmpty || accountRetirements?.isEmpty == false ||
-            devices?.profiles.contains { $0.enabled || $0.grant != nil } == true || devices?.tickets.isEmpty == false || components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
+            devices?.profiles.contains { $0.grant != nil || $0.folderRequest != nil } == true ||
+            devices?.tickets.isEmpty == false || components.hasData || checkFolders?.isEmpty == false || installed?.isEmpty == false || bindings?.isEmpty == false || documents?.isEmpty == false ||
             editFolders?.isEmpty == false || hasWorkspaceContent || hasPairingsOrActivity
     }
 
@@ -141,9 +144,11 @@ struct ServerState: Codable, Sendable {
         chat.supportsChatFollowUps = deviceID.map { id in app.devices.contains { $0.id == id } } == true
         chat.chatFollowUps = []
         let supported = chat.supportsChatFollowUps
-        chat.tasks = runs.map { run in
+        var reviewedTeams: [UUID: Int] = [:]
+        chat.tasks = runs.enumerated().map { index, run in
             var summary = runSummary(run)
             if supported, let pin = context.requests[run.id] {
+                if run.status == .completed && pin.continuingTeam { reviewedTeams[run.id] = index }
                 if !run.status.isTerminal {
                     summary.followUpAttemptID = pin.followUpTarget
                     summary.followUpModes = pin.followUpModes(in: self)
@@ -163,6 +168,10 @@ struct ServerState: Codable, Sendable {
                 guard message.role == .assistant || message.presentation != nil || message.privateReplyExpiry != nil ||
                     message.handoff != nil || handoff != nil else { continue }
                 let output = projectedMessage(message, chatID: chatID, deviceID: deviceID, handoff: handoff)
+                if let index = reviewedTeams[message.id] {
+                    let hint = projectedNoSubtasks(chat.tasks[index], in: chat.chats[i], original: message, answer: output)
+                    chat.tasks[index].noSubtasksDispatched = hint
+                }
                 if output != message { chat.chats[i].messages[j] = output }
             }
         }
@@ -182,7 +191,8 @@ struct ServerState: Codable, Sendable {
         if let grant = pin.homeResearch, let delivery = grant.delivery,
            !HomeLegacyComparison.permits(grant.subagents, delivery: delivery) { return true }
         if pin.basis?.subagentVersion != nil, !pin.hasReviewedTeamInput, !SharedSubagentGrant.allowReplay { return true }
-        return pin.hostActionAttempt != nil || pin.selection?.chatBrowse != nil || pin.selection?.agentTools != nil || pin.usesPreferredName || (pin.hasReviewedTeamInput && context.calls.values.contains {
+        if pin.hostActionAttempt != nil && !canContinueReviewedHostActions(task) { return true }
+        return pin.selection?.chatBrowse != nil || pin.selection?.agentTools != nil || pin.usesPreferredName || (pin.requiresFreshTeamReview && context.calls.values.contains {
             $0.taskID == task && $0.dispatchedAt != nil
         })
     }
@@ -196,7 +206,15 @@ struct ServerState: Codable, Sendable {
             runs[index].error = "Private review expired. Start a new request."
             runs[index].updatedAt = .now
         }
-        for index in runs.indices where !runs[index].status.isTerminal &&
+        // A shell process cannot be reconstructed from an opaque receipt.
+        // Preserve the uncertainty across repeated restarts until cancellation.
+        for index in runs.indices where runs[index].status == .running &&
+            (runs[index].hostReview?.status == .dispatching || runs[index].hostReview?.status == .unknown) {
+            transitionRun(at: index, to: .waiting)
+            runs[index].error = "hostActionUnknown"
+            runs[index].updatedAt = .now
+        }
+        for index in runs.indices where !runs[index].status.isTerminal && runs[index].hostReview?.status != .unknown &&
             (startedPairs.contains(runs[index].id) || retryRequiresNewMessage(runs[index].id)) {
             transitionRun(at: index, to: .failed)
             runs[index].error = RunSummary.reselectForNewMessage
@@ -266,6 +284,13 @@ struct ServerState: Codable, Sendable {
         let affected = Set((pendingChatAttachments ?? [:]).compactMap { taskID, attachments in
             attachments.deviceID == deviceID ? taskID : nil
         }).union(context.requests.values.filter { $0.deviceID == deviceID }.map(\.taskID))
+            .union(runs.compactMap { run in
+                guard !run.status.isTerminal, let record = run.hostReview,
+                      record.executor == deviceID || record.reviewer == deviceID ||
+                      run.hostActionHistory?.contains(where: { $0.reviewer == deviceID }) == true
+                else { return nil }
+                return run.id
+            })
         for taskID in affected { discardChatAttachments(for: taskID) }
         for index in runs.indices where !runs[index].status.isTerminal &&
             (affected.contains(runs[index].id) || runs[index].weeklySave?.intent.device == deviceID) {
@@ -281,6 +306,10 @@ struct ServerState: Codable, Sendable {
     /// only. New slots are derived from the two counts in TaskLedger.
     mutating func transitionRun(at index: Int, to status: WorkStatus) {
         guard runs[index].status != status else { return }
+        if status != .running {
+            if runs[index].hostReview?.status == .pending { runs[index].hostReview?.status = .expired }
+            if runs[index].hostReview?.status == .dispatching { runs[index].hostReview?.status = .unknown }
+        }
         if status == .cancelled, runs[index].handoffID != nil { cancelHandoff(runs[index]) }
         runs[index].status = status
         context.taskStorage.observe(runs[index], request: context.requests[runs[index].id])

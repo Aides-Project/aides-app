@@ -9,6 +9,7 @@ struct WorkspaceView: View {
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopTypography) private var typography
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewState private var presentation = WorkspacePresentation()
     @ViewState private var presentedError: WorkspaceNotice?
@@ -35,7 +36,6 @@ struct WorkspaceView: View {
     // Window-local only. Never restore withheld text as a queued follow-up.
     @ViewState private var comparisonOriginals: [UUID: [ComparisonOriginal]] = [:]
     @ViewState private var comparisonGuards: [UUID: ComparisonDraftGuard] = [:]
-    @ViewState private var deviceBoundDrafts = Set<UUID>()
     @ViewState private var draftDestinations: [UUID: ChatView.DraftDestination] = [:]
     @ViewState private var draftAttachments: [UUID: [ChatFileAttachment]] = [:]
     @ViewState private var unsentChats: [DraftChatLocation: Chat] = [.home: DraftChatLocation.home.makeChat()]
@@ -663,7 +663,6 @@ struct WorkspaceView: View {
             homeProject = nil
             homeReview.clear()
             draftDestinations.removeAll()
-            deviceBoundDrafts.removeAll()
             draftAttachments.removeAll()
             unsentChats = [.home: DraftChatLocation.home.makeChat()]
             createdChatIDs.removeAll()
@@ -696,8 +695,15 @@ struct WorkspaceView: View {
             }
         }
         .frame(width: navigationWidth)
-        // Avoid sampling the desktop behind a transitioning full-screen window.
-        .background(showsChatSidebar ? palette.sidebar.color : palette.surface.color)
+        .background(alignment: .leading) {
+            // Slide a single, full-width material with the panel. Don't resize
+            // the blur on every frame of the disclosure animation.
+            DesktopNavigationBackground(expanded: showsChatSidebar, reduceTransparency: reduceTransparency,
+                                        palette: palette)
+                .frame(width: railWidth + sidebarWidth + 1)
+                .frame(width: navigationWidth, alignment: .leading)
+                .clipped()
+        }
         .overlay(alignment: .trailing) {
             if showsChatSidebar {
                 ChatSidebarDivider(width: sidebarWidth, size: size) { width in
@@ -896,6 +902,11 @@ struct WorkspaceView: View {
         approval: ChatSubmissionApproval, from pendingChat: Chat, at destination: DraftChatLocation
     ) async {
         let revision = workspace.workspaceResetRevision
+        guard let expected = approval.route, expected.modelID == model.id,
+              expected.available(in: workspace.state), workspace.chatRoutesSeen[pendingChat.id] == expected else {
+            workspace.error = L10n.lookup(ChatModelProblem.changed.localizedDescription)
+            return
+        }
         let selection = workspace.turnSelections[pendingChat.id]
         guard !workspace.hasRetiredSources(in: pendingChat.id) else {
             workspace.error = Workspace.expiredSourcesNotice
@@ -905,7 +916,7 @@ struct WorkspaceView: View {
             workspace.error = TurnSelection.retiredToolsNotice
             return
         }
-        guard workspace.acceptsInput(approval.whole?.choice ?? selection) else {
+        guard workspace.acceptsInput(approval.reviewedSelection ?? selection) else {
             workspace.error = Workspace.inputPolicyNotice
             return
         }
@@ -926,21 +937,19 @@ struct WorkspaceView: View {
             guard let original, comparison.matchesOriginal(original), message.utf8.elementsEqual(comparison.text.utf8)
             else { workspace.error = ChatComparisonReview.changed; return }
         }
-        guard approval.thisMacOnly == deviceBoundDrafts.contains(pendingChat.id) else { return }
-        if approval.thisMacOnly && !workspace.runsOnThisMac(model.kind) {
-            workspace.error = workspace.locationConflict
-            return
-        }
         let request = ChatRequest.opening(message, in: pendingChat,
             id: createdChatIDs[pendingChat.id] ?? pendingChat.id,
-            selection: approval.whole?.choice ?? selection, attached: !attachments.isEmpty)
+            selection: approval.reviewedSelection ?? selection, attached: !attachments.isEmpty)
         let creating = !workspace.state.chats.contains { $0.id == request.id }
         guard let id = await workspace.createChat(request),
               workspace.workspaceResetRevision == revision else { return }
         // Creation has its own receipt. A rejected first message leaves
         // this empty chat without a model until the user submits again.
         if creating { createdChatIDs[pendingChat.id] = id }
-        guard approval.thisMacOnly == deviceBoundDrafts.contains(pendingChat.id) else { return }
+        guard workspace.chatRoutesSeen[pendingChat.id] == expected, expected.available(in: workspace.state) else {
+            workspace.error = L10n.lookup(ChatModelProblem.changed.localizedDescription)
+            return
+        }
         if reviewed {
             guard (comparisonGuards[pendingChat.id] ?? ComparisonDraftGuard()) == protection,
                   let current = drafts[pendingChat.id], protection.accepts(approval, original: current),
@@ -976,10 +985,6 @@ struct WorkspaceView: View {
             draftDestinations[id] = intended
         }
         if files.map(\.id) != attachments.map(\.id) { draftAttachments[id] = files }
-        if deviceBoundDrafts.remove(pendingChat.id) != nil,
-           drafts[id]?.isEmpty == false || draftAttachments[id]?.isEmpty == false {
-            deviceBoundDrafts.insert(id)
-        }
         createdChatIDs.removeValue(forKey: pendingChat.id)
         unsentChats[destination] = destination.makeChat()
         if navigation.location == destination.location, navigation.page == .compose(destination) {
@@ -1281,9 +1286,6 @@ struct WorkspaceView: View {
             ) : .constant([]),
             composition: composition,
             draftDestination: edit == nil ? Binding(get: { draftDestinations[chat.id] }, set: { draftDestinations[chat.id] = $0 }) : nil,
-            modelHere: edit == nil ? Binding(get: { deviceBoundDrafts.contains(chat.id) }, set: { enabled in
-                if enabled { deviceBoundDrafts.insert(chat.id) } else { deviceBoundDrafts.remove(chat.id) }
-            }) : .constant(false),
             comparisonOriginals: Binding(get: { comparisonOriginals[chat.id, default: []] },
                                          set: { comparisonOriginals[chat.id] = $0 }),
             comparisonGuard: edit == nil ? Binding(get: { comparisonGuards[chat.id] ?? ComparisonDraftGuard() },
@@ -1311,7 +1313,7 @@ struct WorkspaceView: View {
                      ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.chat.color)
+        .background { ChatPaper(palette: palette).equatable() }
     }
 
     private struct AreaEditor: Hashable, Identifiable {

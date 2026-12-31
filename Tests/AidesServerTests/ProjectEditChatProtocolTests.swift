@@ -27,9 +27,10 @@ struct ProjectEditChatProtocolTests {
         let bytes = Data("Original title\r\nSecond line".utf8)
         let updated = "Updated title\r\nSecond line"
         try bytes.write(to: file)
+        let modelRoute = try #require(ChatModelRoute(f.model, in: await f.service.store.snapshot().app))
         let input = NewMessage(text: "Edit daily.md to change the title.", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-            toolkitResourceID: nil, toolkitMailAccountID: nil, requestID: UUID())
+            toolkitResourceID: nil, toolkitMailAccountID: nil, expectedRoute: modelRoute, requestID: UUID())
         let eligible = ChatProjection.available && scenario == "all"
         let app = try await Application.make(.testing)
         do {

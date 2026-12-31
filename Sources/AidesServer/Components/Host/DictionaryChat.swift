@@ -41,9 +41,10 @@ extension ComponentInvocation {
     /// This is the only path from the raw agent lookup to a card. Store
     /// the minimal projection in the live attempt, never in an agent receipt.
     func stageDictionaryResult(_ result: CJ, host: AppleHost?) async throws -> CJ {
-        guard case .agent(let request) = source, let attempt = request.attemptID,
-              device == request.deviceID, host?.source.device == device,
-              host?.route.profile == DictionaryChat.profile, host?.route.operation == "lookup",
+        guard case .agent(let request) = source, let attempt = request.attemptID, device == request.deviceID,
+              let host, host.invocation.id == id, host.invocation.device == device,
+              host.invocation.binding.id == binding.id, host.invocation.payload == payload,
+              host.route.profile == DictionaryChat.profile, host.route.operation == "lookup",
               let key = payload["actionKey"]?.stringValue else { throw ComponentAdapterError.denied }
         try DictionaryChat.validate(result)
         let task = request.taskID
