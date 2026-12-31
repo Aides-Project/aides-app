@@ -15,8 +15,14 @@ extension TurnPreparation {
             let row = live[index]
             guard row.id == jobs[index].progress.id, row.continuing, row.round == 1,
                   row.stage == .queued || row.stage == .cancelled else { throw ObsoleteAttempt() }
-            if row.stage == .queued, try turn.validTeamSource(for: jobs[index]),
-               jobs[index].permitsGoal(jobs[index].goal, in: parent) { continue }
+            let validSource = try row.stage == .queued && turn.validTeamSource(for: jobs[index])
+            let validGoal = validSource && jobs[index].permitsGoal(jobs[index].goal, in: parent)
+            #if DEBUG
+            let reason = row.stage == .cancelled ? "alreadyCancelled" :
+                (!validSource ? "sourceInvalid" : (validGoal ? "accepted" : "goalDenied"))
+            SubagentProtocol.observeValidation?(row.id, row.ordinal, row.round, reason)
+            #endif
+            if validGoal { continue }
 
             // Close only the invalid branch. The coordinator sees its
             // status, never the rejected goal or any synthetic finding.

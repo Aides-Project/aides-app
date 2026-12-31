@@ -41,9 +41,21 @@ enum SubagentProtocol {
         let source: String?
     }
 
-    static func spawn(_ output: String, local: Bool, continuing: Bool = false) throws -> [Assignment]? {
+    static func spawn(_ output: String, local: Bool, continuing: Bool = false,
+                      documents: [String] = []) throws -> [Assignment]? {
         let fields = try object(output)
         guard let value = fields["spawn"] else { return nil }
+        // This syntax belongs to the live, reviewed on-device document
+        // menu. Decode the complete object before selecting any worker.
+        // JSON member order cannot change a document's source ordinal.
+        if let goals = value.objectValue {
+            guard local, continuing, fields.count == 1, !goals.isEmpty,
+                  goals.keys.allSatisfy({ documents.contains($0) && $0.wholeMatch(of: /D[1-9][0-9]*/) != nil }),
+                  Set(documents).count == documents.count else { throw Invalid() }
+            return try documents.filter { goals[$0] != nil }.map { key in
+                Assignment(goal: try text(goals[key], local: true), read: nil, source: key)
+            }
+        }
         // Both formats have the same bounded, single JSON frame. Only the
         // original approval promised a fixed number of workers.
         guard fields.count == 1, let list = value.arrayValue, !list.isEmpty,
@@ -153,6 +165,9 @@ enum SubagentProtocol {
     /// Observe only the outcome of a received worker call. The diagnostic
     /// pass is read-only and never supplies a report to the executor.
     @TaskLocal static var observeReport: (@Sendable (UUID, Int, Int, String) -> Void)?
+
+    // Before any provider call exists, correlate by the host job identity.
+    @TaskLocal static var observeValidation: (@Sendable (UUID, Int, Int, String) -> Void)?
 
     static func reportIssue(_ output: String, sources: [(String, String)], local: Bool) -> String? {
         do {

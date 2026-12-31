@@ -30,6 +30,34 @@ struct SubagentReportBoundaryTests {
         #expect(SubagentProtocol.reportIssue(raw, sources: sources, local: local) != nil)
     }
 
+    @Test func keyedDocumentsAreScopedAndAtomic() throws {
+        let selected = ["D1", "D3"]
+        let valid = #"{"spawn":{"D3":"Read final total","D1":"Read original count"}}"#
+        let jobs = try #require(try SubagentProtocol.spawn(valid, local: true, continuing: true, documents: selected))
+        #expect(jobs.compactMap(\.source) == selected)
+        #expect(jobs.map(\.goal) == ["Read original count", "Read final total"])
+        for (local, continuing) in [(true, false), (false, true), (false, false)] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.spawn(valid, local: local, continuing: continuing, documents: selected)
+            }
+        }
+        for bad in [
+            #"{"spawn":{"D1":"X","D2":"not approved"}}"#,
+            #"{"spawn":{"D1":"X","\u00441":"different"}}"#,
+            #"{"spawn":{"D1":"X","D3":"  "}}"#,
+            #"{"spawn":{"D1":"X","D3":false}}"#,
+            #"{"spawn":{"D1":"X","D3":{"goal":"Y"}}}"#,
+            #"{"spawn":{"D1":"X"},"action":"display"}"#,
+            #"{"spawn":{"D1":"X"},"requests":[]}"#,
+            #"{"spawn":[{"source":"D1","goal":"X","source":"D3","goal":"Y"}]}"#,
+            #"{"spawn":{"message":"X"}}"#, #"{"spawn":{}}"#, valid + valid
+        ] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.spawn(bad, local: true, continuing: true, documents: selected)
+            }
+        }
+    }
+
     @Test func diagnosticAgreesWithTheStrictParserWithoutReturningSourceText() throws {
         let variants = [
             String(Self.valid.dropLast()),
