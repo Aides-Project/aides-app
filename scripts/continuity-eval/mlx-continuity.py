@@ -96,6 +96,8 @@ def main():
                         choices=("original", "values", "reverse", "lookup-stage", "documents-stage",
                                  "documents-input", "reverse-input"))
     parser.add_argument("--inspect", action="store_true")
+    parser.add_argument("--compare-decoding", action="store_true",
+                        help="Two synthetic first-frame generations only. Neither proposal will execute.")
     parser.add_argument("--direct-reply", action="store_true")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare-probe", type=Path)
@@ -103,6 +105,10 @@ def main():
     parser.add_argument("--probe-executor", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.compare_decoding and not (args.use_probe and args.peer and not args.inspect and not args.direct_reply
+                                      and args.trial in ("ordinary", "documents")
+                                      and args.variant in ("original", "values", "reverse")):
+        parser.error("--compare-decoding is a separate paired synthetic first-frame diagnostic.")
     if args.variant != "original":
         expected = "ordinary" if args.variant in ("values", "lookup-stage") else "documents"
         if args.trial != expected or not args.peer or args.direct_reply or args.inspect:
@@ -168,7 +174,8 @@ def main():
                                                 root / "mirror"], env=process_env, text=True).splitlines()
             (root / "mlx.metallib").symlink_to(args.mlx_metal.resolve(strict=True))
             (root / "mlx.json").write_text(json.dumps(mlx))
-            trial = dict(trial=args.trial, variant=args.variant, inspect=args.inspect, directReply=args.direct_reply, peer=args.peer)
+            trial = dict(trial=args.trial, variant=args.variant, inspect=args.inspect, directReply=args.direct_reply, peer=args.peer,
+                         compareDecoding=args.compare_decoding)
             (root / "trial.json").write_text(json.dumps(trial))
             nonce = secrets.token_hex(16)
             (root / ".probe-ticket").write_text(selector + ":" + nonce)
@@ -182,6 +189,11 @@ def main():
             report = json.loads((root / "report.json").read_bytes())
             if report["variant"] != args.variant or report["trial"] != args.trial or report["window"] != args.mlx_window or report["peer"] != args.peer:
                 raise SystemExit("Mismatched trial.")
+            if bool(report.get("decoding")) != args.compare_decoding:
+                raise SystemExit("Mismatched diagnostic mode.")
+            if args.compare_decoding and (len(report["decoding"]) != 2 or report["calls"]
+                                          or report["workers"] or report["receipts"]):
+                raise SystemExit("Expected two non-executing samples.")
             with args.out.open("x") as out:
                 json.dump(dict(base=revision, sourceDigest=tree, bundleDigest=binary, packages=packages,
                                modelRevision=mlx["revision"], inspect=args.inspect,

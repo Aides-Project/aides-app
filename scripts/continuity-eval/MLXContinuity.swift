@@ -34,6 +34,7 @@ struct OfflineMLXContinuityProbe {
         let trial: Trial
         let inspect: Bool
         let directReply: Bool
+        let compareDecoding: Bool
         let peer: Bool
         let variant: String
     }
@@ -118,7 +119,7 @@ struct OfflineMLXContinuityProbe {
         let envelope: String
         let keys: [String]
         let spawnCheck: String
-        let mapOffered, displayOffered: Bool
+        let mapOffered, displayOffered, checkOffered: Bool
         var spawnFormat: String?
         var assignments: [Assignment]?
         var strictFailure: String?
@@ -126,26 +127,30 @@ struct OfflineMLXContinuityProbe {
 
         init(_ output: String, object: [String: Any]?, rules: String) {
             func safeKeys(_ fields: [String: Any]?) -> [String] {
-                let allowed = ["action", "spawn", "source", "sources", "goal", "tasks", "jobs", "role",
+                let allowed = ["action", "spawn", "check", "source", "sources", "goal", "tasks", "jobs", "role",
                                "document", "id", "name", "assistant", "assignment", "subagents", "read",
                                "handle", "input", "column", "op", "requests", "reply", "question", "reason"]
                 return (fields ?? [:]).keys.map { allowed.contains($0) ? $0 : "<other>" }.sorted()
             }
-            let docs = rules.split(separator: "\n").first { $0.contains("Document sources") }
+            let docs = rules.split(separator: "\n").first { $0.hasPrefix("Document sources: ") }
             let selectors = docs?.split(whereSeparator: { $0 == " " || $0 == "," }) ?? []
             advertised = selectors.compactMap { ["D1", "D2", "D3"].contains(String($0)) ? String($0) : nil }
-            mapOffered = !advertised.isEmpty && rules.contains(#"{"spawn":{"#)
+            let example = advertised.prefix(2).map { #""\#($0)""# }.joined(separator: ",")
+            checkOffered = !advertised.isEmpty && rules.split(separator: "\n").contains { $0 == #"{"check":[\#(example)]}"# }
+            mapOffered = !advertised.isEmpty && (rules.contains(#"{"spawn":{"#) ||
+                (checkOffered && rules.contains(#""spawn" with a map"#)))
             displayOffered = mapOffered && rules.contains(#"{"action":"display"}"#)
             envelope = object == nil ? "notSingleObject" : "singleObject"
             keys = safeKeys(object)
             do {
                 let root = try SubagentProtocol.object(output)
-                if let spawn = root["spawn"] {
-                    spawnFormat = spawn.objectValue != nil ? "map" : spawn.arrayValue != nil ? "array" : "other"
+                if let spawn = root["spawn"] ?? root["check"] {
+                    if root["check"] != nil { spawnFormat = "check" }
+                    else { spawnFormat = spawn.objectValue != nil ? "map" : spawn.arrayValue != nil ? "array" : "other" }
                     // The production decoder rejects duplicated keys and keeps the
                     // selected document order even if JSON members arrive reversed.
                     if let jobs = try? SubagentProtocol.spawn(output, local: true, continuing: true,
-                                                             documents: mapOffered ? advertised : []) {
+                                                             documents: (root["check"] != nil ? checkOffered : mapOffered) ? advertised : []) {
                         spawnCheck = "validSyntax"
                         assignments = jobs.map { job in
                             let safe = job.source.map { ["D1","D2","D3","message"].contains($0) ? $0 : "other" }
@@ -178,7 +183,7 @@ struct OfflineMLXContinuityProbe {
                             }
                             guard pos < bytes.count else { break }
                             let word = try? JSONDecoder().decode(String.self, from: Data(bytes[start...pos]))
-                            let allowed = ["spawn", "goal", "source", "D1", "D2", "D3", "action", "answer", "requests"]
+                            let allowed = ["spawn", "check", "goal", "source", "D1", "D2", "D3", "action", "answer", "requests"]
                             parts += allowed.first { $0 == word } ?? "_"
                             pos += 1
                         } else if "{}[]:,".utf8.contains(byte) {
@@ -274,6 +279,7 @@ struct OfflineMLXContinuityProbe {
             let kind: String
             let bytes: Int
             let markers: [String]
+            var deviceFacts: Bool?
             var referenceNumber: Int?
             var original: Int?
             var exactBody: Bool?
@@ -309,7 +315,7 @@ struct OfflineMLXContinuityProbe {
                                "id","assignment","document","status","read","evidence","result","worker",
                                "citation","title","text","summary","role","data","answer","ordinal","round",
                                "requests","op","handle","column","input","filter","where","limit","offset",
-                               "spawn","follow","cancel","correct","body","name","fields","query","D1","D2","D3"]
+                               "spawn","check","follow","cancel","correct","body","name","fields","query","D1","D2","D3"]
                 keys = parsed?.keys.map { allowed.contains($0) ? $0 : "other" }.sorted()
                 lines = output.utf8.filter { $0 == 10 }.count + 1
                 let chars = Array(output.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
@@ -417,7 +423,14 @@ struct OfflineMLXContinuityProbe {
             }
         }
 
+        struct Prefill: Encodable, Sendable {
+            let greedy, thinkingOff: Bool
+            let temperature: Float
+            let count, limit: Int
+            let digest: String
+        }
         struct Detail: Encodable, Sendable {
+            var prefill: Prefill?
             let id: UUID
             let role: String
             let outputLimit: Int
@@ -461,6 +474,7 @@ struct OfflineMLXContinuityProbe {
         }
         var validation = [Validation]()
         var preview: FirstFrame?
+        var decoding: [DecodingSample]?
         /// Compare only disposable, synthetic first frames. Normalize handles
         /// on a diagnostic string copy, never on the request or the returned action.
         struct FirstFrame: Encodable, Sendable {
@@ -523,6 +537,7 @@ struct OfflineMLXContinuityProbe {
             // label progress as well as data and never substitute for receipts.
             if block.citation.first == "R", let n = Int(block.citation.dropFirst()),
                (1...999).contains(n), block.citation == "R\(n)" { item.referenceNumber = n }
+            if block.kind == .progress && block.citation == DeviceTurn.citation { item.deviceFacts = true }
             if block.kind == .reference {
                 if let n = logsText.firstIndex(where: { bytes.range(of: Data($0.utf8)) != nil }) {
                     item.original = n + 1
@@ -630,7 +645,7 @@ struct OfflineMLXContinuityProbe {
             if role == "lookup" {
                 frames[n].proposal = Shape(text, object: object, rules: rules)
                 frames[n].reads = try? OfflineMLXContinuityProbe.reads(object?["requests"])
-                if parsed?["spawn"] != nil {
+                if parsed?["spawn"] != nil || parsed?["check"] != nil {
                     frames[n].lookupShape = frames[n].proposal?.spawnCheck == "validSyntax" ? "delegation" : "invalidSpawn"
                 } else if frames[n].proposal?.displayOffered == true, parsed == ["action": .string("display")] {
                     frames[n].lookupShape = "display"
@@ -769,6 +784,7 @@ struct OfflineMLXContinuityProbe {
         let progress: [String]
         let workers: [Worker]
         let preview: Audit.FirstFrame?
+        let decoding: [DecodingSample]?
         let workerCallIDs: [UUID]
         let validation: [Audit.Validation]
         let originalOrder: [Int]
@@ -856,7 +872,17 @@ struct OfflineMLXContinuityProbe {
                                         outcome: allowed.contains(decision) ? decision : "unknown"))
                                 }
                             }) {
-                                try await run()
+                                try await MLXRuntime.$observePrefill.withValue({ greedy, disabled, temperature, n, limit, digest in
+                                    guard let id = ModelGateway.currentCallID else { return }
+                                    audit.data.withLock { data in
+                                        guard let i = data.frames.firstIndex(where: { $0.id == id }),
+                                              data.frames[i].prefill == nil else { data.irregular = true; return }
+                                        data.frames[i].prefill = .init(greedy: greedy, thinkingOff: disabled,
+                                            temperature: temperature, count: n, limit: limit, digest: digest)
+                                    }
+                                }) {
+                                    try await run()
+                                }
                             }
                         }
                     }
@@ -887,24 +913,104 @@ struct OfflineMLXContinuityProbe {
         }
     }
 
+    /// Two isolated generations over a single immutable synthetic menu.
+    /// No call is registered with the host, neither output is executed, and
+    /// the sample identifiers below are never looked up as real call IDs.
+    struct DecodingSample: Encodable, Sendable {
+        let greedy, thinkingOff: Bool
+        let inputTokens, outputTokens: Int?
+        let elapsedMS: Int
+        let proposal: Audit.Detail
+    }
+
+    private static func compareDecoding(_ policy: DispatchPolicy, gateway: ModelGateway,
+                                        trial: Trial, capture: Capture) async throws {
+        let model = policy.model
+        let context = policy.plan.input
+        let limit = policy.outputLimit(for: .lookup)
+        let menu = capture.data.withLock { $0.menu }
+        let arms = try await gateway.localModels.withModel(model) { location in
+            var samples = [DecodingSample]()
+            for greedy in [false, true] {
+                try Task.checkCancellation()
+                try policy.validate(await gateway.store.snapshot())
+                try policy.checkDeadline()
+                let request = ModelRequest(provider: .mlx, endpoint: location.directory, model: location.modelID,
+                    context: context, maxOutputTokens: limit, localModel: location,
+                    requiresCompleteOutput: true, greedyLocalDecoding: greedy)
+                let thinkingOff = MLXRuntime.templateOptions(for: request)?["enable_thinking"] as? Bool == false
+                try #require(thinkingOff && request.model == model.model && request.context.images.isEmpty)
+                var isolated = Audit()
+                isolated.menu = menu
+                let sampleID = UUID()
+                isolated.observe(sampleID, context, limit, nil, trial: trial)
+                let start = ContinuousClock.now
+                var input, output: Int?
+                let prefill = Mutex<Audit.Prefill?>(nil)
+                do {
+                    let answer = try await MLXRuntime.$observePrefill.withValue({ mode, disabled, temperature, n, cap, digest in
+                        prefill.withLock {
+                            $0 = .init(greedy: mode, thinkingOff: disabled, temperature: temperature,
+                                       count: n, limit: cap, digest: digest)
+                        }
+                    }) {
+                        try await MLXRuntime.shared.generate(request, local: location, beforeInference: {
+                            try policy.validate(await gateway.store.snapshot())
+                            try policy.checkDeadline()
+                        }, onText: { _ in })
+                    }
+                    input = answer.inputTokens
+                    output = answer.outputTokens
+                    isolated.observe(sampleID, context, limit, answer.text, trial: trial)
+                } catch let failure as ModelExecutionError {
+                    isolated.frames[0].stop = failure == .outputLimit ? "output-limit" : "generation-error"
+                }
+                let ms = Int((start.duration(to: .now) / .milliseconds(1)).rounded())
+                var detail = try #require(isolated.frames.first)
+                let prompt = try #require(prefill.withLock { $0 })
+                detail.prefill = prompt
+                try #require(prompt.greedy == greedy && prompt.thinkingOff && prompt.count == (input ?? prompt.count))
+                try #require(detail.questionExact && detail.role == "lookup" && detail.historyCount == 0)
+                samples.append(DecodingSample(greedy: greedy, thinkingOff: thinkingOff,
+                    inputTokens: input, outputTokens: output, elapsedMS: ms, proposal: detail))
+            }
+            return samples
+        }
+        try #require(arms.count == 2 && arms[0].proposal.firstFrame != nil)
+        try #require(arms[0].proposal.firstFrame?.requestDigest == arms[1].proposal.firstFrame?.requestDigest)
+        try #require(arms[0].proposal.prefill?.digest == arms[1].proposal.prefill?.digest)
+        capture.data.withLock { $0.decoding = arms }
+    }
+
     /// Synthetic isolation only. A fresh, explicitly shared two-document turn.
     /// For *-input, stop at the validated initial plan, before any model call.
     /// Otherwise preserve a real, metered lookup but do NOT execute or rewrite
     /// its output. The pair below is the test input to the delegation stage.
     /// Never count this run as autonomous planning, even if the answers match.
-    private static func documentsStage(_ claim: ClaimedReply, gateway: ModelGateway,
-                                       registry: ComponentRegistry, documents: [UUID],
-                                       inputOnly: Capture? = nil) async throws -> WorkStatus {
+    private static func isolatedStage(_ claim: ClaimedReply, gateway: ModelGateway,
+                                      registry: ComponentRegistry, documents: [UUID],
+                                      inputOnly: Capture? = nil, compare: Trial? = nil) async throws -> WorkStatus {
         let store = gateway.store
         let latest: @Sendable () async -> ServerState = { await store.snapshot() }
         let state = await latest()
+        guard let pin = state.context.requests[claim.run.id],
+              compare == nil || inputOnly != nil else { throw ObsoleteAttempt() }
+        let ordinary = compare == .ordinary
+        if ordinary {
+            // A list comparison may only use the zero-execution branch.
+            guard inputOnly != nil, documents.isEmpty, pin.selection == nil, pin.permitsDefaultTools,
+                  pin.basis?.defaultTools == true, !pin.continuingTeam, !pin.permitsSubagents
+            else { throw ObsoleteAttempt() }
+        } else {
+            guard pin.continuingTeam, pin.permitsSubagents, pin.ordinaryHostOffer == nil,
+                  documents.count == 2, Set(documents).count == 2,
+                  pin.selection?.documents == documents, pin.selection?.approved == documents
+            else { throw ObsoleteAttempt() }
+        }
         guard let model = state.replyProfile(for: claim.run), model.kind == .mlx,
-              let pin = state.context.requests[claim.run.id], pin.continuingTeam, pin.permitsSubagents,
-              pin.ordinaryHostOffer == nil, pin.pendingQuestion == nil, pin.steering.sequence == 0,
+              pin.pendingQuestion == nil, pin.steering.sequence == 0,
               pin.projectWork == nil, pin.editIntent == nil, pin.selection?.delivery == nil,
               pin.selection?.analysisDocuments == nil, pin.selection?.agentTools == nil,
-              documents.count == 2, Set(documents).count == 2,
-              pin.selection?.documents == documents, pin.selection?.approved == documents,
               state.context.mail[pin.taskID] == nil,
               !state.context.calls.values.contains(where: { $0.taskID == pin.taskID }),
               try !claim.reserveFinalAnswer(in: state, for: model)
@@ -914,11 +1020,11 @@ struct OfflineMLXContinuityProbe {
         let clock = LookupClock()
         let prep = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: clock, useLoop: true)
         let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
-        guard base.currentMessage.text.utf8.elementsEqual(Trial.documents.question.utf8),
+        guard base.currentMessage.text.utf8.elementsEqual((compare ?? Trial.documents).question.utf8),
               base.currentMessage.sourceMessageID == pin.origin else { throw ObsoleteAttempt() }
         var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: model, registry: registry,
                                          base: base, now: clock.now, componentStore: store, componentHost: gateway.host)
-        turn.allowsDelegation = true
+        turn.allowsDelegation = !ordinary
         let steering = try turn.syncSteering(in: state)
         var decision = AgentLoop()
         let now = clock.now()
@@ -928,7 +1034,7 @@ struct OfflineMLXContinuityProbe {
         turn.recheckTarget(in: state)
         guard case .lookup(let deadline) = next,
               case .request(let request) = try turn.prepareLookup(model: model),
-              !turn.subagentMenu.isEmpty else { throw ObsoleteAttempt() }
+              ordinary || !turn.subagentMenu.isEmpty else { throw ObsoleteAttempt() }
         let plan = try request.incorporating(steering, model: model)
         var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
         policy.timeLookup(until: deadline, clock: clock, continuing: pin.permitsContinuedPlanning)
@@ -936,7 +1042,11 @@ struct OfflineMLXContinuityProbe {
             let state = await latest()
             try policy.validate(state)
             try policy.checkDeadline()
-            let frame = try #require(Audit.FirstFrame(plan.input))
+            let actual = compare == nil ? policy : try policy.metered(in: state)
+            let frame = try #require(Audit.FirstFrame(actual.plan.input))
+            if let compare {
+                try await compareDecoding(actual, gateway: gateway, trial: compare, capture: inputOnly)
+            }
             try #require(!state.context.calls.values.contains { $0.taskID == pin.taskID })
             inputOnly.data.withLock { $0.preview = frame }
             return try #require(state.runs.first { $0.id == pin.taskID }?.status)
@@ -1139,7 +1249,11 @@ struct OfflineMLXContinuityProbe {
             let sources: [RealComponentFixture.Enabled]
             let documents: [UUID]
             let reverse = options.variant == "reverse" || options.variant == "reverse-input"
-            let inputOnly = options.variant == "documents-input" || options.variant == "reverse-input"
+            let inputOnly = options.variant == "documents-input" || options.variant == "reverse-input" || options.compareDecoding
+            if options.compareDecoding {
+                try #require(options.peer && !options.inspect && !options.directReply &&
+                    (trial == .documents || trial == .ordinary) && ["original", "values", "reverse"].contains(options.variant))
+            }
             if trial == .documents {
                 sources = []
                 let ordered = try await Self.logs(f)
@@ -1220,7 +1334,7 @@ struct OfflineMLXContinuityProbe {
                     }
                     let output = try await MLXRuntime.shared.generate(actual, local: location, onText: emit)
                     let keys = (try? JSONSerialization.jsonObject(with: Data(output.text.utf8))) as? [String: Any]
-                    let known = ["requests", "spawn", "follow", "cancel", "action", "quotes", "report",
+                    let known = ["requests", "spawn", "check", "follow", "cancel", "action", "quotes", "report",
                                  "handle", "input", "op", "column", "operations", "args", "steps"]
                     let shape = known.filter { keys?[$0] != nil }.joined(separator: ",")
                     let reads = try? Self.reads(keys?["requests"])
@@ -1283,8 +1397,9 @@ struct OfflineMLXContinuityProbe {
             }) {
                 try await Self.dispatch(task: task, trial: trial, tables: admitted, audit: audit, mark: mark) {
                     if options.variant == "documents-stage" || inputOnly {
-                        return try await Self.documentsStage(claim, gateway: gateway, registry: registry,
-                                                             documents: documents, inputOnly: inputOnly ? audit : nil)
+                        return try await Self.isolatedStage(claim, gateway: gateway, registry: registry,
+                            documents: documents, inputOnly: inputOnly ? audit : nil,
+                            compare: options.compareDecoding ? trial : nil)
                     }
                     return await runtime.run()
                 }
@@ -1432,7 +1547,7 @@ struct OfflineMLXContinuityProbe {
                 status: status, calls: calls, timeline: timeline.withLock { $0 },
                 progress: progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") },
                 workers: workers.map(Worker.init),
-                preview: captured.preview,
+                preview: captured.preview, decoding: captured.decoding,
                 workerCallIDs: calls.filter { $0.worker != nil }.map(\.id),
                 validation: captured.validation,
                 originalOrder: reverse ? [2, 1] : documents.indices.map { $0 + 1 },
