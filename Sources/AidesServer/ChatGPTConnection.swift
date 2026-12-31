@@ -526,7 +526,7 @@ func registerChatGPTRoutes(_ app: Application, api: any RoutesBuilder, service: 
     app.get("auth", "callback") { request in
         // Return a static page without exposing code, state, or upstream error text.
         var status = HTTPResponseStatus.ok
-        var message = "ChatGPT is connected. You can return to Aides."
+        var result = BrowserCallbackCopy.Result.connected
         do {
             try requireLegacyChatGPTClient(request, host: service.host)
             let reply = try ChatGPTResponse.parse(request.url.string)
@@ -534,8 +534,10 @@ func registerChatGPTRoutes(_ app: Application, api: any RoutesBuilder, service: 
                                              issuedClient: reply.clientID, denied: reply.denied)
         } catch {
             status = .badRequest
-            message = "ChatGPT could not connect. Return to Aides and start sign-in again."
+            result = .retry
         }
+        let copy = await BrowserCallbackCopy.installed.value
+        let message = copy.text(result, acceptLanguage: request.headers.first(name: "Accept-Language"))
         let headers: HTTPHeaders = [
             "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"
         ]

@@ -78,12 +78,13 @@ struct OAuthCallback: Sendable {
         let path = provider.callbackPath
         self.path = path
         self.registration = provider
+        let copy = await BrowserCallbackCopy.installed.value
         let server = ServerBootstrap(group:MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.backlog,value:8)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline(withPipeliningAssistance:false)
-                    let handler = CallbackHandler { head in
+                    let handler = CallbackHandler(copy: copy) { head in
                         guard let port = channel.localAddress?.port,
                               let reply = Self.response(head,authority:"127.0.0.1:\(port)",path:path,state:state,issuer:provider.issuer)
                         else { return false }
@@ -222,13 +223,18 @@ private final class CallbackHandler: ChannelInboundHandler {
     private let receive: (HTTPRequestHead) -> Bool
     private var answered = false
 
-    init(receive: @escaping (HTTPRequestHead) -> Bool) { self.receive = receive }
+    private let copy: BrowserCallbackCopy
+
+    init(copy: BrowserCallbackCopy, receive: @escaping (HTTPRequestHead) -> Bool) {
+        self.copy = copy
+        self.receive = receive
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !answered, case .head(let head) = unwrapInboundIn(data) else { return }
         answered = true
         let accepted = receive(head)
-        let text = accepted ? "Return to Aides to continue. / 请返回 Aides 继续。" : "Invalid callback. / 回调无效。"
+        let text = copy.text(accepted ? .accepted : .invalid, acceptLanguage: head.headers.first(name: "Accept-Language"))
         let headers = HTTPHeaders([
             ("Connection","close"),("Cache-Control","no-store"),("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'"),
             ("Referrer-Policy","no-referrer"),("Content-Type","text/plain; charset=utf-8"),("Content-Length",String(text.utf8.count))
