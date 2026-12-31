@@ -204,6 +204,7 @@ struct ContextPlan: Sendable {
     // A final synthesis follows its own separately metered plan, workers
     // and coordination. Leave the local reply window for the visible answer.
     var summarizesTeam = false
+    var directWithoutList = false
     // A zero-row result is still a completed, checked read. Key the
     // preference to its receipt, not the mere availability of a table.
     var checkedListResults = Set<VerifiedEvidence.Point>()
@@ -223,7 +224,7 @@ struct ContextPlan: Sendable {
     var prefersDirectLocalResponse: Bool {
         guard purpose == .reply else { return false }
         if presentationOffer?.allowsTextPreview == false || summarizesTeam { return true }
-        if sideQuestionID == nil && input.attachments.isEmpty && includesCheckedList { return true }
+        if sideQuestionID == nil && input.attachments.isEmpty && (includesCheckedList || directWithoutList) { return true }
         return verifiedReport && sideQuestionID == nil && input.attachments.isEmpty &&
             input.excerpts.isEmpty && input.blocks.allSatisfy { $0.kind == .progress } &&
             verifiedIDs.isEmpty && unresolved == 0

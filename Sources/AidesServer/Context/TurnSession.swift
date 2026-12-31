@@ -59,6 +59,7 @@ struct TurnSession: Sendable {
     // Only an accepted proposal on this attempt can establish this fact.
     // Checkpoint completion, a grant or a missing report cannot do so.
     var choseDirectAnswer = false
+    private(set) var declinedListLookup = false
     // Styling is local to this call. It cannot authorize a source or a job.
     var chosePlainDocumentReply = false
     var deliveredDocumentMenu = false
@@ -1787,6 +1788,14 @@ struct TurnSession: Sendable {
             updated = candidate
         }
         self = updated
+        // Only the strictly decoded answer action produces an empty batch.
+        // A rejected proposal or a menu alone is not a decision to finish.
+        declinedListLookup = local && batch.isEmpty && checked.isEmpty &&
+            request.basis?.defaultTools == true && !request.permitsSubagents &&
+            catalog.operations.contains { op in
+                advertised.contains(op.handle + actionSuffix) && op.workspaceSafeList &&
+                ReadConditions.pagedList(op) && catalog.unambiguous(op)
+            }
         return .init(answer: batch.isEmpty, duplicateOnly: duplicateOnly, gained: gained, adjusted: adjusted,
                      verified: verifiedCount, missing: missingCount, openDiscovery: request.basis?.defaultTools == true || request.continuingTeam,
                      narrowedSearch: narrowedSearch)

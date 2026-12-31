@@ -347,8 +347,18 @@ extension TurnSession {
                 }
             }
         }
+        let directWithoutList = purpose == .reply && !privateTurn && model.kind == .mlx &&
+            declinedListLookup && checked.isEmpty && request.steering.sequence == 0 &&
+            fitted.attachments.isEmpty && request.selection == nil
+        if directWithoutList {
+            let fact = "You chose to answer without reading a table. This is not a permission denial. Use only available evidence and say which requested facts remain unchecked."
+            if let marked = try? fitted.appendingInstructions(fact), budget.accommodates(marked) {
+                fitted = marked
+            }
+        }
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
+        plan.directWithoutList = directWithoutList
         if !lookup {
             plan.summarizesTeam = request.continuingTeam && teamSummary
             if request.basis?.defaultTools == true, !request.permitsSubagents, let evidence {

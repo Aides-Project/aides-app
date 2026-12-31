@@ -5,6 +5,38 @@ import Testing
 @testable import AidesServer
 
 struct CompactLocalReplyTests {
+    @Test func onlyAnExplicitDecisionAfterAListMenuCanFinishWithoutReading() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await RecordBindingTests().prepare(f, "Compare the cards.", ordinary: true)
+        let store = f.service.store
+        let latest: @Sendable () async -> ServerState = { await store.snapshot() }
+        var turn = seed
+        guard case .request = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Expected the list menu")
+            return
+        }
+        try #require(turn.offers.contains { $0.op == "read_operation" })
+        #expect(!turn.declinedListLookup)
+        do {
+            _ = try await turn.evaluate(#"{"action":"answer","requests":[]}"#, latest: latest)
+            Issue.record("Mixed answer and request accepted")
+        } catch LookupFailure.invalidResponse {}
+        #expect(!turn.declinedListLookup)
+        let result = try await turn.evaluate(#"{"action":"answer"}"#, latest: latest)
+        #expect(result.answer && turn.declinedListLookup)
+        let standard = try turn.plan(.reply, model: f.model)
+        #expect(!standard.prefersDirectLocalResponse)
+        let local = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "offline-test")
+        var answer = try turn.plan(.reply, model: local)
+        #expect(answer.prefersDirectLocalResponse && !answer.includesCheckedList)
+        #expect(answer.input.applicationInstructions.contains("You chose to answer without reading a table"))
+        #expect(answer.input.blocks.allSatisfy { $0.kind != .reference })
+        answer.sideQuestionID = UUID()
+        #expect(!answer.prefersDirectLocalResponse)
+        #expect(await latest().agentReceipts(claim.run.id).isEmpty)
+    }
+
     @Test(arguments: ["North", "Absent"])
     func listTemplateRequiresAFittedReceipt(_ title: String) async throws {
         let f = try await OperationFixture()
