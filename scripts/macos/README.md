@@ -30,6 +30,31 @@ and `qwen2.5-vl-3b-instruct-4bit` snapshots. The script copies those snapshots
 into its own workspace and tests text, vision, streaming, cancellation, and
 workspace upgrade with external networking denied.
 
+The development and release scripts create lossless ULMO disk images. This
+takes longer to compress than the previous UDZO format. Both formats are
+covered by the offline Sparkle rehearsal.
+
+### Build products and symbols
+
+The release build optimizes the application's Swift code for size. MLX,
+the inference runtime, and the third-party libraries keep their existing
+compiler settings. The format helper links just the shared data types and
+document validators in `Sources/AidesCore/FormatSupport`. The self-contained
+Office helper compresses its managed code and trims the runtime while keeping
+the three document library assemblies intact.
+
+`stage-executables.sh` strips debug and local symbols from temporary copies
+of the five native products before signing. This step leaves the SwiftPM
+products and dSYMs in the Release build directory. Retain the matching
+dSYMs privately with the source revision for crash analysis. Use
+`xcrun dwarfdump --uuid` on each executable and dSYM to verify the match.
+For a release assembled from a CI image, the matching symbols come from
+the original CI build. A new compilation can have different UUIDs.
+
+The disk image contains the signed application and an Applications link.
+The package checks also run an isolated component, transform sample data,
+render PDF crops, and exercise all three Office formats.
+
 ## Canvas packaging checks
 
 Follow the [rich chat guide](rich-chat.md) to prepare a signed preview,
