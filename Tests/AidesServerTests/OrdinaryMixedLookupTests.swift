@@ -16,6 +16,10 @@ struct OrdinaryMixedLookupTests {
     func theModelCanUseTheRemainingOpportunity(_ order: Order, _ route: SubagentFixture.Route) async throws {
         for hint in Hint.allCases {
             let count = Mutex(0)
+            // Separate requests for workspace search, opening the hit and
+            // checking a table use three lookups before the model can stop.
+            // A paired read (or no table read) only needs two.
+            let stopStep = order == .workspaceFirst || order == .componentFirst ? 4 : 3
             let report = try await SubagentFixture.observe("Check Kite status in Tasks and the body of Lake in Notes.",
                 grants: hint == .guided ? "tasks" : hint.rawValue, solo: true, clock: .init(), billing: route,
                 noLookup: hint == .none, selectedGuide: hint == .guided) { bytes, _ in
@@ -27,13 +31,13 @@ struct OrdinaryMixedLookupTests {
                 let step = count.withLock { $0 += 1; return $0 }
                 let blocks = frame.blocks.map(\.text).joined(separator: "\n")
                 if !Flagship.Frame.isLookup(instructions) {
-                    try #require(step == 4)
+                    try #require(step == stopStep + 1)
                     #expect(blocks.contains("Drift"))
                     #expect(blocks.contains(#""status":"open""#) == (order != .stopAfterWorkspace))
                     #expect(!blocks.contains("Quartz") && !blocks.contains("Spruce"))
                     return .text("Checked.")
                 }
-                try #require(step <= 3)
+                try #require(step <= stopStep)
                 #expect(blocks.contains("Selected guidance") == (hint == .guided))
                 #expect(!frame.offers.contains { $0.op == "invoke_operation" })
                 let active = try #require(frame.reads.first { $0.name.contains("Tasks") })
@@ -48,13 +52,14 @@ struct OrdinaryMixedLookupTests {
                     let ops = order == .paired ? [read, table] : order == .pairedReverse ? [table, read] : [read]
                     return .text(#"{"requests":[\#(ops.joined(separator: ","))]}"#)
                 }
-                if order == .stopAfterWorkspace || order == .paired || order == .pairedReverse {
+                if step == stopStep {
                     return .text(#"{"action":"answer"}"#)
                 }
                 return .text(#"{"requests":[\#(table)]}"#)
             }
             #expect(report.status == .completed && report.answer == "Checked.")
-            #expect(report.calls.map(\.purpose) == [.lookup, .lookup, .lookup, .reply])
+            #expect(report.calls.map(\.purpose) == Array(repeating: ContextPurpose.lookup, count: stopStep) + [.reply])
+            #expect(report.calls.allSatisfy { $0.dispatchedAt != nil && $0.receivedAt != nil })
             #expect(report.receipts.map(\.package) == (order == .stopAfterWorkspace ? [] : ["tasks"]))
             #expect(report.listScope?.lists == ["notes", "tasks"])
             #expect(report.calls.allSatisfy { $0.subagent == nil })
