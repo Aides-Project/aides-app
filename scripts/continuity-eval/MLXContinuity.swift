@@ -119,7 +119,8 @@ struct OfflineMLXContinuityProbe {
         let envelope: String
         let keys: [String]
         let spawnCheck: String
-        let mapOffered, displayOffered, checkOffered: Bool
+        let mapOffered, displayOffered, checkOffered, eachOffered: Bool
+        var actionClass: String?
         var spawnFormat: String?
         var assignments: [Assignment]?
         var strictFailure: String?
@@ -132,11 +133,18 @@ struct OfflineMLXContinuityProbe {
                                "handle", "input", "column", "op", "requests", "reply", "question", "reason"]
                 return (fields ?? [:]).keys.map { allowed.contains($0) ? $0 : "<other>" }.sorted()
             }
-            let docs = rules.split(separator: "\n").first { $0.hasPrefix("Document sources: ") }
+            let lines = rules.split(separator: "\n")
+            let listings = lines.filter { $0.hasPrefix("Document sources: ") }
+            let docs = listings.first
             let selectors = docs?.split(whereSeparator: { $0 == " " || $0 == "," }) ?? []
             advertised = selectors.compactMap { ["D1", "D2", "D3"].contains(String($0)) ? String($0) : nil }
             let example = advertised.prefix(2).map { #""\#($0)""# }.joined(separator: ",")
-            checkOffered = !advertised.isEmpty && rules.split(separator: "\n").contains { $0 == #"{"check":[\#(example)]}"# }
+            let series = advertised.indices.map { "D\($0 + 1)" }
+            let exact = "Document sources: " + series.joined(separator: ", ") + " in selected document order."
+            eachOffered = !series.isEmpty && advertised == series && listings.count == 1 && docs == Substring(exact)
+                && lines.contains(#"{"action":"check_each_document"}"#)
+            checkOffered = !advertised.isEmpty && (lines.contains { $0 == #"{"check":[\#(example)]}"# }
+                || (eachOffered && rules.contains(#"For a subset use "check" with an array of distinct document IDs."#)))
             mapOffered = !advertised.isEmpty && (rules.contains(#"{"spawn":{"#) ||
                 (checkOffered && rules.contains(#""spawn" with a map"#)))
             let solo = #"For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich)."#
@@ -146,13 +154,41 @@ struct OfflineMLXContinuityProbe {
             keys = safeKeys(object)
             do {
                 let root = try SubagentProtocol.object(output)
-                if let spawn = root["spawn"] ?? root["check"] {
-                    if root["check"] != nil { spawnFormat = "check" }
-                    else { spawnFormat = spawn.objectValue != nil ? "map" : spawn.arrayValue != nil ? "array" : "other" }
+                if let action = root["action"] {
+                    // Classification only. Keep rejected output private and never
+                    // reinterpret a value here as a key or executable command.
+                    switch action.stringValue {
+                    case "answer": actionClass = "answer"
+                    case "display": actionClass = "display"
+                    case "check": actionClass = "check"
+                    case "check_each_document": actionClass = "check_each_document"
+                    case "spawn": actionClass = "spawn"
+                    case "wait": actionClass = "wait"
+                    case "requests": actionClass = "requests"
+                    case "read_operation": actionClass = "read_operation"
+                    case nil: actionClass = "nonString"
+                    default: actionClass = "other"
+                    }
+                }
+                let each = actionClass == "check_each_document"
+                if each || root["spawn"] != nil || root["check"] != nil {
+                    let published: Bool
+                    if each {
+                        spawnFormat = "check_each_document"
+                        published = eachOffered
+                    } else if root["check"] != nil {
+                        spawnFormat = "check"
+                        published = checkOffered
+                    } else {
+                        let spawn = root["spawn"]
+                        spawnFormat = spawn?.objectValue != nil ? "map" : spawn?.arrayValue != nil ? "array" : "other"
+                        published = mapOffered
+                    }
                     // The production decoder rejects duplicated keys and keeps the
                     // selected document order even if JSON members arrive reversed.
                     if let jobs = try? SubagentProtocol.spawn(output, local: true, continuing: true,
-                                                             documents: (root["check"] != nil ? checkOffered : mapOffered) ? advertised : []) {
+                                                             documents: published ? advertised : [],
+                                                             checkEach: eachOffered) {
                         spawnCheck = "validSyntax"
                         assignments = jobs.map { job in
                             let safe = job.source.map { ["D1","D2","D3","message"].contains($0) ? $0 : "other" }
@@ -648,7 +684,8 @@ struct OfflineMLXContinuityProbe {
             if role == "lookup" {
                 frames[n].proposal = Shape(text, object: object, rules: rules)
                 frames[n].reads = try? OfflineMLXContinuityProbe.reads(object?["requests"])
-                if parsed?["spawn"] != nil || parsed?["check"] != nil {
+                if parsed?["spawn"] != nil || parsed?["check"] != nil ||
+                    parsed?["action"] == .string("check_each_document") {
                     frames[n].lookupShape = frames[n].proposal?.spawnCheck == "validSyntax" ? "delegation" : "invalidSpawn"
                 } else if frames[n].proposal?.displayOffered == true, parsed == ["action": .string("display")] {
                     frames[n].lookupShape = "display"
