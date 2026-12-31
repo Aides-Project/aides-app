@@ -190,7 +190,7 @@ struct ArtWidgetContent: View {
     private func toolbar(_ count: Int, notice: String) -> some View {
         HStack(spacing: 2) {
             if expanded {
-                control(L10n.text("Show one saved work"), "chevron.left", "back") { expanded = false }
+                control(L10n.text("Show one saved work"), "chevron.backward", "back") { expanded = false }
             } else {
                 if count > 1 && !rotation.list {
                     step(count, backward: true)
@@ -214,7 +214,7 @@ struct ArtWidgetContent: View {
 
     private func step(_ count: Int, backward: Bool) -> some View {
         control(backward ? L10n.text("Previous saved work") : L10n.text("Next saved work"),
-                backward ? "chevron.left" : "chevron.right", backward ? "previous" : "next") {
+                backward ? "chevron.backward" : "chevron.forward", backward ? "previous" : "next") {
             rotation.paused = true
             rotation.advance(count: count, backward: backward)
         }

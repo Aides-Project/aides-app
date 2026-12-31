@@ -58,7 +58,7 @@ struct HomeScopeAdjustment: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: toggle) {
-                Label(L10n.text("Adjust scope"), systemImage: selection == nil ? "chevron.right" : "chevron.down")
+                Label(L10n.text("Adjust scope"), systemImage: selection == nil ? "chevron.forward" : "chevron.down")
                     .desktopUIFont(.body, weight: .medium)
             }
             .desktopLink()

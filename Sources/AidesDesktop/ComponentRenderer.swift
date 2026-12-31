@@ -154,7 +154,7 @@ struct ComponentRenderer: View {
                         if templates != nil || isCardDAV { clearReceipt?(); submittedRow = nil }
                         self.editing = nil
                     } label: {
-                        Label(L10n.text("Back"),systemImage:"chevron.left")
+                        Label(L10n.text("Back"),systemImage:"chevron.backward")
                     }.buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
                     Text(page.localize(editing.text("title"))).desktopUIFont(.headline)
                     Spacer()
@@ -585,7 +585,7 @@ struct ComponentRenderer: View {
             }
             guard preview else { return AnyView(Text(verbatim: title).foregroundStyle(DesktopSecondary())) }
             return AnyView(Button { navigate(node.text("target")) } label: {
-                Label(title,systemImage:"arrow.right")
+                Label(title,systemImage:"arrow.forward")
             }.desktopLink())
         case "list","table":
             let entry = page.action(action)

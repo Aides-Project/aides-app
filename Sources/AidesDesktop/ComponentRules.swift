@@ -259,7 +259,7 @@ struct ComponentRules: View {
     func review(_ rule: ComponentJSON) -> some View {
         let display = AutomationPresentation(rule, client: client)
         return VStack(alignment: .leading, spacing: 0) {
-            Button { selected = nil } label: { Label(L10n.text("Automations"), systemImage: "chevron.left") }
+            Button { selected = nil } label: { Label(L10n.text("Automations"), systemImage: "chevron.backward") }
                 .buttonStyle(.desktopFlat)
                 .padding(14).accessibilityIdentifier("area-automation-back")
             Form {

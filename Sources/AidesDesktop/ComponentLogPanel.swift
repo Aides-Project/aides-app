@@ -251,12 +251,12 @@ private struct ComponentLogControls: View {
             }
             if reader.offset > 0 {
                 Button { reader.reset(current(), offset: reader.offset - 100) } label: {
-                    Label(label("previousFiles", "Previous files"), systemImage: "chevron.left")
+                    Label(label("previousFiles", "Previous files"), systemImage: "chevron.backward")
                 }.labelStyle(.iconOnly).help(label("previousFiles", "Previous files"))
             }
             if let offset = reader.nextOffset {
                 Button { reader.reset(current(), offset: offset) } label: {
-                    Label(label("nextFiles", "Next files"), systemImage: "chevron.right")
+                    Label(label("nextFiles", "Next files"), systemImage: "chevron.forward")
                 }.labelStyle(.iconOnly).help(label("nextFiles", "Next files"))
             }
         }

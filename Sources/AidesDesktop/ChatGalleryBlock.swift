@@ -139,7 +139,7 @@ struct ChatGalleryBlock: View {
     private func paging(count: Int) -> some View {
         HStack(spacing: 8) {
             Button { move(-1, count: count) } label: {
-                Label(L10n.text("Previous image"), systemImage: "chevron.left")
+                Label(L10n.text("Previous image"), systemImage: "chevron.backward")
             }
             .disabled(index == 0)
             .accessibilityIdentifier("chat-gallery-previous")
@@ -147,7 +147,7 @@ struct ChatGalleryBlock: View {
                 .monospacedDigit()
                 .accessibilityLabel(L10n.text("Image \(index + 1) of \(count)"))
             Button { move(1, count: count) } label: {
-                Label(L10n.text("Next image"), systemImage: "chevron.right")
+                Label(L10n.text("Next image"), systemImage: "chevron.forward")
             }
             .disabled(index + 1 >= count)
             .accessibilityIdentifier("chat-gallery-next")

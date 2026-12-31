@@ -144,11 +144,11 @@ struct ComponentDrivePager: View {
     var body: some View {
         if page.allows(.previous) || page.allows(.next) {
             HStack(spacing:8) {
-                control(.first,"First page","backward.end")
-                control(.previous,"Previous page","chevron.left")
+                control(.first,"First page","chevron.backward.to.line")
+                control(.previous,"Previous page","chevron.backward")
                 Text(verbatim:String(page.number)).monospacedDigit()
                     .accessibilityLabel(L10n.text("Page") + " " + String(page.number))
-                control(.next,"Next page","chevron.right")
+                control(.next,"Next page","chevron.forward")
             }.desktopUIFont(.body)
         }
     }

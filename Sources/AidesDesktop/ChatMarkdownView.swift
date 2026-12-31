@@ -169,14 +169,14 @@ struct ChatMarkdownPages<PageView: View>: View {
             if page.count > 1 {
                 HStack(spacing: 8) {
                     Button { index = page.index - 1 } label: {
-                        Label(L10n.text("Previous page"), systemImage: "chevron.left")
+                        Label(L10n.text("Previous page"), systemImage: "chevron.backward")
                     }
                     .disabled(page.index == 0)
                     .accessibilityIdentifier("chat-markdown-previous")
                     Text(verbatim: "\(page.index + 1) / \(page.count)")
                         .monospacedDigit().foregroundStyle(.secondary)
                     Button { index = page.index + 1 } label: {
-                        Label(L10n.text("Next page"), systemImage: "chevron.right")
+                        Label(L10n.text("Next page"), systemImage: "chevron.forward")
                     }
                     .disabled(page.index + 1 == page.count)
                     .accessibilityIdentifier("chat-markdown-next")

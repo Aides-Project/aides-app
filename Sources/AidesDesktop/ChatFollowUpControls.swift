@@ -134,7 +134,7 @@ struct ChatFollowUpReceipts: View {
             VStack(alignment:.leading, spacing:5) {
                 Button { expanded.toggle() } label: {
                     HStack(spacing:6) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                         Text(verbatim: L10n.text("Queued") + " (\(items.count))")
                             .fixedSize()
                         if !expanded {

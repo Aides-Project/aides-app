@@ -163,7 +163,7 @@ struct ManagementScroll<Destination: Equatable, Content: View>: View {
     }
 }
 
-/// The left chevron leaves the management surface. History navigation stays
+/// The back chevron leaves the management surface. History navigation stays
 /// in the content toolbar and each caller keeps its own search editor.
 struct ManagementSidebarHeader<Search: View>: View {
     let title: String
@@ -177,7 +177,7 @@ struct ManagementSidebarHeader<Search: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Button(action: back) {
-                    Image(systemName: "chevron.left").desktopUIFont(.title3, weight: .medium)
+                    Image(systemName: "chevron.backward").desktopUIFont(.title3, weight: .medium)
                 }
                 .buttonStyle(DesktopIconButtonStyle())
                 .focusable(true, interactions: .activate)
@@ -291,12 +291,19 @@ struct ManagementToolbar: View {
     }
 
     private func tool(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        // Keep the existing action and accessibility identifiers across layouts.
+        let icon = switch symbol {
+        case "arrow.left": "arrow.backward"
+        case "arrow.right": "arrow.forward"
+        case "sidebar.left": "sidebar.leading"
+        default: symbol
+        }
+        return Button(action: action) {
             if information == nil && symbol.hasPrefix("arrow.") {
-                Image(systemName: symbol)
+                Image(systemName: icon)
                     .font(.system(size: min(14, max(12, typography.uiSize - 2)), weight: .regular))
             } else {
-                Image(systemName: symbol).desktopUIFont(.title3, weight: .light)
+                Image(systemName: icon).desktopUIFont(.title3, weight: .light)
             }
         }
         .buttonStyle(DesktopIconButtonStyle())

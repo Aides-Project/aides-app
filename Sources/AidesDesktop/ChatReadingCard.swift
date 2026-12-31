@@ -76,7 +76,7 @@ struct ChatReadingCard: View {
             if validating {
                 ProgressView().controlSize(.small)
             } else if !expanded {
-                Image(systemName: disclosed ? "chevron.down" : "chevron.right")
+                Image(systemName: disclosed ? "chevron.down" : "chevron.forward")
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
         }

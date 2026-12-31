@@ -16,7 +16,7 @@ struct WindowSidebarToggle: View {
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
                 Button { isExpanded.toggle() } label: {
-                    Image(systemName: "sidebar.left")
+                    Image(systemName: "sidebar.leading")
                         .desktopUIFont(.callout, weight: .medium)
                         .foregroundStyle(palette.glyph.color)
                         .frame(width: buttonSize.width, height: buttonSize.height)

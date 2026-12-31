@@ -165,7 +165,7 @@ struct ComponentDataSettings: View {
     private func reader(_ page: DatasetDetail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Button { detail = nil } label: {
-                Label(L10n.text("Area data"), systemImage: "chevron.left")
+                Label(L10n.text("Area data"), systemImage: "chevron.backward")
             }
             .buttonStyle(.desktopFlat)
             .accessibilityIdentifier("area-data-back")

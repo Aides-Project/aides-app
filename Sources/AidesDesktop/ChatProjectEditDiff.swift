@@ -126,11 +126,11 @@ struct ChatProjectEditDiff: View {
         return HStack(spacing: 8) {
             if back || next {
                 Button { cursor.back() } label: {
-                    Label(L10n.text("Previous section"), systemImage: "chevron.left")
+                    Label(L10n.text("Previous section"), systemImage: "chevron.backward")
                 }.labelStyle(.iconOnly).disabled(!back).accessibilityIdentifier("edit-previous")
                 Text(verbatim: L10n.text("From line \(first)")).monospacedDigit()
                 Button { cursor.advance(page) } label: {
-                    Label(L10n.text("Next section"), systemImage: "chevron.right")
+                    Label(L10n.text("Next section"), systemImage: "chevron.forward")
                 }.labelStyle(.iconOnly).disabled(!next).accessibilityIdentifier("edit-next")
             }
         }

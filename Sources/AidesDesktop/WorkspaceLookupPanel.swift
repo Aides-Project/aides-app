@@ -143,7 +143,7 @@ private struct WorkspaceLookupBrowser: View {
     private func previewPane(_ hit: WorkspaceSearchHit) -> some View {
         VStack(spacing: 8) {
             Button { back() } label: {
-                Label(L10n.text("Back to search results"), systemImage: "chevron.left")
+                Label(L10n.text("Back to search results"), systemImage: "chevron.backward")
             }.desktopLink().frame(maxWidth: .infinity, alignment: .leading)
             Divider()
             ScrollView {
@@ -308,7 +308,7 @@ private struct WorkspaceLookupBrowser: View {
                     Image(systemName: "checkmark").desktopUIFont(.caption)
                         .accessibilityLabel(L10n.text("Selected for this turn"))
                 }
-                Image(systemName: "chevron.right").desktopUIFont(.caption)
+                Image(systemName: "chevron.forward").desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
             }.padding(9)
                 .foregroundStyle(highlighted ? palette.selection.foreground : palette.text.color)

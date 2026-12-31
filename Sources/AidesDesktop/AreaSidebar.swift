@@ -75,7 +75,7 @@ struct AreaSidebar: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text(L10n.text("Pages"))
-                        Image(systemName: showsPages ? "chevron.down" : "chevron.right")
+                        Image(systemName: showsPages ? "chevron.down" : "chevron.forward")
                             .desktopUIFont(.caption2, weight: .medium)
                     }
                     .desktopUIFont(.callout, weight: .medium)

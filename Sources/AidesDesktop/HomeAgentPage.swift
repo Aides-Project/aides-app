@@ -248,7 +248,7 @@ struct HomeAgentPage: View {
         let showBack = reading.history || reading.managing || selected
         return HStack(spacing: 10) {
             if showBack {
-                Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
+                Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.backward") }
                     .desktopLink().accessibilityIdentifier("home-agent-back")
             } else if shape.pending > 0 {
                 Button(L10n.plural("home.showUpdates", count: shape.pending)) {

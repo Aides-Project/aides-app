@@ -616,7 +616,7 @@ struct ComponentReceipts: View {
                     }
                 }
                 Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                Image(systemName: "chevron.forward").foregroundStyle(.tertiary)
             }.frame(minHeight: 26).contentShape(.rect)
         }.buttonStyle(.plain)
     }

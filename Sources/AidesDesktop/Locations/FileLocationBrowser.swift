@@ -72,7 +72,7 @@ struct FileLocationBrowser: View {
             HStack {
                 Button(action:back) {
                     Label(compact && directory.path.isEmpty && model.selected == nil ? L10n.text("Locations") :
-                            L10n.text("Back"),systemImage:"chevron.left")
+                            L10n.text("Back"),systemImage:"chevron.backward")
                 }
                 .keyboardShortcut(.upArrow,modifiers:.command)
                 Text(verbatim:location.owner(workspace)).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
@@ -81,7 +81,7 @@ struct FileLocationBrowser: View {
                 HStack(spacing:6) {
                     crumb(location.root,depth:0)
                     ForEach(Array(directory.path.enumerated()),id:\.element.id) { index, folder in
-                        Image(systemName:"chevron.right").desktopUIFont(.caption).foregroundStyle(.secondary)
+                        Image(systemName:"chevron.forward").desktopUIFont(.caption).foregroundStyle(.secondary)
                         crumb(folder.name,depth:index+1)
                     }
                 }.padding(2)

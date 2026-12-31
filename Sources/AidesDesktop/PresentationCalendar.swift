@@ -63,10 +63,10 @@ struct PresentationCalendar: View {
 
     private var controls: some View {
         HStack(spacing:6) {
-            Button { offset(-7) } label: { Label((messages?.message("ui.previous_week") ?? L10n.text("Previous week")),systemImage:"chevron.left") }
+            Button { offset(-7) } label: { Label((messages?.message("ui.previous_week") ?? L10n.text("Previous week")),systemImage:"chevron.backward") }
                 .labelStyle(.iconOnly).help((messages?.message("ui.previous_week") ?? L10n.text("Previous week")))
             Button((messages?.message("ui.today") ?? L10n.text("Today"))) { start = Date() }
-            Button { offset(7) } label: { Label((messages?.message("ui.next_week") ?? L10n.text("Next week")),systemImage:"chevron.right") }
+            Button { offset(7) } label: { Label((messages?.message("ui.next_week") ?? L10n.text("Next week")),systemImage:"chevron.forward") }
                 .labelStyle(.iconOnly).help((messages?.message("ui.next_week") ?? L10n.text("Next week")))
         }.buttonStyle(.desktopFlat).fixedSize()
     }

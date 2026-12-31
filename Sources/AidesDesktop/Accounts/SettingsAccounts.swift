@@ -165,11 +165,11 @@ struct AccountsPane: View {
                     SettingsActions {
                         if let location, highlighted != nil, let account = snapshot?.account(at: location) {
                             Button { navigate(.init(workspace: workspaceID, destination: .account(account.id))) } label: {
-                                Label(L10n.text("Back to account"), systemImage: "chevron.left")
+                                Label(L10n.text("Back to account"), systemImage: "chevron.backward")
                             }.accessibilityIdentifier("account-back-to-details")
                         } else if location != nil {
                             Button { navigate(nil) } label: {
-                                Label(L10n.text("All accounts"), systemImage: "chevron.left")
+                                Label(L10n.text("All accounts"), systemImage: "chevron.backward")
                             }
                         } else if let snapshot, snapshot.directory.revision == client.revision {
                             addAccount(snapshot.directory.revision)

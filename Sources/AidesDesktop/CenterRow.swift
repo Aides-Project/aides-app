@@ -118,7 +118,7 @@ struct CenterRow: View {
         SettingsActions {
             if let expansion {
                 Button { expansion.wrappedValue.toggle() } label: {
-                    Image(systemName: expansion.wrappedValue ? "chevron.down" : "chevron.right")
+                    Image(systemName: expansion.wrappedValue ? "chevron.down" : "chevron.forward")
                         .desktopUIFont(.caption, weight: .semibold)
                         .frame(width: 26, height: 26).contentShape(.rect)
                 }

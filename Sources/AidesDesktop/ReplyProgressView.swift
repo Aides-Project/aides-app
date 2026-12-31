@@ -193,7 +193,7 @@ struct ReplyProgressView: View {
             disclosureOverride = !expanded
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                     .desktopUIFont(.caption2)
                     .frame(width: 13)
                     .accessibilityHidden(true)

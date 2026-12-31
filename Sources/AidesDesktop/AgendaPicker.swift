@@ -89,10 +89,10 @@ struct AgendaSheet: View {
             }
             if filter == .week {
                 HStack {
-                    Button { shift(-7) } label: { Label(L10n.text("Previous week"), systemImage: "chevron.left") }
+                    Button { shift(-7) } label: { Label(L10n.text("Previous week"), systemImage: "chevron.backward") }
                         .labelStyle(.iconOnly).help(L10n.text("Previous week"))
                     Button(L10n.text("Today")) { day = .now }
-                    Button { shift(7) } label: { Label(L10n.text("Next week"), systemImage: "chevron.right") }
+                    Button { shift(7) } label: { Label(L10n.text("Next week"), systemImage: "chevron.forward") }
                         .labelStyle(.iconOnly).help(L10n.text("Next week"))
                     DatePicker(L10n.text("Start date"), selection: $day, displayedComponents: .date)
                         .labelsHidden().desktopSelectionControl()

@@ -131,7 +131,7 @@ struct CenterSidebar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !tight {
-                Image(systemName: "chevron.right").desktopUIFont(.caption2).accessibilityHidden(true)
+                Image(systemName: "chevron.forward").desktopUIFont(.caption2).accessibilityHidden(true)
             }
         }
         .help(L10n.text("Workspace and Sources") + "\n" + model.hostName)

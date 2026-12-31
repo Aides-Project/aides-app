@@ -114,7 +114,7 @@ struct LocalModelCatalogModal: View {
                                     .foregroundStyle(palette.secondary.color)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(palette.secondary.color)
+                            Image(systemName: "chevron.forward").imageScale(.small).foregroundStyle(palette.secondary.color)
                         }
                         .padding(9)
                         .contentShape(Rectangle())
@@ -164,7 +164,7 @@ struct LocalModelCatalogModal: View {
                     selectedModel = nil
                     library.clearActionError()
                 } label: {
-                    Label(L10n.text("Back to models"), systemImage: "chevron.left")
+                    Label(L10n.text("Back to models"), systemImage: "chevron.backward")
                 }
                 .desktopLink()
                 DesktopSectionHeader(model.name)

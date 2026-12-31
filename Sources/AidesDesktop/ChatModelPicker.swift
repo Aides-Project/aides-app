@@ -386,7 +386,7 @@ struct ChatModelPicker: View {
         HStack(spacing: 8) {
             if layout.compact {
                 Button { drawer = true } label: {
-                    Image(systemName: "sidebar.left").desktopUIFont(.title3, weight: .light)
+                    Image(systemName: "sidebar.leading").desktopUIFont(.title3, weight: .light)
                 }
                 .buttonStyle(DesktopIconButtonStyle())
                 .focusable().focused($focus, equals: .openSeries)

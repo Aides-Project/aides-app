@@ -234,10 +234,10 @@ private struct HealthReviewTrend: View {
                 }
                 Spacer()
                 Button { selection = max(0, (selection ?? days.count) - 1) } label: {
-                    Image(systemName: "chevron.left")
+                    Image(systemName: "chevron.backward")
                 }.accessibilityLabel(L10n.text("Previous day")).disabled(selection == 0)
                 Button { selection = min(days.count - 1, (selection ?? -1) + 1) } label: {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                 }.accessibilityLabel(L10n.text("Next day")).disabled(selection == days.count - 1)
             }.desktopUIFont(.caption).monospacedDigit()
         }.padding(.vertical, 4)

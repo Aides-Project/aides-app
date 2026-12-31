@@ -127,7 +127,7 @@ struct PresentationRows: View {
                         Text(field.label).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             .frame(maxWidth:.infinity, alignment:field.numeric ? .trailing : .leading)
                     }
-                    Image(systemName:"chevron.right").hidden()
+                    Image(systemName:"chevron.forward").hidden()
                     if let action { Button(action) {}.buttonStyle(.desktopFlat).hidden() }
                 }.padding(.horizontal,8).accessibilityHidden(true)
             }
@@ -147,7 +147,7 @@ struct PresentationRows: View {
                             } label: {
                                 HStack(spacing:10) {
                                     cells(item)
-                                    Image(systemName:"chevron.right")
+                                    Image(systemName:"chevron.forward")
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                         .rotationEffect(.degrees(expanded ? 90 : 0))
                                 }.contentShape(Rectangle())

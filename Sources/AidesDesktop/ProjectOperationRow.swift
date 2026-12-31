@@ -152,7 +152,7 @@ struct ProjectOperationRow: View {
                 opened = expanded ? nil : key.map { Opening(key: $0) }
             } label: {
                 Label(detailTitle(expanded: expanded),
-                      systemImage: expanded ? "chevron.down" : "chevron.right")
+                      systemImage: expanded ? "chevron.down" : "chevron.forward")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("review-task-operation")

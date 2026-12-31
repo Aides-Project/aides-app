@@ -147,7 +147,7 @@ struct TaskOperationPlan: View {
                     Spacer(minLength: 0)
                     Text(verbatim: "\(progress.verified) / \(progress.total)")
                         .monospacedDigit().fixedSize()
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
                         .desktopUIFont(.caption2).accessibilityHidden(true)
                 }
                 .contentShape(.rect)

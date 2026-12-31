@@ -135,7 +135,7 @@ struct SelectionSheet: View {
             }
             ForEach(choices) { target in
                 Button { choose(target) } label: {
-                    Label(label(target),systemImage:"chevron.right")
+                    Label(label(target),systemImage:"chevron.forward")
                         .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 }.buttonStyle(.desktopFlat).disabled(busy).accessibilityIdentifier("selection-target-" + target.id)
             }

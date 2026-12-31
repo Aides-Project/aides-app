@@ -102,13 +102,13 @@ struct ComponentPageNavigation: View {
                             guard route(target) == routes[index] else { return }
                             navigate(target)
                         } label: {
-                            Label(page.localize(nodes[index].text("title")), systemImage: "arrow.right")
+                            Label(page.localize(nodes[index].text("title")), systemImage: "arrow.forward")
                         }.desktopLink()
                     }
                 }
             }
             if !separate.isEmpty {
-                hint("sidebar.left", L10n.text("Open separately in this Area’s sidebar under Pages"), names: separate)
+                hint("sidebar.leading", L10n.text("Open separately in this Area’s sidebar under Pages"), names: separate)
             }
             if !setup.isEmpty {
                 hint("slider.horizontal.3", L10n.text("Check page access in Area settings → Components"), names: setup)

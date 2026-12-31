@@ -191,7 +191,7 @@ struct AccountsIndex: View {
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                            Image(systemName: "chevron.forward").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                     }

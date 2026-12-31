@@ -304,7 +304,7 @@ private struct ChatCardSummary: View {
                         showAll.toggle()
                     } label: {
                         Label(showAll ? L10n.text("Hide sampled plot") : L10n.text("Show sampled plot"),
-                              systemImage:showAll ? "chevron.down" : "chevron.right")
+                              systemImage:showAll ? "chevron.down" : "chevron.forward")
                     }.buttonStyle(.desktopFlat).accessibilityIdentifier("chat-component-plot-toggle")
                 }
                 if expanded || showAll {

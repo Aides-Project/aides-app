@@ -467,7 +467,7 @@ struct HomeResearchSheet: View {
                             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     }
                     Spacer()
-                    Image(systemName: "chevron.right").foregroundStyle(palette.secondary.color)
+                    Image(systemName: "chevron.forward").foregroundStyle(palette.secondary.color)
                 }
                 .contentShape(.rect)
             }

@@ -178,7 +178,7 @@ struct ComponentSetupFlow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 if area != nil {
-                    Button { leave(.back) } label: { Image(systemName: "chevron.left") }
+                    Button { leave(.back) } label: { Image(systemName: "chevron.backward") }
                         .buttonStyle(DesktopIconButtonStyle())
                         .accessibilityLabel(L10n.text("Choose an Area"))
                         .help(L10n.text("Choose an Area"))
@@ -209,7 +209,7 @@ struct ComponentSetupFlow: View {
                                         .frame(width: 20)
                                     Text(item.name).multilineTextAlignment(.leading)
                                     Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.forward").foregroundStyle(.secondary)
                                 }.padding(.vertical, 8).contentShape(.rect)
                             }
                             .accessibilityIdentifier("setup-area-" + item.id.uuidString)

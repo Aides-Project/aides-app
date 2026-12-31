@@ -14,7 +14,7 @@ struct ReadingHeader: View {
     var body: some View {
         HStack(spacing: 10) {
             if let back {
-                Button(L10n.text("Back"), systemImage: "arrow.left", action: back)
+                Button(L10n.text("Back"), systemImage: "arrow.backward", action: back)
                     .buttonStyle(.desktopFlat).labelStyle(.iconOnly)
                     .help(L10n.text("Back")).keyboardShortcut("[", modifiers: .command)
                     .accessibilityIdentifier(identifier + "-back")

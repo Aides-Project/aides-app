@@ -87,7 +87,7 @@ struct CenterBrowse: View {
                     BrowseLink(id: "center-see-all", action: { model.navigate(.all) }) {
                         HStack(spacing: 4) {
                             Text(L10n.text("See all")).desktopUIFont(.callout)
-                            Image(systemName: "chevron.right").desktopUIFont(.caption2)
+                            Image(systemName: "chevron.forward").desktopUIFont(.caption2)
                         }.frame(minHeight: 24)
                     }
                     .desktopLink()

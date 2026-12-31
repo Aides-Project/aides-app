@@ -141,7 +141,7 @@ struct AccountDetails: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
+                        Image(systemName: "chevron.forward").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
                     }
                     .padding(.vertical, 5)
                     .contentShape(.rect)
