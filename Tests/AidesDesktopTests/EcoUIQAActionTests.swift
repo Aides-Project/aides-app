@@ -67,18 +67,25 @@ extension EcoUIQATests {
             try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: name)), path: name)
         }
         let workspace = Workspace(preview: true)
-        let client = ComponentClient(area: UUID()) { _ in
-            Issue.record("Unexpected skill transport")
-            throw ServerError.invalidResponse
-        }
+        let area = UUID()
         let packages = try read("index.json").items("packages")
         var count = 0
         for package in packages {
             let id = package.fieldID
             let manifest = try read(id + "/component.json")
-            let item = ComponentJSON.object(["id": .string(id), "manifest": manifest, "locales": .object([
-                "en": try read(id + "/locales/en.json"), "zh-Hans": try read(id + "/locales/zh-Hans.json")
-            ])])
+            let item = ComponentJSON.object([
+                "id": .string(id), "memberAreas": .array([.string(area.uuidString)]),
+                "manifest": manifest, "locales": .object([
+                    "en": try read(id + "/locales/en.json"), "zh-Hans": try read(id + "/locales/zh-Hans.json")
+                ])
+            ])
+            // Discovery alone cannot authorize setup. Project only declared
+            // connector dependencies, scoped to this installation and Area.
+            let required = Set(manifest.items("skills").flatMap { $0.strings("requires") }
+                .filter { $0.hasPrefix("connector:") }.map { String($0.dropFirst("connector:".count)) })
+            let declared = Set(manifest.items("connectors").map(\.fieldID))
+            try #require(required.isSubset(of: declared))
+            let client = try await skillClient(area: area, item: item, sources: required)
             for skill in manifest.items("skills") {
                 var calls = 0
                 let entry = ComponentEntrySettings(workspace: workspace, client: client, revision: 1, item: item,
@@ -97,6 +104,67 @@ extension EcoUIQATests {
     }
 
     /// The native catalog panels replace their package fallback in a live area.
+    private func skillClient(area: UUID, item: ComponentJSON, sources: Set<String>,
+                             enabled: Bool = true) async throws -> ComponentClient {
+        let bindings = sources.sorted().map { source in
+            ComponentJSON.object([
+                "id": .string(UUID().uuidString), "installation": .string(item.fieldID),
+                "kind": .string("connector"), "area": .string(area.uuidString),
+                "entry": .string(source), "enabled": .bool(true)
+            ])
+        }
+        let workspace = UUID()
+        var reads = 0
+        let client = ComponentClient(area: area) { payload in
+            guard payload["action"] == .string("catalog"), payload["area"] == .string(area.uuidString),
+                  reads == 0 else {
+                Issue.record("Unexpected skill transport")
+                throw ServerError.invalidResponse
+            }
+            reads += 1
+            return .object([
+                "revision": .number(1), "workspaceID": .string(workspace.uuidString),
+                "memberships": .bool(true), "componentsAlwaysOn": .number(1), "areaEnabled": .bool(enabled),
+                "installations": .array([item]), "bindings": .array(bindings)
+            ])
+        }
+        await client.refresh(force: true)
+        try #require(reads == 1 && client.installations == [item] && client.isMember(item))
+        try #require(client.areaEnabled == enabled)
+        return client
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_ECO_UIQA_BUTTONS"] != nil))
+    func skillButtonNeedsAUsableCatalogAndMatchingSource() async throws {
+        let area = UUID()
+        let workspace = Workspace(preview: true)
+        let skill = ComponentJSON.object(["id": .string("outline"), "requires": .array([.string("connector:books")])])
+        let item = ComponentJSON.object([
+            "id": .string("library"), "memberAreas": .array([.string(area.uuidString)]),
+            "manifest": .object(["id": .string("library"), "skills": .array([skill]),
+                                 "connectors": .array([.object(["id": .string("books")])])])
+        ])
+        let missing = ComponentClient(area: area) { _ in
+            Issue.record("Setup must not issue a request")
+            throw ServerError.invalidResponse
+        }
+        let disabled = try await skillClient(area: area, item: item, sources: ["books"], enabled: false)
+        let unbound = try await skillClient(area: area, item: item, sources: [])
+        let ready = try await skillClient(area: area, item: item, sources: ["books"])
+        var edits = 0
+        for client in [missing, disabled, unbound, ready] {
+            let entry = ComponentEntrySettings(workspace: workspace, client: client, revision: 1, item: item,
+                entry: skill, kind: "skill", confirmation: .constant(nil), error: .constant(nil),
+                edit: { existing in
+                    #expect(existing == nil)
+                    edits += 1
+                })
+            try await press(entry, "add-binding-library-skill-outline",
+                            absentIn: client === ready ? nil : "component-entry-library-skill-outline")
+            #expect(edits == (client === ready ? 1 : 0))
+        }
+    }
+
     /// Mount the actual packaged page with a simulated grant, then inspect the
     /// foreground intent at the panel boundary. Never execute it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_GROUP_UIQA_PANELS"] != nil))
@@ -138,7 +206,8 @@ extension EcoUIQATests {
         }
     }
 
-    private func press(_ body: some View, _ identifier: String, title: String? = nil) async throws {
+    private func press(_ body: some View, _ identifier: String, title: String? = nil,
+                       absentIn row: String? = nil) async throws {
         let type = title == nil ? DesktopTypography() : DesktopTypography(ui: 20)
         let host = NSHostingView(rootView: body.padding().frame(width: title == nil ? 580 : 340)
             .font(type.uiFont(.body)).environment(\.desktopTypography, type))
@@ -163,7 +232,7 @@ extension EcoUIQATests {
             while let node = nodes.popLast(), seen.count < 500 {
                 guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
                 if let id = node.accessibilityIdentifier?() { identifiers.insert(id) }
-                if node.accessibilityIdentifier?() == identifier && node.isAccessibilityEnabled?() != false {
+                if row == nil, node.accessibilityIdentifier?() == identifier && node.isAccessibilityEnabled?() != false {
                     if let title {
                         let names = [node.accessibilityLabel?(), node.accessibilityTitle?()].compactMap { $0 }
                         #expect(names.contains(title), "Missing button label: \(title), saw \(names)")
@@ -174,6 +243,11 @@ extension EcoUIQATests {
                 }
                 nodes += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
             }
+        }
+        if let row {
+            try #require(identifiers.contains(row))
+            #expect(!identifiers.contains(identifier))
+            return
         }
         Issue.record("AX action not available: \(identifier), saw \(identifiers.sorted())")
     }
