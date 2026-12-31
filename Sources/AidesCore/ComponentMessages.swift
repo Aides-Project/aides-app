@@ -17,9 +17,10 @@ package enum ComponentLanguage {
             let tag = raw.replacingOccurrences(of: "_", with: "-")
             guard tag.utf8.count <= 220,
                   tag.wholeMatch(of: /[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*/) != nil else { continue }
-            let language = Locale.Language(identifier: tag)
+            let locale = Locale(components: Locale.Components(identifier: tag))
+            let language = locale.language
             guard let base = language.languageCode?.identifier else { continue }
-            add(Locale(identifier: tag).identifier(.bcp47))
+            add(locale.identifier(.bcp47))
             let script = language.script?.identifier
             if let script { add(base + "-" + script) }
             if base != "zh" || script != "Hant" { add(base) }

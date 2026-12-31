@@ -1,17 +1,62 @@
 import Foundation
+import Synchronization
 
 /// Installed, data-only interface translations. Language tags from a preference,
 /// component, or browser are only dictionary keys, never resource paths.
-package struct InterfaceLanguageCatalog: Sendable {
+package final class InterfaceLanguageCatalog: Sendable {
     private struct Table: Sendable {
         let name: String
         let messages: [String: ComponentJSON]
         let errors: [String: String]
     }
 
-    private let tables: [String: Table]
+    /// Snapshot regular files at discovery. Decode an additional language only
+    /// on first use, with the same validation for menu discovery and lookup.
+    /// Distinct languages can load concurrently, and failed decodes are cached.
+    private final class Translation: Sendable {
+        private enum State { case pending(Data, String), loaded(Table?) }
+        private let state: Mutex<State>
+
+        init(data: Data, name: String) { state = Mutex(.pending(data, name)) }
+
+        func load(base: Table) -> Table? {
+            state.withLock { current in
+                switch current {
+                case .loaded(let value):
+                    return value
+                case .pending(let bytes, let name):
+                    let value = table(bytes, name: name, base: base)
+                    current = .loaded(value)
+                    return value
+                }
+            }
+        }
+    }
+
+    private let english: Table?
+    private let translations: [String: Translation]
     private let fallbacks: [String: [String]]
-    package let tags: [String]
+    // Enumeration (the picker and multilingual search) needs every native
+    // name. Validate independent files in parallel once, then reuse that list.
+    private let available = Mutex<[String]?>(nil)
+    package var tags: [String] {
+        available.withLock { cached in
+            if let cached { return cached }
+            let candidates = Array(translations.keys)
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { index in
+                _ = self.table(for: candidates[index])
+            }
+            let names = ["en"] + candidates.filter { table(for: $0) != nil }.sorted()
+            cached = names
+            return names
+        }
+    }
+
+    private func table(for tag: String) -> Table? {
+        guard let english else { return nil }
+        return tag == "en" ? english : translations[tag]?.load(base: english)
+    }
+
     package struct Pattern: Sendable {
         package let key: String
         package let pattern: NSRegularExpression
@@ -46,53 +91,54 @@ package struct InterfaceLanguageCatalog: Sendable {
     }
 
     package init(root: URL?) {
-        var installed = [String: Table]()
+        var installed = [String: Translation]()
+        var base: Table?
         if let root,
            (try? FileManager.default.attributesOfItem(atPath: root.path)[.type]) as? FileAttributeType == .typeDirectory,
            let files = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil),
-           let english = files.first(where: { $0.lastPathComponent == "Language.en.json" }),
-           let authority = Self.table(at: english, base: nil) {
-            installed["en"] = authority
+           let source = files.first(where: { $0.lastPathComponent == "Language.en.json" }),
+           let bytes = Self.read(source), let authority = Self.table(bytes, name: source.lastPathComponent, base: nil) {
+            base = authority
             for file in files {
                 let name = file.lastPathComponent
                 guard name.hasPrefix("Language."), name.hasSuffix(".json"), name != "Language.en.json" else { continue }
                 let tag = String(name.dropFirst("Language.".count).dropLast(".json".count))
                 guard !["und", "mul", "zxx", "system", "root"].contains(tag), ComponentLanguage.canonical(tag) == tag,
-                      let table = Self.table(at: file, base: authority) else { continue }
-                installed[tag] = table
+                      let data = Self.read(file) else { continue }
+                installed[tag] = Translation(data: data, name: name)
             }
         }
-        tables = installed
-        patterns = (installed["en"]?.errors ?? [:]).keys.sorted {
+        english = base
+        translations = installed
+        patterns = (base?.errors ?? [:]).keys.sorted {
             $0.count == $1.count ? $0 < $1 : $0.count > $1.count
         }.compactMap(Pattern.init)
-        tags = ["en"] + installed.keys.filter { $0 != "en" }.sorted()
-        fallbacks = Dictionary(uniqueKeysWithValues: tags.map { ($0, ComponentLanguage.order([$0])) })
+        fallbacks = Dictionary(uniqueKeysWithValues: (["en"] + installed.keys).map { ($0, ComponentLanguage.order([$0])) })
     }
 
-    package func name(_ tag: String) -> String? { tables[tag]?.name ?? (tag == "en" ? "English" : nil) }
+    package func name(_ tag: String) -> String? { table(for: tag)?.name ?? (tag == "en" ? "English" : nil) }
 
     package func match(_ preferred: [String]) -> String {
-        ComponentLanguage.order(preferred).first(where: { tables[$0] != nil }) ?? "en"
+        ComponentLanguage.order(preferred).first(where: { table(for: $0) != nil }) ?? "en"
     }
 
     package func text(_ id: String, tag: String) -> String? {
         for candidate in fallbacks[tag] ?? ["en"] {
-            if let value = tables[candidate]?.messages[id]?.stringValue { return value }
+            if let value = table(for: candidate)?.messages[id]?.stringValue { return value }
         }
         return nil
     }
 
     package func error(_ key: String, tag: String) -> String? {
         for candidate in fallbacks[tag] ?? ["en"] {
-            if let value = tables[candidate]?.errors[key] { return value }
+            if let value = table(for: candidate)?.errors[key] { return value }
         }
         return nil
     }
 
     package func plural(_ id: String, count: Int, tag: String) -> String? {
         for candidate in fallbacks[tag] ?? ["en"] {
-            guard let forms = tables[candidate]?.messages[id]?.objectValue else { continue }
+            guard let forms = table(for: candidate)?.messages[id]?.objectValue else { continue }
             let category = ComponentLanguage.plural(Double(count), tag: candidate)
             return (forms[category] ?? forms["other"])?.stringValue
         }
@@ -100,10 +146,13 @@ package struct InterfaceLanguageCatalog: Sendable {
     }
 
     private static let categories: Set<String> = ["zero", "one", "two", "few", "many", "other"]
-    private static func table(at file: URL, base: Table?) -> Table? {
-        guard (try? FileManager.default.attributesOfItem(atPath: file.path)[.type]) as? FileAttributeType == .typeRegular,
-              let data = try? Data(contentsOf: file),
-              let object = try? ComponentJSONDocument.decode(data, path: file.lastPathComponent, maxDepth: 4).objectValue,
+    private static func read(_ file: URL) -> Data? {
+        guard (try? FileManager.default.attributesOfItem(atPath: file.path)[.type]) as? FileAttributeType == .typeRegular else { return nil }
+        return try? Data(contentsOf: file)
+    }
+
+    private static func table(_ data: Data, name filename: String, base: Table?) -> Table? {
+        guard let object = try? ComponentJSONDocument.decode(data, path: filename, maxDepth: 4).objectValue,
               Set(object.keys) == ["name", "messages", "errors"],
               let name = object["name"]?.stringValue, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               name == name.trimmingCharacters(in: .whitespacesAndNewlines),
