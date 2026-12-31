@@ -4,6 +4,7 @@ import Vapor
 
 enum SubagentGrant {
     static let version = 1
+    static let apiDocumentChecks = 1
     static let available = ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" &&
         ProcessInfo.processInfo.environment["AIDES_DISABLE_SYNC"] != "1"
 }
@@ -26,6 +27,21 @@ extension ContextRequest {
         }
         basis?.subagentVersion = SubagentGrant.version
         if continuingTeam { teamCallCount = 0 }
+        if reviewedAPIDocuments { basis?.apiDocumentChecksVersion = SubagentGrant.apiDocumentChecks }
+    }
+
+    // Do not derive a new capability on recovery from a previously approved
+    // question. The receipt pins the channel and the entire ordered selection.
+    private var reviewedAPIDocuments: Bool {
+        guard continuingTeam, let basis, let selection, basis.approvedCloud,
+              basis.target.provider == .openAI, basis.method == .openAIKey,
+              !selection.documents.isEmpty, Set(selection.documents).count == selection.documents.count
+        else { return false }
+        return selection.documents.allSatisfy { selection.approved.contains($0) && basis.documents[$0.uuidString] != nil }
+    }
+
+    var hasAPIDocumentChecks: Bool {
+        basis?.apiDocumentChecksVersion == SubagentGrant.apiDocumentChecks && reviewedAPIDocuments
     }
 
     /// Only original, ordinary turns may use the additional budget. A device
@@ -79,6 +95,7 @@ extension ContextRequest {
               !(shared || comparison) || basisVersion == authorizationVersion,
               (basisVersion == 5 || comparison || shared) == (selection?.subagents == true),
               selection?.subagents != true || basis?.subagentVersion != nil,
+              basis?.apiDocumentChecksVersion == nil || hasAPIDocumentChecks,
               basis?.subagentVersion == nil ||
                 (basis?.subagentVersion == SubagentGrant.version && eligibleForSubagents)
         else { throw StorageError("The read-only task authorization is missing or changed.") }

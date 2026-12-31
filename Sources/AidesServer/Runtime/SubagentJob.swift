@@ -72,7 +72,7 @@ struct SubagentJob: Codable, Sendable {
     /// A missing tag (including earlier checkpoints) takes the custom path.
     func permitsAssignment(in parent: ContextPlan) -> Bool {
         guard let fixedGoal else { return permitsGoal(goal, in: parent) }
-        guard progress.local, progress.continuing, case .document = material,
+        guard progress.local == (fixedGoal == .checkDocument), progress.continuing, case .document = material,
               progress.source == .document, progress.sourceOrdinal != nil,
               messageSource == nil, locations.isEmpty, priorChecks.isEmpty,
               progress.round == 1 || (progress.round == 2 && correctingReport),

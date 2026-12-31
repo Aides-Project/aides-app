@@ -114,6 +114,11 @@ extension SubagentSession {
         // still has to fit and pass the normal final-frame presentation gate.
         let serialDocuments = usesDocumentReplyChoice(initial)
         if serialDocuments { turn.chosePlainDocumentReply = true }
+        // The explicit API check asks for the whole set. Run children
+        // concurrently, but do not build a coordinator inbox from the
+        // first child alone while its peers are still in flight.
+        let wholeAPISet = turn.request.hasAPIDocumentChecks && !initial.isEmpty &&
+            initial.allSatisfy { $0.fixedGoal == .checkApprovedDocument }
         return try await withThrowingTaskGroup(of: SubagentJob.self) { group in
             var jobs = initial
             var current = self
@@ -210,7 +215,7 @@ extension SubagentSession {
                     // draining this batch before pricing and building its
                     // decision, including the last settled failure. No wait,
                     // cancellation, or stop command is reinterpreted.
-                    guard !serialDocuments, !waiting else { continue }
+                    guard !serialDocuments, !wholeAPISet, !waiting else { continue }
                     let live = try await store.subagents(claim)
                     guard live.count == jobs.count else { throw ObsoleteAttempt() }
                     var inTransit = false

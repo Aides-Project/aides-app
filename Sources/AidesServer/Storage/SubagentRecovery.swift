@@ -124,6 +124,14 @@ private struct TeamInbox: Codable {
               (job.result != nil) == (job.progress.stage == .completed),
               (job.previous != nil) == (job.previousCall != nil),
               (job.result != nil) == (job.resultCall != nil) else { throw CheckpointError() }
+        if let fixed = job.fixedGoal {
+            guard job.progress.local == (fixed == .checkDocument),
+                  job.progress.local || pin.hasAPIDocumentChecks,
+                  case .document(let id) = job.material, let ordinal = job.progress.sourceOrdinal,
+                  let sources = pin.selection?.documents, ordinal > 0, ordinal <= sources.count,
+                  sources[ordinal - 1] == id, job.goal.utf8.elementsEqual(fixed.rawValue.utf8)
+            else { throw CheckpointError() }
+        }
         try CloudBoundary.validate(job.goal, local: job.progress.local)
         if let key = job.invalidReportCall {
             // Malformed output need not have a JSON digest. The original

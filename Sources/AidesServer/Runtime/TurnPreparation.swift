@@ -271,6 +271,8 @@ struct TurnPreparation: Sendable {
                 let menu = turn.subagentMenu
                 let localDocuments = model.kind == .mlx && !menu.isEmpty && !turn.mappedDocuments.isEmpty &&
                     plan.input.applicationInstructions.contains(menu)
+                let apiCheckEach = model.kind == .openAI && !menu.isEmpty && !turn.apiCheckDocuments.isEmpty &&
+                    plan.input.applicationInstructions.contains(menu)
                 if localDocuments { turn.deliveredDocumentMenu = true }
                 if localDocuments, (try? SubagentProtocol.object(result.output.text)) == ["action": .string("display")] {
                     // A request for the optional reply syntax ends planning.
@@ -282,7 +284,7 @@ struct TurnPreparation: Sendable {
                 } else if pin.continuingTeam, !menu.isEmpty,
                           SubagentProtocol.invalidChoiceEnvelope(result.output.text,
                               documents: localDocuments ? turn.mappedDocuments : [],
-                              checkEach: localDocuments && turn.offersCheckEach) {
+                              checkEach: apiCheckEach || (localDocuments && turn.offersCheckEach)) {
                     // Failure precedes both interpreters. Discard the whole
                     // frame, including any ambiguously repeated assignment.
                     guard decision.teamFeedback == nil, result.output.text.utf8.count <= 4096
@@ -290,7 +292,8 @@ struct TurnPreparation: Sendable {
                     decision.teamFeedback = .pending
                     phase = .gap
                     reason = .invalidLookup
-                } else if let proposal = try turn.proposedJobs(result.output.text, documentMenuDelivered: localDocuments) {
+                } else if let proposal = try turn.proposedJobs(result.output.text, documentMenuDelivered: localDocuments,
+                                                               apiCheckEachDelivered: apiCheckEach) {
                     jobs = try await turn.delegate(proposal, latest: latestState, claim: claim)
                     try await validateTeam(&jobs, turn: &turn, model: model)
                     decision.finish()

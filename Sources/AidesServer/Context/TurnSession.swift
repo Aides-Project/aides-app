@@ -2530,6 +2530,17 @@ extension TurnSession {
         return mappedDocuments.count == ids.count
     }
 
+    // Keep the API action separate from the local map and subset grammars.
+    // A reviewed but omitted or partially fitted source disqualifies the set.
+    var apiCheckDocuments: [String] {
+        guard !local, request.hasAPIDocumentChecks, request.permitsSubagents,
+              let approved = request.selection?.documents, selection?.documents == approved
+        else { return [] }
+        let documents = delegatedDocuments
+        guard documents.map(\.id) == approved else { return [] }
+        return documents.map(\.key)
+    }
+
     var subagentMenu: String {
         guard allowsDelegation, request.permitsSubagents, request.steering.sequence == 0,
               readBarrier == .ready, mailSources.isEmpty, !usedWorkspace else { return "" }
@@ -2570,15 +2581,28 @@ extension TurnSession {
             var menu = correctTeamFormat
                 ? "\nInvalid choice format. No job or read ran for that proposal. Return one strict JSON object without duplicate keys, trailing commas or extra text."
                 : ""
-            menu += """
+            if !apiCheckDocuments.isEmpty {
+                menu += """
 
-            Decide how to proceed. These independent checks are available now. When the user requests separate checks, prefer starting them before reconciling the results yourself.
-            To start assistants, return one JSON object with the only key "spawn". Put all jobs in the same array. Write each key only once per object:
-            {"spawn":[\(examples.joined(separator: ","))]}
-            Use one or more distinct jobs. Each receives the shared question and only its own approved source. The source "message" means the shared question alone.
-            """
-            if !documents.isEmpty {
-                menu += "\nDocument sources: " + documents.joined(separator: ", ") + " in selected document order."
+                Document sources: \(documents.joined(separator: ", ")) in selected document order.
+                For independent checks of each original under the shared request, choose this single action:
+                {"action":"\(SubagentProtocol.checkEachAction)"}
+                This starts one assistant per listed document. Each sees the shared question and only its own original, and returns facts with exact quotes. You reconcile their reports afterwards.
+                Only for a subset, distinct custom goals or question-only checks, use a spawn array instead:
+                {"spawn":[{"source":"message","goal":"Check the shared question"}]}
+                The source may be one listed document ID or "message" for the question alone. Give each job its own source and short goal.
+                """
+            } else {
+                menu += """
+
+                Decide how to proceed. These independent checks are available now. When the user requests separate checks, prefer starting them before reconciling the results yourself.
+                To start assistants, return one JSON object with the only key "spawn". Put all jobs in the same array. Write each key only once per object:
+                {"spawn":[\(examples.joined(separator: ","))]}
+                Use one or more distinct jobs. Each receives the shared question and only its own approved source. The source "message" means the shared question alone.
+                """
+                if !documents.isEmpty {
+                    menu += "\nDocument sources: " + documents.joined(separator: ", ") + " in selected document order."
+                }
             }
             if !tools.isEmpty {
                 menu += "\nA job can instead use " + #"{"goal":"Check the requested field","handle":"<copy>","input":{"limit":1},"column":"<listed column>"}"# +
@@ -2621,6 +2645,14 @@ extension TurnSession {
         let live = try beforeLookup(state, verifyFiles: true)
         let inputMessage = SubagentMessage(base.currentMessage.text)
         let documents = delegatedDocuments
+        if assignments.contains(where: { $0.fixedGoal == .checkApprovedDocument }) {
+            let menu = apiCheckDocuments
+            guard !menu.isEmpty, assignments.count == menu.count,
+                  zip(assignments, menu).allSatisfy({ assignment, key in
+                      assignment.fixedGoal == .checkApprovedDocument && assignment.source == key &&
+                          assignment.read == nil && assignment.goal == SubagentProtocol.FixedGoal.checkApprovedDocument.rawValue
+                  }) else { throw SubagentProtocol.Invalid() }
+        }
         var reads = [Lookup]()
         var selectors = Set<String>()
         var jobs = [SubagentJob]()
@@ -2749,7 +2781,8 @@ extension TurnSession {
     func validTeamSource(for job: SubagentJob) throws -> Bool {
         guard request.continuingTeam, request.permitsSubagents, !usedWorkspace, mailSources.isEmpty,
               job.progress.continuing, job.progress.local == local, job.locations.count <= job.progress.round,
-              job.fixedGoal == nil || request.basis?.target.provider == .mlx,
+              job.fixedGoal == nil || (local ? job.fixedGoal == .checkDocument && request.basis?.target.provider == .mlx :
+                  job.fixedGoal == .checkApprovedDocument && !apiCheckDocuments.isEmpty),
               base.currentMessage.sourceMessageID == request.origin,
               selection?.sharedSubagentInput?.matches(base.currentMessage.text) == true else { return false }
         switch job.material {

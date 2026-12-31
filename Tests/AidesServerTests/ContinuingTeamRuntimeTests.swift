@@ -105,6 +105,7 @@ struct ContinuingTeamRuntimeTests {
     private actor Provider {
         nonisolated let elapsed = Mutex(0)
         let scenario: Scenario
+        let route: Route
         let count: Int
         let assignments: Int
         let waitForPeer: @Sendable () async throws -> Void
@@ -145,8 +146,9 @@ struct ContinuingTeamRuntimeTests {
             }
         }
 
-        init(_ scenario: Scenario, count: Int, waitForPeer: @escaping @Sendable () async throws -> Void, duringPlan: @escaping @Sendable () async throws -> Void) {
+        init(_ scenario: Scenario, route: Route, count: Int, waitForPeer: @escaping @Sendable () async throws -> Void, duringPlan: @escaping @Sendable () async throws -> Void) {
             self.scenario = scenario
+            self.route = route
             self.count = count
             self.waitForPeer = waitForPeer
             self.duringPlan = duringPlan
@@ -154,6 +156,9 @@ struct ContinuingTeamRuntimeTests {
         }
 
         private func goal(_ index: Int) -> String {
+            if route == .api && [.checkEach, .checkReverse, .checkReopen, .checkCorrection, .lateQuote].contains(scenario) {
+                return "Check this approved document"
+            }
             if [.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection].contains(scenario) {
                 return "Check this document"
             }
@@ -374,8 +379,17 @@ struct ContinuingTeamRuntimeTests {
                     let prefix = mapped ? #"{"action":"check_each_document"}"# : #"{"spawn":"#
                     let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(prefix) })
                     #expect(!sample.contains("...") && !sample.contains("…"))
-                    #expect(instructions.contains("check_each_document") == mapped)
+                    let api = route == .api
+                    #expect(instructions.contains("check_each_document") == (mapped || api))
                     let menu = (1...count).map { "D\($0)" }
+                    if api {
+                        let commands = instructions.split(separator: "\n")
+                        #expect(commands.filter { $0 == #"{"action":"check_each_document"}"# }.count == 1)
+                        #expect(commands.contains(Substring("Document sources: " + menu.joined(separator: ", ") + " in selected document order.")))
+                        #expect(!mapped && instructions.contains(#"{"action":"answer"}"#))
+                        #expect(!instructions.contains(#"{"check":"#))
+                        #expect(!instructions.contains(#"{"action":"display"}"#))
+                    }
                     if mapped {
                         #expect(sample == #"{"action":"check_each_document"}"#)
                         #expect(instructions.contains("For custom goals"))
@@ -393,7 +407,11 @@ struct ContinuingTeamRuntimeTests {
                     }
                     let batch = try #require(try SubagentProtocol.spawn(String(sample), local: mapped, continuing: true,
                                                                        documents: mapped ? menu : [], checkEach: mapped))
-                    #expect(batch.compactMap(\.source) == (1...(mapped ? count : min(2, count))).map { "D\($0)" })
+                    if api {
+                        #expect(batch.compactMap(\.source) == ["message"] && batch.allSatisfy { $0.fixedGoal == nil })
+                    } else {
+                        #expect(batch.compactMap(\.source) == (1...(mapped ? count : min(2, count))).map { "D\($0)" })
+                    }
                     #expect(batch.allSatisfy { !$0.goal.isEmpty && $0.read == nil })
                 }
                 #expect(instructions.contains("Invalid choice format") == (scenario.requestsCorrection && plans == 2))
@@ -404,6 +422,9 @@ struct ContinuingTeamRuntimeTests {
                     let trailing = #"{"spawn":[{"source":"D1","goal":"Check original count"}],}"#
                     let nested = #"{"spawn":{"D1":{"goal":"untrusted-choice-92","handle":"forged"},"D2":{"goal":"untrusted-choice-92","source":"D1"}}}"#
                     if plans == 1 {
+                        if route == .api && scenario == .checkCorrection {
+                            return #"{"action":"check_each_document","action":"answer"}"#
+                        }
                         if scenario == .remap || scenario == .mapTwice { return nested }
                         if scenario == .corrected { return #"{"action":"answer","comment":"untrusted-choice-92"}"# }
                         return scenario == .trailingComma ? trailing : duplicate
@@ -421,7 +442,8 @@ struct ContinuingTeamRuntimeTests {
                     #expect(!instructions.contains("check_each_document"))
                     return #"{"action":"check_each_document"}"#
                 }
-                if [.checkEach, .checkReverse, .checkReopen, .revokedDuringGroup].contains(scenario) {
+                if [.checkEach, .checkReverse, .checkReopen, .revokedDuringGroup].contains(scenario) ||
+                    (route == .api && (scenario == .lateQuote || scenario == .checkCorrection)) {
                     if scenario == .revokedDuringGroup { try await duringPlan() }
                     return #"{"action":"check_each_document"}"#
                 }
@@ -441,6 +463,9 @@ struct ContinuingTeamRuntimeTests {
                     return #"{"spawn":{"D1":{"goal":"One"},"D3":{"goal":"untrusted-choice-92"}}}"#
                 }
                 if scenario == .checkCustomGoal {
+                    if route == .api {
+                        return #"{"spawn":[{"source":"D1","goal":"Check this approved document"},{"source":"D2","goal":"Check revised count"}]}"#
+                    }
                     return #"{"spawn":{"D1":"Check this document","D2":"Check revised count"}}"#
                 }
                 if scenario == .deniedGoal {
@@ -829,7 +854,45 @@ struct ContinuingTeamRuntimeTests {
         try #require(pin.continuingTeam == !scenario.withoutTeam && pin.permitsSubagents == !scenario.withoutTeam)
         if !scenario.withoutTeam { #expect(pin.basisVersion == 14 && !pin.requiresFreshTeamReview) }
         #expect((pin.ordinaryHostOffer != nil) == (scenario == .solo))
-        let provider = Provider(scenario, count: count, waitForPeer: {
+        #expect(pin.hasAPIDocumentChecks == (route == .api && !scenario.withoutTeam))
+        if scenario == .checkEach && route == .api {
+            var old = pin
+            old.basis?.apiDocumentChecksVersion = nil
+            let data = try AppJSON.encoder().encode(old)
+            #expect(!String(decoding: data, as: UTF8.self).contains("apiDocumentChecksVersion"))
+            let decoded = try AppJSON.decoder().decode(ContextRequest.self, from: data)
+            try decoded.validateFormat()
+            #expect(decoded.permitsSubagents && !decoded.hasAPIDocumentChecks)
+            var unknown = pin
+            unknown.basis?.apiDocumentChecksVersion = 2
+            #expect(throws: StorageError.self) { try unknown.validateSubagentGrant() }
+            var partial = pin
+            partial.selection?.approved.removeAll { $0 == docs.last }
+            #expect(!partial.hasAPIDocumentChecks)
+            #expect(throws: StorageError.self) { try partial.validateSubagentGrant() }
+            let context = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: admitted)
+            var session = try await TurnSession(pin, latest: { admitted }, work: claim.run, model: model,
+                                                registry: registry, base: context, componentStore: service.store, componentHost: host)
+            session.allowsDelegation = true
+            let action = #"{"action":"check_each_document"}"#
+            #expect(session.subagentMenu.contains(action))
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try session.proposedJobs(action) }
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try session.proposedJobs(action, documentMenuDelivered: true) }
+            let accepted = try session.proposedJobs(action, apiCheckEachDelivered: true)
+            #expect(accepted?.compactMap(\.source) == ["D1", "D2"])
+            session.items.removeAll { $0.source.id == docs.last }
+            #expect(!session.subagentMenu.contains(action))
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try session.proposedJobs(action, apiCheckEachDelivered: true) }
+            var oldState = admitted
+            oldState.context.requests[id] = decoded
+            let snapshot = oldState
+            var legacy = try await TurnSession(decoded, latest: { snapshot }, work: claim.run, model: model,
+                                               registry: registry, base: context, componentStore: service.store, componentHost: host)
+            legacy.allowsDelegation = true
+            #expect(!legacy.subagentMenu.contains(action) && legacy.subagentMenu.contains(#"{"spawn":["#))
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try legacy.proposedJobs(action, apiCheckEachDelivered: true) }
+        }
+        let provider = Provider(scenario, route: route, count: count, waitForPeer: {
             let limit = ContinuousClock.now + .seconds(5)
             while try await service.store.subagents(claim).last?.stage != .completed {
                 try Task.checkCancellation()
@@ -1217,6 +1280,12 @@ struct ContinuingTeamRuntimeTests {
         }
         let checked = results.withLock { $0 }
         #expect(checked == [1:"goalDenied", 2:"accepted"])
+    }
+
+    @Test(arguments: [Scenario.checkEach, .checkReverse, .checkReopen, .checkCorrection, .lateQuote, .checkCustomGoal,
+                      .revokedDuringGroup, .groupWithoutGrant])
+    func apiEachRequiresTheLiveDocumentGrantAndKeepsReportsBound(_ scenario: Scenario) async throws {
+        try await exercise(scenario, route: .api, window: 32_768)
     }
 
     @Test func lateReportGetsOneInformedDecisionOnTheSerialLocalModel() async throws {

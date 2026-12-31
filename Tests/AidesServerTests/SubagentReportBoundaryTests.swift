@@ -69,6 +69,38 @@ struct SubagentReportBoundaryTests {
         }
     }
 
+    @Test func apiWholeSetDoesNotEnableLocalShorthandOrConvertGoals() throws {
+        let action = #"{"action":"check_each_document"}"#
+        let menu = ["D1", "D2"]
+        func proposal(_ body: String, _ sources: [String], live: Bool = true) throws -> [SubagentProtocol.Assignment]? {
+            try SubagentProtocol.spawn(body, local: false, continuing: live, documents: sources, apiCheckEach: true)
+        }
+        let batch = try #require(try proposal(action, menu))
+        #expect(batch.compactMap(\.source) == menu)
+        #expect(batch.allSatisfy { $0.fixedGoal == .checkApprovedDocument && $0.read == nil })
+        #expect(!SubagentProtocol.invalidChoiceEnvelope(action, checkEach: true))
+        #expect(SubagentProtocol.invalidChoiceEnvelope(action, checkEach: false))
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try proposal(action, menu, live: false) }
+        #expect(throws: SubagentProtocol.Invalid.self) {
+            _ = try SubagentProtocol.spawn(action, local: true, continuing: true, documents: menu, apiCheckEach: true)
+        }
+        for stale in [[], ["D2"], ["D1", "D1"], ["D1", "D3"], ["D2", "D1"]] {
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try proposal(action, stale) }
+        }
+        for mixed in [
+            #"{"check":["D1"]}"#, #"{"spawn":{"D1":"Check this approved document"}}"#,
+            #"{"action":"check_each_document","requests":[]}"#,
+            #"{"action":"check_each_document","source":"D1"}"#,
+            #"{"action":"check_each_document","spawn":[{"source":"D1","goal":"read"}]}"#,
+            #"{"action":"answer","\u0061ction":"check_each_document"}"#, action + action
+        ] {
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try proposal(mixed, menu) }
+        }
+        let custom = try #require(try proposal(#"{"spawn":[{"source":"D2","goal":"Check this approved document"}]}"#, menu))
+        #expect(custom.count == 1 && custom.first?.source == "D2" && custom.first?.fixedGoal == nil)
+        #expect(try proposal(#"{"action":"answer"}"#, menu) == nil)
+    }
+
     @Test func checkEachRequiresAnIntactDisplayedSelectionAndAnExclusiveAction() throws {
         let command = #"{"action":"check_each_document"}"#
         let live = ["D1", "D2", "D3"]

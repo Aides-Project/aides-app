@@ -89,6 +89,8 @@ struct TaskBasis: Codable, Sendable {
     }
     // Absent on previously admitted tasks, even if their lookup flag was on.
     var subagentVersion: Int?
+    // Only new admissions can enable the API's set-wide document action.
+    var apiDocumentChecksVersion: Int?
     // Home comparison permission is independent of ordinary discovery.
     var researchSubagentDigest: String?
     var selectedConnectors: [UUID]?

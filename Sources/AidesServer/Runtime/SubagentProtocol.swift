@@ -47,6 +47,7 @@ enum SubagentProtocol {
     /// A custom goal with the same bytes remains model-authored.
     enum FixedGoal: String, Codable, Sendable {
         case checkDocument = "Check this document"
+        case checkApprovedDocument = "Check this approved document"
     }
 
     struct Assignment: Sendable {
@@ -55,22 +56,23 @@ enum SubagentProtocol {
         let source: String?
         var fixedGoal: FixedGoal?
 
-        static func check(_ id: String) -> Self {
-            Self(goal: FixedGoal.checkDocument.rawValue, read: nil, source: id, fixedGoal: .checkDocument)
+        static func check(_ id: String, goal: FixedGoal) -> Self {
+            Self(goal: goal.rawValue, read: nil, source: id, fixedGoal: goal)
         }
     }
 
     static let checkEachAction = "check_each_document"
 
     static func spawn(_ output: String, local: Bool, continuing: Bool = false,
-                      documents: [String] = [], checkEach: Bool = false) throws -> [Assignment]? {
+                      documents: [String] = [], checkEach: Bool = false,
+                      apiCheckEach: Bool = false) throws -> [Assignment]? {
         let fields = try object(output)
         // This action selects the entire displayed set. Never fill a missing
         // slot from the catalog, or infer the action from a partial proposal.
         if fields["action"] == .string(checkEachAction) {
-            guard fields.count == 1, local, continuing, checkEach, !documents.isEmpty,
+            guard fields.count == 1, continuing, local ? checkEach : apiCheckEach, !documents.isEmpty,
                   documents == documents.indices.map({ "D\($0 + 1)" }) else { throw Invalid() }
-            return documents.map(Assignment.check)
+            return documents.map { Assignment.check($0, goal: local ? .checkDocument : .checkApprovedDocument) }
         }
         // "check" explicitly requests the same single-source fact check
         // for each named document. No target or goal is taken from data.
@@ -86,7 +88,7 @@ enum SubagentProtocol {
             }
             // Use the published order even for a reversed or sparse subset.
             // Normal dispatch and restoration still validate every goal.
-            return documents.filter(requested.contains).map(Assignment.check)
+            return documents.filter(requested.contains).map { Assignment.check($0, goal: .checkDocument) }
         }
         guard let value = fields["spawn"] else { return nil }
         // This syntax belongs to the live, reviewed on-device document

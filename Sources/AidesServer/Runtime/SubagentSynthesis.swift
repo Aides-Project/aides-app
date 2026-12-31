@@ -3,16 +3,19 @@ import AidesExecution
 import Foundation
 
 extension TurnSession {
-    func proposedJobs(_ text: String, documentMenuDelivered: Bool = false) throws -> [SubagentProtocol.Assignment]? {
+    func proposedJobs(_ text: String, documentMenuDelivered: Bool = false,
+                      apiCheckEachDelivered: Bool = false) throws -> [SubagentProtocol.Assignment]? {
         guard text.utf8.count <= 4096,
               let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               root["spawn"] != nil || root["check"] != nil ||
                 root["action"] as? String == SubagentProtocol.checkEachAction else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
+            let apiDocuments = apiCheckEachDelivered ? apiCheckDocuments : []
             return try SubagentProtocol.spawn(text, local: local, continuing: request.continuingTeam,
-                                               documents: documentMenuDelivered ? mappedDocuments : [],
-                                               checkEach: documentMenuDelivered && offersCheckEach)
+                                               documents: documentMenuDelivered ? mappedDocuments : apiDocuments,
+                                               checkEach: documentMenuDelivered && offersCheckEach,
+                                               apiCheckEach: !apiDocuments.isEmpty)
         } catch { throw SubagentProtocol.Invalid() }
     }
 
