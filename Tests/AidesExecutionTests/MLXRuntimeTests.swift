@@ -171,6 +171,15 @@ private func finishLocalStream(
 }
 #endif
 
+#if DEBUG
+@Test func renderedPromptFingerprintUsesOrderedLittleEndianIDs() {
+    let ids = [1, 101, 1234]
+    #expect(MLXRuntime.prefillDigest(ids) == "fd2d1cc369b056c6b5887abb1278b5d40b88f47e0d49cbcb042538a561a09a8d")
+    #expect(MLXRuntime.prefillDigest(ids) != MLXRuntime.prefillDigest([101, 1, 1234]))
+    #expect(MLXRuntime.observePrefill == nil)
+}
+#endif
+
 @Test func stopOnlyForAnActualDedicatedChatHeader() {
     let token = "<|im_start|>"
     let header = [890,2,37]

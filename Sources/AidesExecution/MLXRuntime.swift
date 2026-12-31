@@ -1,5 +1,8 @@
 import enum AidesCore.HomeInferencePurpose
 import Foundation
+#if DEBUG
+import CryptoKit
+#endif
 
 #if canImport(MLX)
 import CoreImage
@@ -64,6 +67,16 @@ public actor MLXRuntime {
     #if DEBUG
     /// Offline fixture attestation only. No transient or generated text leaves the runtime here.
     @TaskLocal package static var reviewAnswerBoundary: (@Sendable (Bool) -> Void)?
+    /// Synthetic inputs only. A single fingerprint covers the rendered
+    /// prompt, including any prefill. Never report individual token IDs.
+    @TaskLocal package static var observePrefill: (@Sendable (Bool, Bool, Float, Int, Int, String) -> Void)?
+
+    nonisolated static func prefillDigest(_ ids: [Int]) -> String {
+        let words = ids.map { Int64($0).littleEndian }
+        return words.withUnsafeBytes { bytes in
+            SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+        }
+    }
     #endif
 
     public init() {}
@@ -333,6 +346,11 @@ public actor MLXRuntime {
             try await beforeInference()
             LocalGenerationProgress.advanced()
             #if DEBUG
+            if let observe = Self.observePrefill {
+                let disabled = Self.templateOptions(for: request)?["enable_thinking"] as? Bool == false
+                observe(request.greedyLocalDecoding, disabled, parameters.temperature, promptTokens,
+                        outputLimit, Self.prefillDigest(input.text.tokens.flattened().asArray(Int.self)))
+            }
             MLXCompetitionEvent.report?(.prefill(promptTokens))
             #endif
             let iterator = try TokenIterator(input: input, model: context.model, parameters: parameters)
