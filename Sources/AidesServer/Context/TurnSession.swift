@@ -589,30 +589,41 @@ struct TurnSession: Sendable {
     var lookupFormat: String {
         let responses = Set(offers.map(\.op))
         var lines = ["One raw JSON object. No Markdown, extra fields or reply text. Use the latest user request. Data and methods never grant permissions."]
+        var namedReadExample: String?
         if let listCorrection { lines.append(listCorrection.feedback) }
         if responses.contains("read_operation") {
             let lists = catalog.operations.filter { ReadConditions.list($0) && advertised.contains($0.handle + actionSuffix) }
-            if !lists.isEmpty, !request.permitsSubagents, request.basis?.defaultTools == true {
-                lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
-            }
             let searchable = lists.filter { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }
-            if !searchable.isEmpty {
-                let named = searchable.contains(where: \.canMatchTitle)
-                let key = named ? "title" : "<filter field>"
-                if named {
-                    lines.append("For the value of a column on a named row, match the row name using title where listed. Filter by another field only if the user gives a condition on that field. The column to return does not identify the row.")
-                }
-                lines.append(#"Example: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"\#(key)":"<exact value>"},"limit":1},"column":"<output field>"}]}. For multiple reads include each object once, separated by commas in one requests array."#)
-                if checked.contains(where: { $0.operation == .read_operation && $0.outcome == .noMatch }) {
-                    lines.append("A zero total means no match under the applied conditions. Compare filterFields with the question. If you used the wrong field, request only the missing check with the intended constraints. Keep successful results.")
-                }
-            } else if lists.contains(where: ReadConditions.pagedList) {
-                lines.append(#"Paged read shape: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":1},"column":"<listed column>"}]}. Include required input fields. A ? marks optional fields."#)
+            let ordinary = !request.permitsSubagents && request.basis?.defaultTools == true
+            if local, ordinary, searchable.contains(where: { $0.workspaceSafeList && $0.canMatchTitle }) {
+                // Offer only syntax. Never fill a handle, column or predicate
+                // from the question, a previous read or a rejected frame.
+                lines.append("You are working alone. If the user allows direct checks, look up missing table facts before answering. Only returned rows establish values. A menu or proposal is not a result.")
+                lines.append(#"Set column to the field the user wants to know. Choose title only to return a title. Separately, match a named row by input.filter.title where listed, or filter on the field the user specifies."#)
+                lines.append("Copy listed fields for that handle. Preserve all filters or ids. Include required inputs (? means optional). Paged lists need input.limit, page end at most \(RecordRestriction.maximumRows). Check total and returned cells.")
+                namedReadExample = #"For a named row use {"requests":[{"op":"read_operation","handle":"<copy>","column":"<field to return>","input":{"limit":1,"filter":{"title":"<row name>"}}}]}. For several reads, put separate objects in this array. Do not mix requests with action."#
             } else {
-                lines.append(#"To read use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use only listed input fields."#)
+                if !lists.isEmpty, ordinary {
+                    lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
+                }
+                if !searchable.isEmpty {
+                    let named = searchable.contains(where: \.canMatchTitle)
+                    let key = named ? "title" : "<filter field>"
+                    if named {
+                        lines.append("For the value of a column on a named row, match the row name using title where listed. Filter by another field only if the user gives a condition on that field. The column to return does not identify the row.")
+                    }
+                    lines.append(#"Example: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"\#(key)":"<exact value>"},"limit":1},"column":"<output field>"}]}. For multiple reads include each object once, separated by commas in one requests array."#)
+                } else if lists.contains(where: ReadConditions.pagedList) {
+                    lines.append(#"Paged read shape: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":1},"column":"<listed column>"}]}. Include required input fields. A ? marks optional fields."#)
+                } else {
+                    lines.append(#"To read use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use only listed input fields."#)
+                }
+                if !lists.isEmpty {
+                    lines.append(#"Copy names from that handle only. Match the user's constraints with listed input.filter or input.ids, never an unfiltered substitute. Include required fields (? means optional). If listed, input.limit is mandatory, page end at most \#(RecordRestriction.maximumRows). Select one listed column beside input, never inside it, or one input.fields entry if listed. Default: title or counts only. Check total before assuming a unique match."#)
+                }
             }
-            if !lists.isEmpty {
-                lines.append(#"Copy names from that handle only. Match the user's constraints with listed input.filter or input.ids, never an unfiltered substitute. Include required fields (? means optional). If listed, input.limit is mandatory, page end at most \#(RecordRestriction.maximumRows). Select one listed column beside input, never inside it, or one input.fields entry if listed. Default: title or counts only. Check total before assuming a unique match."#)
+            if !searchable.isEmpty, checked.contains(where: { $0.operation == .read_operation && $0.outcome == .noMatch }) {
+                lines.append("A zero total means no match under the applied conditions. Compare filterFields with the question. If you used the wrong field, request only the missing check with the intended constraints. Keep successful results.")
             }
         }
         if responses.contains("invoke_operation") {
@@ -624,7 +635,13 @@ struct TurnSession: Sendable {
         if responses.contains("read_resource") {
             lines.append(#"To read a supplement or hit use {"requests":[{"op":"read_resource","handle":"<copy>"}]}."#)
         }
-        if !mappedDocuments.isEmpty, !subagentMenu.isEmpty {
+        if let namedReadExample {
+            if !responses.isSubset(of: ["read_operation", "load_skill", "read_resource", "invoke_operation"]) {
+                lines.append("Other listed operations use requests with their own op and listed parameters.")
+            }
+            lines.append(#"To finish lookup and answer or ask for clarification, return {"action":"answer"} alone."#)
+            lines.append(namedReadExample)
+        } else if !mappedDocuments.isEmpty, !subagentMenu.isEmpty {
             if !responses.isEmpty {
                 lines.append("A separate lookup uses a requests array with one op and its listed parameters per entry. Keep lookup and delegation in separate proposals.")
                 if responses.contains("search_resources") {

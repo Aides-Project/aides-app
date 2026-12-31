@@ -113,6 +113,36 @@ struct OrdinaryListContractTests {
         #expect(page["items"] == .array([.object(["title": .string("North")])]))
     }
 
+    @Test(arguments: ["Look up North's hue.", "Explain a color wheel without looking anything up."])
+    func ordinaryMenuShowsAnExampleWithoutMakingASelection(_ question: String) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (seed, claim) = try await RecordBindingTests().prepare(f, question, ordinary: true)
+        var turn = seed
+        let store = f.service.store
+        guard case .request(let plan) = try turn.prepareLookup(model: f.model) else {
+            Issue.record("Missing planning menu")
+            return
+        }
+        let rules = plan.input.applicationInstructions
+        #expect(rules.contains("Set column to the field the user wants to know"))
+        #expect(rules.contains("ask for clarification") && rules.contains(#"{"action":"answer"}"#))
+        #expect(!rules.contains(question) && !rules.contains("North"))
+        let start = try #require(rules.range(of: #"{"requests":[{"op":"read_operation""#)?.lowerBound)
+        let end = try #require(rules[start...].range(of: "}]}")?.upperBound)
+        let example = try #require(Lookup.parse(String(rules[start..<end])).first)
+        #expect(example.column == "<field to return>" && example.input?["column"] == nil)
+        #expect(example.input?["filter"]?["title"] == .string("<row name>"))
+        #expect(!turn.offers.contains { $0.handle == example.handle })
+        var folded = turn
+        folded.retainOffers([])
+        #expect(!folded.lookupFormat.contains("input.filter.title"))
+        let ended = try await turn.evaluate(#"{"action":"answer"}"#, latest: { await store.snapshot() },
+                                            correctingLists: true)
+        #expect(ended.answer && turn.checked.isEmpty)
+        #expect((await store.snapshot()).agentReceipts(claim.run.id).isEmpty)
+    }
+
     @Test func hiddenTitleAndDiscardedFramesCannotBecomeSelectors() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
@@ -128,6 +158,7 @@ struct OrdinaryListContractTests {
         try #require(reads.count == 2)
         #expect(reads.allSatisfy { $0.name.contains("filter {note}") && !$0.name.contains("title") })
         #expect(!plan.input.applicationInstructions.contains(#""title":"<exact value>""#))
+        #expect(!plan.input.applicationInstructions.contains("input.filter.title"))
         let invalid = [#"{"action":"answer","action":"answer"}"#, #"{"requests":[]}"#,
                        #"{"requests":[{"op":"invoke_operation","input":{}}]}"#,
                        "{" + String(repeating: "x", count: 4096)]
