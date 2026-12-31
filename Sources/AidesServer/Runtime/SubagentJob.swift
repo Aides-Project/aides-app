@@ -161,7 +161,12 @@ struct SubagentSession: Sendable {
                             localOnly: message.localOnly, sourceMessageID: message.sourceMessageID)
         }
         let input = ModelContext(applicationInstructions: instructions, currentMessage: message)
-        let fitted = try ContextBudget(model: model, purpose: .lookup).fit(input, blocks: blocks, scores: [:])
+        let budget = ContextBudget(model: model, purpose: .lookup)
+        var fitted = try budget.fit(input, blocks: blocks, scores: [:])
+        if continuing, model.kind == .mlx, let job, case .document = job.material {
+            fitted.localDocumentCheck = true
+            guard budget.accommodates(fitted) else { throw ModelExecutionError.inputLimit }
+        }
         var trace = ContextTrace()
         try deps.fit(fitted, trace: &trace)
         let plan = ContextPlan(purpose: .lookup, input: fitted, trace: trace, dependencies: deps)

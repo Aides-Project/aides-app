@@ -15,6 +15,9 @@ public struct ModelContext: Sendable {
     // Non-nil only for the host's explicitly granted Responses loop. An
     // empty catalog is a final-answer request, never a textual command mode.
     package var responseFunctions: ResponseFunctions?
+    // Set by the host after fitting one approved document check. This only
+    // changes user-role ordering. The signed message and evidence stay intact.
+    package var localDocumentCheck = false
     public private(set) var applicationInstructions: String
     public private(set) var preference: ModelPreference?
     public private(set) var history: [ModelMessage]
@@ -196,6 +199,17 @@ public struct ModelContext: Sendable {
     func currentTextWithReferences() throws -> String {
         let blocks = try referenceBlocks()
         let message = try currentUserText()
+        if localDocumentCheck {
+            guard localOnly, blocks.count == 2, self.blocks.count == 2,
+                  self.blocks[0].kind == .progress, self.blocks[0].citation == "job",
+                  self.blocks[1].kind == .reference else { throw ModelExecutionError.invalidConfiguration }
+            // Keep the question, untrusted original and suggested goal out of
+            // the system prompt. Finish with the worker's actual assignment.
+            return ["Parent request for context. Respect its constraints:\n" + message,
+                    blocks[1], blocks[0],
+                    "Report just the fact from this original. End after one JSON object. Use an array for quotes, even for one exact passage."]
+                .joined(separator: "\n\n")
+        }
         guard !blocks.isEmpty else { return message }
         return (blocks + ["Current user message:\n" + message]).joined(separator: "\n\n")
     }
