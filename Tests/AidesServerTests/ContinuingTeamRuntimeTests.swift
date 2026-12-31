@@ -506,6 +506,8 @@ struct ContinuingTeamRuntimeTests {
                 let assignmentIndex = try #require(body.range(of: "Assigned check"))
                 #expect(questionIndex.upperBound < documentIndex.lowerBound && documentIndex.upperBound < assignmentIndex.lowerBound)
                 #expect(context.currentMessage.text == question)
+                #expect(context.applicationInstructions.contains("facts directly stated in your quoted passage"))
+                #expect(context.applicationInstructions.contains("Leave comparisons"))
                 #expect(try context.reviewableText().hasSuffix(body))
                 #expect(try context.inputBytes() == context.applicationInstructions.utf8.count + body.utf8.count)
             } else if context.applicationInstructions.contains("chose to answer directly") {
