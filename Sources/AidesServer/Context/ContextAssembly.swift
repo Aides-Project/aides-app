@@ -358,7 +358,7 @@ extension TurnSession {
             declinedListLookup && checked.isEmpty && request.steering.sequence == 0 &&
             fitted.attachments.isEmpty && request.selection == nil
         if directWithoutList {
-            let fact = "You chose to answer without reading a table. This is not a permission denial. Use only available evidence and say which requested facts remain unchecked."
+            let fact = "Host lookup record: Table reads were available. You chose to finish before reading them. If the answer depends on that data, say you did not check it. Use only supplied evidence."
             if let marked = try? fitted.appendingInstructions(fact), budget.accommodates(marked) {
                 fitted = marked
             }

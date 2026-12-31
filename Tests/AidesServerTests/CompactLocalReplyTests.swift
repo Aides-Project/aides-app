@@ -30,7 +30,8 @@ struct CompactLocalReplyTests {
         let local = ModelProfile(name: "Local", kind: .mlx, endpoint: "", model: "offline-test")
         var answer = try turn.plan(.reply, model: local)
         #expect(answer.prefersDirectLocalResponse && !answer.includesCheckedList)
-        #expect(answer.input.applicationInstructions.contains("You chose to answer without reading a table"))
+        #expect(answer.input.applicationInstructions.contains("Table reads were available. You chose to finish before reading them."))
+        #expect(!standard.input.applicationInstructions.contains("Host lookup record:"))
         #expect(answer.input.blocks.allSatisfy { $0.kind != .reference })
         answer.sideQuestionID = UUID()
         #expect(!answer.prefersDirectLocalResponse)
@@ -65,6 +66,7 @@ struct CompactLocalReplyTests {
             let result = try ComponentJSONDocument.decode(Data(block.text.utf8), path: "test")
             #expect(result["total"]?.intValue == (title == "Absent" ? 0 : 1))
             #expect(final.includesCheckedList && final.prefersDirectLocalResponse)
+            #expect(!final.input.applicationInstructions.contains("Host lookup record:"))
             final.sideQuestionID = UUID()
             #expect(!final.prefersDirectLocalResponse)
             final.sideQuestionID = nil
