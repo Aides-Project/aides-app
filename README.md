@@ -91,6 +91,10 @@ For activation, binding edits and automation inputs, see [Declare settings on a 
 
 See the [Writing template](https://github.com/Aides-Project/template-comp-repo) and the source projects for [Library](https://github.com/Aides-Project/comp-library), [GitHub](https://github.com/Aides-Project/comp-github), [Finance](https://github.com/Aides-Project/comp-finance) and [Calendar](https://github.com/Aides-Project/comp-calendar).
 
+## Translate Aides
+
+[Add a desktop language](scripts/localization/README.md) with one JSON file. The guide covers the translation template, key validation, language selection and checks on the packaged app.
+
 ## Build and test
 
 Use Swift 6.2 or later on macOS 15 or later. Run the model-free tests in a

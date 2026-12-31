@@ -95,6 +95,10 @@ jobs:
         run: bash scripts/check-oauth-registrations.sh
       - name: Verify bundled component artwork offline
         run: node scripts/macos/artwork-seed.mjs verify-full
+      - name: Validate desktop language packs and message references
+        run: |
+          python3 -I scripts/localization/test_validate.py
+          python3 -I scripts/localization/validate.py Sources/AidesDesktop/Resources --source "$GITHUB_WORKSPACE/Sources/AidesDesktop"
       - name: Verify packaging scripts
         run: |
           for script in scripts/macos/{aides-service,package.sh,preview.sh,stage-executables.sh,create-dmg.sh,canvas-runner.sh,verify-desktop-resources.sh,prepare-mlx-metal.sh,verify-mlx-dmg.sh,appcast.sh,release.sh,restore-ci-products.sh,restore-release.sh,verify-release.sh}; do
