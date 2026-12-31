@@ -19,6 +19,7 @@ struct ContinuingTeamRuntimeTests {
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case remap, mapTwice, badMap, finishDisplay, mixedDisplay
+        case checkBatch, checkMixed, checkUnknown, checkReopen, checkCorrection, checkWithoutGrant, checkNotOffered
         case lateQuote, repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
@@ -38,15 +39,15 @@ struct ContinuingTeamRuntimeTests {
 
         var requestsCorrection: Bool {
             self == .corrected || self == .duplicateKey || self == .trailingComma || self == .invalidAgain ||
-                self == .remap || self == .mapTwice
+                self == .remap || self == .mapTwice || self == .checkCorrection
         }
 
         var noWorkers: Bool {
             withoutTeam || self == .direct || self == .display || self == .invalid || self == .invalidAgain ||
-                self == .mapTwice || self == .badMap
+                self == .mapTwice || self == .badMap || self == .checkMixed || self == .checkUnknown || self == .checkNotOffered
         }
 
-        var withoutTeam: Bool { self == .solo || self == .headlessSolo }
+        var withoutTeam: Bool { self == .solo || self == .headlessSolo || self == .checkWithoutGrant }
         var pairedHost: Bool { self == .direct || self == .repairReports || self == .repairEnvelope || self == .solo }
     }
     private static let question = "Translate 只在本机 and reconcile the dispatch notes. Explain any revisions."
@@ -146,6 +147,9 @@ struct ContinuingTeamRuntimeTests {
         }
 
         private func goal(_ index: Int) -> String {
+            if scenario == .checkBatch || scenario == .checkReopen || scenario == .checkCorrection {
+                return "Check this document"
+            }
             let focus = ["Count", "Date", "Place", "Revision", "Gaps"]
             return scenario == .crowded ? focus[index / count] : goals[index]
         }
@@ -359,12 +363,15 @@ struct ContinuingTeamRuntimeTests {
                 if !scenario.withoutTeam {
                     for number in 1...count { try #require(instructions.contains("D\(number)")) }
                     #expect(!instructions.contains("D\(count + 1) in selected document order"))
-                    let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(#"{"spawn":"#) })
-                    #expect(!sample.contains("...") && !sample.contains("…"))
                     let mapped = instructions.contains(#"{"action":"display"}"#)
+                    let prefix = mapped ? #"{"check":"# : #"{"spawn":"#
+                    let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(prefix) })
+                    #expect(!sample.contains("...") && !sample.contains("…"))
+                    #expect(instructions.contains(#"{"check":"#) == mapped)
                     let menu = (1...count).map { "D\($0)" }
                     if mapped {
-                        #expect(sample.hasPrefix(#"{"spawn":{"#))
+                        #expect(sample.hasPrefix(#"{"check":["#))
+                        #expect(instructions.contains("For custom goals"))
                         #expect(!instructions.contains(#"{"spawn":[{"#))
                         #expect(!instructions.contains(#""op":"<operation>""#))
                         #expect(instructions.contains(#"{"action":"answer"}"#))
@@ -401,6 +408,16 @@ struct ContinuingTeamRuntimeTests {
                         return #"{"spawn":{"D1":"Check original count","D2":"Check revised count"}}"#
                     }
                 }
+                if scenario == .checkBatch || scenario == .checkReopen || scenario == .checkCorrection {
+                    // IDs are not instructions and wire order does not rebind a worker.
+                    return #"{"check":["D2","D1"]}"#
+                }
+                if scenario == .checkWithoutGrant || scenario == .checkNotOffered {
+                    #expect(!instructions.contains(#"{"check":"#))
+                    return #"{"check":["D1","D2"]}"#
+                }
+                if scenario == .checkMixed { return #"{"action":"answer","check":["D2"]}"# }
+                if scenario == .checkUnknown { return #"{"check":["D1","D3"]}"# }
                 if scenario == .direct { return #"{"action":"answer"}"# }
                 if scenario == .display { return #"{"action":"display"}"# }
                 if scenario == .badMap {
@@ -568,7 +585,8 @@ struct ContinuingTeamRuntimeTests {
             let completedChecks = context.applicationInstructions.contains("independent document checks already ran")
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 switch provider.scenario {
-                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote:
+                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote,
+                     .checkBatch, .checkReopen, .checkCorrection:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
                 case .crowded:
@@ -877,7 +895,7 @@ struct ContinuingTeamRuntimeTests {
             #expect(after.app.chats.first?.messages.map(\.role) == [.user])
             #expect(await provider.calls == 3)
             return
-        } else if scenario == .reopen {
+        } else if scenario == .reopen || scenario == .checkReopen {
             // Clean boundary after worker settlement but before primary dispatch.
             let prepared = TurnPreparation(claim: claim, gateway: gateway, registry: registry, clock: .init(), useLoop: true)
             _ = try await prepared.prepare(model, state: admitted)
@@ -889,11 +907,33 @@ struct ContinuingTeamRuntimeTests {
             let journal = try await reopened.taskProgress(id, after: 0, deviceID: peer)
             let waiting = try #require(journal.summary)
             try #require(waiting.status == .waiting && waiting.subagents == done)
+            let originalLibrary: LocalModelLibrary
+            if route == .mlx {
+                // The synthetic installation lives outside the host model cache.
+                // Reopening must not substitute another profile or repeat a worker.
+                do {
+                    _ = try await reopened.resumeTask(id, after: waiting.sequence, deviceID: owner)
+                    Issue.record("A missing model must not resume the task")
+                } catch let error as Abort {
+                    #expect(error.status == .conflict)
+                    #expect(error.reason.contains("original model is unavailable"))
+                }
+                let blocked = await reopened.store.snapshot()
+                #expect(Set(blocked.context.calls.keys) == Set(before.context.calls.keys))
+                #expect(try await reopened.store.claimQueuedReply() == nil)
+                let (restored, installed) = try await Self.start(route, service: reopened, owner: owner,
+                                                                  root: root, window: window, useDefault: useDefault)
+                try #require(restored.id == model.id && restored.model == model.model)
+                try #require(restored.contextLength == model.contextLength)
+                originalLibrary = installed
+            } else {
+                originalLibrary = reopened.localModels
+            }
             _ = try await reopened.resumeTask(id, after: waiting.sequence, deviceID: owner)
             let attempt = try #require(try await reopened.store.claimQueuedReply())
             try #require(attempt.run.id == id && attempt.owner.attemptID != claim.owner.attemptID)
             let retry = ModelGateway(host: host, store: reopened.store, chatGPT: reopened.chatGPT,
-                                     localModels: reopened.localModels, client: client)
+                                     localModels: originalLibrary, client: client)
             let status = await AgentRuntime(attempt, gateway: retry, notifications: ReplyNotifications(),
                                             registry: registry, useLoop: true).run()
             try #require(status == .completed)
@@ -1053,6 +1093,16 @@ struct ContinuingTeamRuntimeTests {
 
     @Test(arguments: [Scenario.remap, .mapTwice, .badMap, .finishDisplay, .mixedDisplay])
     func documentChoicesStayBoundToThisProposal(_ scenario: Scenario) async throws {
+        try await exercise(scenario, route: .mlx, window: 32_768)
+    }
+
+    @Test(arguments: [Route.api, .subscription])
+    func unadvertisedDocumentShorthandCannotReplaceThePublishedProtocol(_ route: Route) async throws {
+        try await exercise(.checkNotOffered, route: route, window: 32_768)
+    }
+
+    @Test(arguments: [Scenario.checkBatch, .checkReopen, .checkCorrection, .checkMixed, .checkUnknown, .checkWithoutGrant])
+    func documentIDsAreAtomicAndRestoreOnlySettledWorkers(_ scenario: Scenario) async throws {
         try await exercise(scenario, route: .mlx, window: 32_768)
     }
 

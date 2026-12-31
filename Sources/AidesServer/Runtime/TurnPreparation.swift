@@ -289,7 +289,7 @@ struct TurnPreparation: Sendable {
                     decision.teamFeedback = .pending
                     phase = .gap
                     reason = .invalidLookup
-                } else if let proposal = try turn.proposedJobs(result.output.text) {
+                } else if let proposal = try turn.proposedJobs(result.output.text, documentMenuDelivered: localDocuments) {
                     jobs = try await turn.delegate(proposal, latest: latestState, claim: claim)
                     try await validateTeam(&jobs, turn: &turn, model: model)
                     decision.finish()
