@@ -139,7 +139,9 @@ struct OfflineMLXContinuityProbe {
             checkOffered = !advertised.isEmpty && rules.split(separator: "\n").contains { $0 == #"{"check":[\#(example)]}"# }
             mapOffered = !advertised.isEmpty && (rules.contains(#"{"spawn":{"#) ||
                 (checkOffered && rules.contains(#""spawn" with a map"#)))
-            displayOffered = mapOffered && rules.contains(#"{"action":"display"}"#)
+            let solo = #"For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich)."#
+            displayOffered = (mapOffered && rules.contains(#"{"action":"display"}"#)) ||
+                (checkOffered && rules.contains(solo))
             envelope = object == nil ? "notSingleObject" : "singleObject"
             keys = safeKeys(object)
             do {
@@ -451,6 +453,7 @@ struct OfflineMLXContinuityProbe {
             var firstFrame: FirstFrame?
             var actionEnvelope: Envelope?
             var verifiedFinding: String?
+            var findingTruncated: Bool?
             var replyBytes: Int?
             var strict: String?
             var actions: [Action]?
@@ -851,7 +854,9 @@ struct OfflineMLXContinuityProbe {
                             if outcome == "accepted", trial == .documents,
                                data.frames[i].blocks.contains(where: { $0.exactBody == true }),
                                let result = data.reports[id] {
-                                data.frames[i].verifiedFinding = String(result.report.prefix(300))
+                                let excerpt = String(result.report.prefix(300))
+                                data.frames[i].verifiedFinding = excerpt
+                                data.frames[i].findingTruncated = result.report.utf8.count > excerpt.utf8.count
                             }
                             data.frames[i].hostCheck = outcome
                             data.frames[i].hostWorker = worker
@@ -1295,6 +1300,16 @@ struct OfflineMLXContinuityProbe {
             try #require(pin.permitsSubagents == team && pin.continuingTeam == team)
             try #require(pin.contextLength == snapshot.window)
             let admitted = try Flagship.admittedLists(sources, claim: claim, in: state, registry: f.registry)
+            // Check the real admitted request before any model call, including full runs.
+            if trial == .ordinary {
+                try #require(pin.selection == nil && pin.permitsDefaultTools && pin.basis?.defaultTools == true)
+                let tables = admitted.values.map(\.rawValue).sorted()
+                try #require(tables == ["notes", "tasks"] && documents.isEmpty)
+            } else if trial == .documents {
+                try #require(documents.count == 2 && Set(documents).count == 2 && admitted.isEmpty)
+                try #require(pin.selection?.documents == documents && pin.selection?.approved == documents)
+                try #require(pin.ordinaryHostOffer == nil)
+            }
             if trial == .restricted { try #require(admitted.isEmpty && pin.ordinaryHostOffer == nil) }
             let frames = Mutex<[Frame]>([])
             // Optional frame inspection uses the same DEBUG receiver as
