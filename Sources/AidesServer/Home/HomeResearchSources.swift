@@ -1,7 +1,49 @@
 import AidesCore
 import AidesExecution
+import CryptoKit
 import Foundation
 import Vapor
+
+/// The workspace locator is not a ticket to start a comparison. A search
+/// signs a separate address for this reader, destination and subscription.
+/// Neither address can be substituted for the other at the wire boundary.
+private struct ResearchAddress {
+    let device: UUID
+    let destination: UUID
+    let route: ChatModelRoute
+    let key: SymmetricKey
+
+    init(_ state: ServerState, device: UUID, destination: UUID, route: ChatModelRoute) throws {
+        guard let bytes = state.workspaceSourceKey, bytes.count == 32 else { throw Abort(.conflict) }
+        self.device = device
+        self.destination = destination
+        self.route = route
+        key = SymmetricKey(data: bytes)
+    }
+
+    private func payload(_ source: WorkspaceSource, in state: ServerState) throws -> Data {
+        let digest = try TaskBasis.fingerprint([
+            device.uuidString, destination.uuidString, TaskBasis.fingerprint(route),
+            TaskBasis.fingerprint(state.researchStamp(source.unsigned))
+        ])
+        return Data(("home-comparison-source-v1/" + digest).utf8)
+    }
+
+    func issue(_ source: WorkspaceSource, in state: ServerState) throws -> WorkspaceSource {
+        var signed = source.unsigned
+        let tag = HMAC<SHA256>.authenticationCode(for: try payload(source, in: state), using: key)
+        signed.signature = Data(tag).base64EncodedString()
+        return signed
+    }
+
+    func resolve(_ source: WorkspaceSource, in state: ServerState) throws -> WorkspaceSource {
+        guard source.signature.utf8.count == 44, let tag = Data(base64Encoded: source.signature),
+              tag.base64EncodedString() == source.signature,
+              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: try payload(source, in: state), using: key)
+        else { throw Abort(.conflict) }
+        return try WorkspaceSourceAuth(state).issue(source.unsigned)
+    }
+}
 
 /// Additional limits on a workspace read. A signed search hit identifies
 /// a message, but doesn't grant its use by this device or model.
@@ -31,7 +73,7 @@ struct HomeResearchReader: Sendable {
     func permits(_ run: Run, chat: Chat, in state: ServerState) -> Bool {
         guard run.status == .completed, run.chatID != draft.id, run.handoffID == nil, run.hadComponentReview != true,
               run.approvedCloud, run.modelID == route.modelID, run.cloudCredentialRevision == route.credentialRevision,
-              let prior = state.context.requests[run.id], prior.basisVersion == 1, prior.deviceID == device,
+              let prior = state.context.requests[run.id], prior.basisVersion == 1,
               prior.connectionID == route.connectionID, prior.credentialRevision == route.credentialRevision,
               prior.basis?.approvedCloud == true, prior.basis?.target == target, prior.basis?.method == route.method,
               prior.editIntent == nil, prior.projectWork == nil, prior.deviceTurn?.action == nil,
@@ -50,10 +92,12 @@ struct HomeResearchReader: Sendable {
             (try? CloudBoundary.validate(text)) != nil
     }
 
-    fileprivate func material(_ source: WorkspaceSource, in state: ServerState,
-                              pin: ContextRequest?) throws -> HomeResearchMaterial {
+    fileprivate func material(_ source: WorkspaceSource, presenting address: WorkspaceSource, in state: ServerState,
+                              pin: ContextRequest?, legacy: Bool = false) throws -> HomeResearchMaterial {
         guard source.kind == .message, source.position == MessageRole.user.rawValue, !source.localOnly,
+              source.unsigned == address.unsigned, source.intervalOnly == nil, source.confirmedChatStart == nil,
               let run = state.runs.first(where: { $0.inputMessageID == source.id && $0.chatID == source.chat }),
+              !legacy || state.context.requests[run.id]?.deviceID == device,
               let chat = state.app.chats.first(where: { $0.id == run.chatID }), permits(run, chat: chat, in: state),
               let original = state.homeFactScope(run, in: chat) else { throw Abort(.conflict) }
         if let pin {
@@ -73,11 +117,19 @@ struct HomeResearchReader: Sendable {
         guard Self.accepts(text) else { throw Abort(.conflict) }
         let title = MemoryWorkspaceAdapter().researchTitle(chat, in: state)
         try CloudBoundary.validate(title + "\n" + text)
-        return .init(source: source, title: title, text: text)
+        return .init(source: address, title: title, text: text)
     }
 }
 
 extension ServerState {
+    /// Only after verifying the Home addresses may ordinary source validation
+    /// and the existing no-discovery frozen selection use workspace locators.
+    func researchLocators(_ sources: [WorkspaceSource], for destination: UUID, device: UUID,
+                          route: ChatModelRoute) throws -> [WorkspaceSource] {
+        let address = try ResearchAddress(self, device: device, destination: destination, route: route)
+        return try sources.map { try address.resolve($0, in: self) }
+    }
+
     func researchMaterials(_ sources: [WorkspaceSource], for destination: UUID, device: UUID,
                            route: ChatModelRoute, pin: ContextRequest? = nil) throws -> [HomeResearchMaterial] {
         guard sources.count == 2, sources[0].id != sources[1].id else { throw Abort(.badRequest) }
@@ -88,28 +140,46 @@ extension ServerState {
         let reader = try HomeResearchReader(in: self, destination: destination, device: device, modelID: route.modelID)
         guard reader.route == route else { throw Abort(.conflict) }
         // A comparison is indivisible. No substitution, clipping or fallback to the other message.
-        do { return try sources.map { try reader.material($0, in: self, pin: pin) } }
+        do {
+            if let pin {
+                guard let epoch = pin.homeResearch?.sourceEpoch else { throw Abort(.conflict) }
+                // Earlier receipts committed to ordinary workspace locators.
+                // Preserve their original same-device ceiling, never upgrade
+                // those locators into fresh search results.
+                if try researchEpoch(sources) == epoch {
+                    return try sources.map { try reader.material($0, presenting: $0, in: self, pin: pin, legacy: true) }
+                }
+                let address = try ResearchAddress(self, device: device, destination: destination, route: route)
+                let reviewed = try sources.map { try address.issue($0, in: self) }
+                guard try researchEpoch(reviewed) == epoch else { throw Abort(.conflict) }
+                return try zip(sources, reviewed).map { try reader.material($0, presenting: $1, in: self, pin: pin) }
+            }
+            let locators = try researchLocators(sources, for: destination, device: device, route: route)
+            return try zip(locators, sources).map { try reader.material($0, presenting: $1, in: self, pin: nil) }
+        }
         catch { throw Abort(.conflict, reason: "Review both original messages and the recipient again.") }
+    }
+
+    fileprivate struct ResearchStamp: Encodable {
+        let source: WorkspaceSource
+        let epochs: [UUID?]
+        let area: UUID?
+    }
+
+    fileprivate func researchStamp(_ source: WorkspaceSource) throws -> ResearchStamp {
+        guard let chat = app.chats.first(where: { $0.id == source.chat && $0.archivedAt == nil }),
+              let scope = try? resolve(chat), scope.workspaceID == source.workspace, scope.areaID == source.area,
+              scope.projectID == source.project, !homeMemoryPaused(scope),
+              scope.areaID.map({ components.pausedAreas?.contains($0) }) != true else { throw Abort(.conflict) }
+        return ResearchStamp(source: source, epochs: scope.path.map { automaticEpochs?[$0] },
+                             area: scope.areaID.flatMap { components.areaEpochs?[$0] })
     }
 
     /// Resuming a paused path must not revive an earlier confirmation. Use
     /// ordered values, including the nil epochs of scopes never paused.
     func researchEpoch(_ sources: [WorkspaceSource]) throws -> String {
-        struct Stamp: Encodable {
-            let source: WorkspaceSource
-            let epochs: [UUID?]
-            let area: UUID?
-        }
         guard sources.count == 2, sources[0].id != sources[1].id else { throw Abort(.badRequest) }
-        let stamps = try sources.map { source -> Stamp in
-            guard let chat = app.chats.first(where: { $0.id == source.chat && $0.archivedAt == nil }),
-                  let scope = try? resolve(chat), scope.workspaceID == source.workspace, scope.areaID == source.area,
-                  scope.projectID == source.project, !homeMemoryPaused(scope),
-                  scope.areaID.map({ components.pausedAreas?.contains($0) }) != true else { throw Abort(.conflict) }
-            return Stamp(source: source, epochs: scope.path.map { automaticEpochs?[$0] },
-                         area: scope.areaID.flatMap { components.areaEpochs?[$0] })
-        }
-        return try TaskBasis.fingerprint(stamps)
+        return try TaskBasis.fingerprint(sources.map(researchStamp))
     }
 }
 
@@ -132,8 +202,10 @@ extension AidesService {
               before.contextRevision == current.contextRevision else { throw Abort(.conflict) }
         let latest = try HomeResearchReader(in: current, destination: input.chatID, device: device, modelID: input.modelID)
         guard latest.route == reader.route, latest.target == reader.target else { throw Abort(.conflict) }
+        let address = try ResearchAddress(current, device: device, destination: input.chatID, route: latest.route)
         return page.hits.compactMap { hit in
-            guard let material = try? latest.material(hit.source, in: current, pin: nil),
+            guard let locator = try? address.issue(hit.source, in: current),
+                  let material = try? latest.material(hit.source, presenting: locator, in: current, pin: nil),
                   material.title.utf8.elementsEqual(hit.title.utf8) else { return nil }
             return material
         }

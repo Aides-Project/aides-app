@@ -253,7 +253,11 @@ struct HomeResearchComparisonTests {
             #expect(trace.restricted && trace.approved && trace.sources.isEmpty && trace.completedAtRevision != nil)
             #expect(trace.localHistory == nil && trace.localMemory == nil && trace.localReplayRevision == nil)
             let request = try #require(state.context.requests[id.id])
-            #expect(request.selection?.workspaceSources == f.sources)
+            let auth = try WorkspaceSourceAuth(state)
+            let frozen = try f.sources.map { try auth.issue($0.unsigned) }
+            let epoch = try state.researchEpoch(f.sources)
+            #expect(request.selection?.workspaceSources == frozen)
+            #expect(request.homeResearch?.sourceEpoch == epoch)
             let calls = state.context.calls.values.filter { $0.taskID == id.id }
             #expect(calls.map(\.purpose) == [.reply] && calls.first?.receivedAt != nil)
             #expect(state.agentReceipts(id.id).isEmpty && state.handoffs == nil)
@@ -285,8 +289,17 @@ struct HomeResearchComparisonTests {
         try await isolated { f in
             let before = await f.service.store.snapshot()
             let a = f.sources[0], b = f.sources[1]
+            let auth = try WorkspaceSourceAuth(before)
+            let ordinary = try auth.issue(a.unsigned)
+            try before.validateWorkspaceSource(ordinary)
+            #expect(throws: (any Error).self) { try before.validateWorkspaceSource(a) }
+            var interval = a.unsigned
+            interval.intervalOnly = true
+            let range = try auth.issue(interval)
+            try before.validateWorkspaceSource(range)
             let originalChat = try #require(a.chat)
             for proposal in [f.selecting([]), f.selecting([a]), f.selecting([a, a]), f.selecting([a.unsigned, b]),
+                             f.selecting([ordinary, b]), f.selecting([range, b]),
                              f.selecting([a, b, a]), f.selecting([a, b], in: originalChat)] {
                 await #expect(throws: (any Error).self) { try await f.service.researchPreview(proposal, device: f.owner) }
             }
@@ -313,7 +326,7 @@ struct HomeResearchComparisonTests {
         }
     }
 
-    @Test func discoveryOnlyReturnsCompleteEligibleUserMessagesForThisDeviceAndDestination() async throws {
+    @Test func pairedReadersSeeTheSameEligibleMessagesButCannotExchangeTheirSignatures() async throws {
         try await isolated { f in
             let model = f.proposal.modelID
             let local = ModelProfile(name: "Local", kind: .mock, endpoint: "", model: "context-fixture")
@@ -330,18 +343,27 @@ struct HomeResearchComparisonTests {
             let other = try await Self.ordinarySource("Quote F: second device", service: f.service,
                                                        owner: f.peer, modelID: model)
             let hits = try await f.search()
-            #expect(Set(hits.map(\.source.id)) == Set(f.sources.map(\.id)))
+            let expected = Set(f.sources.map(\.id) + [other.inputMessageID])
+            #expect(Set(hits.map(\.source.id)) == expected)
             #expect(hits.allSatisfy { !$0.source.localOnly && $0.source.position == MessageRole.user.rawValue })
             #expect(try await f.search("TW83").isEmpty)
             let second = try await f.search(as: f.peer)
-            #expect(second.map(\.source.id) == [other.inputMessageID])
-            let peer = try #require(second.first?.source)
+            #expect(Set(second.map(\.source.id)) == expected)
+            #expect(Set(second.map(\.source.unsigned)) == Set(hits.map(\.source.unsigned)))
+            #expect(Set(second.map(\.source.signature)).isDisjoint(with: hits.map(\.source.signature)))
+            let peer = try #require(second.first { $0.source.id == other.inputMessageID }?.source)
             let mixed = f.selecting([f.sources[0], peer])
             for caller in [f.owner, f.peer] {
                 await #expect(throws: (any Error).self) { try await f.service.researchPreview(mixed, device: caller) }
             }
             let sourceChat = try #require(f.sources[0].chat)
-            #expect(try await f.search(in: sourceChat).map(\.source.id) == [f.sources[1].id])
+            let moved = try await f.search(in: sourceChat)
+            #expect(Set(moved.map(\.source.id)) == [f.sources[1].id, other.inputMessageID])
+            let stale = f.selecting(hits.filter { $0.source.chat != sourceChat }.map(\.source), in: sourceChat)
+            await #expect(throws: (any Error).self) { try await f.service.researchPreview(stale, device: f.owner) }
+            let review = try await f.service.researchPreview(f.selecting(moved.map(\.source), in: sourceChat), device: f.owner)
+            #expect(review.materials == moved)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
         }
     }
 
@@ -357,7 +379,9 @@ struct HomeResearchComparisonTests {
             // These are mandatory in the frozen research grant, never
             // permission to invoke an ordinary workspace operation.
             let pin = try #require(state.context.requests[id])
-            try #require(blocks.count == 2 && pin.selection?.workspaceSources == f.sources)
+            let auth = try WorkspaceSourceAuth(state)
+            let frozen = try f.sources.map { try auth.issue($0.unsigned) }
+            try #require(blocks.count == 2 && pin.selection?.workspaceSources == frozen)
             #expect(original.dependencies.uses.isEmpty && pin.basis?.workspaceRead?.hasSearchTargets == false)
             #expect(throws: (any Error).self) { try Policy().scope(for: pin, in: state) }
             let registry = ComponentRegistry(workspace: service.host.directory)
@@ -378,6 +402,58 @@ struct HomeResearchComparisonTests {
         }
     }
 
+    @Test func peerSearchRequiresAReceivedReplyAndTheOriginalLiveSubscription() async throws {
+        try await isolated { f in
+            let pair = try await f.search(as: f.peer)
+            try #require(pair.count == 2)
+            let sources = pair.map(\.source)
+            let peerReview = try await f.service.researchPreview(f.selecting(sources), device: f.peer)
+            let before = await f.service.store.snapshot()
+            let origin = try #require(before.runs.first { $0.inputMessageID == sources[0].id })
+            let call = try #require(before.context.calls.first {
+                $0.value.taskID == origin.id && $0.value.purpose == .reply
+            }?.key)
+            var unconfirmed = before
+            unconfirmed.context.calls[call]?.receivedAt = nil
+            #expect(throws: (any Error).self) {
+                try unconfirmed.researchMaterials(sources, for: f.proposal.chatID, device: f.peer, route: f.review.route)
+            }
+            let replacement = try await SubscriptionBudgetTests.authorize(f.service, device: f.owner, replace: true)
+            let active = try await f.service.enableCloudConnection(#require(replacement.connectionID), deviceID: f.owner)
+            let route = try #require(ChatModelRoute(replacement, in: active))
+            #expect(route.model == f.review.route.model && route != f.review.route)
+            let request = HomeResearchSourceRequest(workspaceID: f.proposal.workspaceID, chatID: f.proposal.chatID,
+                modelID: route.modelID, query: "Quote")
+            #expect(try await f.service.researchSources(request, device: f.peer).isEmpty)
+            await #expect(throws: (any Error).self) { try await f.service.researchConfirm(peerReview, device: f.peer) }
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+        }
+    }
+
+    @Test func revokingTheOtherOriginalsDeviceBeforeDispatchBlocksTheEntireComparison() async throws {
+        try await isolated { f in
+            let source = try await Self.ordinarySource("Quote F: delivery Tuesday", service: f.service,
+                owner: f.peer, modelID: f.proposal.modelID)
+            let all = try await f.search()
+            let fromPeer = try #require(all.first { $0.source.id == source.inputMessageID })
+            let proposal = f.selecting([f.sources[0], fromPeer.source])
+            let preview = try await f.service.researchPreview(proposal, device: f.owner)
+            let summary = try await f.service.researchConfirm(preview, device: f.owner)
+            let claim = try #require(try await f.service.store.claimQueuedReply())
+            try #require(claim.run.id == summary.id)
+            _ = try await f.service.revoke(f.peer, deviceID: f.owner)
+            let receiver = Receiver()
+            let status = await Self.execute(f.service, claim: claim, client: receiver.client())
+            #expect(status != .completed && receiver.sent.isEmpty)
+            let state = await f.service.store.snapshot()
+            #expect(!state.context.calls.values.contains { $0.taskID == summary.id })
+            #expect(Set(try await f.search().map(\.source.id)) == Set(f.sources.map(\.id)))
+            await #expect(throws: (any Error).self) {
+                try await f.service.researchDetail(summary.reference, device: f.owner)
+            }
+        }
+    }
+
     @Test func pausingThenResumingRequiresFreshReviewAndExclusionPermanentlyRetiresThisPair() async throws {
         try await isolated { f in
             let source = f.sources[0]
@@ -387,6 +463,7 @@ struct HomeResearchComparisonTests {
             await #expect(throws: (any Error).self) { try await f.service.researchPreview(f.proposal, device: f.owner) }
             try await Self.edit(f.service, .automatic(scope, true), by: f.peer)
             await #expect(throws: (any Error).self) { try await f.service.researchConfirm(f.review, device: f.owner) }
+            await #expect(throws: (any Error).self) { try await f.service.researchPreview(f.proposal, device: f.owner) }
             let hits = try await f.search()
             let pair = try f.sources.map { origin in try #require(hits.first { $0.source.id == origin.id }).source }
             let fresh = try await f.service.researchPreview(f.selecting(pair), device: f.owner)

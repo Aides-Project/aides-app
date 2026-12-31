@@ -735,7 +735,7 @@ private struct HomeResearchChoices: View {
                     .foregroundStyle(palette.warning)
             }
             if selected.count < 2 {
-                Text(L10n.text("Search your messages in other chats. Only messages from this Mac approved for the same subscription and model are available."))
+                Text(L10n.text("Search other chats for messages sent from this Mac or another paired device to the same model using the same subscription account. Select and confirm both originals for each comparison."))
                     .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 searchField

@@ -326,7 +326,8 @@ extension ServerState {
             guard grant.sourceEpoch == nil else { throw Abort(.conflict) }
             return nil
         }
-        guard let epoch = grant.sourceEpoch, try researchEpoch(sources) == epoch else { throw Abort(.conflict) }
+        // The reader checks the epoch over the original signed pair, including
+        // the authenticated reviewer on comparisons made by current hosts.
         return try researchMaterials(sources, for: pin.scope.chatID, device: pin.deviceID, route: grant.route, pin: pin)
     }
 
@@ -363,7 +364,7 @@ extension ServerState {
         try tickets.consume(target.seal(digest, in: self), for: device)
         var selection = TurnSelection(revision: review.contextRevision)
         if let sources = input.sources {
-            selection.workspaceSources = sources
+            selection.workspaceSources = try researchLocators(sources, for: input.chatID, device: device, route: review.route)
         } else {
             selection.messageOnly = true
         }

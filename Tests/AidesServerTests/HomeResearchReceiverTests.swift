@@ -471,7 +471,54 @@ struct HomeResearchReceiverTests {
 }
 
 extension HomeResearchReceiverTests {
-    @Test func noComparisonDowngradeAndNoSourceDiscoveryForTheOtherDevice() async throws {
+    @Test(arguments: [false, true])
+    func eitherPairedDeviceCanReviewAndSendBothDeliveredOriginals(_ usePeer: Bool) async throws {
+        try await isolated(setupComparison: true, subscriptionWindow: 16384) { f in
+            let reader = usePeer ? f.peer : f.owner
+            let other = usePeer ? f.owner : f.peer
+            let originals = ["Estimate A: 125 元。", "Estimate B: 149 元。"]
+            for (device, text) in zip([f.owner, f.peer], originals) {
+                _ = try await HomeResearchComparisonTests.ordinarySource(text, service: f.service,
+                    owner: device.deviceID, modelID: f.route.modelID)
+            }
+            let before = await f.service.store.snapshot()
+            let query = HomeResearchSourceRequest(workspaceID: f.proposal.workspaceID, chatID: f.target.id,
+                                                  modelID: f.route.modelID, query: "Estimate")
+            let hits = try await f.read(f.post("compare/search", query, as: reader), as: [HomeResearchMaterial].self)
+            try #require(hits.count == 2)
+            let pair = try originals.map { text in try #require(hits.first { $0.text == text }) }
+            let proposal = HomeResearchProposal(workspaceID: query.workspaceID, requestID: UUID(), chatID: query.chatID,
+                modelID: query.modelID, question: "Compare the two estimates.", sources: pair.map(\.source))
+            let review = try await f.read(f.post("compare/preview", proposal, as: reader), as: HomeResearchReview.self)
+            #expect(review.materials == pair && review.route == f.route)
+            let wrong = try await f.post("compare/confirm", review, as: other)
+            #expect(wrong.status == .conflict)
+            let pending = await f.service.store.snapshot()
+            #expect(pending.context.calls.count == before.context.calls.count && pending.runs.count == before.runs.count)
+            #expect(try await f.service.store.claimQueuedReply() == nil)
+            let receipt = try await f.read(f.post("compare/confirm", review, as: reader), as: HomeResearchSummary.self)
+            try await f.verifyHidden(receipt.reference, from: other)
+            let receiver = Receiver()
+            try #require(try await f.execute(receiver.client(.text)) == .completed)
+            try #require(receiver.sent.count == 1)
+            var wire = URLRequest(url: URL(fileURLWithPath: "/"))
+            wire.httpBody = receiver.sent.first
+            let frame = try Flagship.Frame(wire)
+            #expect(frame.blocks.map(\.citation) == ["S1", "S2"])
+            #expect(frame.blocks.map(\.text) == originals)
+            let reopened = try await f.reopen()
+            let report = try await reopened.researchDetail(receipt.reference, device: reader.deviceID)
+            #expect(report.materials == pair && report.answer == Self.report)
+            await #expect(throws: (any Error).self) {
+                try await reopened.researchDetail(receipt.reference, device: other.deviceID)
+            }
+            let replay = try await reopened.researchConfirm(review, device: reader.deviceID)
+            #expect(replay.reference == receipt.reference && replay.status == .completed)
+            #expect(try await reopened.store.claimQueuedReply() == nil)
+        }
+    }
+
+    @Test func noComparisonDowngradeOrReuseOfAnotherDevicesSearch() async throws {
         try await isolated(setupComparison: true) { f in
             let preview = try await HomeResearchComparisonTests.approvedReview(service: f.service,
                 owner: f.owner.deviceID, destination: f.target.id, modelID: f.route.modelID, question: "Compare both quotes.")
@@ -481,7 +528,8 @@ extension HomeResearchReceiverTests {
             let before = await f.service.store.snapshot()
             let materials = try await f.read(f.post("compare/search", request), as: [HomeResearchMaterial].self)
             let others = try await f.read(f.post("compare/search", request, as: f.peer), as: [HomeResearchMaterial].self)
-            #expect(others.isEmpty)
+            #expect(others.count == 2 && Set(others.map(\.source.unsigned)) == Set(materials.map(\.source.unsigned)))
+            #expect(Set(others.map(\.source.signature)).isDisjoint(with: materials.map(\.source.signature)))
             #expect(Set(materials.map(\.source)) == Set(proposal.sources ?? []))
             let single = try await f.preview()
             let denied = try await [
@@ -577,7 +625,9 @@ extension HomeResearchReceiverTests {
             #expect(!text.contains("QR32") && !text.contains("KM71"))
             let stored = await f.service.store.snapshot()
             let pin = try #require(stored.context.requests[accepted.id])
-            #expect(pin.selection?.workspaceSources == proposal.sources && pin.homeResearch?.subagents == nil)
+            let auth = try WorkspaceSourceAuth(stored)
+            let frozen = try materials.map { try auth.issue($0.source.unsigned) }
+            #expect(pin.selection?.workspaceSources == frozen && pin.homeResearch?.subagents == nil)
             #expect(pin.sensitiveReply == nil && pin.selection?.lookup == false)
         }
     }
@@ -1750,11 +1800,15 @@ extension HomeResearchReceiverTests {
         let device = f.owner.deviceID
         let task = UUID()
         let digest = try TaskBasis.fingerprint(review)
-        let sources = try #require(p.sources)
+        let reviewed = try #require(p.sources)
         try await f.service.store.update { state in
             let index = try #require(state.app.chats.firstIndex { $0.id == p.chatID })
             let scope = try state.resolve(state.app.chats[index])
             let model = try #require(state.app.models.first { $0.id == p.modelID })
+            // Older hosts stored ordinary workspace locators in both the
+            // selection and the source epoch, before per-reader search tags.
+            let auth = try WorkspaceSourceAuth(state)
+            let sources = try reviewed.map { try auth.issue($0.unsigned) }
             let grant = HomeResearchGrant(route: review.route, digest: digest,
                 sourceEpoch: try state.researchEpoch(sources), subagents: p.subagents, delivery: p.delivery)
             var selection = TurnSelection(revision: review.contextRevision)

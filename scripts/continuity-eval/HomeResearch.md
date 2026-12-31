@@ -14,7 +14,7 @@
 
 ## 单独比较两条消息
 
-1. 在后台研究里选择「比较两条消息…」。从保存报告的聊天之外搜索两条不同的用户消息。候选限本设备已向同一订阅连接和模型成功派发并完成的合格消息，每条原文最多 4096 个 UTF-8 字节。不会用截断的节选替代原文。
+1. 在后台研究里选择「比较两条消息…」。从保存报告的聊天之外搜索两条不同的用户消息。两条原文可分别来自同一工作区中仍保持配对的两台设备，均须通过同一订阅账号交给同一模型并收到答复。仅本机、私密或已撤回的原文不可用。每条最多 4096 个 UTF-8 字节，超长时不取节选。换设备后请重新搜索、选择和确认，不能沿用另一台设备的搜索结果或确认凭据。
 2. 核对问题、接收方、保存位置、两条原文和顺序，再点「发送并比较」。发送内容为固定规则、按核对顺序编号的两条原文和本次问题。引用标签采用 S1、S2，聊天标题、设备和消息标识不附加到引用。报告可能复述材料，请先核对谁能查看保存位置。
 3. 更换聊天或模型后须重选。材料失效时请重新核对两份来源。旧主机不支持比较时不能退回只发送问题。
 
@@ -26,7 +26,7 @@
 AIDES_ENABLE_MLX=0 /Users/yijiang/Desktop/aides/with-aides-lock swift test -j 2 --no-parallel --filter 'HomeDelegation|HomeResearch'
 ```
 
-- [主机和接收端](../../Tests/AidesServerTests/HomeResearchReceiverTests.swift)向实际配对路由发送请求。核对预览零派发、同名设备与同名目的地、错版拒绝、确认并发、重启幂等、任务接收、取消及迟答。接收器在序列化后检查正文，只接受固定指令和一条用户问题。返回内容来自测试，不代表真实模型质量。
+- [主机和接收端](../../Tests/AidesServerTests/HomeResearchReceiverTests.swift)向实际配对路由发送请求。核对预览零派发、同名设备与同名目的地、错版拒绝、确认并发、重启幂等、任务接收、取消及迟答。接收器在序列化后检查正文。普通研究只发送固定指令和一条用户问题。用 `eitherPairedDeviceCanReviewAndSendBothDeliveredOriginals` 对调比较的发起设备，核对两条原文的顺序、内容及回执归属。返回内容来自测试，不代表真实模型质量。
 - [两份原文与确认](../../Tests/AidesServerTests/HomeResearchComparisonTests.swift)逐字核对订阅请求，并检查跨端、原文变动、撤权后恢复和重启。另可用 `AIDES_HOME_COMPARISON_PREVIOUS_HOST` 指向支持单题研究但还不支持两条原文比较的旧主机，独立检查降级拒绝。
 - [执行限制](../../Tests/AidesServerTests/HomeResearchGateTests.swift)检查项目已授权情况下的工具拦截、提示篡改和二次派发。[持久化](../../Tests/AidesServerTests/HomeResearchStorageTests.swift)检查旧授权格式、原问题不可用和时限。可选环境变量 `AIDES_HOME_RESEARCH_PREVIOUS_HOST` 指向可信的旧版 AidesServer 可执行文件。只读探针仅调用 `workspace-identity inspect`，要求它能读受理前的临时库并拒绝受理后的新版授权。请始终用支持新授权版本的主机重新打开含研究任务的工作区。
 - [调度对照](../../Tests/AidesServerTests/HomeResearchReceiverTests.swift)使用主机自己的执行器和模拟订阅接收器。筛选 `HomeResearchReceiverTests/foregroundFinishesBeforeResearchReleaseOrCancellation` 和 `HomeResearchReceiverTests/sameSubscriptionServesPairedChatWhileResearchIsInFlight`。主机须在保持研究传输未返回的期间，记录另一聊天主答的派发、收到完整答复并让配对端读到该答复。日志记录实际派发时间和取消至传输停止的时间。旧版串行对照是本分支的 `62db34397`，对应 `HomeResearchReceiverTests/foregroundMainReplyWaitsForReleaseOrTransportCancellation`。两个版本均不接触外部服务。

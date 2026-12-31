@@ -32,7 +32,7 @@
   "Ask what you want to compare. Changing the chat or model clears your selection.": "请说明想比较什么。更换聊天或模型会清空已选消息。",
   "Go back and add a question before reviewing.": "请先返回填写问题，再核对比较内容。",
   "Use 128 characters or fewer.": "搜索词请控制在 128 个字符以内。",
-  "Search your messages in other chats. Only messages from this Mac approved for the same subscription and model are available.": "搜索你在其他聊天里发过的消息。仅可选择从这台 Mac 发出、已获准使用同一订阅和模型的消息。",
+  "Search other chats for messages sent from this Mac or another paired device to the same model using the same subscription account. Select and confirm both originals for each comparison.": "在其他聊天中搜索从这台 Mac 或其他已配对设备发出的消息。仅可选择已通过同一订阅账号发给同一模型的消息。每次比较前，请重新选择并确认两条原文。",
   "Search your messages": "搜索你发过的消息",
   "Selected [[1]] of 2": "已选 [[1]] / 2 条",
   "No other available messages match. Try different words.": "没有其他符合条件的消息，请换个搜索词。",
