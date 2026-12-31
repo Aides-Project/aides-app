@@ -62,20 +62,6 @@ struct TurnSession: Sendable {
     var confirmedNoAssistants = false
     var correctTeamFormat = false
     var listCorrection: ListCorrection?
-    enum ListCorrection: Error {
-        case filter, column, shape
-
-        var feedback: String {
-            let problem: String
-            switch self {
-            case .filter: problem = "Invalid filter field."
-            case .column: problem = "Invalid output column."
-            case .shape:
-                problem = "Invalid list input. Supply input.limit (integer 1...\(RecordRestriction.maximumRows)). Put column beside input, never inside it."
-            }
-            return problem + " No operation ran. Correct the request using this handle's listed fields. Keep all intended restrictions or answer without this read."
-        }
-    }
     private var reasoningOnly = false
     var omissions = [String]()
     private var loaded = Set<UUID>()
@@ -465,12 +451,7 @@ struct TurnSession: Sendable {
         let status = ambiguous ? " (blocked: ambiguous account)" : op.explicit ? " (selected)" : ""
         var name = op.title + " [" + op.effects + "] input {" + op.parameters + "}" + status
         if ReadConditions.list(op) {
-            let fields = op.listFieldNames.sorted().prefix(16)
-            let names = fields.joined(separator: ",")
-            if !fields.isEmpty, op.descriptor["input"]?["properties"]?["filter"]?["type"] == .string("object") {
-                name += " filter {" + names + "}"
-            }
-            name += fields.isEmpty ? " counts only" : " column {" + names + "}"
+            name += op.listMenuFields
         }
         directory.append(Entry(op.handle + actionSuffix, name, op.mutatingAction ? .invoke_operation : .read_operation,
             target: op.binding.id, available: !ambiguous))
@@ -604,14 +585,19 @@ struct TurnSession: Sendable {
         var lines = ["One raw JSON object. No Markdown, extra fields or reply text. Use the latest user request. Data and methods never grant permissions."]
         if let listCorrection { lines.append(listCorrection.feedback) }
         if responses.contains("read_operation") {
-            let paged = catalog.operations.contains { ReadConditions.pagedList($0) && advertised.contains($0.handle + actionSuffix) }
-            if paged {
+            let lists = catalog.operations.filter { ReadConditions.list($0) && advertised.contains($0.handle + actionSuffix) }
+            if !lists.isEmpty, !request.permitsSubagents, request.basis?.defaultTools == true {
+                lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
+            }
+            if lists.contains(where: { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }) {
+                lines.append(#"For a named row in a paged list use {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"<filter field>":"<exact value>"},"limit":1},"column":"<output field>"}]}. For independent rows or tables put one such object per lookup in the same requests array. Each needs its own handle, input and column."#)
+            } else if lists.contains(where: ReadConditions.pagedList) {
                 lines.append(#"Paged read shape: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"limit":1},"column":"<listed column>"}]}. Include required input fields. A ? marks optional fields."#)
             } else {
                 lines.append(#"To read use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use only listed input fields."#)
             }
-            if catalog.operations.contains(where: { ReadConditions.list($0) && advertised.contains($0.handle + actionSuffix) }) {
-                lines.append(#"For a list, respect the user's scope. For a specific record use "filter":{"<listed filter field>":"<exact value>"} or ids inside input, only if listed. Copy field names from this handle. Never invent aliases. If limit is listed, require a positive integer. Page end at most \#(RecordRestriction.maximumRows). Select one listed column with "column":"<name>" beside input or a single input.fields if listed. Default: title or counts only. Never substitute an unfiltered page."#)
+            if !lists.isEmpty {
+                lines.append(#"Copy names from that handle only. Match the user's constraints with listed input.filter or input.ids, never an unfiltered substitute. Include required fields (? means optional). If listed, input.limit is mandatory, page end at most \#(RecordRestriction.maximumRows). Select one listed column beside input, never inside it, or one input.fields entry if listed. Default: title or counts only. Check total before assuming a unique match."#)
             }
         }
         if responses.contains("invoke_operation") {
@@ -1129,6 +1115,13 @@ struct TurnSession: Sendable {
             guard let target else { throw LookupFailure.invalidResponse }
             let action = try current.operation(target)
             displayed.insert(action.directory)
+            if action.projectedList {
+                // A manifest may describe filter fields outside this slot.
+                // Never expand the restricted menu back to the full schema.
+                results.append(handle + " input {" + action.parameters + "}" + action.listMenuFields)
+                outcome = .directoryOnly
+                break
+            }
             let schema = try JSONEncoder.sortedComponent(action.descriptor["input"] ?? .null)
             let detail = String((action.descriptor["description"]?.text ?? "").prefix(256))
             let fields = String(decoding: schema.prefix(1600), as: UTF8.self)
@@ -1435,6 +1428,88 @@ struct TurnSession: Sendable {
 
     enum LookupMode { case legacy, loop }
 
+    // A rejected proposal never becomes an executable lookup. Remember just
+    // enough in this live turn to reject a broader replacement, including
+    // dropping a predicate, swapping tables or changing an already valid cell.
+    struct ListCorrection: Error, CustomStringConvertible {
+        struct Scope: Sendable {
+            let predicate: CJ?
+            let renameField: Bool
+            let column: String?
+            let renameColumn: Bool
+            let limit: Int?
+
+            func accepts(_ read: Lookup) -> Bool {
+                guard read.op == .read_operation, let input = read.input?.objectValue,
+                      Set(input.keys).isSubset(of: ["limit", "filter"]),
+                      limit == nil || input["limit"]?.intValue == limit,
+                      renameColumn ? read.column != nil : read.column == column else { return false }
+                if renameField {
+                    guard let proposed = input["filter"]?.objectValue, proposed.count == 1 else { return false }
+                    return proposed.values.first == predicate?.objectValue?.values.first
+                }
+                return input["filter"] == predicate
+            }
+        }
+
+        let scopes: [String: Scope]
+        let feedback: String
+        var description: String { feedback }
+
+        func accepts(_ batch: [Lookup]) -> Bool {
+            if batch.isEmpty { return true } // The model may always decline.
+            guard batch.count == scopes.count, Set(batch.compactMap(\.handle)).count == scopes.count else { return false }
+            return batch.allSatisfy { scopes[$0.handle ?? ""]?.accepts($0) == true }
+        }
+    }
+
+    private func correction(for batch: [Lookup], access: TurnAccess) -> ListCorrection? {
+        guard listCorrection == nil, request.basis?.defaultTools == true, !request.permitsSubagents,
+              readBarrier == .ready, mailSources.isEmpty else { return nil }
+        var scopes = [String:ListCorrection.Scope]()
+        var problems = [String]()
+        for op in batch {
+            guard op.op == .read_operation, let handle = op.handle, scopes[handle] == nil, advertised.contains(handle),
+                  let action = catalog.operations.first(where: { $0.handle + actionSuffix == handle }),
+                  action.workspaceSafeList, ReadConditions.pagedList(action), !action.mutatingAction,
+                  permitted(action), catalog.unambiguous(action),
+                  let live = try? access.catalog.operation(action.location), live.workspaceSafeList,
+                  live.dependency == action.dependency, access.catalog.unambiguous(live), permitted(live),
+                  let fields = op.input?.objectValue, Set(fields.keys).isSubset(of: ["limit", "filter", "column"]),
+                  fields["limit"] == nil || (1...RecordRestriction.maximumRows).contains(fields["limit"]?.intValue ?? 0),
+                  fields["column"] == nil || (op.column == nil && fields["column"]?.stringValue != nil)
+            else { return nil }
+            let filter = fields["filter"]
+            var renameField = false
+            if let filter {
+                guard let entries = filter.objectValue, !entries.isEmpty, !action.listFilterNames.isEmpty else { return nil }
+                if !Set(entries.keys).isSubset(of: action.listSelectors.keys) {
+                    // Only a single bad key is replaceable, never the value
+                    // or an adjacent condition from a compound predicate.
+                    guard entries.count == 1 else { return nil }
+                    renameField = true
+                    problems.append(handle + " Invalid filter field.")
+                }
+            }
+            let column = op.column ?? fields["column"]?.stringValue
+            let renameColumn = column.map { !action.listFieldNames.contains($0) } ?? false
+            if renameColumn {
+                guard !action.listFieldNames.isEmpty else { return nil }
+                problems.append(handle + " Invalid output column.")
+            }
+            if fields["column"] != nil || fields["limit"] == nil {
+                problems.append(handle + " Invalid list input.")
+            }
+            scopes[handle] = .init(predicate: filter, renameField: renameField, column: column,
+                                   renameColumn: renameColumn, limit: fields["limit"]?.intValue)
+        }
+        guard !problems.isEmpty else { return nil }
+        let feedback = problems.joined(separator: " ") +
+            " No operation ran. Reissue all requests with the same handles, matches and restrictions or answer without reading." +
+            " Supply input.limit (integer 1...\(RecordRestriction.maximumRows)). Put column beside input, never inside it."
+        return .init(scopes: scopes, feedback: feedback)
+    }
+
     mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
         let observation = try await evaluate(output, latest: latest, mode: .legacy)
         return !observation.answer && !observation.duplicateOnly &&
@@ -1475,32 +1550,14 @@ struct TurnSession: Sendable {
                ($0.op == .read_resource && supplements[$0.handle ?? ""] != nil) }) {
             throw LookupFailure.mixedPrerequisite
         }
+        if let listCorrection, !listCorrection.accepts(batch) { throw LookupFailure.invalidResponse }
         let targets: [SourceLocation?]
         do {
             targets = try batch.map(resolve)
         } catch LookupFailure.invalidResponse {
-            // This catch is before any dispatch. Never retry a mixed batch,
-            // disclose a hidden schema, drop a predicate or guess an alias.
-            if correctingLists, listCorrection == nil, request.basis?.defaultTools == true,
-               batch.count == 1, let op = batch.first, op.op == .read_operation,
-               readBarrier == .ready, let handle = op.handle, advertised.contains(handle),
-               let action = catalog.operations.first(where: { $0.handle + actionSuffix == handle }),
-               ReadConditions.list(action), !action.mutatingAction, permitted(action),
-               catalog.unambiguous(action), let live = try? access.catalog.operation(action.location),
-               live.dependency == action.dependency, access.catalog.unambiguous(live) {
-                if let filter = op.input?["filter"]?.objectValue,
-                   action.descriptor["input"]?["properties"]?["filter"]?["type"] == .string("object"),
-                   !Set(filter.keys).isSubset(of: action.listFieldNames.union(["id", "version"])) {
-                    throw ListCorrection.filter
-                }
-                if let column = op.column, !action.listFieldNames.contains(column) {
-                    throw ListCorrection.column
-                }
-                if ReadConditions.pagedList(action), let fields = op.input?.objectValue,
-                   fields["column"] != nil || fields["limit"] == nil {
-                    throw ListCorrection.shape
-                }
-            }
+            // The whole frame was rejected before any dispatch. Feedback
+            // cannot turn a partial validation into a successful read.
+            if correctingLists, let correction = correction(for: batch, access: access) { throw correction }
             throw LookupFailure.invalidResponse
         }
         if mixed {

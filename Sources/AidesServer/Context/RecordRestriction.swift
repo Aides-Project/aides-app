@@ -52,6 +52,45 @@ struct RecordRestriction: Sendable, Equatable {
     private let filtered: Bool
     private let exactTitle: String?
 
+    // Run the structural checks for every selector while resolving the
+    // entire batch. In particular an open "filter": object in an operation
+    // schema does not make arbitrary columns or value types permissible.
+    private static func checkPredicates(_ input: CJ, on action: ComponentContextRead) throws {
+        let invalid = LookupFailure.invalidResponse
+        let selectors = action.listSelectors
+        func check(_ name: String, _ value: CJ) throws {
+            guard let spec = selectors[name],
+                  value == .null || (try? ComponentSchema.check(value, spec)) != nil else { throw invalid }
+        }
+        let pairs = input["filter"]?.objectValue
+        if input["filter"] != nil {
+            guard let pairs, !pairs.isEmpty, pairs.count <= 16 else { throw invalid }
+            for (name, value) in pairs { try check(name, value) }
+        }
+        if let predicate = input["where"] {
+            guard let clauses = predicate.arrayValue, !clauses.isEmpty,
+                  clauses.count + (pairs?.count ?? 0) <= 16 else { throw invalid }
+            for clause in clauses {
+                guard clause.objectValue?.count == 3, let name = clause["field"]?.stringValue,
+                      let op = clause["op"]?.stringValue, let value = clause["value"] else { throw invalid }
+                switch op {
+                case "contains":
+                    guard selectors[name]?["type"] == .string("string"), selectors[name]?["format"] == nil,
+                          let text = value.stringValue, (1...256).contains(text.count) else { throw invalid }
+                case "eq", "ne": try check(name, value)
+                case "lt", "lte", "gt", "gte":
+                    guard value != .null else { throw invalid }
+                    try check(name, value)
+                default: throw invalid
+                }
+            }
+        }
+        if let sort = input["sort"] {
+            guard let name = sort.stringValue, selectors[name] != nil,
+                  input["descending"] == nil || input["descending"]?.boolValue != nil else { throw invalid }
+        } else if input["descending"] != nil { throw invalid }
+    }
+
     init(_ action: ComponentContextRead, input: CJ, column: String?, local: Bool) throws {
         let invalid = LookupFailure.invalidResponse
         guard ReadConditions.list(action), let stamp = action.revision,
@@ -79,22 +118,12 @@ struct RecordRestriction: Sendable, Equatable {
         guard input["offset"] == nil || input["offset"]?.intValue != nil,
               (0...(Self.maximumRows - limit)).contains(offset) else { throw invalid }
         if let ids = input["ids"] {
-            guard let list = ids.arrayValue, !list.isEmpty, list.count <= Self.maximumRows,
+            guard action.listSelectors["id"] != nil,
+                  let list = ids.arrayValue, !list.isEmpty, list.count <= Self.maximumRows,
                   list.allSatisfy({ $0.stringValue?.isEmpty == false }),
                   Set(ids.strings).count == list.count else { throw invalid }
         }
-        let names = action.listFieldNames.union(["id","version"])
-        if let predicate = input["filter"] {
-            guard let pairs = predicate.objectValue, !pairs.isEmpty,
-                  Set(pairs.keys).isSubset(of: names) else { throw invalid }
-        }
-        if let predicate = input["where"] {
-            guard let clauses = predicate.arrayValue, !clauses.isEmpty, clauses.count <= 16,
-                  clauses.allSatisfy({ names.contains($0["field"]?.stringValue ?? "") }) else { throw invalid }
-        }
-        if let sort = input["sort"] {
-            guard names.contains(sort.stringValue ?? "") else { throw invalid }
-        } else if input["descending"] != nil { throw invalid }
+        try Self.checkPredicates(input, on: action)
 
         // An additional predicate (including ids) changes the meaning of an
         // empty result. Never describe such a query as a title-only check.

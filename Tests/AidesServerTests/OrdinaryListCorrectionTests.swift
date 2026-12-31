@@ -118,7 +118,11 @@ struct OrdinaryListCorrectionTests {
             switch scenario {
             case .notList: handle = get.handle
             case .ungranted: handle = "oUnavailable"
-            case .staleHandle: handle = try #require(list?.handle) + "-expired"
+            case .staleHandle:
+                let shown = try #require(list?.handle)
+                // Keep a syntactically valid handle. Test the current menu,
+                // not the parser's byte-length ceiling.
+                handle = String(shown.dropLast()) + (shown.last == "1" ? "2" : "1")
             default: handle = try #require(list?.handle)
             }
             if !retry && scenario == .misplacedColumn {

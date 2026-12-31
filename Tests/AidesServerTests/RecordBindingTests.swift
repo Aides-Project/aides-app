@@ -7,7 +7,8 @@ struct RecordBindingTests {
     // Independent installations intentionally reuse the operation, collection,
     // record ids and titles. Only the receipt and note distinguish the source.
     func prepare(_ f: OperationFixture, _ question: String, only: String? = nil, lookup: Bool = true,
-                 paged: Bool = true, equalHues: Bool = false) async throws
+                 paged: Bool = true, equalHues: Bool = false, ordinary: Bool = false,
+                 readerFields: [String]? = nil) async throws
         -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -21,11 +22,13 @@ struct RecordBindingTests {
                 """
                 let pagination = paged ? #""offset":{"type":"integer"},"limit":{"type":"integer"},"# : ""
                 let required = paged ? #""limit""# : ""
+                let filter = readerFields == nil ? #"{"type":"object"}"# :
+                    #"{"type":"object","properties":{"title":{"type":"string"},"note":{"type":"string"}}}"#
                 let connector = """
                 {"datasets":[{"id":"badges","version":1,"collections":[{"id":"cards","schema":{"type":"object",
                  "properties":{"title":{"type":"string"},"note":{"type":"string"},"hue":{"type":"string"}}}}]}],
                  "operations":[{"id":"browse","name":"Browse","description":"List cards",
-                 "input":{"type":"object","properties":{\(pagination)"filter":{"type":"object"},
+                 "input":{"type":"object","properties":{\(pagination)"filter":\(filter),
                  "fields":{"type":"array","items":{"type":"string"}},"where":{"type":"array","items":{"type":"object"}},"ids":{"type":"array","items":{"type":"string"}}},
                  "required":[\(required)]},"output":{"type":"object"},"availability":["agent"],"effects":["read"],
                  "execution":{"adapter":"storage","collection":"cards","action":"list"}}]}
@@ -44,7 +47,15 @@ struct RecordBindingTests {
                 ]
                 state.components.datasets[data.id] = data
                 try state.bind(binding)
-                state.components.settings[binding.id] = .object(["dataset": .id(data.id), "operations": .array([.string("browse")])])
+                var settings: [String:CJ] = ["operations": .array([.string("browse")])]
+                if let readerFields {
+                    let slot = CJ.object(["dataset": .id(data.id), "permissions": .array([.string("read")]),
+                                          "fields": .object(["cards": .array(readerFields.map(CJ.string))])])
+                    settings["slots"] = .object(["badges": slot])
+                } else {
+                    settings["dataset"] = .id(data.id)
+                }
+                state.components.settings[binding.id] = .object(settings)
                 if only == nil || only == label { ids.append(binding.id) }
             }
             state.revise()
@@ -55,7 +66,15 @@ struct RecordBindingTests {
         pick.modelID = f.model.id
         pick.lookup = lookup
         pick.approved = selected
-        let claim = try await chat.submit(question, selection: pick)
+        let claim: ClaimedReply
+        if ordinary {
+            let input = NewMessage(text: question, modelID: f.model.id, approveCloud: false,
+                cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
+                toolkitMailAccountID: nil, selection: nil, expectedRoute: ChatModelRoute(f.model, in: (await live()).app),
+                requestID: UUID())
+            _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
+            claim = try #require(try await store.claimQueuedReply())
+        } else { claim = try await chat.submit(question, selection: pick) }
         let initial = await live()
         let pin = try #require(initial.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)

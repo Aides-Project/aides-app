@@ -62,6 +62,7 @@ struct TurnPreparation: Sendable {
         var turn: TurnSession
         let step: Int
         let clock: LookupClock
+        var listFeedback: AgentLoop.TeamFeedback?
     }
 
     func prepare(_ model: ModelProfile, state: ServerState) async throws -> ContextPlan {
@@ -117,6 +118,7 @@ struct TurnPreparation: Sendable {
                   pin.steering == active.turn.request.steering, state.context.mail[pin.taskID] == nil
             else { throw ObsoleteAttempt() }
             turn = active.turn
+            decision.listFeedback = active.listFeedback
         } else {
             do {
                 turn = try await TurnSession(pin, latest: latestState, work: claim.run, model: model,
@@ -134,6 +136,7 @@ struct TurnPreparation: Sendable {
                         turn.planningIncomplete = prior.degraded
                     }
                     decision.teamFeedback = prior.teamFeedback
+                    decision.listFeedback = prior.listFeedback
                 }
                 if hasActions { try await turn.continueActions(latest: latestState) }
             } catch let error as StorageError { throw ApprovalExpired(error) }
@@ -166,7 +169,15 @@ struct TurnPreparation: Sendable {
             try Task.checkCancellation()
             let latest = await latestState()
             guard latest.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
+            let priorSteering = turn.request.steering
             let steering = try turn.syncSteering(in: latest)
+            let repairingList = decision.listFeedback == .pending
+            if repairingList && (turn.listCorrection == nil || steering != priorSteering || steering.noLookup) {
+                // A restarted or amended attempt cannot establish that a new
+                // proposal still targets exactly the offered batch.
+                turn.planningIncomplete = true
+                break planning
+            }
             if try claim.reserveFinalAnswer(in: latest, for: model) {
                 turn.planningIncomplete = turn.needsLookup
                 break planning
@@ -256,6 +267,7 @@ struct TurnPreparation: Sendable {
                     continue
                 }
                 if decision.teamFeedback == .pending { decision.teamFeedback = .spent }
+                if repairingList { decision.listFeedback = .spent }
                 if pin.continuingTeam, !turn.subagentMenu.isEmpty,
                    SubagentProtocol.invalidChoiceEnvelope(result.output.text) {
                     // Failure precedes both interpreters. Discard the whole
@@ -271,12 +283,13 @@ struct TurnPreparation: Sendable {
                     decision.finish()
                     phase = .searching
                 } else {
+                    let canCorrect = decision.listFeedback == nil && !pin.permitsSubagents
                     #if DEBUG
                     let facts = try await ModelGateway.$currentCallID.withValue(result.id) {
-                        try await turn.evaluate(result.output.text, latest: latestState, correctingLists: true)
+                        try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect)
                     }
                     #else
-                    let facts = try await turn.evaluate(result.output.text, latest: latestState, correctingLists: true)
+                    let facts = try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect)
                     #endif
                     turn.listCorrection = nil
                     if facts.answer {
@@ -291,6 +304,7 @@ struct TurnPreparation: Sendable {
             } catch let problem as TurnSession.ListCorrection {
                 // The rejected frame is accounted. The next proposal, if
                 // affordable, has to pass full validation from scratch.
+                decision.listFeedback = .pending
                 turn.listCorrection = problem
                 phase = .gap
                 reason = .invalidLookup
@@ -301,6 +315,10 @@ struct TurnPreparation: Sendable {
                 phase = .gap
                 reason = .invalidLookup
             } catch is SteeringChanged {
+                if repairingList {
+                    turn.planningIncomplete = true
+                    break planning
+                }
                 // A stale proposal is not a lookup failure and must never
                 // trigger the automatic fallback or a fresh grant.
                 continue planning
@@ -314,7 +332,7 @@ struct TurnPreparation: Sendable {
                 turn = staged
                 guard decision.beginFallback() else { break }
                 turn.planningIncomplete = true
-                if !Self.noLocalProposal(error) {
+                if !repairingList && !Self.noLocalProposal(error) {
                     do { try await turn.fallback(after: error as? LookupFailure, latest: latestState) }
                     catch is SteeringChanged { continue planning }
                     catch let error as StorageError { throw ApprovalExpired(error) }
@@ -364,7 +382,7 @@ struct TurnPreparation: Sendable {
         final.trace.calls = lookups + 1
         if enabled, pin.ordinaryHostOffer != nil, pin.basis?.defaultTools == true,
            turn.needsLookup, !turn.planningIncomplete, turn.mailSources.isEmpty, turn.serviceReceipt == nil {
-            continuation = .init(turn: turn, step: step, clock: clock)
+            continuation = .init(turn: turn, step: step, clock: clock, listFeedback: decision.listFeedback)
         }
         return final
     }

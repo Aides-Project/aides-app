@@ -75,6 +75,9 @@ struct AgentLoop: Codable, Sendable {
     // No rejected bytes or selected jobs are carried forward.
     enum TeamFeedback: String, Codable, Sendable { case pending, spent }
     var teamFeedback: TeamFeedback?
+    // The rejected request and its target constraints are deliberately
+    // transient. A checkpoint may remember the attempt, never replay it.
+    var listFeedback: TeamFeedback?
     private(set) var misses = 0
     private(set) var finished = false
     private(set) var degraded = false

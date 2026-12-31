@@ -49,7 +49,14 @@ extension RecordBindingTests {
         let frame = try plan.input.reviewableText()
         #expect(!frame.contains("limit?:integer"))
         #expect(frame.components(separatedBy: "limit:integer").count >= 3)
-        #expect(plan.input.applicationInstructions.contains(#""input":{"limit":1}"#))
+        // The example must pass the actual envelope parser, including the
+        // filter inside input and the result column outside it.
+        let rules = plan.input.applicationInstructions
+        let start = try #require(rules.range(of: #"{"requests":[{"op":"read_operation""#)?.lowerBound)
+        let end = try #require(rules[start...].range(of: "}]}")?.upperBound)
+        let example = try #require(Lookup.parse(String(rules[start..<end])).first)
+        #expect(example.input?["limit"] == .int(1) && example.input?["filter"]?.objectValue?.count == 1)
+        #expect(example.column != nil && example.input?["column"] == nil)
         let handles = turn.offers.filter { $0.op == "read_operation" }.map(\.handle)
         try #require(handles.count == 2)
         let requests = handles.map { #"{"op":"read_operation","handle":"\#($0)","input":{"limit":1,"offset":2}}"# }

@@ -48,6 +48,24 @@ struct ComponentContextRead: Sendable {
     var connectorName: String?
     // Schema names only. Never infer a field or title from stored rows.
     var listFieldNames = Set<String>()
+    // The same slot projection used by the storage gateway. Keep scalar
+    // schemas for preflight, never row contents or the dataset itself.
+    var listSelectors: [String:CJ] = [:]
+    var projectedList = false
+    var listFilterNames: Set<String> {
+        guard let filter = descriptor["input"]?["properties"]?["filter"],
+              filter["type"] == .string("object") else { return [] }
+        if let properties = filter["properties"]?.objectValue {
+            return listFieldNames.intersection(properties.keys)
+        }
+        return filter["additionalProperties"] == .bool(false) ? [] : listFieldNames
+    }
+    var listMenuFields: String {
+        let filters = listFilterNames.sorted().prefix(16)
+        let columns = listFieldNames.sorted().prefix(16)
+        let selectors = filters.isEmpty ? "" : " input.filter {" + filters.joined(separator: ",") + "}"
+        return selectors + (columns.isEmpty ? " counts only" : " output column {" + columns.joined(separator: ",") + "}")
+    }
     var localAreaList = false
     var workspaceSafeList = false
     // Host-only identity. A binding can own multiple slots and a dataset
@@ -205,12 +223,6 @@ struct ComponentContextRead: Sendable {
             // underlying endpoint accepts a request without one.
             let paged = execution["adapter"] == .string("storage") &&
                 execution["action"] == .string("list") && ReadConditions.acceptsPageSize(op)
-            let inputKeys = keys.keys.sorted()
-            let ordered = paged ? ["limit"] + inputKeys.filter { $0 != "limit" } : inputKeys
-            let fields = ordered.prefix(16).map { key in
-                let required = (paged && key == "limit") || schema?["required"]?.strings.contains(key) == true
-                return key + (required ? ":" : "?:") + (keys[key]?["type"]?.text ?? "")
-            }
             let extras = ["aliases","keywords","examples"].flatMap { op[$0]?.strings ?? [] }
             if !local {
                 let visible = CJ.object(["title": .string(title), "schema": schema ?? .null,
@@ -223,16 +235,21 @@ struct ComponentContextRead: Sendable {
             let revision: Int?
             var storageDataset: UUID?
             var fieldNames = Set<String>()
+            var selectors = [String:CJ]()
+            var projected = false
             if execution["adapter"] == .string("storage") {
-                let dataset = try? state.grantedDataset(binding, execution: execution)
-                revision = dataset?.revision
-                storageDataset = dataset?.id
+                let access = try state.storageAccess(binding, execution: execution)
+                let dataset = access.dataset
+                revision = dataset.revision
+                storageDataset = dataset.id
                 if execution["action"] == .string("list"),
                    let id = execution["collection"]?.text,
-                   let collection = dataset?.definition["collections"]?.list.first(where: { $0["id"]?.text == id }),
-                   let properties = collection["schema"]?["properties"]?.objectValue {
+                   let collection = dataset.definition["collections"]?.list.first(where: { $0["id"]?.text == id }) {
+                    projected = access.projection != nil
+                    let properties = collection["schema"]?["properties"]?.objectValue ?? [:]
                     fieldNames = Set(properties.compactMap { key, shape -> String? in
-                        guard key != "id", key != "version", !key.isEmpty, key.utf8.count <= 64,
+                        guard access.projection?.contains(key) != false,
+                              key != "id", key != "version", !key.isEmpty, key.utf8.count <= 64,
                               ["string","integer","number","boolean"].contains(shape["type"]?.text ?? ""),
                               key.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
                               local || (try? CloudBoundary.validate(key)) != nil else { return nil }
@@ -243,16 +260,27 @@ struct ComponentContextRead: Sendable {
                         }
                         return key
                     })
+                    selectors = properties.filter { fieldNames.contains($0.key) }
+                    if access.projection?.contains("id") != false {
+                        selectors["id"] = properties["id"] ?? .object(["type": .string("string")])
+                    }
+                    selectors["version"] = .object(["type": .string("integer")])
                 }
             } else if execution["adapter"] == .string("javascript") {
                 let revisions = try state.datasetRevisions(binding)
                 revision = Int(try TaskBasis.fingerprint(revisions).prefix(15), radix: 16)
             } else { revision = nil }
+            let inputKeys = keys.keys.filter { !projected || $0 != "ids" || selectors["id"] != nil }.sorted()
+            let ordered = paged ? ["limit"] + inputKeys.filter { $0 != "limit" } : inputKeys
+            let fields = ordered.prefix(16).map { key in
+                let required = (paged && key == "limit") || schema?["required"]?.strings.contains(key) == true
+                return key + (required ? ":" : "?:") + (keys[key]?["type"]?.text ?? "")
+            }
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
                 title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
-                connectorName: connector?.name, listFieldNames: fieldNames,
+                connectorName: connector?.name, listFieldNames: fieldNames, listSelectors: selectors, projectedList: projected,
                 localAreaList: local && basis?.permitsAreaTool(binding.id) == true && account == nil &&
                     !privateDataset && execution["adapter"] == .string("storage") && execution["action"] == .string("list"),
                 workspaceSafeList: basis?.permitsAreaTool(binding.id) == true && account == nil &&

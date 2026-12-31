@@ -41,13 +41,17 @@ struct Lookup: Codable, Sendable {
     static func parse(_ output: String) throws -> [Lookup] {
         let data = Data(output.utf8)
         let invalid = StorageError("Invalid lookup response")
-        guard data.count <= 4096, let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        // Reject ambiguous members (including escaped aliases) before a
+        // dictionary or a typed decoder could select one of the values.
+        guard data.count <= 4096,
+              let object = try ComponentJSONDocument.decode(data, path: "lookup").objectValue,
               object.count == 1 else { throw invalid }
-        if object["action"] as? String == "answer" { return [] }
-        guard let reads = object["requests"] as? [[String: Any]],
-              LookupLimits.batchSize.contains(reads.count) else { throw invalid }
-        return try reads.map { read in
-            let item = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: read))
+        if object["action"] == .string("answer") { return [] }
+        guard let reads = object["requests"]?.arrayValue, LookupLimits.batchSize.contains(reads.count),
+              let items = try JSONDecoder().decode([String:[Self]].self, from: data)["requests"],
+              items.count == reads.count else { throw invalid }
+        return try zip(items, reads).map { item, raw in
+            guard let read = raw.objectValue else { throw invalid }
             let keys: Set<String>
             switch item.op {
             case .search_workspace:
@@ -89,7 +93,7 @@ struct Lookup: Codable, Sendable {
                     keys = ["op", "handle", "input", "column"]
                 } else { keys = ["op", "handle", "input"] }
             case .query_records:
-                guard let filter = read["filter"] as? [String: Any],
+                guard let filter = read["filter"]?.objectValue,
                       Set(filter.keys).isSubset(of: ["operation", "field", "equals"]),
                       let typed = item.filter, typed.field.count <= 64, (typed.equals ?? "").count <= 120 else { throw invalid }
                 keys = ["op", "handle", "filter"]
