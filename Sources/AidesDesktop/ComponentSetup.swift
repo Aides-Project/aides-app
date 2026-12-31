@@ -185,7 +185,7 @@ struct ComponentSetupFlow: View {
                 }
                 CenterArt(entry: artworkEntry, kind: "color", size: 24, fallback: target.icon)
                 PageHeading(target.name, description: target.subtitle(area: area?.name))
-            }.padding(20)
+            }.padding(DesktopSurface.pageInset)
             Divider()
             if let area, target.valid(in: workspace) {
                 ComponentSettings(workspace: workspace, areaID: area.id, installationID: target.id.uuidString,
@@ -200,9 +200,7 @@ struct ComponentSetupFlow: View {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
                         SettingsDetail(L10n.text("Workspace host"), value: workspace.componentHostName)
                             .accessibilityIdentifier("setup-workspace-host")
-                        Text(ccText("Choose where to use this component. Review actions and data before enabling it.",
-                                    "选择使用此组件的领域，启用前可核对操作和数据。"))
-                            .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                        ComponentSettingText(ccText("Review actions and data before enabling.", "启用前可核对操作与数据。"), .detail)
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
                                 HStack(spacing: 10) {
@@ -221,7 +219,7 @@ struct ComponentSetupFlow: View {
                         }
                         .buttonStyle(.desktopFlat)
                         .accessibilityIdentifier("setup-new-area")
-                    }.padding(20)
+                    }.padding(DesktopSurface.pageInset)
                 }
             }
             Divider()
@@ -232,7 +230,7 @@ struct ComponentSetupFlow: View {
                 if let primary, primary.area == area?.id, primary.target == target, target.valid(in: workspace) {
                     primary.button.disabled(blocked)
                 }
-            }.padding(16)
+            }.padding(12)
         }
         .buttonStyle(.desktopFlat)
         .sheet(isPresented: $creating) {

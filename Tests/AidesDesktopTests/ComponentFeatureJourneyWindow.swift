@@ -15,12 +15,15 @@ import Testing
     let names = ["connector", "skill", "view", "widget"]
 
     init(_ peer: FeatureJourneyPeer, client: ComponentClient, folder: URL,
-         dark: Bool, scale: Int, preferences: UserDefaults) throws {
+         dark: Bool, scale: Int, preferences: UserDefaults, width: CGFloat? = nil, ui: Int? = nil,
+         surface: AnyView? = nil) throws {
         self.folder = folder
         self.scale = scale
         let target = try peer.target()
         let content: AnyView
-        if peer.scenario == .pending {
+        if let surface {
+            content = surface
+        } else if peer.scenario == .pending {
             // Inject service-side approval separately from the selected values.
             let services = ComponentCapabilityServices(["youtubepublic": .approval, "youtube": .approval])
             content = AnyView(Form {
@@ -28,14 +31,14 @@ import Testing
                     ComponentActivationSection(workspace: peer.workspace, client: client, item: peer.item,
                         target: target, open: nil, services: services, pending: [])
                 }
-            }.formStyle(.desktopSettings))
+            }.formStyle(.desktopSettings).componentSettingsStyle())
         } else {
             content = AnyView(ComponentSettings(workspace: peer.workspace, setup: target,
                                                 client: client, requireMember: true))
         }
         let tall = peer.scenario == .pending
-        let bounds = NSRect(x: 0, y: 0, width: dark ? 510 : 880, height: tall ? 1580 : 1160)
-        let typography = DesktopTypography(ui: dark ? 16 : 15)
+        let bounds = NSRect(x: 0, y: 0, width: width ?? (dark ? 510 : 880), height: tall ? 1580 : 1160)
+        let typography = DesktopTypography(ui: ui ?? (dark ? 16 : 15))
         let root = content
             .frame(width: bounds.width, height: bounds.height)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -133,6 +136,15 @@ import Testing
         // Backing pixels are the actual test Mac's, displayScale is injected.
         let suffix = "-layout\(scale)x-backing\(Int(window.backingScaleFactor))x.png"
         try bytes.write(to: folder.appending(path: name + suffix))
+    }
+
+    func node(_ id: String) -> AnyObject? {
+        nodes.first { $0.accessibilityIdentifier?() == id }
+    }
+
+    func press(_ id: String, at location: Testing.SourceLocation = #_sourceLocation) throws {
+        let item = try #require(node(id), "Missing \(id)", sourceLocation: location)
+        try #require(item.accessibilityPerformPress?() == true, "Could not press \(id)", sourceLocation: location)
     }
 
     func filter(_ text: String, count: Int, groups expected: [String]) async throws {
@@ -315,6 +327,203 @@ extension ComponentFeatureJourneyTests {
                 #expect(surface.save == nil)
                 #expect(peer.writes.isEmpty)
             }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FEATURE_JOURNEY_DIR"] != nil))
+    func narrowFeatureControlsAndClearDoNotEditTheDraft() async throws {
+        try await exercise { folder, prefs, dark in
+            let peer = try FeatureJourneyPeer()
+            let client = await peer.client()
+            let page = try FeatureJourneyWindow(peer, client: client, folder: folder, dark: dark,
+                                                 scale: 2, preferences: prefs, width: 390, ui: 20)
+            defer { page.window.close() }
+            let suffix = dark ? "-zh-dark" : "-en-light"
+            try await page.wait("compact") { page.groups == page.names && page.switches.count == 9 }
+            try page.verifyLayout()
+            try page.capture("compact" + suffix)
+            try await page.filter("not-a-feature", count: 0, groups: [])
+            try page.capture("no-match" + suffix)
+            try await page.clear(count: 9)
+            try await page.filter(ccText("YouTube channel", "YouTube 频道"), count: 3, groups: ["connector"])
+            try page.capture("source" + suffix)
+            #expect(peer.writes.isEmpty)
+            #expect(page.save == nil)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FEATURE_JOURNEY_DIR"] != nil))
+    func disclosuresRemainScopedToTheEntryAcrossFilteringAndCancel() async throws {
+        try await exercise { folder, prefs, dark in
+            let peer = try FeatureJourneyPeer()
+            let client = await peer.client()
+            let page = try FeatureJourneyWindow(peer, client: client, folder: folder, dark: dark,
+                                                 scale: 2, preferences: prefs, width: 390, ui: 20)
+            defer { page.window.close() }
+            let suffix = dark ? "-zh-dark" : "-en-light"
+            try await page.wait("compact-expansion") { page.groups == page.names && page.switches.count == 9 }
+            let view = "activation-advanced-view:uploads"
+            let widget = "activation-advanced-widget:uploads"
+            let first = try #require(page.node(view))
+            let other = try #require(page.node(widget))
+            func title(_ node: AnyObject) -> String { node.accessibilityLabel?() ?? node.accessibilityTitle?() ?? "" }
+            #expect(title(first).contains(ccText("Recent uploads", "最近上传")))
+            #expect(title(first) != title(other))
+
+            let binding = try #require(peer.bindings.first { $0.activationKey == "view:uploads" })
+            let edit = "edit-binding-" + binding.fieldID
+            try page.press(view)
+            try await page.wait("expanded") { page.node(edit) != nil }
+            try await page.filter(ccText("Recent uploads", "最近上传"), count: 2, groups: ["view", "widget"])
+            #expect(page.node(edit) != nil)
+            try page.capture("same-name-expanded" + suffix)
+            try await page.filter(ccText("YouTube channel", "YouTube 频道"), count: 3, groups: ["connector"])
+            try page.press("activation-permissions-connector:youtube")
+            try await page.wait("permissions") { page.labels.contains("subscriptions") }
+            try page.capture("permissions" + suffix)
+            try page.press("activation-permissions-connector:youtube")
+            try page.press("activation-advanced-connector:youtube")
+            let channel = try #require(peer.bindings.first { $0.activationKey == "connector:youtube" })
+            try await page.wait("sources") { page.node("edit-binding-" + channel.fieldID) != nil }
+            try page.capture("sources" + suffix)
+
+            try await page.filter(ccText("Plan a YouTube playlist", "规划 YouTube 播放列表"), count: 1, groups: ["skill"])
+            try page.press("activation-advanced-skill:youtube")
+            try await page.wait("skill-help") {
+                page.labels.contains(L10n.text("Type / in a new chat in this Area to choose a skill."))
+            }
+            try page.capture("skill-expanded" + suffix)
+            try await page.filter(ccText("Recent uploads", "最近上传"), count: 2, groups: ["view", "widget"])
+            try page.press(edit)
+            try await page.wait("editing") { page.node("component-binding-cancel") != nil }
+            try page.capture("binding" + suffix)
+            try page.press("component-binding-cancel")
+            try await page.wait("returned") { page.node(edit) != nil }
+            try page.press(view)
+            try await page.wait("collapsed") { page.node(edit) == nil }
+            #expect(page.switches.map(\.state) == [.on, .on])
+            #expect(peer.writes.isEmpty && page.save == nil)
+            #expect(peer.previews.allSatisfy { $0["intent"]?["enabled"] == nil })
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FEATURE_JOURNEY_DIR"] != nil))
+    func firstJoinAndAccountOnlySurfacesKeepSeparateActions() async throws {
+        try await exercise { folder, prefs, dark in
+            let peer = try FeatureJourneyPeer(.skill)
+            peer.item = peer.item.updating("memberAreas", .array([]))
+            peer.bindings = []
+            // A single available Area immediately opens setup, skipping the chooser.
+            peer.workspace.state.areas.append(Area(name: "Design", icon: .book, sortOrder: 1))
+            let client = await peer.client()
+            let suffix = dark ? "-zh-dark" : "-en-light"
+            let target = try peer.target()
+            @MainActor func window(_ content: some View) throws -> FeatureJourneyWindow {
+                try FeatureJourneyWindow(peer, client: client, folder: folder, dark: dark, scale: 2,
+                                         preferences: prefs, width: dark ? 510 : 720, ui: dark ? 20 : 13,
+                                         surface: AnyView(content))
+            }
+            let chooser = try window(ComponentSetupFlow(workspace: peer.workspace, target: target,
+                close: {}, open: { _, _ in Issue.record("Unexpected destination") }))
+            defer { chooser.window.close() }
+            try await chooser.wait("choose-area") { chooser.node("setup-new-area") != nil }
+            try chooser.capture("choose-area" + suffix)
+            #expect(chooser.save == nil)
+            var closed = false
+            let join = try window(AreaJoinReview(workspace: peer.workspace, area: peer.area, client: client,
+                                                item: peer.item, added: { Issue.record("Unexpected join") },
+                                                close: { closed = true }))
+            defer { join.window.close() }
+            try await join.wait("area-join") { join.save != nil && join.search != nil && join.switches.count == 1 }
+            #expect(join.nodes.filter { $0.accessibilityIdentifier?() == "activation-confirm" }.count == 1)
+            #expect(join.labels.contains(ccText("Add and enable", "加入并启用")))
+            #expect(join.labels.contains(ccText("Area: Coding", "领域　Coding")))
+            try join.capture("area-join" + suffix)
+            try join.press("area-join-cancel")
+            try await join.wait("cancel-join") { closed }
+            let accounts = try window(ComponentSettings(workspace: peer.workspace, accountsFor: peer.item, client: client))
+            defer { accounts.window.close() }
+            try await accounts.wait("accounts") { accounts.labels.contains(L10n.text("Connected accounts")) }
+            #expect(accounts.save == nil && accounts.search == nil && accounts.switches.isEmpty)
+            try accounts.capture("accounts-only" + suffix)
+            #expect(peer.writes.isEmpty)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_FEATURE_JOURNEY_DIR"] != nil))
+    func disablingDoesNotSendAnEditedOutOfRangeValue() async throws {
+        try await exercise { folder, prefs, dark in
+            let peer = try FeatureJourneyPeer(.skill)
+            let schema = ComponentJSON.object(["type": .string("object"), "properties": .object([
+                "threshold": .object(["type": .string("integer"), "maximum": .number(30),
+                                      "title": .string(ccText("Threshold", "阈值"))])
+            ])])
+            peer.item = peer.item.updating("entryConfigurations", .object(["skill.youtube": schema]))
+            let entry = try #require(peer.item["manifest"]?.items("skills").first)
+            let initial = try #require(peer.bindings.first)
+                .updating("configuration", .object(["threshold": .number(12)]))
+                .updating("name", .string("Channel"))
+            var saved = initial
+            let client = ComponentClient(area: peer.area.id) { fields in
+                let revision = ComponentJSON.number(Double(peer.revision))
+                switch fields["action"] {
+                case .string("catalog"):
+                    return .object(["workspaceID": .string(peer.scope.uuidString), "areaEnabled": .bool(true),
+                                    "memberships": .bool(true), "revision": revision, "installations": .array([peer.item]),
+                                    "bindings": .array([saved])])
+                case .string("revision"): return .object(["revision": revision])
+                case .string("bind"):
+                    let value = try #require(fields["binding"])
+                    peer.writes.append(value)
+                    #expect(fields["revision"] == revision)
+                    #expect(value["id"] == initial["id"] && value["version"] == initial["version"])
+                    saved = value.updating("version", .number(2))
+                    peer.revision += 1
+                    return .object([:])
+                default: throw ServerError.invalidResponse
+                }
+            }
+            await client.refresh()
+            let session = try #require(ComponentBindingSession(client: client, revision: peer.revision, item: peer.item,
+                                                               entry: entry, kind: "skill", existing: initial))
+            var closed = false
+            let editor = ComponentBindingEditor(workspace: peer.workspace, client: client, revision: session.revision,
+                item: peer.item, entry: entry, draft: session.draft, close: { closed = true })
+            let page = try FeatureJourneyWindow(peer, client: client, folder: folder, dark: dark, scale: 2,
+                                                 preferences: prefs, width: 390, ui: 20, surface: AnyView(editor))
+            defer { page.window.close() }
+            let save = "component-binding-save"
+            try await page.wait("initial-binding") { page.node(save)?.isAccessibilityEnabled?() == true }
+            @MainActor func change(_ number: String) async throws {
+                let edit = ccText("Edit Threshold", "编辑阈值")
+                let button = try #require(page.nodes.first {
+                    $0.accessibilityRole?() == .button && ($0.accessibilityLabel?() == edit || $0.accessibilityTitle?() == edit)
+                })
+                try #require(button.accessibilityPerformPress?() == true)
+                try await page.wait("edit-threshold") { page.search != nil }
+                let field = try #require(page.search)
+                try #require(page.window.makeFirstResponder(field))
+                let text = try #require(field.currentEditor() as? NSTextView)
+                text.insertText(number, replacementRange: NSRange(location: 0, length: text.string.utf16.count))
+                try #require(page.window.makeFirstResponder(nil))
+                try await page.wait("commit-threshold") { page.labels.contains(number) }
+            }
+            try await change("31")
+            try await page.wait("invalid") { page.node(save)?.isAccessibilityEnabled?() == false }
+            let enabled = try #require(page.switches.first)
+            try #require(enabled.state == .on)
+            _ = enabled.accessibilityPerformPress()
+            try await page.wait("disabled-invalid") { enabled.state == .off }
+            #expect(page.node(save)?.isAccessibilityEnabled?() == false)
+            try page.capture(dark ? "invalid-zh" : "invalid-en")
+            #expect(peer.writes.isEmpty)
+            try await change("30")
+            try await page.wait("valid") { page.node(save)?.isAccessibilityEnabled?() == true }
+            try page.press(save)
+            try await page.wait("binding-saved") { closed && peer.writes.count == 1 }
+            #expect(saved["enabled"] == .bool(false))
+            #expect(saved["configuration"] == .object(["threshold": .number(30)]))
+            #expect(client.bindings == [saved])
         }
     }
 

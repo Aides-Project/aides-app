@@ -49,6 +49,8 @@ struct ComponentFeatureRow: View {
     let query: String
     let allowsSwitching: Bool
     let update: (String, String, ComponentJSON) -> Void
+    var disclosure: ComponentFeatureExpansion?
+    var sharedReason = false
 
     private var row: ComponentJSON { choices.row }
     private var group: ComponentCapabilityGroup? { summary.group(for: row) }
@@ -70,7 +72,8 @@ struct ComponentFeatureRow: View {
         } else if row.text("reason") != "binding" {
             ComponentFeatureLine(
                 title: choices.inlineName(servicePending: group?.id == "approval"), selected: !choices.switchedOff,
-                identifier: "activation-" + row.activationKey, hint: group?.title,
+                identifier: "activation-" + row.activationKey, reason: sharedReason ? nil : group?.title,
+                hint: sharedReason ? group?.title : nil, disclosure: disclosure,
                 editable: allowsSwitching && choices.editable && group?.serviceBlocked != true
             ) { on in
                 update("enabled", row.activationKey, .bool(on))
@@ -90,7 +93,7 @@ private struct ComponentFeatureOperations<Content: View>: View {
         let options = choices.visibleOptions(query)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(options, id: \.fieldID) { option in
-                if option.fieldID != options.first?.fieldID { ComponentFeatureSeparator() }
+                if option.fieldID != options.first?.fieldID { ComponentSettingSeparator() }
                 content(option)
             }
         }
@@ -103,36 +106,82 @@ private struct ComponentFeatureLine: View {
     let identifier: String
     var reason: String?
     var hint: String?
+    var disclosure: ComponentFeatureExpansion?
     var editable = false
     var changed: ((Bool) -> Void)?
 
     var body: some View {
         if let selected {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: title).desktopUIFont(.body, weight: .regular)
-                    if let reason {
-                        Text(verbatim: reason).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                toggle(selected)
+                if let reason {
+                    ComponentSettingText(reason, .detail).accessibilityHidden(true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                Toggle(isOn: Binding(get: { selected }, set: { value in
-                    guard editable, value != selected else { return }
-                    changed?(value)
-                })) { Text(verbatim: title) }
-                    .toggleStyle(.switch).labelsHidden().fixedSize()
-                    .disabled(!editable || changed == nil)
-                    .accessibilityLabel(Text(verbatim: title))
-                    .accessibilityHint(Text(verbatim: [reason, hint].compactMap { $0 }.joined(separator: "\n")))
-                    .accessibilityIdentifier(identifier)
             }
-            .frame(maxWidth: .infinity)
         } else {
-            SettingsDetail(title, value: L10n.text("Unknown"))
+            SettingsDetail(title, value: ccText("Not verified", "无法核实"))
                 .accessibilityIdentifier(identifier)
         }
+    }
+
+    @ViewBuilder private func toggle(_ selected: Bool) -> some View {
+        let control = Toggle(isOn: Binding(get: { selected }, set: { value in
+            guard editable, value != selected else { return }
+            changed?(value)
+        })) { Text(verbatim: title) }
+            .toggleStyle(.switch).labelsHidden().fixedSize()
+            .disabled(!editable || changed == nil)
+            .accessibilityLabel(Text(verbatim: title))
+            .accessibilityHint(Text(verbatim: [reason, hint].compactMap { $0 }.joined(separator: "\n")))
+            .accessibilityIdentifier(identifier)
+        if let disclosure {
+            // Wrap only the disclosure. Keep a single native control for each
+            // action, including while changing the font size or window width.
+            HStack(alignment: .top, spacing: 16) {
+                SettingsPairLayout(stackedSpacing: 8) {
+                    ComponentSettingText(title).accessibilityHidden(true).frame(minHeight: 28)
+                    disclosure.button
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                control.frame(minHeight: 28)
+            }
+        } else {
+            ComponentSettingRow {
+                ComponentSettingText(title).accessibilityHidden(true)
+            } control: { control }
+        }
+    }
+}
+
+struct ComponentFeatureExpansion: View {
+    let settings: ComponentEntrySettings
+    @Binding var draft: ComponentEntryDraft
+    let title: String
+    let name: String
+    let key: String
+
+    var button: some View {
+        ComponentDisclosureButton(title: title, isExpanded: $draft.expanded)
+            .accessibilityLabel(Text(verbatim: title + ", " + name))
+            .accessibilityIdentifier("activation-advanced-" + key)
+    }
+
+    @ViewBuilder var details: some View {
+        if draft.expanded { settings.padding(.leading, 20) }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $draft.expanded) {
+            settings
+        } label: {
+            let unsaved = ccText("Unsaved changes", "待保存")
+            HStack(spacing: 8) {
+                Text(verbatim: title)
+                if draft.dirty { ComponentSettingText(unsaved, .detail) }
+            }
+            .accessibilityLabel(Text(verbatim: title + ", " + name + (draft.dirty ? ", " + unsaved : "")))
+        }
+        .componentSecondaryDisclosure(identifier: "activation-advanced-" + key)
     }
 }
 
@@ -187,19 +236,18 @@ struct ReadOnlyComponentFeatureRow: View {
         let bindings = ComponentSavedFeature.bindings(in: client.bindings, item: item, area: client.area, row: row)
         VStack(alignment: .leading, spacing: 0) {
             if choices.isSource && !choices.options.isEmpty {
-                Text(verbatim: choices.name).desktopUIFont(.callout, weight: .medium)
-                    .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
-                    .padding(.bottom, 6)
+                ComponentSettingText(choices.name, .source)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.bottom, 8)
             }
             if bindings.isEmpty {
                 saved(choices, selection: .init(binding: nil))
             } else {
                 ForEach(bindings, id: \.fieldID) { binding in
-                    if binding.fieldID != bindings.first?.fieldID { ComponentFeatureSeparator() }
+                    if binding.fieldID != bindings.first?.fieldID { ComponentSettingSeparator() }
                     let source = client.bindingSource(binding, workspace: workspace)
                     if !source.isEmpty {
-                        Text(verbatim: source).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                        ComponentSettingText(source, .source).padding(.bottom, 4)
                     }
                     saved(choices, selection: .init(binding: binding),
                           suffix: bindings.count > 1 ? "-" + binding.fieldID : "")
@@ -213,8 +261,7 @@ struct ReadOnlyComponentFeatureRow: View {
         let key = "activation-" + row.activationKey
         if choices.isSource && !choices.options.isEmpty {
             if let note = selection.note {
-                Text(verbatim: note).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                ComponentSettingText(note, .detail).padding(.bottom, 8)
             }
             ComponentFeatureOperations(choices: choices, query: query) { option in
                 let selected = selection.selected(operation: option.fieldID)

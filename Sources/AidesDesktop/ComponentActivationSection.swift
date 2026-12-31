@@ -170,10 +170,10 @@ struct ComponentActivationSection: View {
                 summary(review, projection: capabilities).disabled(loading || writing || changed || failure != nil)
             } else if valid, joined, !loading, !writing, !changed, writeFailure == nil,
                       !client.supportsFeatureSwitches || incompatiblePreview || failure != nil {
-                ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
-                    VStack(alignment: .leading, spacing: 6) {
+                ComponentFeatureGroups(item: item, rows: nil, query: query) { row, _ in
+                    VStack(alignment: .leading, spacing: 8) {
                         ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
-                        advancedSettings(row)
+                        expansion(row)
                     }
                 }
             }
@@ -194,6 +194,7 @@ struct ComponentActivationSection: View {
         }
         .sheet(item: $account) { choice in
             ComponentAccountEditor(workspace: workspace, client: client, revision: choice.revision, item: item, entry: choice.entry)
+                .componentSettingsStyle()
                 .buttonStyle(.desktopFlat)
         }
         .sheet(item: $source) { selection in
@@ -205,13 +206,11 @@ struct ComponentActivationSection: View {
         }
     }
 
-    @ViewBuilder private func advancedSettings(_ row: ComponentJSON) -> some View {
-        if let settings = advanced?(row), let draft = settings.storedDraft {
-            DisclosureGroup(ccText("Sources and advanced settings", "来源与高级设置"), isExpanded: draft.expanded) {
-                settings
-            }
-            .accessibilityIdentifier("activation-advanced-" + row.activationKey)
-        }
+    private func expansion(_ row: ComponentJSON) -> ComponentFeatureExpansion? {
+        guard let settings = advanced?(row), let draft = settings.storedDraft,
+              let title = settings.disclosureTitle else { return nil }
+        return ComponentFeatureExpansion(settings: settings, draft: draft, title: title,
+                                         name: ComponentActivationCopy.title(row, item: item), key: row.activationKey)
     }
 
     private func canConfirm(_ selection: ComponentActivationReview) -> Bool {
@@ -328,8 +327,8 @@ struct ComponentActivationSection: View {
             Text(verbatim: unresolved.map { ComponentActivationCopy.name($0, item: item) }.joined(separator: ccText(", ", "、")))
         }
         if needsSave { reviewChanges }
-        ComponentFeatureGroups(item: item, rows: rows, query: query) { row in
-            featureRow(row, query: query, projection: projection)
+        ComponentFeatureGroups(item: item, rows: rows, query: query, summary: projection) { row, sharedReason in
+            featureRow(row, query: query, projection: projection, sharedReason: sharedReason)
         }
         if joined, let open, !dirty, !writing, !loading, failure == nil, writeFailure == nil, query.isEmpty {
             let destinations = projection.active.filter { ["view", "widget"].contains($0.text("kind")) }
@@ -348,7 +347,7 @@ struct ComponentActivationSection: View {
     @ViewBuilder private var reviewChanges: some View {
         let changes = ComponentActivationReceiptImpact.changing(rows)
         VStack(alignment: .leading, spacing: 6) {
-            if let area = workspace.state.areas.first(where: { $0.id == client.area }) {
+            if areaJoinCompletion == nil, let area = workspace.state.areas.first(where: { $0.id == client.area }) {
                 SettingsDetail(L10n.text("Area"), value: area.name)
             }
             if !workspace.isLocalMode {
@@ -424,19 +423,28 @@ struct ComponentActivationSection: View {
         }
     }
 
-    @ViewBuilder private func featureRow(_ row: ComponentJSON, query: String, projection: ComponentCapabilitySummary) -> some View {
+    @ViewBuilder private func featureRow(_ row: ComponentJSON, query: String, projection: ComponentCapabilitySummary, sharedReason: Bool) -> some View {
         let model = ComponentFeatureChoices(row: row, item: item)
         let group = projection.group(for: row)
         let selectSource = row.text("reason") == "binding" || intent["bindings"]?[row.activationKey] != nil
-        VStack(alignment: .leading, spacing: 6) {
+        let disclosure = expansion(row)
+        let inline = !model.isSource && row.text("reason") != "binding"
+        VStack(alignment: .leading, spacing: 8) {
+            // One shared reason under the source. Other features carry their own
+            // status beside the switch, so the name always precedes the reason.
             if model.isSource || row.text("reason") == "binding" {
-                Text(verbatim: model.inlineName(servicePending: group?.id == "approval")).desktopUIFont(.callout, weight: .medium)
-                    .foregroundStyle(DesktopSecondary()).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 4) {
+                    ComponentSettingText(model.inlineName(servicePending: group?.id == "approval"), .source)
+                        .accessibilityAddTraits(.isHeader)
+                    if let group { ComponentSettingText(group.title, .detail) }
+                }
+            }
+            if inline {
+                ComponentFeatureRow(choices: model, summary: projection, query: query,
+                                    allowsSwitching: allowsSwitching, update: edit, disclosure: disclosure,
+                                    sharedReason: sharedReason)
             }
             if let group {
-                Text(verbatim: group.title)
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
                 if group.id == "pendingApproval", let open, !dirty {
                     Button(L10n.text("Open Activity")) { open(.activity) }
                 }
@@ -452,14 +460,13 @@ struct ComponentActivationSection: View {
                 Button(ccText("Undo turning off this source", "撤销关闭此来源")) {
                     edit("enabled", key: row.activationKey, value: nil)
                 }.accessibilityIdentifier("activation-restore-" + row.activationKey)
-            } else {
-                ComponentFeatureRow(choices: model, summary: projection, query: query, allowsSwitching: allowsSwitching) { name, key, value in
-                    edit(name, key: key, value: value)
-                }
+            } else if model.isSource {
+                ComponentFeatureRow(choices: model, summary: projection, query: query,
+                                    allowsSwitching: allowsSwitching, update: edit)
             }
             if row["binding"] != nil, model.switchedOff, !model.editable {
-                Text(ccText("Review the source in advanced settings. Older hosts may need an App Server update to resume a feature.",
-                            "请在高级设置中复核来源。旧版主机可能需要更新 App Server 后才能重新开启。"))
+                Text(ccText("Check the source settings. Older hosts may need an App Server update to resume.",
+                            "请复核来源设置。旧版主机可能需要更新 App Server 后才能恢复。"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if model.isSource, !model.options.isEmpty {
@@ -472,23 +479,24 @@ struct ComponentActivationSection: View {
                           status: ccText("Unavailable actions", "不可用操作"))
                 }
             }
-            if row.text("kind") == "skill", projection.active.first(where: {
-                $0.text("kind") == "skill" && ComponentFeatureChoices(row: $0, item: item).visible(query)
-            }) == row {
-                Text(L10n.text("Type / in a new chat in this Area to choose a skill."))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if allowsSwitching { configuration(row) }
-            advancedSettings(row)
+            if inline { disclosure?.details } else { disclosure }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
     private func permissions(_ model: ComponentFeatureChoices, group: ComponentCapabilityGroup?, query: String) -> some View {
         let row = model.row
+        let options = model.visibleOptions(query)
+        let sourceName = model.inlineName(servicePending: group?.id == "approval")
+        let hasImpact = options.contains { option in
+            !option.strings("effects").isEmpty || !option.strings("availability").isEmpty ||
+                !model.targets(for: [option.fieldID]).isEmpty
+        }
+        let title = hasImpact ? ccText("Permissions and impact", "权限与影响") :
+                                ccText("Operation IDs", "操作标识")
         return DisclosureGroup {
-            ForEach(model.visibleOptions(query), id: \.fieldID) { option in
+            ForEach(options, id: \.fieldID) { option in
                 let effects = ComponentImpact.labels(option.strings("effects"))
                 let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
                 VStack(alignment: .leading, spacing: 4) {
@@ -496,7 +504,8 @@ struct ComponentActivationSection: View {
                     if !option.fieldName.hasPrefix(ComponentMessages.marker), model.label(option) != option.fieldName {
                         Text(verbatim: option.fieldName).desktopUIFont(.caption).textSelection(.enabled)
                     }
-                    Text(verbatim: option.fieldID).desktopUIFont(.caption).textSelection(.enabled)
+                    Text(verbatim: option.fieldID).desktopUIFont(.caption, design: .monospaced)
+                        .foregroundStyle(DesktopSecondary()).textSelection(.enabled)
                     if !effects.isEmpty { SettingsDetail(ccText("Actions", "操作"), value: effects.joined(separator: ccText(", ", "、"))) }
                     if !callers.isEmpty { SettingsDetail(ccText("Used by", "用于"), value: callers.joined(separator: ccText(", ", "、"))) }
                     ForEach(model.targets(for: [option.fieldID]), id: \.self) { target in
@@ -508,12 +517,12 @@ struct ComponentActivationSection: View {
                 Button(row["binding"] == nil ? ccText("Skip this source", "跳过此来源") :
                             ccText("Turn off in this Area", "在当前领域关闭")) {
                     edit("enabled", key: row.activationKey, value: .bool(false))
-                }.accessibilityIdentifier("activation-skip-" + row.activationKey).accessibilityHint(model.name)
+                }.accessibilityIdentifier("activation-skip-" + row.activationKey).accessibilityHint(sourceName)
             }
         } label: {
-            Text(ccText("Permissions and impact", "权限与影响"))
-                .accessibilityIdentifier("activation-permissions-" + row.activationKey)
+            Text(verbatim: title).accessibilityLabel(Text(verbatim: title + ", " + sourceName))
         }
+        .componentSecondaryDisclosure(identifier: "activation-permissions-" + row.activationKey)
     }
 
     @ViewBuilder private func sourceActions(_ row: ComponentJSON, group: ComponentCapabilityGroup) -> some View {
@@ -579,11 +588,14 @@ struct ComponentActivationSection: View {
             ComponentConfiguration(schema: schema, value: Binding(get: { fields[key] ?? original }, set: {
                 fields[key] = $0
                 draftRevision = client.revision
-            }), references: references, copy: item.componentCopy)
+            }), references: references, copy: item.componentCopy,
+               applyInitialDefaults: fields[key] == nil && intent["configurations"]?[key] == nil)
             Button(ccText("Review these settings", "预览这些设置")) {
                 edit("configurations", key: key, value: value)
             }
+            .accessibilityIdentifier("activation-review-configuration-" + key)
             .disabled(writing || loading || original == value ||
+                      !ComponentConfiguration.validFields(schema: schema, value: value) ||
                       !ComponentConfiguration.validReferences(schema: schema, value: value, references: references))
         }
     }

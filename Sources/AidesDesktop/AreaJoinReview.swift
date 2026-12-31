@@ -91,10 +91,11 @@ struct AreaJoinReview: View {
         let candidate = action?.current
         let eligible = candidate.map { AreaComponentActivation.canAdd(client: client, item: $0) } == true
         let loading = client.revision == nil && client.message == nil
+        let areaHeading = ccText("Area: \(area.name)", "领域　\(area.name)")
         VStack(alignment: .leading, spacing: 0) {
             PageHeading(action?.target.name ?? item.componentName,
-                        description: action?.target.subtitle(area: area.name) ?? area.name)
-                .padding(20)
+                        description: action?.target.subtitle(area: areaHeading) ?? areaHeading)
+                .padding(DesktopSurface.pageInset)
             Divider()
             ZStack {
                 Form {
@@ -119,6 +120,7 @@ struct AreaJoinReview: View {
                     }
                 }
                 .formStyle(.desktopSettings)
+                .componentSettingsStyle()
                 .disabled(loading || client.busy || completed)
                 .opacity(loading ? 0 : 1)
                 .accessibilityHidden(loading)
@@ -136,7 +138,7 @@ struct AreaJoinReview: View {
                 }
             }
             .disabled(blocked || client.busy || completed)
-            .padding(16)
+            .padding(12)
         }
         .buttonStyle(.desktopFlat)
         .onAppear { visible = true }

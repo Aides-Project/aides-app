@@ -53,15 +53,16 @@ struct ComponentDataPurposeSection: View {
                 if selectingSource {
                     note("New sources start with display only. After setup, edit the connector to change how its data can be used.")
                 } else {
-                    note("Choose how this workspace can use data from this source. Each operation still needs service access and any required approvals.")
+                    note("Each operation still needs service access and any required approvals.")
                     switches(selection, resource: nil)
                     VStack(alignment: .leading, spacing: 6) {
                         requirements(selection)
                         operationLimits(selection)
                     }
                     resourceLimits(selection)
-                    SettingsPairLayout {
+                    ComponentSettingRow {
                         note("Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.")
+                    } control: {
                         Button(L10n.text("Revoke all data uses"), role: .destructive) {
                             if let current { draft = current.revokingAll() }
                         }
@@ -101,10 +102,8 @@ struct ComponentDataPurposeSection: View {
     }
 
     private var cloudRequirement: some View {
-        Text(ccText("This setting alone doesn’t authorize a cloud request. The source must be eligible for cloud use, and the host checks permissions for each request.",
-                    "仅开启这项用途不会授权云端请求。来源还须具备云端使用资格，主机会逐次核对权限。"))
-            .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-            .fixedSize(horizontal: false, vertical: true)
+        ComponentSettingText(ccText("Cloud use also requires an eligible source and a host permission check for every request.",
+                                    "仅开启此项不会授权云端请求。来源须具备资格，主机会逐次核对权限。"), .detail)
     }
 
     @ViewBuilder private func requirements(_ selection: Selection) -> some View {
@@ -132,14 +131,15 @@ struct ComponentDataPurposeSection: View {
             Toggle(isOn: Binding(get: { checked }, set: { on in
                 if let current { draft = current.setting(use, enabled: on, resource: resource) }
             })) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: use.label)
+                VStack(alignment: .leading, spacing: 4) {
+                    ComponentSettingText(use.label)
                     if !supported && checked {
                         note("Unavailable for the selected operations. You can still revoke this choice.")
                     }
                 }.fixedSize(horizontal: false, vertical: true)
             }
             .toggleStyle(.switch)
+            .frame(minHeight: 24)
             .disabled(!supported && !checked)
             .accessibilityIdentifier((resource == nil ? "component-purpose-" : "component-resource-purpose-") + use.rawValue)
         }

@@ -51,6 +51,7 @@ struct ReplaceComponentAccount: View {
             .sheet(isPresented:$editing) {
                 ComponentAccountEditor(workspace:workspace,client:client,revision:revision,item:item,
                     entry:.object(["id":.string(account.text("entry"))]), replacing:account)
+                    .componentSettingsStyle()
             }
     }
 }

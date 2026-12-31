@@ -83,9 +83,12 @@ struct ComponentFeatureChoicesTests {
             language.language = .english
             #expect(ComponentFeatureChoices.joinAction([blocked]) == "Add and continue setup")
             #expect(ComponentFeatureChoices.joinAction([blocked, row]) == "Add and enable")
+            #expect(ComponentFeatureChoices.joinAction([row.updating("unchanged", .bool(true))]) == "Add to Area")
+            #expect(ComponentFeatureChoices.joinAction([row.updating("shouldDisable", .bool(true))]) == "Add to Area")
             language.language = .simplifiedChinese
             #expect(ComponentFeatureChoices.joinAction([blocked]) == "加入并继续设置")
             #expect(ComponentFeatureChoices.joinAction([blocked, row]) == "加入并启用")
+            #expect(ComponentFeatureChoices.joinAction([row.updating("unchanged", .bool(true))]) == "加入领域")
         }
     }
 }

@@ -154,7 +154,7 @@ final class FeatureJourneyPeer {
         let status = blocked ? "unavailable" : enabled ? "ready" : "disabled"
         var row = JSON.object(["entry": .string(id), "kind": .string(entry.kind), "status": .string(status),
             "shouldDisable": .bool(!enabled && binding?.flag("enabled") == true), "canResume": .bool(true),
-            "unchanged": .bool(intent?["enabled"]?[key] == nil && intent?["operations"]?[id] == nil)])
+            "unchanged": .bool(binding != nil && intent?["enabled"]?[key] == nil && intent?["operations"]?[id] == nil)])
             .updating("binding", binding?["id"]).updating("version", binding?["version"])
         if !enabled { row = row.updating("reason", .string("disabled")) }
         if blocked {

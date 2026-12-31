@@ -142,7 +142,7 @@ struct ComponentSettings: View {
                     Divider()
                     primary.button.disabled(client.busy || performing || confirmation != nil)
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(16)
+                        .padding(12)
                 }.background(palette.surface.color)
             }
         }
@@ -215,7 +215,7 @@ struct ComponentSettings: View {
     private func settingsForm(_ visible: Detail?, loading: Bool) -> some View {
         Form {
             if featurePage {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 20) {
                     ComponentFeatureSearch(text: $search)
                         .preference(key: SettingsDraftKey.self, value: entryDrafts.values.contains(where: \.dirty))
                         .preference(key: SettingsBusyKey.self, value: entryDrafts.values.contains(where: \.creating))
@@ -227,7 +227,7 @@ struct ComponentSettings: View {
                     }
                     // Searching is local. Keep the editor (and its draft) mounted
                     // across catalog refreshes, but never expose stale permissions.
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 20) {
                         formContents(visible)
                     }
                     .disabled(loading || client.busy || performing)
@@ -240,6 +240,7 @@ struct ComponentSettings: View {
             }
         }
         .formStyle(.desktopSettings)
+        .componentSettingsStyle()
     }
 
     @ViewBuilder private func formContents(_ visible: Detail?) -> some View {
@@ -301,14 +302,12 @@ struct ComponentSettings: View {
         let services = currentAccess?.services ?? ComponentCapabilityServices()
         let pending = currentAccess?.pending
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !detail.joined && query.isEmpty {
-            Text(verbatim: item.componentSummary)
-                .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                .fixedSize(horizontal: false, vertical: true)
+        if !detail.joined && query.isEmpty && !item.componentSummary.isEmpty {
+            ComponentSettingText(item.componentSummary, .detail)
         }
         if !detail.enabled || (detail.activation && detail.target == nil) {
             Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(DesktopSecondary())
-            ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
+            ComponentFeatureGroups(item: item, rows: nil, query: query) { row, _ in
                 ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
             }
         } else if detail.activation, let target = detail.target {
@@ -354,7 +353,7 @@ struct ComponentSettings: View {
                     }.buttonStyle(.desktopFlatProminent)
                 } else { Text(L10n.text("Update the App Server to manage Area components.")) }
             }
-            ComponentFeatureGroups(item: item, rows: nil, query: query) { row in
+            ComponentFeatureGroups(item: item, rows: nil, query: query) { row, _ in
                 VStack(alignment: .leading, spacing: 6) {
                     ReadOnlyComponentFeatureRow(item: item, client: client, workspace: workspace, row: row, query: query)
                     if let settings = entrySettings(row, detail: detail, services: services, pending: pending) {
@@ -673,7 +672,7 @@ extension LocalImport {
 }
 
 extension ComponentJSON {
-    var permissionLabel: String {
+    var permissionName: String {
         var title = GitPermission(self)?.label ?? fieldName
         let provider = text("connection")
         if MailOAuthProvider(rawValue:provider) != nil || ComponentMailProfile(rawValue:provider)?.sending == false {
@@ -684,8 +683,16 @@ extension ComponentJSON {
                 title = counter.label
             }
         }
-        return [title, ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
+        return title
+    }
+
+    var permissionDetail: String {
+        [ComponentImpact.labels(strings("effects")).joined(separator: ", "), self["execution"]?.text("url") ?? ""]
             .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    var permissionLabel: String {
+        [permissionName, permissionDetail].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 

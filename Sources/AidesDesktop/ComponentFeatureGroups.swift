@@ -12,6 +12,19 @@ struct ComponentFeatureGrouping {
 
         var id: String { kind }
 
+        /// Only a service limit inherited from exactly the same dependencies
+        /// can move to the group heading. Per-row recovery actions stay inline.
+        func sharedServiceIssue(in summary: ComponentCapabilitySummary?) -> String? {
+            guard kind != "connector", rows.count > 1, let summary, let first = rows.first,
+                  let limit = summary.group(for: first), limit.id == "approval" || limit.id == "serviceUnavailable",
+                  !first.strings("dependencies").isEmpty, rows.allSatisfy({
+                      $0["dependencies"] == first["dependencies"] && $0["connector"] == first["connector"]
+                          && $0.text("reason") == "dependency" && $0.strings("limited").isEmpty
+                          && summary.group(for: $0)?.id == limit.id
+                  }) else { return nil }
+            return limit.title
+        }
+
         fileprivate static func title(for kind: String) -> String? {
             switch kind {
             case "connector": ccText("Connectors", "连接器")
@@ -103,7 +116,8 @@ struct ComponentFeatureGroups<Content: View>: View {
     let item: ComponentJSON
     let rows: [ComponentJSON]?
     let query: String
-    @ViewBuilder let content: (ComponentJSON) -> Content
+    var summary: ComponentCapabilitySummary?
+    @ViewBuilder let content: (ComponentJSON, Bool) -> Content
 
     var body: some View {
         let projection = ComponentFeatureGrouping(item: item, rows: rows, query: query)
@@ -119,28 +133,24 @@ struct ComponentFeatureGroups<Content: View>: View {
             }
             ForEach(projection.groups) { group in
                 if group.id != projection.groups.first?.id {
-                    ComponentFeatureSeparator(betweenGroups: true)
+                    ComponentSettingSeparator(betweenGroups: true)
                 }
-                DesktopSectionHeader(group.title)
-                    .padding(.bottom, 12)
-                    .accessibilityIdentifier("activation-group-" + group.kind)
+                let issue = group.sharedServiceIssue(in: summary)
+                VStack(alignment: .leading, spacing: 4) {
+                    DesktopSectionHeader(group.title)
+                        .accessibilityIdentifier("activation-group-" + group.kind)
+                    if let issue { ComponentSettingText(issue, .detail) }
+                }
+                .padding(.bottom, 12)
                 ForEach(group.rows, id: \.activationKey) { row in
                     if row.activationKey != group.rows.first?.activationKey {
-                        ComponentFeatureSeparator()
+                        ComponentSettingSeparator()
                     }
-                    content(row).frame(maxWidth: .infinity, alignment: .leading)
+                    content(row, issue != nil).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(item.fieldID + ":" + item.text("generation"))
-    }
-}
-
-struct ComponentFeatureSeparator: View {
-    var betweenGroups = false
-
-    var body: some View {
-        SettingsSeparator(betweenGroups: betweenGroups)
     }
 }

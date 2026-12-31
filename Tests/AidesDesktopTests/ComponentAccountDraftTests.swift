@@ -248,7 +248,8 @@ extension ComponentAccountDraftTests {
                         editor = ComponentAccountEditor(workspace:workspace,client:client,revision:1,item:item,
                             entry:entry,replacing:replacing ? account : nil)
                     }
-                    let body = editor.background(Color(nsColor:.windowBackgroundColor))
+                    // Exercise the sheet environment supplied by ComponentEntrySettings.
+                    let body = editor.componentSettingsStyle().background(Color(nsColor:.windowBackgroundColor))
                         .environment(\.desktopTypography,type).environment(\.colorScheme,dark ? .dark : .light)
                         .font(type.uiFont(.body))
                     let height: CGFloat = ComponentOAuthService(rawValue:mode) == nil ? (replacing ? 555 : 605) : 300

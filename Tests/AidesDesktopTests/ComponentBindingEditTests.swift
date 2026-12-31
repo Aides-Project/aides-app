@@ -14,6 +14,27 @@ struct ComponentBindingEditTests {
         ]))
     }
 
+    @Test @MainActor func disablingPreservesStoredReferencesButNeverApprovesNewInvalidValues() {
+        let schema = ComponentJSON.object(["type": .string("object"), "properties": .object([
+            "threshold": .object(["type": .string("integer"), "maximum": .number(30)]),
+            "book": .object(["type": .string("string"), "format": .string("resource")])
+        ])])
+        let settings = ComponentJSON.object(["threshold": .number(12), "book": .string("expired")])
+        let original = BindingDraft(existing: draft.value.updating("id", .string(UUID().uuidString))
+            .updating("configuration", settings).updating("enabled", .bool(true)))
+        var edited = original
+        #expect(!edited.canSaveConfiguration(schema, original: original, references: [:]))
+        edited.value = edited.value.updating("enabled", .bool(false))
+        #expect(edited.canSaveConfiguration(schema, original: original, references: [:]))
+        #expect(!edited.canSaveConfiguration(schema, original: nil, references: [:]))
+        edited.value = edited.value.updating("configuration", .object(["threshold": .number(31)]))
+        #expect(!edited.canSaveConfiguration(schema, original: original, references: [:]))
+        edited.value = edited.value.updating("configuration", .object(["threshold": .number(30)]))
+        #expect(edited.canSaveConfiguration(schema, original: original, references: [:]))
+        edited.value = edited.value.updating("configuration", settings)
+        #expect(edited.canSaveConfiguration(schema, original: original, references: [:]))
+    }
+
     @Test func rollbackRestoresTheOriginalResourceAndOnlyItsOriginalDraftChoices() {
         let old = draft
         var edited = old

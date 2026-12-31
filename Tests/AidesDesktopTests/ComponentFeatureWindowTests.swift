@@ -127,6 +127,7 @@ struct ComponentFeatureWindowTests {
                                        services: ComponentCapabilityServices(["stream": access]), pending: [])
         }
         .formStyle(.desktopSettings)
+        .componentSettingsStyle()
         .frame(width: size.width, height: size.height)
         .background(DesktopPalette(theme: theme, dark: dark).surface.color)
         .desktopColors()

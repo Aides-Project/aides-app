@@ -125,8 +125,14 @@ struct ComponentFeatureChoices {
     }
 
     static func joinAction(_ rows: [ComponentJSON]) -> String {
-        rows.contains { $0.text("status") == "ready" }
-            ? ccText("Add and enable", "加入并启用")
-            : ccText("Add and continue setup", "加入并继续设置")
+        // A ready, unchanged entry can still have an unverified binding.
+        // Only promise activation when the preview actually proposes it.
+        if rows.contains(where: { $0.text("status") == "ready" && !$0.flag("unchanged") && !$0.flag("shouldDisable") }) {
+            return ccText("Add and enable", "加入并启用")
+        }
+        if rows.contains(where: { $0.text("status") == "needsChoice" }) {
+            return ccText("Add and continue setup", "加入并继续设置")
+        }
+        return L10n.text("Add to Area")
     }
 }

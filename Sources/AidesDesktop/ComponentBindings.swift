@@ -47,20 +47,34 @@ struct ComponentEntrySettings: View {
             $0.text("kind") == kind && $0.text("entry") == entry.fieldID }
     }
     private var connector: ComponentJSON? { kind == "connector" ? item["connectors"]?[entry.fieldID] : nil }
+    var disclosureTitle: String? {
+        let manages = client.canUseComponents(for: item) && client.project == nil && !item.isRetiredInstallation
+        if kind == "connector" && (manages || !bound.isEmpty) { return ccText("Sources", "来源") }
+        let previewOnly = VercelBinding.previewOnly(item, kind: kind)
+        if !bound.isEmpty || draft.dirty || draft.creating || (manages && !previewOnly && hasDependency) {
+            return ccText("Setup", "配置")
+        }
+        if !entry.text("description").isEmpty || previewOnly || manages { return ccText("Details", "详情") }
+        return nil
+    }
+
     private var documents: Bool {
         connector?.flag("supportsDocuments") == true ||
             connector?.items("resources").contains { $0.text("type") == "documents" } == true
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 12) {
             if !inline {
                 Text(verbatim: kind == "connector" ? item.sourceTitle(entry) : item.displayName(kind, entry))
                     .desktopUIFont(.body).fixedSize(horizontal: false, vertical: true)
             }
             if !entry.text("description").isEmpty {
-                Text(verbatim: item.componentCopy.message(kind + "." + entry.fieldID + ".description") ?? entry.text("description"))
-                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
+                ComponentSettingText(item.componentCopy.message(kind + "." + entry.fieldID + ".description")
+                                     ?? entry.text("description"), .detail)
+            }
+            if inline, kind == "skill", bound.contains(where: { $0.flag("enabled") }) {
+                ComponentSettingText(L10n.text("Type / in a new chat in this Area to choose a skill."), .detail)
             }
             if VercelBinding.previewOnly(item, kind: kind) {
                 Text(VercelAccess.purpose).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -92,6 +106,7 @@ struct ComponentEntrySettings: View {
         .sheet(item: $creatingAccount) { request in
             ComponentAccountEditor(workspace: workspace, client: client, revision: request.revision, item: item, entry: entry,
                                    connected: { if creatingAccount?.id == request.id { connected = $0 } })
+                .componentSettingsStyle()
         }
     }
 
@@ -204,10 +219,10 @@ struct ComponentEntrySettings: View {
                 if !operations.isEmpty {
                     DisclosureGroup(L10n.text("Allowed operations")) {
                         ForEach(operations, id: \.fieldID) { op in
-                            Text(verbatim: op.permissionLabel).desktopUIFont(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
+                            ComponentSettingText(op.permissionLabel, .detail)
                         }
                     }
+                    .componentSecondaryDisclosure()
                 }
             }
             if client.project == nil && client.canUseComponents(for: item) {
@@ -432,6 +447,19 @@ struct BindingDraft: Identifiable {
             "operations": .array([]), "resources": .array([]), "configuration": .object([:])])
     }
 
+    /// Turning off an existing binding may leave a stale reference in place.
+    /// A new or edited configuration still has to pass validation when disabled.
+    @MainActor
+    func canSaveConfiguration(_ schema: ComponentJSON, original: Self?, references: [String: [ComponentJSON]]) -> Bool {
+        if !value.flag("enabled"), let original, id == original.id, value["id"] != nil,
+           value["id"] == original.value["id"], value["configuration"] == original.value["configuration"] {
+            return true
+        }
+        let settings = value["configuration"] ?? .object([:])
+        return ComponentConfiguration.validFields(schema: schema, value: settings)
+            && ComponentConfiguration.validReferences(schema: schema, value: settings, references: references)
+    }
+
     /// Esc cancels one draft edit, including its dependent resets. Never carry
     /// choices between editor sessions or overwrite other changes arriving mid-edit.
     @discardableResult
@@ -490,6 +518,7 @@ struct ComponentBindingEditor: View {
     var pending: [ComponentJSON]?
     var close: (() -> Void)? = nil
     @ViewState private var saving = false
+    @ViewState private var touchedConfiguration = false
     @ViewState private var sourceReview: ComponentConfirmation?
     @ViewState private var impactReview: ImpactReview?
 
@@ -521,10 +550,9 @@ struct ComponentBindingEditor: View {
         guard activation == nil else { return nil }
         return ComponentSettingsEntry.configuration(item, kind: kind, entry: entry.fieldID)
     }
-    private var invalidReferences: Bool {
+    private var invalidConfiguration: Bool {
         guard let schema else { return false }
-        return !ComponentConfiguration.validReferences(schema: schema, value: draft.value["configuration"] ?? .object([:]),
-                                                       references: references)
+        return !draft.canSaveConfiguration(schema, original: original, references: references)
     }
 
     private func leave() {
@@ -864,7 +892,7 @@ struct ComponentBindingEditor: View {
     private var blockedSelection: Bool {
         if homeLights?.blocksSave == true { return true }
         if missingSource { return true }
-        if draft.value.flag("enabled") && invalidReferences { return true }
+        if invalidConfiguration { return true }
         if draft.value.flag("enabled") && (VercelBinding.previewOnly(item,kind:kind) ||
             (vercelRequest != nil && vercelGrant == nil)) { return true }
         if choosingDrive { return true }
@@ -908,7 +936,9 @@ struct ComponentBindingEditor: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: item.settingsLabel).desktopUIFont(.body, weight: .medium)
+                        if item.settingsLabel != item.displayName(kind, entry) {
+                            ComponentSettingText(item.settingsLabel, .source)
+                        }
                         if let area = workspace.state.areas.first(where: { $0.id == client.area })?.name {
                             LabeledContent(L10n.text("Area")) { Text(verbatim: area) }
                                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
@@ -925,8 +955,10 @@ struct ComponentBindingEditor: View {
                             Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         }
-                        if invalidReferences {
-                            Text(L10n.text("Complete the required fields first.")).foregroundStyle(DesktopWarning())
+                        if invalidConfiguration {
+                            Text(ccText("Check required fields and values in Configuration.", "请检查「配置」中的必填项和输入值。"))
+                                .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 } header: {
@@ -946,7 +978,8 @@ struct ComponentBindingEditor: View {
                 }
                 if let schema {
                     ComponentConfiguration(schema: schema, value: Binding(get: { draft.value["configuration"] ?? .object([:]) },
-                        set: { put("configuration", $0) }), references: references, copy: item.componentCopy)
+                        set: { put("configuration", $0) }), references: references, copy: item.componentCopy,
+                        applyInitialDefaults: draft.value["id"] == nil && !touchedConfiguration)
                 }
                 if activation == nil && ((kind == "connector" && !metricOnly) || kind == "skill")
                     && workspace.state.projects.contains(where: { $0.areaID == client.area }) {
@@ -959,7 +992,10 @@ struct ComponentBindingEditor: View {
                         DesktopSectionHeader(L10n.text("Limit to projects"))
                     }
                 }
-            }.formStyle(.desktopSettings).disabled(savingOrChecking || scopeChanged)
+            }
+            .formStyle(.desktopSettings)
+            .componentSettingsStyle()
+            .disabled(savingOrChecking || scopeChanged)
             // Observe only the inner pickers, never this editor’s own busy
             // preference. Their Cancel buttons must stay usable.
             .onPreferenceChange(SettingsBusyKey.self) { pickingSource = $0 }
@@ -1095,7 +1131,9 @@ struct ComponentBindingEditor: View {
                 if let timestamp = draft.value["expires"]?.intValue {
                     DatePicker(L10n.text("Expires"), selection: Binding(
                         get: { Date(timeIntervalSince1970: Double(timestamp)) },
-                        set: { put("expires", .number($0.timeIntervalSince1970.rounded())) })).desktopSelectionControl()
+                        set: { put("expires", .number($0.timeIntervalSince1970.rounded())) }))
+                        .desktopUIFont(.body, monospacedDigit: true)
+                        .desktopSelectionControl()
                 }
             }
             if kind == "skill" { Toggle(L10n.text("Manual only"), isOn: flag("manual")).toggleStyle(.switch) }
@@ -1119,11 +1157,15 @@ struct ComponentBindingEditor: View {
                 let order = draft.value["order"]?.intValue ?? 0
                 Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
                     put("order", .number(Double($0)))
-                }), in: 0...100)
+                }), in: 0...100).desktopUIFont(.body, monospacedDigit: true)
             }
             if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     link("connector", L10n.text("Connector"), dependencies)
+                    if let values = draft.value["configuration"]?.objectValue, !values.isEmpty {
+                        ComponentSettingText(ccText("Changing the connector clears these settings.",
+                                                    "更换连接器会清空当前配置。"), .detail)
+                    }
                     if missing {
                         if kind == "widget", MailWidget(entry:entry,package:item) != nil {
                             Text(L10n.text("Choose an account with access to this count and an active refresh schedule."))
@@ -1428,15 +1470,19 @@ struct ComponentBindingEditor: View {
                 !vercel || allowed?.contains($0.fieldID) == true || draft.value.strings("operations").contains($0.fieldID)
             }
             ForEach(operations, id: \.fieldID) { operation in
-                let label = vercel ? VercelAccess.label(operation.fieldID + ".read") :
+                let label: String? = vercel ? VercelAccess.label(operation.fieldID + ".read") :
                     operation["execution"]?["capability"] == .string("apple") ?
                     AppleSourceCopy.permission(operation) : notion ? NotionTarget.permissionLabel(operation) :
                     gmailAgent ? GmailAgentPermissions.permissionLabel(operation) :
-                    gitHub ? GitHubRepositoryDirectory.label(operation) : operation.permissionLabel
-                Toggle(label, isOn: includes("operations", operation.fieldID)).toggleStyle(.switch)
-                    .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
-                              (!directorySelected && draft.value.text("directoryName").isEmpty))) ||
-                              (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
+                    gitHub ? GitHubRepositoryDirectory.label(operation) : nil
+                ComponentSettingRow(label ?? operation.permissionName, detail: label == nil ? operation.permissionDetail : nil) {
+                    Toggle(label ?? operation.permissionLabel, isOn: includes("operations", operation.fieldID))
+                        .labelsHidden().toggleStyle(.switch)
+                        .accessibilityLabel(Text(verbatim: label ?? operation.permissionLabel))
+                        .disabled((gitAccess && (draft.value.flag("revokeDirectory") ||
+                                  (!directorySelected && draft.value.text("directoryName").isEmpty))) ||
+                                  (allowed?.contains(operation.fieldID) == false && !draft.value.strings("operations").contains(operation.fieldID)))
+                }
             }
             if let review = homeLights {
                 HomeLightConfirmation(review: review, confirmed: $draft.confirmedHomeLights)
@@ -1513,6 +1559,7 @@ struct ComponentBindingEditor: View {
                     Text(verbatim: selected.accountDetail).desktopUIFont(.callout).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .componentSecondaryDisclosure()
             } else if let unavailable = options.first(where: { $0.value == current && $0.disabled }) {
                 Text(verbatim: unavailable.detail ?? unavailable.title).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
@@ -1520,7 +1567,10 @@ struct ComponentBindingEditor: View {
         }
     }
 
-    private func put(_ key: String, _ value: ComponentJSON?) { draft.value = draft.value.updating(key, value) }
+    private func put(_ key: String, _ value: ComponentJSON?) {
+        if key == "configuration" { touchedConfiguration = true }
+        draft.value = draft.value.updating(key, value)
+    }
     private func flag(_ key: String) -> Binding<Bool> {
         Binding(get: { draft.value.flag(key) }, set: { put(key, .bool($0)) })
     }

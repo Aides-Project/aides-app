@@ -9,7 +9,7 @@
   "Create vectors for similarity search": "生成向量用于相似度搜索",
   "Use in background automations": "用于后台自动化",
   "New sources start with display only. After setup, edit the connector to change how its data can be used.": "新来源默认仅允许展示。设置完成后，可编辑连接器来更改数据用途。",
-  "Choose how this workspace can use data from this source. Each operation still needs service access and any required approvals.": "选择此工作区可以如何使用来源数据。每项操作仍需具备服务访问权限，并通过必要的审批。",
+  "Each operation still needs service access and any required approvals.": "每项操作仍需服务授权和相应审批。",
   "Revoke all data uses": "撤销全部数据用途授权",
   "Save to apply changes on all devices. Review linked pages, widgets and automations if they stop working.": "保存后，更改会在所有设备生效。如果关联的页面、小组件或自动化无法使用，请重新检查配置。",
   "Select an operation above to see which uses it supports.": "请先在上方选择操作，查看其支持的数据用途。",
