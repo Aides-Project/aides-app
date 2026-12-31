@@ -6,11 +6,13 @@ extension TurnSession {
     func proposedJobs(_ text: String, documentMenuDelivered: Bool = false) throws -> [SubagentProtocol.Assignment]? {
         guard text.utf8.count <= 4096,
               let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              root["spawn"] != nil || root["check"] != nil else { return nil }
+              root["spawn"] != nil || root["check"] != nil ||
+                root["action"] as? String == SubagentProtocol.checkEachAction else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
             return try SubagentProtocol.spawn(text, local: local, continuing: request.continuingTeam,
-                                               documents: documentMenuDelivered ? mappedDocuments : [])
+                                               documents: documentMenuDelivered ? mappedDocuments : [],
+                                               checkEach: documentMenuDelivered && offersCheckEach)
         } catch { throw SubagentProtocol.Invalid() }
     }
 
@@ -72,6 +74,7 @@ extension TurnSession {
                 let completed = jobs.filter { $0.progress.stage == .completed }
                 if model.kind == .mlx, request.continuingTeam, missing == 0, !compacted,
                    let selected = request.selection?.documents, selected.count == jobs.count,
+                   Set(selected).count == jobs.count,
                    jobs.allSatisfy({ $0.progress.isFinished && $0.progress.continuing }),
                    Set(completed.compactMap(\.resultCall)).count == completed.count,
                    completed.allSatisfy({ ($0.progress.modelCalls ?? 0) > 0 && $0.result != nil }),
@@ -80,10 +83,10 @@ extension TurnSession {
                        return nil
                    })) == Set(selected),
                    let packet = staged.items.last, packet.required, packet.source.position == "subagents" {
-                    let verified = Set(completed.compactMap { job -> UUID? in
-                        if case let .document(id) = job.material { return id }
-                        return nil
-                    })
+                    var verified = [UUID: Int]()
+                    for job in completed {
+                        if case let .document(id) = job.material { verified[id] = job.progress.ordinal }
+                    }
                     staged.documentChecks = (.init(packet.source, packet.text), jobs.count, verified)
                 }
                 self = staged

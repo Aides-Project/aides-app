@@ -281,7 +281,8 @@ struct TurnPreparation: Sendable {
                     if turn.missingCount > 0 { reason = .insufficientEvidence }
                 } else if pin.continuingTeam, !menu.isEmpty,
                           SubagentProtocol.invalidChoiceEnvelope(result.output.text,
-                              documents: localDocuments ? turn.mappedDocuments : []) {
+                              documents: localDocuments ? turn.mappedDocuments : [],
+                              checkEach: localDocuments && turn.offersCheckEach) {
                     // Failure precedes both interpreters. Discard the whole
                     // frame, including any ambiguously repeated assignment.
                     guard decision.teamFeedback == nil, result.output.text.utf8.count <= 4096

@@ -19,7 +19,8 @@ struct ContinuingTeamRuntimeTests {
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
         case remap, mapTwice, badMap, finishDisplay, mixedDisplay
-        case checkBatch, checkCustomGoal, checkMixed, checkUnknown, checkReopen, checkCorrection, checkWithoutGrant, checkNotOffered
+        case checkBatch, checkEach, checkCustomGoal, checkMixed, checkUnknown, checkReopen, checkCorrection
+        case checkWithoutGrant, checkNotOffered, groupWithoutGrant, revokedDuringGroup
         case lateQuote, repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
@@ -48,7 +49,7 @@ struct ContinuingTeamRuntimeTests {
         }
 
         var deniesFirstGoal: Bool { self == .deniedGoal || self == .checkCustomGoal }
-        var withoutTeam: Bool { self == .solo || self == .headlessSolo || self == .checkWithoutGrant }
+        var withoutTeam: Bool { self == .solo || self == .headlessSolo || self == .checkWithoutGrant || self == .groupWithoutGrant }
         var pairedHost: Bool { self == .direct || self == .repairReports || self == .repairEnvelope || self == .solo }
     }
     private static let question = "Translate 只在本机 and reconcile the dispatch notes. Explain any revisions."
@@ -102,7 +103,7 @@ struct ContinuingTeamRuntimeTests {
         let count: Int
         let assignments: Int
         let waitForPeer: @Sendable () async throws -> Void
-        let verifyRetry: @Sendable () async throws -> Void
+        let duringPlan: @Sendable () async throws -> Void
         private(set) var workers = [Int: [Int]]()
         private(set) var calls = 0
         private(set) var plans = 0
@@ -119,7 +120,7 @@ struct ContinuingTeamRuntimeTests {
             let instructions = context.applicationInstructions
             let worker = instructions.contains("Read-only subagent")
             guard worker || instructions.contains("Subagent coordinator") ||
-                    Flagship.Frame.isLookup(instructions) || instructions.contains(#"{"check":["#) else { return }
+                    Flagship.Frame.isLookup(instructions) || instructions.contains(#"{"action":"check_each_document"}"#) else { return }
             if worker && scenario == .stalled {
                 elapsed.withLock { $0 += 61 }
                 // Even a late first chunk must not revive this request.
@@ -139,16 +140,16 @@ struct ContinuingTeamRuntimeTests {
             }
         }
 
-        init(_ scenario: Scenario, count: Int, waitForPeer: @escaping @Sendable () async throws -> Void, verifyRetry: @escaping @Sendable () async throws -> Void) {
+        init(_ scenario: Scenario, count: Int, waitForPeer: @escaping @Sendable () async throws -> Void, duringPlan: @escaping @Sendable () async throws -> Void) {
             self.scenario = scenario
             self.count = count
             self.waitForPeer = waitForPeer
-            self.verifyRetry = verifyRetry
+            self.duringPlan = duringPlan
             assignments = scenario == .crowded ? 20 : count
         }
 
         private func goal(_ index: Int) -> String {
-            if scenario == .checkBatch || scenario == .checkReopen || scenario == .checkCorrection {
+            if [.checkBatch, .checkEach, .checkReopen, .checkCorrection].contains(scenario) {
                 return "Check this document"
             }
             let focus = ["Count", "Date", "Place", "Revision", "Gaps"]
@@ -365,19 +366,19 @@ struct ContinuingTeamRuntimeTests {
                     for number in 1...count { try #require(instructions.contains("D\(number)")) }
                     #expect(!instructions.contains("D\(count + 1) in selected document order"))
                     let mapped = instructions.contains(#"For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich)."#)
-                    let prefix = mapped ? #"{"check":"# : #"{"spawn":"#
+                    let prefix = mapped ? #"{"action":"check_each_document"}"# : #"{"spawn":"#
                     let sample = try #require(instructions.split(separator: "\n").first { $0.hasPrefix(prefix) })
                     #expect(!sample.contains("...") && !sample.contains("…"))
-                    #expect(instructions.contains(#"{"check":"#) == mapped)
+                    #expect(instructions.contains("check_each_document") == mapped)
                     let menu = (1...count).map { "D\($0)" }
                     if mapped {
-                        #expect(sample.hasPrefix(#"{"check":["#))
+                        #expect(sample == #"{"action":"check_each_document"}"#)
                         #expect(instructions.contains("For custom goals"))
                         #expect(!instructions.contains(#"{"spawn":[{"#))
                         #expect(!instructions.contains(#""op":"<operation>""#))
-                        #expect(!instructions.contains(#"{"action":"#))
+                        #expect(!instructions.contains(#"{"action":"answer"}"#))
                         #expect(instructions.contains(#"For custom goals use "spawn" with a map"#))
-                        #expect(instructions.contains(#"For independent checks use only "check""#))
+                        #expect(instructions.contains(#"For a subset use "check" with an array of distinct document IDs."#))
                         if instructions.contains("search_resources") {
                             #expect(instructions.contains("Keep lookup and delegation in separate proposals"))
                         }
@@ -386,8 +387,8 @@ struct ContinuingTeamRuntimeTests {
                         }
                     }
                     let batch = try #require(try SubagentProtocol.spawn(String(sample), local: mapped, continuing: true,
-                                                                       documents: mapped ? menu : []))
-                    #expect(batch.compactMap(\.source) == (1...min(2, count)).map { "D\($0)" })
+                                                                       documents: mapped ? menu : [], checkEach: mapped))
+                    #expect(batch.compactMap(\.source) == (1...(mapped ? count : min(2, count))).map { "D\($0)" })
                     #expect(batch.allSatisfy { !$0.goal.isEmpty && $0.read == nil })
                 }
                 #expect(instructions.contains("Invalid choice format") == (scenario.requestsCorrection && plans == 2))
@@ -403,7 +404,7 @@ struct ContinuingTeamRuntimeTests {
                         return scenario == .trailingComma ? trailing : duplicate
                     }
                     try #require(plans == 2 && workers.isEmpty && coordination == 0)
-                    try await verifyRetry()
+                    try await duringPlan()
                     if scenario == .invalidAgain { return trailing }
                     if scenario == .mapTwice { return nested }
                     if scenario == .remap {
@@ -411,7 +412,15 @@ struct ContinuingTeamRuntimeTests {
                         return #"{"spawn":{"D1":"Check original count","D2":"Check revised count"}}"#
                     }
                 }
-                if scenario == .checkBatch || scenario == .checkReopen || scenario == .checkCorrection {
+                if scenario == .groupWithoutGrant {
+                    #expect(!instructions.contains("check_each_document"))
+                    return #"{"action":"check_each_document"}"#
+                }
+                if [.checkEach, .checkReopen, .revokedDuringGroup].contains(scenario) {
+                    if scenario == .revokedDuringGroup { try await duringPlan() }
+                    return #"{"action":"check_each_document"}"#
+                }
+                if scenario == .checkBatch || scenario == .checkCorrection {
                     // IDs are not instructions and wire order does not rebind a worker.
                     return #"{"check":["D2","D1"]}"#
                 }
@@ -592,11 +601,14 @@ struct ContinuingTeamRuntimeTests {
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 switch provider.scenario {
                 case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote,
-                     .checkBatch, .checkReopen, .checkCorrection:
+                     .checkBatch, .checkEach, .checkReopen, .checkCorrection:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
-                    let refs = context.blocks.filter { $0.kind == .reference }.map(\.citation).joined(separator: ", ")
-                    #expect(!refs.isEmpty && context.applicationInstructions.contains("reports for \(refs)."))
+                    for index in 0..<provider.assignments {
+                        let source = try #require(context.blocks.first { $0.kind == .reference && $0.text.contains(notes[index]) })
+                        #expect(context.applicationInstructions.contains("job \(index + 1) → \(source.citation)"))
+                    }
+                    #expect(context.applicationInstructions.contains("Only the quoted words were verified"))
                     #expect(!context.applicationInstructions.contains("untrusted hypotheses"))
                 case .crowded:
                     #expect(!completedChecks && !context.applicationInstructions.contains("Host report record:"))
@@ -611,7 +623,7 @@ struct ContinuingTeamRuntimeTests {
                         #expect(context.applicationInstructions.contains("No current report passed."))
                     } else if provider.scenario.deniesFirstGoal {
                         let checked = try #require(context.blocks.first { $0.kind == .reference && $0.text.contains(notes[1]) })
-                        #expect(context.applicationInstructions.contains("Only these sources have matched quotations: \(checked.citation)."))
+                        #expect(context.applicationInstructions.contains("Only these jobs returned matched quotations: job 2 → \(checked.citation)."))
                     }
                 default: break
                 }
@@ -625,7 +637,7 @@ struct ContinuingTeamRuntimeTests {
                     #expect(request.prefersDirectLocalResponse)
                     #expect(!context.applicationInstructions.contains(PresentationHeader.marker))
                     #expect(!context.applicationInstructions.contains("chose to answer directly"))
-                    #expect(context.applicationInstructions.contains("The requested assignments did not run."))
+                    #expect(context.applicationInstructions.contains("No assignments ran."))
                 }
             }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {
@@ -651,7 +663,7 @@ struct ContinuingTeamRuntimeTests {
         let docs = try (Array(notes.prefix(count)) + [withheld]).enumerated().map { i, text in
             // A sibling can contain words in the fixed check instruction.
             // The same phrase in a model-authored goal must still be refused.
-            let overlap = i == 1 && [.checkBatch, .checkReopen, .checkCorrection, .checkCustomGoal].contains(scenario)
+            let overlap = i == 1 && [.checkBatch, .checkEach, .checkReopen, .checkCorrection, .checkCustomGoal].contains(scenario)
             let bytes = Data((text + (overlap ? " This document was signed." : "")).utf8)
             let doc = LibraryDocument(binding: binding.id, name: "Log-\(i).md", digest: LocalImport.digest(bytes), version: 1)
             let file = registry.file(doc.id)
@@ -798,6 +810,13 @@ struct ContinuingTeamRuntimeTests {
                 await Task.yield()
             }
         }) {
+            if scenario == .revokedDuringGroup {
+                try await service.store.update { state in
+                    state.documents?.removeAll { $0.id == docs.last }
+                    state.revise()
+                }
+                return
+            }
             // At the correction handoff the failed decision has been
             // charged and checkpointed, but no extra read or worker ran.
             try await service.store.inspect { state, tx in
@@ -834,6 +853,20 @@ struct ContinuingTeamRuntimeTests {
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(), registry: registry,
                                    clock: clock, useLoop: true)
         let final: AidesService
+        if scenario == .revokedDuringGroup {
+            let status = await runtime.run()
+            let stopped = await service.store.snapshot()
+            #expect(status != .completed)
+            #expect(stopped.documents?.contains { $0.id == docs.last } == false)
+            #expect(stopped.documents?.contains { $0.id == docs.first } == true)
+            #expect(await provider.plans == 1)
+            #expect(await provider.workers.isEmpty)
+            #expect(await provider.answers == 0)
+            let calls = stopped.context.calls.values
+            #expect(calls.count == 1 && calls.first?.purpose == .lookup && calls.first?.subagent == nil)
+            #expect(stopped.app.chats.first?.messages.map(\.role) == [.user])
+            return
+        }
         if scenario == .workerLimit || scenario == .coordinatorLimit ||
            scenario == .workerBudget || scenario == .coordinatorBudget {
             let status = await runtime.run()
@@ -1136,8 +1169,13 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(.checkNotOffered, route: route, window: 32_768)
     }
 
-    @Test(arguments: [Scenario.checkBatch, .checkReopen, .checkCorrection, .checkMixed, .checkUnknown, .checkWithoutGrant])
+    @Test(arguments: [Scenario.checkBatch, .checkEach, .checkReopen, .checkCorrection, .checkMixed, .checkUnknown, .checkWithoutGrant])
     func documentIDsAreAtomicAndRestoreOnlySettledWorkers(_ scenario: Scenario) async throws {
+        try await exercise(scenario, route: .mlx, window: 32_768)
+    }
+
+    @Test(arguments: [Scenario.revokedDuringGroup, .groupWithoutGrant])
+    func unavailableGroupNeverStartsTheRemainingDocument(_ scenario: Scenario) async throws {
         try await exercise(scenario, route: .mlx, window: 32_768)
     }
 

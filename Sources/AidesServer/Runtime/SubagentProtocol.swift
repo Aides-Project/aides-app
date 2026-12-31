@@ -16,10 +16,11 @@ enum SubagentProtocol {
 
     /// Check framing before either parser can collapse duplicate members.
     /// A structured request still needs the original per-channel checks.
-    static func invalidChoiceEnvelope(_ text: String, documents: [String] = []) -> Bool {
+    static func invalidChoiceEnvelope(_ text: String, documents: [String] = [], checkEach: Bool = false) -> Bool {
         guard text.utf8.count <= 4096,
               let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "choice").objectValue
         else { return true }
+        if checkEach, fields == ["action": .string(checkEachAction)] { return false }
         // A map of job objects is the wrong container for document
         // goals. No member is recovered as an assignment. Leave unknown
         // sources, mixed shapes and invalid goal text to strict rejection.
@@ -53,11 +54,24 @@ enum SubagentProtocol {
         let read: Lookup?
         let source: String?
         var fixedGoal: FixedGoal?
+
+        static func check(_ id: String) -> Self {
+            Self(goal: FixedGoal.checkDocument.rawValue, read: nil, source: id, fixedGoal: .checkDocument)
+        }
     }
 
+    static let checkEachAction = "check_each_document"
+
     static func spawn(_ output: String, local: Bool, continuing: Bool = false,
-                      documents: [String] = []) throws -> [Assignment]? {
+                      documents: [String] = [], checkEach: Bool = false) throws -> [Assignment]? {
         let fields = try object(output)
+        // This action selects the entire displayed set. Never fill a missing
+        // slot from the catalog, or infer the action from a partial proposal.
+        if fields["action"] == .string(checkEachAction) {
+            guard fields.count == 1, local, continuing, checkEach, !documents.isEmpty,
+                  documents == documents.indices.map({ "D\($0 + 1)" }) else { throw Invalid() }
+            return documents.map(Assignment.check)
+        }
         // "check" explicitly requests the same single-source fact check
         // for each named document. No target or goal is taken from data.
         if let check = fields["check"] {
@@ -72,9 +86,7 @@ enum SubagentProtocol {
             }
             // Use the published order even for a reversed or sparse subset.
             // Normal dispatch and restoration still validate every goal.
-            return documents.filter(requested.contains).map {
-                Assignment(goal: FixedGoal.checkDocument.rawValue, read: nil, source: $0, fixedGoal: .checkDocument)
-            }
+            return documents.filter(requested.contains).map(Assignment.check)
         }
         guard let value = fields["spawn"] else { return nil }
         // This syntax belongs to the live, reviewed on-device document

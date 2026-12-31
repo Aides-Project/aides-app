@@ -69,6 +69,34 @@ struct SubagentReportBoundaryTests {
         }
     }
 
+    @Test func checkEachRequiresAnIntactDisplayedSelectionAndAnExclusiveAction() throws {
+        let command = #"{"action":"check_each_document"}"#
+        let live = ["D1", "D2", "D3"]
+        func decode(_ text: String, ids: [String], local: Bool = true, current: Bool = true,
+                    shown: Bool = true) throws -> [SubagentProtocol.Assignment]? {
+            try SubagentProtocol.spawn(text, local: local, continuing: current, documents: ids, checkEach: shown)
+        }
+        let all = try #require(try decode(command, ids: live))
+        #expect(all.compactMap(\.source) == live)
+        #expect(all.allSatisfy { $0.fixedGoal == .checkDocument && $0.read == nil })
+        #expect(try decode(command, ids: ["D1"])?.count == 1)
+        for ids in [[], ["D1", "D1"], ["D2"], ["D2", "D1"], ["D1", "D3"]] {
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try decode(command, ids: ids) }
+        }
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try decode(command, ids: live, shown: false) }
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try decode(command, ids: live, local: false) }
+        #expect(throws: SubagentProtocol.Invalid.self) { _ = try decode(command, ids: live, current: false) }
+        for bad in [
+            #"{"action":"check_each_document","check":["D1"]}"#,
+            #"{"action":"check_each_document","spawn":{"D1":"read"}}"#,
+            #"{"action":"check_each_document","requests":[]}"#,
+            #"{"action":"check_each_document","goal":"copy"}"#,
+            #"{"action":"answer","\u0061ction":"check_each_document"}"#, command + command
+        ] {
+            #expect(throws: SubagentProtocol.Invalid.self) { _ = try decode(bad, ids: live) }
+        }
+    }
+
     @Test func documentChecksRequireOneLiveApprovedSetOfSources() throws {
         let menu = ["D1", "D3", "D10"]
         let valid = #"{"check":["D10","D1"]}"#

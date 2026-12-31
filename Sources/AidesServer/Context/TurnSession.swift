@@ -65,7 +65,7 @@ struct TurnSession: Sendable {
     var deliveredDocumentMenu = false
     // Ephemeral host facts. Neither a progress row nor a document's own
     // text can create a receipt for a successful team.
-    var documentChecks: (packet: VerifiedEvidence.Point, count: Int, verified: Set<UUID>)?
+    var documentChecks: (packet: VerifiedEvidence.Point, count: Int, verified: [UUID: Int])?
     var confirmedNoAssistants = false
     var correctTeamFormat = false
     var listCorrection: ListCorrection?
@@ -2523,6 +2523,13 @@ extension TurnSession {
         return delegatedDocuments.map(\.key)
     }
 
+    // A set-wide choice must never silently skip an ineligible document.
+    var offersCheckEach: Bool {
+        guard let ids = request.selection?.documents, !ids.isEmpty,
+              selection?.documents == ids, Set(ids).count == ids.count else { return false }
+        return mappedDocuments.count == ids.count
+    }
+
     var subagentMenu: String {
         guard allowsDelegation, request.permitsSubagents, request.steering.sequence == 0,
               readBarrier == .ready, mailSources.isEmpty, !usedWorkspace else { return "" }
@@ -2532,26 +2539,29 @@ extension TurnSession {
         if request.continuingTeam {
             let documents = delegatedDocuments.map(\.key)
             if !mappedDocuments.isEmpty {
-                let example = documents.prefix(2).map { #""\#($0)""# }.joined(separator: ",")
-                var options = """
+                var options = "\nDocument sources: " + documents.joined(separator: ", ") + " in selected document order."
+                if correctTeamFormat {
+                    options += "\nInvalid choice format. No job started. Submit one new object. A document goal must be a short string."
+                }
+                if offersCheckEach {
+                    options += """
 
-                Document sources: \(documents.joined(separator: ", ")) in selected document order.
-                Choose one key. For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich).
-                For custom goals use "spawn" with a map from document IDs to short instructions without copied facts. For a question-only job use a spawn array with source "message" and goal.
+                    To assign one independent assistant per listed document for the same request, return exactly this one object:
+                    {"action":"\(SubagentProtocol.checkEachAction)"}
+                    Each assistant checks its own original and returns facts with verbatim quotes. You reconcile the reports afterwards.
+                    """
+                }
+                options += """
+
+                For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich).
+                For a subset use "check" with an array of distinct document IDs.
+                For custom goals use "spawn" with a map from document IDs to short strings only if each needs different instructions. Never copy source details into goals.
+                A question-only job uses a spawn array with source "message" and goal.
                 """
                 if !tools.isEmpty {
                     options += "\nA tool job uses a spawn array with goal, handle, input and optional column. Use the listed schema for " + tools.joined(separator: ", ") + "."
                 }
-                if correctTeamFormat {
-                    options += "\nInvalid choice format. No job started. Submit one new object. A document goal must be a short string."
-                }
-                // Give one complete example, using only identifiers from this
-                // fitted menu. Independent checks require no generated goal.
-                options += """
-
-                For independent checks use only "check". List the requested IDs once. Each assistant checks just its own document and returns facts and quotes. You will reconcile them later. Example:
-                {"check":[\(example)]}
-                """
+                options += "\nChoose exactly one key. Never combine action with job fields."
                 return options
             }
             let examples = (documents.isEmpty ? ["message"] : Array(documents.prefix(2))).map {
