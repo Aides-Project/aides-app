@@ -40,6 +40,10 @@ if enableSparkle {
     desktopDependencies.append(.product(name: "Sparkle", package: "Sparkle"))
 }
 
+// Limit size optimization to the app's own Swift code. Keep MLX, its
+// inference runtime and third-party dependencies on their normal settings.
+let compactRelease: [SwiftSetting] = [.unsafeFlags(["-Osize"], .when(configuration: .release))]
+
 let package = Package(
     name: "Aides",
     platforms: [.macOS(.v15)],
@@ -52,10 +56,10 @@ let package = Package(
     ],
     dependencies: dependencies,
     targets: [
-        .target(name: "AidesCore"),
+        .target(name: "AidesCore", swiftSettings: compactRelease),
         .target(name: "QuickJS", path: "Vendor/quickjs", exclude: ["LICENSE", "README.md", "VERSION"],
                 cSettings: [.define("CONFIG_VERSION", to: #""2026-06-04""#), .unsafeFlags(["-fwrapv", "-Wno-shorten-64-to-32"])]),
-        .executableTarget(name: "AidesFormatRunner", dependencies: ["AidesCore"]),
+        .executableTarget(name: "AidesFormatRunner", dependencies: ["AidesCore"], swiftSettings: compactRelease),
         .executableTarget(name: "AidesComponentRunner", dependencies: ["QuickJS"]),
         .executableTarget(name: "AidesCanvasRunner", dependencies: ["QuickJS"]),
         .target(name: "AidesExecution", dependencies: executionDependencies),
@@ -72,11 +76,12 @@ let package = Package(
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client")
             ],
-            swiftSettings: [.define("AIDES_RELEASE_BUILD", .when(configuration: .release))]
+            swiftSettings: compactRelease + [.define("AIDES_RELEASE_BUILD", .when(configuration: .release))]
         ),
         .executableTarget(
             name: "AidesDesktop", dependencies: desktopDependencies,
-            resources: [.process("Resources"), .copy("ComponentArtworkSeed")]
+            resources: [.process("Resources"), .copy("ComponentArtworkSeed")],
+            swiftSettings: compactRelease
         ),
         .testTarget(name: "AidesDesktopTests", dependencies: ["AidesDesktop"]),
         .testTarget(name: "AidesCoreTests", dependencies: ["AidesCore"]),
