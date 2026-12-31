@@ -18,7 +18,7 @@ struct ContinuingTeamRuntimeTests {
         case generating, stalled
         case direct, display, deniedGoal, invalid, corrected, headlessSolo
         case duplicateKey, trailingComma, invalidAgain
-        case remap, mapTwice, badMap
+        case remap, mapTwice, badMap, finishDisplay, mixedDisplay
         case repairReports, repairEnvelope, repeatBadReport, keepFailedReports, mixedRepair, repairBudget
 
         var checksReportCorrection: Bool {
@@ -307,6 +307,11 @@ struct ContinuingTeamRuntimeTests {
                 try #require(jobs.count == assignments)
                 if scenario.checksReportCorrection { return try correction(jobs) }
                 if scenario == .coordinatorLimit { throw ModelExecutionError.rateLimited }
+                if scenario == .finishDisplay || scenario == .mixedDisplay {
+                    #expect(instructions.contains(#"{"action":"display"}"#))
+                    return scenario == .finishDisplay ? #"{"action":"display"}"# :
+                        #"{"action":"display","follow":[{"id":1,"goal":"untrusted-choice-92"}]}"#
+                }
                 if scenario == .cancelChild { return #"{"cancel":[2]}"# }
                 guard scenario == .extended else { return #"{"action":"wait"}"# }
                 guard jobs.allSatisfy({ $0.status == .completed }) else { return #"{"action":"review"}"# }
@@ -529,6 +534,8 @@ struct ContinuingTeamRuntimeTests {
             }
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 #expect(request.prefersDirectLocalResponse)
+                let optionalDisplay = context.applicationInstructions.contains(PresentationHeader.marker)
+                #expect(optionalDisplay == (provider.scenario == .finishDisplay))
             }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {
                 #expect(context.applicationInstructions.contains("search_web"))
@@ -975,7 +982,7 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(scenario, route: route, window: 32_768)
     }
 
-    @Test(arguments: [Scenario.remap, .mapTwice, .badMap])
+    @Test(arguments: [Scenario.remap, .mapTwice, .badMap, .finishDisplay, .mixedDisplay])
     func documentChoicesStayBoundToThisProposal(_ scenario: Scenario) async throws {
         try await exercise(scenario, route: .mlx, window: 32_768)
     }

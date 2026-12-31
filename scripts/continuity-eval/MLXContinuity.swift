@@ -424,6 +424,7 @@ struct OfflineMLXContinuityProbe {
             var lookupShape: String?
             var proposal: Shape?
             var coordinator: String?
+            var coordinatorDisplayOffered: Bool?
             var reportCheck: String?
             var hostWorker, hostRound: Int?
             var hostCheck: String?
@@ -556,8 +557,12 @@ struct OfflineMLXContinuityProbe {
                     return Action(op: op ?? "other", handle: bound ?? (handle == nil ? "missing" : "notOffered"), keys: keys)
                 }
             } else if role == "coordinator" {
-                if let step = try? SubagentProtocol.instruction(text, local: true, continuing: true) {
+                let display = rules.contains(#"{"action":"display"}"#)
+                frames[n].coordinatorDisplayOffered = display
+                if let step = try? SubagentProtocol.instruction(text, local: true, continuing: true,
+                                                               documentDisplay: display) {
                     switch step {
+                    case .display: frames[n].coordinator = "display"
                     case .wait: frames[n].coordinator = "wait"
                     case .answer: frames[n].coordinator = "answer"
                     case .review: frames[n].coordinator = "review"
@@ -827,8 +832,8 @@ struct OfflineMLXContinuityProbe {
         else { throw ObsoleteAttempt() }
         if policy.localLookupWatch != nil { turn.beginReadWindow() }
 
-        // Controlled intervention starts here. Same goal as the published
-        // template. Only the two current, independently approved identifiers.
+        // Controlled intervention starts here. Keep the original array example's
+        // generic goal across versions and only the two approved identifiers.
         let preset = documents.indices.map {
             SubagentProtocol.Assignment(goal: "Check the original and cite the relevant facts",
                                         read: nil, source: "D\($0 + 1)")

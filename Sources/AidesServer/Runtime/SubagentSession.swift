@@ -40,12 +40,29 @@ extension SubagentSession {
             These jobs have no verified current report. Use correct, never follow, for a failed report. If their checks are needed, request a fresh report once with {"correct":[\(eligible.joined(separator: ","))]}. Include only the needed IDs marked canCorrect. Each receives its unchanged goal and original, with no new read. Waiting ends this opportunity. If no further checks are needed, use {"action":"answer"}.
             """
         }
+        let documentDisplay = usesDocumentReplyChoice(jobs)
+        if documentDisplay {
+            instructions += """
+
+            Choose exactly ONE command. Do not combine action and follow or write a final answer here.
+            To finish with a text answer after collecting the results, return {"action":"wait"}.
+            If the final answer needs rich display, {"action":"display"} collects the same results and requests optional formatting.
+            """
+        }
         let plan = try await policy(job: nil, round: round, instructions: instructions,
                                     packet: SubagentProtocol.json(jobs.map(\.update)), references: [])
-        return try await coordinationCommand(plan, round: round)
+        return try await coordinationCommand(plan, round: round, documentDisplay: documentDisplay)
     }
 
-    func coordinationCommand(_ plan: DispatchPolicy, round: Int) async throws -> SubagentProtocol.Instruction {
+    private func usesDocumentReplyChoice(_ jobs: [SubagentJob]) -> Bool {
+        continuing && model.kind == .mlx && !jobs.isEmpty && jobs.allSatisfy {
+            if case .document = $0.material { return true }
+            return false
+        }
+    }
+
+    func coordinationCommand(_ plan: DispatchPolicy, round: Int,
+                             documentDisplay: Bool = false) async throws -> SubagentProtocol.Instruction {
         let output = try await withThrowingTaskGroup(of: String.self) { group in
             group.addTask { try await receive(plan) }
             group.addTask {
@@ -56,7 +73,8 @@ extension SubagentSession {
             guard let output = try await group.next() else { throw CancellationError() }
             return output
         }
-        return try SubagentProtocol.instruction(output, local: model.kind.isLocal, continuing: continuing)
+        return try SubagentProtocol.instruction(output, local: model.kind.isLocal, continuing: continuing,
+                                               documentDisplay: documentDisplay)
     }
 
     func stop(_ job: SubagentJob) async throws {
@@ -83,6 +101,10 @@ extension SubagentSession {
               }) else {
             throw ObsoleteAttempt()
         }
+        // A missing, invalid or interrupted coordinator choice cannot request
+        // a display. No new call is needed to choose text. A fresh request
+        // still has to fit and pass the normal final-frame presentation gate.
+        if usesDocumentReplyChoice(initial) { turn.chosePlainDocumentReply = true }
         return try await withThrowingTaskGroup(of: SubagentJob.self) { group in
             var jobs = initial
             var current = self
@@ -211,6 +233,11 @@ extension SubagentSession {
                 try Task.checkCancellation()
                 switch command {
                 case .wait:
+                    closing = true
+                case .display:
+                    // Like wait, drain each queued or running worker. This
+                    // command cannot stop, retry or start any child.
+                    turn.chosePlainDocumentReply = false
                     closing = true
                 case .review:
                     waiting = true

@@ -52,6 +52,23 @@ struct SubagentReportBoundaryTests {
         }
     }
 
+    @Test func optionalDisplayDoesNotImplyPermissionToChangeTheTeam() throws {
+        let choice = #"{"action":"display"}"#
+        guard case .display = try SubagentProtocol.instruction(choice, local: true, continuing: true, documentDisplay: true)
+        else { Issue.record("Missing optional display"); return }
+        for (local, continuing, menu) in [(false, true, true), (true, false, true), (true, true, false)] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.instruction(choice, local: local, continuing: continuing, documentDisplay: menu)
+            }
+        }
+        for invalid in [#"{"action":"display","cancel":[1]}"#, #"{"action":"display","action":"wait"}"#,
+                        #"{"action":"display","follow":[{"id":1,"goal":"update"}]}"#] {
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.instruction(invalid, local: true, continuing: true, documentDisplay: true)
+            }
+        }
+    }
+
     @Test func keyedDocumentsAreScopedAndAtomic() throws {
         let selected = ["D1", "D3"]
         let valid = #"{"spawn":{"D3":"Read final total","D1":"Read original count"}}"#

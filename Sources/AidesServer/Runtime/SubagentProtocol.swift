@@ -99,16 +99,18 @@ enum SubagentProtocol {
     }
 
     enum Instruction {
-        case wait, review, answer
+        case wait, review, answer, display
         case cancel([Int])
         case correct([Int])
         case follow([(Int, String)])
     }
 
-    static func instruction(_ output: String, local: Bool, continuing: Bool = false) throws -> Instruction {
+    static func instruction(_ output: String, local: Bool, continuing: Bool = false,
+                            documentDisplay: Bool = false) throws -> Instruction {
         // Validate before Double conversion can round an invalid ordinal into a valid one.
         let fields = try object(output, unsignedIntegersOnly: true)
         guard fields.count == 1 else { throw Invalid() }
+        if local, continuing, documentDisplay, fields["action"] == .string("display") { return .display }
         if fields["action"] == .string("wait") { return .wait }
         if fields["action"] == .string("review") { return .review }
         if fields["action"] == .string("answer") { return .answer }
