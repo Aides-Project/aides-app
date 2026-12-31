@@ -112,17 +112,19 @@ extension ReceiptDecisionTests {
             return await AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
                 registry: .init(workspace: service.host.directory), useLoop: true).run()
         }
-        func vote() async throws -> OperationDecision {
+        func vote(after status: WorkStatus, for action: ProjectAction) async throws -> OperationDecision {
             let review = try await service.operationDetails(parent.run.id, device: f.peer)
+            let steps = review.entries.map { "\($0.action.rawValue) \($0.status.rawValue) \($0.reason)" }
+            try #require(status == .waiting, "Expected approval for \(action.rawValue), got \(status) after \(steps)")
             let pending = try #require(review.entries.last)
+            try #require(pending.action == action && pending.status == .pending)
             return OperationDecision(id: pending.id, fingerprint: pending.fingerprint,
                                      sequence: try #require(review.sequence), approve: true)
         }
-        try #require(await execute(parent) == .waiting)
-        _ = try await service.decide(parent.run.id, input: vote(), device: f.owner)
+        let check = try await vote(after: execute(parent), for: .validate)
+        _ = try await service.decide(parent.run.id, input: check, device: f.owner)
         let resumed = try #require(try await store.claimQueuedReply())
-        try #require(await execute(resumed) == .waiting)
-        let original = try await vote()
+        let original = try await vote(after: execute(resumed), for: .createReport)
         if voted { _ = try await service.decide(parent.run.id, input: original, device: f.owner) }
         try await f.sendFollowUp(to: resumed, mode: .steer, change)
         await #expect(throws: (any Error).self) {
