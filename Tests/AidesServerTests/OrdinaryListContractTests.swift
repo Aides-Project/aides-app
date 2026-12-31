@@ -129,9 +129,18 @@ struct OrdinaryListContractTests {
         #expect(rules.contains("Set column to the field the user wants to know"))
         #expect(rules.contains("ask for clarification") && rules.contains(#"{"action":"answer"}"#))
         #expect(!rules.contains(question) && !rules.contains("North"))
-        let start = try #require(rules.range(of: #"{"requests":[{"op":"read_operation""#)?.lowerBound)
-        let end = try #require(rules[start...].range(of: "}]}")?.upperBound)
-        let examples = try Lookup.parse(String(rules[start..<end]))
+        func checkExample(_ menu: String) throws -> [Lookup] {
+            let line = try #require(menu.split(separator: "\n").first {
+                $0.hasPrefix(#"{"requests":[{"op":"read_operation""#)
+            })
+            let frame = String(line)
+            let examples = try Lookup.parse(frame)
+            #expect(frame.components(separatedBy: #"},"limit":1},"column":"#).count == examples.count + 1)
+            #expect(throws: (any Error).self) { try Lookup.parse(String(frame.dropLast())) }
+            #expect(throws: (any Error).self) { try Lookup.parse(frame + "\"") }
+            return examples
+        }
+        let examples = try checkExample(rules)
         let example = try #require(examples.first)
         #expect(examples.count == 2)
         #expect(example.column == "<field to return>" && example.input?["column"] == nil)
@@ -140,6 +149,8 @@ struct OrdinaryListContractTests {
         #expect(displayed.isDisjoint(with: examples.compactMap(\.handle)))
         var folded = turn
         folded.retainOffers(Array(turn.offers.filter { $0.op == "read_operation" }.prefix(1)))
+        let remaining = try checkExample(folded.lookupFormat)
+        #expect(remaining.count == 1)
         #expect(folded.lookupFormat.contains("<field to return>") && !folded.lookupFormat.contains("<other handle>"))
         folded.retainOffers([])
         #expect(!folded.lookupFormat.contains("input.filter.title"))

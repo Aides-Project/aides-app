@@ -609,10 +609,12 @@ struct TurnSession: Sendable {
                 }
                 lines.append(#"Set column to the field the user wants to know. Choose title only to return a title. Separately, match a named row by input.filter.title where listed, or filter on the field the user specifies."#)
                 lines.append("Copy listed fields for that handle. Preserve all filters or ids. Include required inputs (? means optional). Paged lists need input.limit, page end at most \(RecordRestriction.maximumRows). Check total and returned cells.")
-                let single = #"{"op":"read_operation","handle":"<copy>","column":"<field to return>","input":{"limit":1,"filter":{"title":"<row name>"}}}"#
-                let other = #"{"op":"read_operation","handle":"<other handle>","column":"<other field>","input":{"limit":1,"filter":{"title":"<other name>"}}}"#
+                // Separate the closing braces of filter, input and request.
+                // Member order is illustrative only; parsing stays strict.
+                let single = #"{"op":"read_operation","handle":"<copy>","input":{"filter":{"title":"<row name>"},"limit":1},"column":"<field to return>"}"#
+                let other = #"{"op":"read_operation","handle":"<other handle>","input":{"filter":{"title":"<other name>"},"limit":1},"column":"<other field>"}"#
                 let examples = first && namedLists.count > 1 ? [single, other] : [single]
-                namedReadExample = "For named rows put one object per needed lookup in a single array. Use just one for a single lookup. Example shape only.\n" +
+                namedReadExample = "For named rows put one object per needed lookup in the requests array. After ] close the outer object with } and stop. Example shape only.\n" +
                     #"{"requests":[\#(examples.joined(separator: ","))]}"#
             } else {
                 if !lists.isEmpty, ordinary {
