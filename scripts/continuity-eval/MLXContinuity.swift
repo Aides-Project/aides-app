@@ -313,6 +313,13 @@ struct OfflineMLXContinuityProbe {
             }
         }
 
+        // This is observer metadata, never part of the model-visible report.
+        struct DocumentProof: Encodable, Sendable {
+            let callID: UUID
+            let referenceNumber, original: Int
+            let reportDigest: String
+        }
+
         struct Source: Encodable, Sendable {
             let kind: String
             let bytes: Int
@@ -325,6 +332,7 @@ struct OfflineMLXContinuityProbe {
             var jobs: [Job]?
             var checked: [Int]?
             var verifiedCalls: [UUID]?
+            var documentProofs: [DocumentProof]?
             var previousCalls: [UUID]?
             var canCorrect: [Int]?
         }
@@ -490,6 +498,7 @@ struct OfflineMLXContinuityProbe {
             var actionEnvelope: Envelope?
             var verifiedFinding: String?
             var findingTruncated: Bool?
+            var reportDigest: String?
             var replyBytes: Int?
             var strict: String?
             var actions: [Action]?
@@ -569,7 +578,59 @@ struct OfflineMLXContinuityProbe {
             return names.count == 1 ? names.first : nil
         }
 
-        func block(_ block: ContextBlock) -> Source {
+        static func fingerprint(_ report: SubagentProtocol.Report) -> String? {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            guard let bytes = try? encoder.encode(report) else { return nil }
+            return LocalImport.digest(bytes)
+        }
+
+        /// Join the compact final packet without consulting its row positions.
+        /// A citation is insufficient without the exact report and original in
+        /// both real requests and a unique, current, host-accepted worker call.
+        func documentProofs(_ line: String, originals: [ContextBlock]) -> [DocumentProof]? {
+            // ComponentJSONDocument requires a root object. Keep the exact
+            // array bytes and reject injected siblings as well as duplicate keys.
+            let bytes = Data("{\"packet\":\(line)}".utf8)
+            guard let envelope = try? ComponentJSONDocument.decode(bytes, path: "checks").objectValue,
+                  envelope.count == 1, let packet = envelope["packet"]?.arrayValue,
+                  packet.count == 2, originals.count == packet.count else { return nil }
+            var links = [DocumentProof]()
+            for row in packet {
+                guard let fields = row.objectValue, fields.count == 2,
+                      let citation = fields["citation"]?.stringValue,
+                      let number = Int(citation.dropFirst()), (1...999).contains(number), citation == "R\(number)",
+                      let result = fields["result"], let body = result.objectValue, body.count == 2,
+                      let quotes = body["quotes"]?.arrayValue, !quotes.isEmpty,
+                      quotes.allSatisfy({ $0.objectValue?.count == 2 }),
+                      let data = try? JSONEncoder().encode(result),
+                      let report = try? JSONDecoder().decode(SubagentProtocol.Report.self, from: data),
+                      let digest = Self.fingerprint(report) else { return nil }
+                let references = originals.filter { $0.citation == citation }
+                guard references.count == 1, let reference = references.first,
+                      let index = logsText.firstIndex(where: { $0.utf8.elementsEqual(reference.text.utf8) }),
+                      report.quotes.allSatisfy({ quote in
+                          quote.citation == citation && !quote.text.isEmpty &&
+                              Data(reference.text.utf8).range(of: Data(quote.text.utf8)) != nil
+                      }) else { return nil }
+                let matches = frames.filter { frame in
+                    let refs = frame.blocks.filter { $0.kind == "reference" }
+                    return frame.role == "worker" && frame.hostCheck == "accepted" && frame.hostRound != nil &&
+                        frame.reportDigest == digest && reports[frame.id] == report &&
+                        refs.count == 1 && refs[0].referenceNumber == number && refs[0].exactBody == true &&
+                        refs[0].original == index + 1
+                }
+                guard matches.count == 1, let frame = matches.first, let worker = frame.hostWorker,
+                      frames.last(where: { $0.hostWorker == worker })?.id == frame.id,
+                      !links.contains(where: { $0.callID == frame.id || $0.referenceNumber == number ||
+                          $0.original == index + 1 }) else { return nil }
+                links.append(DocumentProof(callID: frame.id, referenceNumber: number,
+                                           original: index + 1, reportDigest: digest))
+            }
+            return links
+        }
+
+        func block(_ block: ContextBlock, originals: [ContextBlock]) -> Source {
             let text = block.text, bytes = Data(text.utf8)
             var item = Source(kind: block.kind.rawValue, bytes: bytes.count, markers: markers(text))
             // Numeric positions are safe to retain for these fixtures. They
@@ -589,6 +650,12 @@ struct OfflineMLXContinuityProbe {
             }
             if block.citation == "checks" || block.citation == "inbox" || block.citation == "job" {
                 let last = text.split(separator: "\n").last.map(String.init) ?? text
+                if block.citation == "checks", !originals.isEmpty,
+                   let links = documentProofs(last, originals: originals) {
+                    item.documentProofs = links
+                    item.verifiedCalls = links.map(\.callID)
+                    return item
+                }
                 let data = try? JSONSerialization.jsonObject(with: Data(last.utf8))
                 if let row = data as? [String:Any], let job = Job(row) {
                     item.jobs = [job]
@@ -627,10 +694,13 @@ struct OfflineMLXContinuityProbe {
                 Flagship.Frame.isLookup(rules) || rules.contains("\"spawn\"") ? "lookup" : "reply"
             guard let text else {
                 let names = offers.map { $0.op + "/" + (Self.table($0.handle, menu) ?? "other") }
+                let originals = role == "reply" && trial == .documents
+                    ? input.blocks.filter { $0.kind == .reference } : []
+                let blocks = input.blocks.map { block($0, originals: originals) }
                 frames.append(Detail(id: id, role: role, outputLimit: maxTokens,
                     questionExact: input.currentMessage.text.utf8.elementsEqual(trial.question.utf8),
                     instructionBytes: rules.utf8.count, historyCount: input.history.count, menu: names,
-                    markers: markers((try? input.reviewableText()) ?? ""), blocks: input.blocks.map(block)))
+                    markers: markers((try? input.reviewableText()) ?? ""), blocks: blocks))
                 if frames.count == 1, trial == .ordinary || trial == .documents {
                     frames[0].firstFrame = FirstFrame(input)
                 }
@@ -892,6 +962,7 @@ struct OfflineMLXContinuityProbe {
                                data.frames[i].blocks.contains(where: { $0.exactBody == true }),
                                let result = data.reports[id] {
                                 let excerpt = String(result.report.prefix(300))
+                                data.frames[i].reportDigest = Audit.fingerprint(result)
                                 data.frames[i].verifiedFinding = excerpt
                                 data.frames[i].findingTruncated = result.report.utf8.count > excerpt.utf8.count
                             }
