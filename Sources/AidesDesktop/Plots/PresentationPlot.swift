@@ -115,8 +115,8 @@ struct PlotSaveNotice: View {
     let filename: String
 
     var body: some View {
-        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
-        Label((chinese ? "已保存到本机  " : "Saved on this Mac  ") + filename, systemImage: "checkmark")
+        let language = DesktopLocalization.shared.language.resolved
+        Label(L10n.text("Saved on this Mac  \(filename)", id: "plot.saved", language: language), systemImage: "checkmark")
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             .privacySensitive()
     }
@@ -135,7 +135,7 @@ struct PresentationPlot: View {
     @ViewState private var savePanel: NSSavePanel?
     @ViewState private var failed = false
     @ViewState private var savedFile: String?
-    private var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
+    private var language: AppLanguage { DesktopLocalization.shared.language.resolved }
 
     private var bounds: PlotViewport { custom ?? PlotViewport(data) }
     private var markers: String { L10n.text("Intersections") }
@@ -161,8 +161,8 @@ struct PresentationPlot: View {
                 .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle())
                 if !preview, lease?.current == true {
                     DesktopActionMenu {
-                        Button(PlotExportChoice.component.label(png: true, chinese: chinese) + "…") { export(png: true) }
-                        Button(PlotExportChoice.component.label(png: false, chinese: chinese) + "…") { export(png: false) }
+                        Button(PlotExportChoice.component.label(png: true, language: language) + "…") { export(png: true) }
+                        Button(PlotExportChoice.component.label(png: false, language: language) + "…") { export(png: false) }
                     } label: { Label(L10n.text("Export"), systemImage: "square.and.arrow.up") }
                     .disabled(savePanel != nil)
                     .accessibilityIdentifier("component-plot-export")
@@ -218,7 +218,8 @@ struct PresentationPlot: View {
               parent.isVisible, parent.attachedSheet == nil else { return }
         failed = false
         savedFile = nil
-        let choice = PlotExportChoice.component.file(png: png, chinese: chinese)
+        let markers = self.markers
+        let choice = PlotExportChoice.component.file(png: png, language: language)
         let panel = choice.panel()
         let range = bounds
         savePanel = panel

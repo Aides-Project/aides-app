@@ -17,7 +17,7 @@ struct CenterWorkspacePages: View {
                 CenterConnectionRecovery()
             } else if model.client.catalog == nil {
                 if model.loading { ProgressView() }
-                else { empty(ccText("Could not load installed components.", "无法载入已安装的组件。")) }
+                else { empty(L10n.text("Could not load installed components.")) }
             } else if model.page == .installed {
                 installed
             } else if model.page == .updates {
@@ -33,14 +33,14 @@ struct CenterWorkspacePages: View {
                 .desktopUIFont(.largeTitle).foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
             Text(verbatim: message).desktopUIFont(.title3, weight: .semibold).multilineTextAlignment(.center)
             if browse {
-                Button(ccText("Browse all components", "浏览全部组件")) { model.navigate(.all) }.desktopLink()
+                Button(L10n.text("Browse all components")) { model.navigate(.all) }.desktopLink()
             } else if model.connected { reload }
         }
         .padding(.vertical, 80).frame(maxWidth: .infinity)
     }
 
     private var reload: some View {
-        Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
+        Button(L10n.text("Reload", id: "centerDetail.reload")) { Task { await model.load(force: true) } }
             .buttonStyle(.desktopFlatProminent)
             .disabled(!model.connected || model.loading || model.media.loading || model.checking || model.client.busy)
             .accessibilityIdentifier("component-center-reload")
@@ -49,7 +49,7 @@ struct CenterWorkspacePages: View {
     @ViewBuilder private var installed: some View {
         let items = model.installed
         if items.isEmpty {
-            empty(ccText("No components installed", "尚未安装组件"), browse: true)
+            empty(L10n.text("No components installed"), browse: true)
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if !model.workspace.isLocalMode {
@@ -80,21 +80,21 @@ struct CenterWorkspacePages: View {
                           subtitle: resultText(item), small: width <= 600)
             }
             if official.isEmpty {
-                Button(ccText("Browse all components", "浏览全部组件")) { model.navigate(.all) }.desktopLink()
+                Button(L10n.text("Browse all components")) { model.navigate(.all) }.desktopLink()
             }
         }
     }
 
     private func resultText(_ item: CenterItem) -> String? {
-        if item.status == "repair" { return ccText("Needs repair", "需要修复") }
+        if item.status == "repair" { return L10n.text("Needs repair") }
         if !model.readOnly {
-            if item.status == "incompatible" { return ccText("Incompatible", "不兼容") }
-            if item.status == "blocked" { return ccText("Update blocked", "更新已阻止") }
-            if item.entry == nil { return ccText("No matching catalog entry", "当前目录无匹配条目") }
+            if item.status == "incompatible" { return L10n.text("Incompatible") }
+            if item.status == "blocked" { return L10n.text("Update blocked") }
+            if item.entry == nil { return L10n.text("No matching catalog entry") }
         }
         guard let row = item.update, row.text("status") != "current" else { return nil }
         if ["available", "review"].contains(row.text("status")) {
-            return ccText("Previous result", "上次检查结果") + "\n" + row.updateDescription
+            return L10n.text("Previous result") + "\n" + row.updateDescription
         }
         return row.updateDescription
     }
@@ -133,13 +133,12 @@ struct CenterWorkspacePages: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if supported && !official.isEmpty {
-                Button(status.retry ? ccText("Try again", "重试") : ccText("Check for Updates", "检查更新")) {
+                Button(status.retry ? L10n.text("Try again") : L10n.text("Check for Updates")) {
                     Task { await model.checkUpdates() }
                 }
                 .buttonStyle(.desktopFlat).fixedSize()
                 .disabled(model.checking || model.loading || model.client.busy || !model.connected)
-                .help(ccText("Checks all eligible official components, including manual updates.",
-                             "检查所有支持更新的官方组件，包括手动更新的组件。"))
+                .help(L10n.text("Checks all eligible official components, including manual updates."))
                 .accessibilityIdentifier("component-center-check-updates")
             }
         }
@@ -167,68 +166,66 @@ struct CenterSourceStatus {
     var warning: String?
 
     static func catalog(_ catalog: ComponentJSON?, loading: Bool, readOnly: Bool, now: Date) -> Self {
-        if loading { return .init(label: ccText("Checking…", "正在核验…")) }
+        if loading { return .init(label: L10n.text("Checking…")) }
         guard let catalog else {
-            return .init(label: ccText("Unavailable", "不可用"),
-                         warning: ccText("Check the host’s network and reload before installing or updating.",
-                                         "请检查主机网络并重新载入，再安装或更新。"))
+            return .init(label: L10n.text("Unavailable"),
+                         warning: L10n.text("Check the host’s network and reload before installing or updating."))
         }
         let stamp = catalog.text("checkedAt")
         if let expiry = catalog["expiresAt"],
            ((try? Date(expiry.stringValue ?? "", strategy: .iso8601)) ?? .distantPast) <= now {
-            return .init(label: ccText("Verification expired", "核验已过期"), checkedAt: stamp,
-                         warning: ccText("Reload to verify the catalog again.", "请重新载入以核验目录。"))
+            return .init(label: L10n.text("Verification expired"), checkedAt: stamp,
+                         warning: L10n.text("Reload to verify the catalog again."))
         }
         if catalog.flag("cached") {
-            return .init(label: ccText("Read-only cache", "只读缓存"), checkedAt: stamp,
-                         warning: ccText("The host couldn’t verify a new catalog. Reload before installing or updating.",
-                                         "主机未能核验新目录，请重新载入后再安装或更新。"))
+            return .init(label: L10n.text("Read-only cache"), checkedAt: stamp,
+                         warning: L10n.text("The host couldn’t verify a new catalog. Reload before installing or updating."))
         }
         if readOnly {
-            return .init(label: ccText("Read only", "只读"), checkedAt: stamp,
-                         warning: ccText("Update the App Server to install components.", "请更新工作区服务器后再安装组件。"))
+            return .init(label: L10n.text("Read only"), checkedAt: stamp,
+                         warning: L10n.text("Update the App Server to install components.", id: "centerWorkspacePages.updateTheAppServerToInstallComponents"))
         }
-        return .init(label: ccText("Verified", "已核验"), checkedAt: stamp)
+        return .init(label: L10n.text("Verified", id: "centerWorkspacePages.verified"), checkedAt: stamp)
     }
 
     static func website(supported: Bool, loading: Bool, failed: Bool, cached: Bool,
                         checkedAt: String, matches: Int?, total: Int) -> Self {
-        guard supported else { return .init(label: ccText("Not supported by this host", "主机暂不支持")) }
-        if loading { return .init(label: ccText("Loading…", "正在载入…")) }
+        guard supported else { return .init(label: L10n.text("Not supported by this host")) }
+        if loading { return .init(label: L10n.text("Loading…")) }
         guard let matches, matches > 0 || total == 0 else {
-            return .init(label: ccText("Using catalog descriptions", "使用目录介绍"),
-                         warning: ccText("Website content unavailable. Try reloading later.", "官网资料不可用，请稍后重新载入。"))
+            return .init(label: L10n.text("Using catalog descriptions"),
+                         warning: L10n.text("Website content unavailable. Try reloading later."))
         }
         let bundled = checkedAt.isEmpty && cached
-        let fallback = bundled ? ccText("Built-in copy", "内置资料") : ccText("Cached", "已缓存")
-        var result = Self(label: cached || failed ? fallback : ccText("Loaded", "已载入"),
+        let fallback = bundled ? L10n.text("Built-in copy") : L10n.text("Cached")
+        var result = Self(label: cached || failed ? fallback : L10n.text("Loaded", id: "centerWorkspacePages.loaded"),
                           checkedAt: bundled ? nil : checkedAt)
         if failed {
-            result.warning = ccText("Refresh failed. Try reloading later.", "刷新失败，请稍后重新载入。")
+            result.warning = L10n.text("Refresh failed. Try reloading later.")
         } else if matches < total {
-            result.warning = ccText("Some components use catalog descriptions.", "部分组件使用目录介绍。")
+            result.warning = L10n.text("Some components use catalog descriptions.")
         }
         return result
     }
 
     static func installations(_ catalog: ComponentJSON?, loading: Bool) -> Self {
         guard let count = catalog?["installations"]?.arrayValue?.count else {
-            if loading { return .init(label: ccText("Loading…", "正在载入…")) }
-            return .init(label: ccText("Unknown", "未核实"),
-                         warning: ccText("Reload to check installed components.", "请重新载入以核对安装记录。"))
+            if loading { return .init(label: L10n.text("Loading…")) }
+            return .init(label: L10n.text("Unknown", id: "centerWorkspacePages.unknown"),
+                         warning: L10n.text("Reload to check installed components."))
         }
-        return .init(label: ccText(count == 1 ? "1 component installed" : "\(count) components installed", "已安装 \(count) 个组件"))
+        return .init(label: L10n.plural("centerWorkspacePages.componentsInstalled", count: count))
     }
 
     var timeLabel: String? {
         guard let checkedAt else { return nil }
         guard let date = try? Date(checkedAt, strategy: .iso8601) else {
-            return ccText("Last success unknown", "最近成功时间未知")
+            return L10n.text("Last success unknown")
         }
         let style = Date.FormatStyle().month().day().hour().minute().locale(L10n.locale)
         let dateText = Calendar.current.isDate(date, equalTo: Date(), toGranularity: .year)
             ? date.formatted(style) : date.formatted(style.year())
-        return ccText("Last success ", "最近成功 ") + dateText
+        return L10n.text("Last success ") + dateText
     }
 }
 
@@ -252,11 +249,10 @@ private struct CenterSourceSummary<Reload: View>: View {
                 Text(verbatim: local ? thisMac : model.hostName)
                     .desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
-                Label(local ? ccText("Connected to this Mac", "已连接本机") : ccText("Connected to remote host", "已连接远程主机"),
+                Label(local ? L10n.text("Connected to this Mac") : L10n.text("Connected to remote host"),
                       systemImage: "checkmark.circle")
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                Text(ccText("The host installs and updates components for the whole workspace. Access is set per Area.",
-                            "主机为整个工作区安装和更新组件，各领域单独设置使用权限。"))
+                Text(L10n.text("The host installs and updates components for the whole workspace. Access is set per Area."))
                     .desktopUIFont(.body)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -266,22 +262,22 @@ private struct CenterSourceSummary<Reload: View>: View {
         Divider().overlay(palette.edge.color)
         let expiry = try? Date(model.catalog?.text("expiresAt") ?? "", strategy: .iso8601)
         TimelineView(.explicit([Date.distantPast] + (expiry.map { [$0] } ?? []))) { _ in
-            sourceRow(ccText("Signed catalog", "官方签名目录"),
+            sourceRow(L10n.text("Signed catalog"),
                       .catalog(model.catalog, loading: model.loading, readOnly: model.readOnly, now: Date()))
         }
         if let catalog = model.catalog {
             Divider().overlay(palette.edge.color)
-            sourceRow(ccText("Website content", "官网资料"),
+            sourceRow(L10n.text("Website content"),
                       .website(supported: catalog["centerVersion"]?.intValue == 1,
                                loading: media.loading || model.loading, failed: media.failed,
                                cached: media.cached, checkedAt: media.checkedAt,
                                matches: media.index?.items("entries").count, total: catalog.items("entries").count))
         }
         Divider().overlay(palette.edge.color)
-        sourceRow(ccText("Workspace records", "工作区安装记录"),
+        sourceRow(L10n.text("Workspace records"),
                   .installations(model.client.catalog, loading: model.loading))
         Divider().overlay(palette.edge.color)
-        DisclosureGroup(ccText("Source details", "来源详情")) {
+        DisclosureGroup(L10n.text("Source details")) {
             details
         }
         .desktopUIFont(.body)
@@ -326,36 +322,33 @@ private struct CenterSourceSummary<Reload: View>: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !local {
-                fact(ccText("This Mac", "本机"), thisMac)
-                fact(ccText("Host address", "主机地址"), model.workspace.address)
+                fact(L10n.text("This Mac", id: "centerWorkspacePages.thisMac"), thisMac)
+                fact(L10n.text("Host address"), model.workspace.address)
             }
             if let id = model.client.catalog?["workspaceID"]?.stringValue {
-                fact(ccText("Workspace ID", "工作区 ID"), id)
+                fact(L10n.text("Workspace ID", id: "centerWorkspacePages.workspaceId"), id)
             }
             if let revision = model.catalog?["catalogRevision"]?.intValue {
-                fact(ccText("Catalog revision", "目录修订号"), String(revision))
+                fact(L10n.text("Catalog revision"), String(revision))
             }
             if let stamp = model.catalog?["checkedAt"]?.stringValue, !stamp.isEmpty {
-                fact(ccText("Catalog verified", "目录核验时间"), stamp)
+                fact(L10n.text("Catalog verified"), stamp)
             }
             if let stamp = model.catalog?["expiresAt"]?.stringValue, !stamp.isEmpty {
-                fact(ccText("Catalog expires", "目录过期时间"), stamp)
+                fact(L10n.text("Catalog expires"), stamp)
             }
             if media.index != nil && !media.checkedAt.isEmpty {
-                fact(ccText("Website checked", "官网资料检查时间"), media.checkedAt)
+                fact(L10n.text("Website checked"), media.checkedAt)
             }
             if let error = model.failure ?? model.catalog?["reason"]?.stringValue, !error.isEmpty {
-                fact(ccText("Catalog issue", "目录异常"), L10n.error(error))
+                fact(L10n.text("Catalog issue"), L10n.error(error))
             }
-            fact(ccText("Verification", "核验范围"),
-                 ccText("The host verifies component identities, versions, compatibility, permissions and packages.",
-                        "主机核验组件身份、版本、兼容性、权限声明和安装包。"))
-            fact(ccText("Website", "官网"),
-                 ccText("Descriptions, examples and changes come from each release and its translations.",
-                        "介绍、示例和更新日志来自对应版本的说明和译文。"))
-            fact(ccText("Workspace", "工作区"),
-                 ccText("The workspace provides installed versions, pending updates, Area membership and access.",
-                        "工作区提供已安装版本、待处理更新、加入的领域和实际授权。"))
+            fact(L10n.text("Verification"),
+                 L10n.text("The host verifies component identities, versions, compatibility, permissions and packages."))
+            fact(L10n.text("Website"),
+                 L10n.text("Descriptions, examples and changes come from each release and its translations."))
+            fact(L10n.text("Workspace"),
+                 L10n.text("The workspace provides installed versions, pending updates, Area membership and access."))
         }
     }
 }
@@ -382,25 +375,25 @@ private struct CenterInstalledRow: View {
         var labels = [String]()
         let version = package["manifest"]?.text("version") ?? ""
         if !version.isEmpty { labels.append(version) }
-        if !package.isOfficial { labels.append(package.text("source") == "github" ? "GitHub" : ccText("Local", "本地")) }
-        if package.flag("invalid") { labels.append(ccText("Needs repair", "需要修复")) }
-        if package.flag("incompatible") { labels.append(ccText("Incompatible", "不兼容")) }
-        if item.requiresUpdateReview { labels.append(ccText("Review required", "待复核")) }
-        else if item.needsUpdate { labels.append(ccText("Update available", "有更新")) }
+        if !package.isOfficial { labels.append(package.text("source") == "github" ? "GitHub" : L10n.text("Local")) }
+        if package.flag("invalid") { labels.append(L10n.text("Needs repair")) }
+        if package.flag("incompatible") { labels.append(L10n.text("Incompatible")) }
+        if item.requiresUpdateReview { labels.append(L10n.text("Review required", id: "centerWorkspacePages.reviewRequired")) }
+        else if item.needsUpdate { labels.append(L10n.text("Update available", id: "centerWorkspacePages.updateAvailable")) }
         if !membershipKnown {
-            labels.append(ccText("Area membership unknown", "领域成员状态未知"))
+            labels.append(L10n.text("Area membership unknown"))
         } else if package.items("memberAreas").isEmpty {
-            labels.append(ccText("Not in an Area", "尚未加入领域"))
+            labels.append(L10n.text("Not in an Area"))
         } else {
             var names = areas.map(\.name)
             if !expanded, !model.client.componentsAlwaysOn, !package.items("pausedMemberAreas").isEmpty {
                 labels.append(ComponentClient.hostUpdateHint)
             }
-            if names.count < package.items("memberAreas").count { names.append(ccText("Unknown Area", "未知领域")) }
+            if names.count < package.items("memberAreas").count { names.append(L10n.text("Unknown Area")) }
             if !expanded || areas.isEmpty {
-                labels.append(ccText("Added to ", "已加入") + names.joined(separator: ccText(", ", "、")))
+                labels.append(L10n.text("Added to ") + names.joined(separator: L10n.text(", ", id: "list.separator")))
             } else if names.count > areas.count {
-                labels.append(ccText("Unknown Area", "未知领域"))
+                labels.append(L10n.text("Unknown Area"))
             }
         }
         return labels.joined(separator: "\n")

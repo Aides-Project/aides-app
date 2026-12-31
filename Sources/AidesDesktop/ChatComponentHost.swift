@@ -156,7 +156,7 @@ struct ChatComponentHost: ViewModifier {
                             if let time {
                                 Text(verbatim: time).desktopUIFont(.caption).foregroundStyle(.secondary)
                             }
-                            DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                            DisclosureGroup(L10n.text("Receipt ID")) {
                                 Text(verbatim: receipt.id.uuidString)
                                     .desktopUIFont(.caption, design: .monospaced)
                                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -245,8 +245,7 @@ private struct ChatComponentDestination: View {
         VStack(alignment:.leading, spacing:14) {
             heading
             if failed || !active {
-                Text(ccText("Couldn’t verify the component view. Check access and the connection.",
-                            "无法核验组件页面，请检查权限与连接。"))
+                Text(L10n.text("Couldn’t verify the component view. Check access and the connection."))
                 if active {
                     Button(L10n.text("Retry")) { failed = false; attempt += 1 }.desktopLink()
                 }

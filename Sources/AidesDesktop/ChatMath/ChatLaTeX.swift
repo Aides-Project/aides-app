@@ -63,61 +63,99 @@ indirect enum ChatLaTeX: Equatable {
         }
     }
 
-    private static let spokenNames: [String: (String, String)] = [
-        "∑": ("求和", "sum"), "∏": ("连乘", "product"), "lim": ("极限", "limit"),
-        "∫": ("积分", "integral"), "∮": ("环路积分", "contour integral"),
-        "∬": ("二重积分", "double integral"), "∭": ("三重积分", "triple integral"),
-        "=": ("等于", "equals"), "≈": ("约等于", "approximately equals"),
-        "→": ("趋于", "approaches"), "+": ("加", "plus"), "−": ("减", "minus")
-    ]
+    /// Localize only recognized mathematical operators. A variable or a TeX
+    /// literal must never be passed to the app catalog as a lookup key.
+    private static func spokenSymbol(_ symbol: String, face: Face, language: AppLanguage) -> String? {
+        switch symbol {
+        case "∑": L10n.text("sum", id: "math.sum", language: language)
+        case "∏": L10n.text("product", id: "math.product", language: language)
+        case "lim": L10n.text("limit", id: "math.limit", language: language)
+        case "∫": L10n.text("integral", id: "math.integral", language: language)
+        case "∮": L10n.text("contour integral", id: "math.contourIntegral", language: language)
+        case "∬": L10n.text("double integral", id: "math.doubleIntegral", language: language)
+        case "∭": L10n.text("triple integral", id: "math.tripleIntegral", language: language)
+        case "=": L10n.text("equals", id: "math.equals", language: language)
+        case "≈": L10n.text("approximately equals", id: "math.approximatelyEquals", language: language)
+        case "→": L10n.text("approaches", id: "math.approaches", language: language)
+        case "+": L10n.text("plus", id: "math.plus", language: language)
+        case "−" where face == .text: L10n.text("negative", id: "math.negative", language: language)
+        case "−": L10n.text("minus", id: "math.minus", language: language)
+        default: nil
+        }
+    }
 
     /// Describe the mathematical structure independently of the visual placement
     /// of scripts. Copying and searching always use the original TeX instead.
-    func spoken(chinese: Bool) -> String {
-        func read(_ value: ChatLaTeX) -> String { value.spoken(chinese: chinese) }
+    func spoken(language: AppLanguage) -> String {
+        func read(_ value: ChatLaTeX) -> String { value.spoken(language: language) }
+        func spaced(_ phrase: String) -> String { " " + phrase + " " }
         switch self {
         case .row(let nodes):
             return nodes.map(read).joined().trimmingCharacters(in: .whitespaces)
         case .space:
             return " "
         case .token(let symbol, let face):
-            if symbol == "−", face == .text { return chinese ? " 负 " : " negative " }
-            if let name = Self.spokenNames[symbol] { return " " + (chinese ? name.0 : name.1) + " " }
-            return face == .binary ? " \(symbol) " : symbol
+            if let name = Self.spokenSymbol(symbol, face: face, language: language) { return spaced(name) }
+            return face == .binary ? spaced(symbol) : symbol
         case .limits(_, let value), .styled(_, let value):
             return read(value)
         case .accent(let kind, let value):
             let expression = read(value)
             switch kind {
-            case .bar: return chinese ? " \(expression) 的均值 " : " mean of \(expression) "
-            case .overline: return chinese ? " \(expression) 的上划线 " : " overline \(expression) "
-            case .hat: return chinese ? " \(expression) 上方加帽 " : " \(expression) hat "
-            case .vec: return chinese ? " 向量 \(expression) " : " vector \(expression) "
+            case .bar: return spaced(L10n.text("mean of \(expression)", id: "math.mean", language: language))
+            case .overline: return spaced(L10n.text("overline \(expression)", id: "math.overline", language: language))
+            case .hat: return spaced(L10n.text("\(expression) hat", id: "math.hat", language: language))
+            case .vec: return spaced(L10n.text("vector \(expression)", id: "math.vector", language: language))
             }
         case .delimited(let left, let value, let right):
             let expression = read(value)
-            if left == "‖" && right == "‖" { return chinese ? " \(expression) 的范数 " : " norm of \(expression) " }
-            if left == "|" && right == "|" { return chinese ? " \(expression) 的绝对值 " : " absolute value of \(expression) " }
+            if left == "‖" && right == "‖" {
+                return spaced(L10n.text("norm of \(expression)", id: "math.norm", language: language))
+            }
+            if left == "|" && right == "|" {
+                return spaced(L10n.text("absolute value of \(expression)", id: "math.absolute", language: language))
+            }
             return left + expression + right
         case .fraction(let top, let bottom):
-            return chinese ? " 分式，分子 \(read(top))，分母 \(read(bottom))，分式结束 "
-                : " fraction, numerator \(read(top)), denominator \(read(bottom)), end fraction "
+            return spaced(L10n.text("fraction, numerator \(read(top)), denominator \(read(bottom)), end fraction",
+                                    id: "math.fraction", language: language))
         case .radical(let value):
-            return chinese ? " 根号 \(read(value))，根号结束 " : " square root of \(read(value)), end root "
+            return spaced(L10n.text("square root of \(read(value)), end root", id: "math.squareRoot", language: language))
         case .scripts(let base, let lower, let upper):
-            let sub = base.isOperator ? (chinese ? "下限" : "lower limit") : (chinese ? "下标" : "subscript")
-            let sup = base.isOperator ? (chinese ? "上限" : "upper limit") : (chinese ? "上标" : "superscript")
-            var result = read(base)
-            if let lower { result += " \(sub) \(read(lower))," }
-            if let upper { result += " \(sup) \(read(upper))," }
-            return result + " "
+            let expression = read(base)
+            let phrase: String
+            switch (lower.map(read), upper.map(read)) {
+            case let (low?, high?):
+                phrase = base.isOperator
+                    ? L10n.text("\(expression) lower limit \(low), upper limit \(high),", id: "math.limits", language: language)
+                    : L10n.text("\(expression) subscript \(low), superscript \(high),", id: "math.scripts", language: language)
+            case let (low?, nil):
+                phrase = base.isOperator
+                    ? L10n.text("\(expression) lower limit \(low),", id: "math.lowerLimit", language: language)
+                    : L10n.text("\(expression) subscript \(low),", id: "math.subscript", language: language)
+            case let (nil, high?):
+                phrase = base.isOperator
+                    ? L10n.text("\(expression) upper limit \(high),", id: "math.upperLimit", language: language)
+                    : L10n.text("\(expression) superscript \(high),", id: "math.superscript", language: language)
+            case (nil, nil):
+                phrase = expression
+            }
+            return phrase + " "
         case .grid(let name, let rows):
-            let heading: String
-            if name == "cases" { heading = chinese ? "分段函数" : "cases" }
-            else if name.hasPrefix("align") { heading = chinese ? "多行公式" : "aligned equations" }
-            else { heading = chinese ? "矩阵" : "matrix" }
-            let lines = rows.map { $0.map(read).joined(separator: ", ") }
-            return heading + " " + lines.joined(separator: chinese ? "；下一行 " : ", next row ")
+            let lines = rows.map { row in
+                let cells = row.map(read)
+                return cells.dropFirst().reduce(cells.first ?? "") { earlier, cell in
+                    L10n.text("\(earlier), \(cell)", id: "math.grid.nextCell", language: language)
+                }
+            }
+            let body = lines.dropFirst().reduce(lines.first ?? "") { earlier, line in
+                L10n.text("\(earlier), next row \(line)", id: "math.grid.nextRow", language: language)
+            }
+            if name == "cases" { return L10n.text("cases \(body)", id: "math.grid.cases", language: language) }
+            if name.hasPrefix("align") {
+                return L10n.text("aligned equations \(body)", id: "math.grid.aligned", language: language)
+            }
+            return L10n.text("matrix \(body)", id: "math.grid.matrix", language: language)
         }
     }
 

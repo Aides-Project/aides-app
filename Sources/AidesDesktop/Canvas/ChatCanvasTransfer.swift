@@ -15,8 +15,8 @@ private extension CanvasTransferFile.Format {
     var choice: ReadingExport {
         let scope = switch self {
         case .package: L10n.text("Editable canvas and current parameters")
-        case .png: canvasLabel("Canvas image (PNG)", "画布图片（PNG）")
-        case .csv: canvasLabel("Current canvas data (CSV)", "当前画布数据（CSV）")
+        case .png: L10n.text("Canvas image (PNG)")
+        case .csv: L10n.text("Current canvas data (CSV)")
         }
         return ReadingExport(basename: "Canvas", suffix: rawValue, scope: scope)
     }
@@ -39,7 +39,7 @@ struct ChatCanvasTransfer: View {
         let title = forecast ? L10n.text("Export") : L10n.text("Export or import a canvas")
         DesktopActionMenu {
             Button(imageReady ? L10n.text("Export picture (PNG)…") :
-                       canvasLabel("Load the 3D scene to export PNG", "载入三维场景后可导出 PNG"),
+                       L10n.text("Load the 3D scene to export PNG"),
                    systemImage: "photo") { save(.png) }.disabled(!imageReady)
             if CanvasTransferData.hasCSV(document, frame: frame) {
                 Button(L10n.text("Export current data (CSV)…"), systemImage: "tablecells") { save(.csv) }
@@ -53,7 +53,7 @@ struct ChatCanvasTransfer: View {
             }
         } label: {
             if pending != nil { ProgressView().controlSize(.small) }
-            else { Text(forecast ? title : canvasLabel("Export / Import", "导出与导入")) }
+            else { Text(forecast ? title : L10n.text("Export / Import")) }
         }
         .background { WorkspaceWindowAnchor(owner: owner) }
         .accessibilityIdentifier("canvas-transfer")
@@ -179,8 +179,8 @@ struct ChatCanvasImportButton: View {
             prompt.informativeText = [
                 L10n.text("The workspace host will save the canvas and its parameters. It will stay paused until you choose Interact."),
                 workspace.workspaceHostLabel,
-                canvasLabel("Target chat", "目标聊天") + "  " + chat.title,
-                canvasLabel("Canvas name", "画布名称") + "  " + document.work.title
+                L10n.text("Target chat") + "  " + chat.title,
+                L10n.text("Canvas name") + "  " + document.work.title
             ].joined(separator: "\n")
             prompt.addButton(withTitle: L10n.text("Cancel")).keyEquivalent = "\r"
             prompt.addButton(withTitle: L10n.text("Import canvas")).keyEquivalent = ""

@@ -366,9 +366,15 @@ struct WorkspaceDeviceLeaseTests {
 
     @Test(arguments: HomeDelivery.allCases)
     func pairedHomeNotificationChecksPermissionAndConfirmsOnlyTheDeliveredVersion(_ flow: HomeDelivery) async throws {
-        let preferences = try #require(UserDefaults(suiteName: "home-notice-\(UUID().uuidString)"))
-        let language = DesktopLocalization(preferences: preferences, notifications: NotificationCenter())
+        let name = "home-notice-\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let language = DesktopLocalization(preferences: preferences)
+        if flow == .denied { language.language = .simplifiedChinese }
+        let expected = language.language.rawValue
+        if flow != .denied { #expect(preferences.object(forKey: "aides.language") == nil) }
         try await DesktopLocalization.$shared.withValue(language) { try await checkHomeDelivery(flow) }
+        #expect(preferences.string(forKey: "aides.language") == expected)
     }
 
     private func checkHomeDelivery(_ flow: HomeDelivery) async throws {

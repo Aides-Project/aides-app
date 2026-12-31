@@ -26,10 +26,10 @@ struct AreaComponentRemoval {
     private let workspaceID: UUID
     private let hostName: String?
 
-    static var label: String { ccText("Remove from this Area", "从此领域移除") }
+    static var label: String { L10n.text("Remove from this Area") }
 
     static func label(area: String) -> String {
-        ccText("Remove from \(area)…", "从「\(area)」移除…")
+        L10n.text("Remove from \(area)…")
     }
 
     init?(client: ComponentClient, area: Area, item: ComponentJSON, host: ComponentUpdateHost?, hostName: String?) {
@@ -56,28 +56,27 @@ struct AreaComponentRemoval {
         let nickname = binding["widgetLayout"]?.text("name").trimmed ?? ""
         let title = nickname.isEmpty ? client.entryTitle(binding) : nickname
         let entry: String = switch binding.text("kind") {
-        case "view": ccText("Page: ", "页面：") + title
-        case "skill": ccText("Skill: ", "技能：") + title
-        case "widget": ccText("Widget: ", "小组件：") + title
+        case "view": L10n.text("Page: ") + title
+        case "skill": L10n.text("Skill: ") + title
+        case "widget": L10n.text("Widget: ") + title
         default: title
         }
         if binding["configuredEnabled"] == .bool(false) {
-            return entry + ccText(" (already disabled)", "（已停用）")
+            return entry + L10n.text(" (already disabled)")
         }
         if !client.canUseComponents(for: item) {
-            return entry + ccText(" (inactive)", "（当前未生效）")
+            return entry + L10n.text(" (inactive)")
         }
         switch binding["enabled"]?.boolValue {
         case true: return entry
-        case false: return entry + ccText(" (inactive)", "（当前未生效）")
-        case nil: return entry + ccText(" (status unknown)", "（状态未核实）")
+        case false: return entry + L10n.text(" (inactive)")
+        case nil: return entry + L10n.text(" (status unknown)")
         }
     }
 
     static func summary(item: ComponentJSON, area: Area, hostName: String?, client: ComponentClient?) -> String {
-        var lines = [ccText("Remove “\(item.componentName)” from “\(area.name)”?",
-                            "从「\(area.name)」移除「\(item.componentName)」？")]
-        if let hostName { lines.append(ccText("Workspace host: \(hostName)", "工作区主机：\(hostName)")) }
+        var lines = [L10n.text("Remove “\(item.componentName)” from “\(area.name)”?")]
+        if let hostName { lines.append(L10n.text("Workspace host: \(hostName)")) }
         if let client, client.area == area.id, client.project == nil {
             if client.installations.contains(where: { $0.componentName == item.componentName && $0.fieldID != item.fieldID }) {
                 lines.append(item.sourceLabel)
@@ -88,15 +87,13 @@ struct AreaComponentRemoval {
             let rules = client.rules.filter { grants.contains($0.text("binding")) }
             let widgets = bindings.filter { $0.text("kind") == "widget" && $0.items("projects").isEmpty }
             if !widgets.isEmpty {
-                lines.append(ccText("Dashboard widgets and saved layouts to remove: \(widgets.count)",
-                                    "将移除 \(widgets.count) 项小组件及其仪表板布局。"))
+                lines.append(L10n.text("Dashboard widgets and saved layouts to remove: \(widgets.count)"))
             }
             if bindings.contains(where: { $0["connection"]?.stringValue != nil }) {
-                lines.append(ccText("This Area loses access through these connections. Account sign-ins are kept.",
-                                    "本领域将失去这些配置授予的连接访问权限，账户登录状态保留。"))
+                lines.append(L10n.text("This Area loses access through these connections. Account sign-ins are kept."))
             }
             if !bindings.isEmpty {
-                lines.append(ccText("Saved settings to remove (\(bindings.count))", "将移除 \(bindings.count) 项已保存的配置"))
+                lines.append(L10n.text("Saved settings to remove (\(bindings.count))"))
                 for binding in bindings {
                     let entry = setting(binding, item: item, client: client)
                     let selected = Set(binding.strings("operations"))
@@ -107,8 +104,8 @@ struct AreaComponentRemoval {
                     }
                     let permissions = actions.count == selected.count
                         ? actions.formatted(.list(type: .and).locale(L10n.locale))
-                        : ccText("All \(selected.count) configured actions", "全部 \(selected.count) 项已配置操作")
-                    let label = [entry, permissions].filter { !$0.isEmpty }.joined(separator: ccText(": ", "："))
+                        : L10n.text("All \(selected.count) configured actions")
+                    let label = [entry, permissions].filter { !$0.isEmpty }.joined(separator: L10n.text(": "))
                     if !label.isEmpty { lines.append(label) }
                 }
             }
@@ -117,29 +114,22 @@ struct AreaComponentRemoval {
                 return binding.text("kind") == "connector" &&
                     (MailConsent(rawValue: entry) != nil || ComponentMailProfile(rawValue: entry) != nil)
             }) {
-                lines.append(ccText("Any local mail drafts linked to these settings will be deleted.",
-                                    "与这些配置关联的本地邮件草稿将被删除。"))
+                lines.append(L10n.text("Any local mail drafts linked to these settings will be deleted."))
             }
             if item["manifest"]?.fieldID == "mastodon",
                bindings.contains(where: { $0.text("kind") == "view" && $0.text("entry") == "mastodon" }) {
-                lines.append(ccText("Any local Mastodon drafts linked to these settings will be deleted.",
-                                    "与这些配置关联的本地 Mastodon 草稿将被删除。"))
+                lines.append(L10n.text("Any local Mastodon drafts linked to these settings will be deleted."))
             }
             if !rules.isEmpty {
                 let titles = rules.map { $0.text("name") }.filter { !$0.isEmpty }.sorted()
-                lines.append(ccText("Automations to remove (\(rules.count))", "将删除 \(rules.count) 条自动化"))
+                lines.append(L10n.text("Automations to remove (\(rules.count))"))
                 if !titles.isEmpty { lines.append(titles.formatted(.list(type: .and).locale(L10n.locale))) }
             }
         }
-        lines.append(ccText(
-            "Settings, permissions and automations for this Area and its projects will be removed. Pending approvals will be cancelled. Actions already sent cannot be recalled.",
-            "此组件在本领域和下属项目中的配置、权限与自动化将被移除，待审批请求将取消。已发出的操作无法撤回。"))
-        lines.append(ccText(
-            "The workspace installation, accounts, saved datasets, original files and other Areas are kept.",
-            "工作区安装、账户、已保存的数据集、原文件和其他领域均保留。"))
+        lines.append(L10n.text("Settings, permissions and automations for this Area and its projects will be removed. Pending approvals will be cancelled. Actions already sent cannot be recalled."))
+        lines.append(L10n.text("The workspace installation, accounts, saved datasets, original files and other Areas are kept."))
         if item.isRetiredInstallation {
-            lines.append(ccText("Once removed, this component can’t be added back to this Area. It no longer accepts new permissions.",
-                                "移除后，无法将此组件重新加入本领域。此组件已不再接受新增授权。"))
+            lines.append(L10n.text("Once removed, this component can’t be added back to this Area. It no longer accepts new permissions."))
         }
         return lines.joined(separator: "\n")
     }

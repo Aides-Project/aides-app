@@ -166,16 +166,14 @@ struct AccountReviewSheet: View {
                         XeroRetirementNotice(impact: review.impact, confirmedPreview: $xeroRevocationPreview)
                             .disabled(working)
                         if let passwords = review.impact.nextcloud, !passwords.isEmpty {
-                            Text(ccText("After disconnecting locally, Aides will ask Nextcloud to revoke these separate app passwords.",
-                                        "在本地断开后，Aides 会请求 Nextcloud 撤销以下独立应用密码。"))
+                            Text(L10n.text("After disconnecting locally, Aides will ask Nextcloud to revoke these separate app passwords."))
                             ForEach(passwords, id: \.connection) { password in
                                 let duplicate = passwords.contains { $0.connection != password.connection &&
                                     $0.name == password.name && $0.entry == password.entry && $0.name == password.name }
                                 SettingsDetail(NextcloudCopy.title(password.entry),
                                                value: password.name + (duplicate ? " #" + password.connection.accountTag : ""))
                             }
-                            Text(ccText("If Nextcloud cannot confirm revocation, remove the app password in its Security settings.",
-                                        "若 Nextcloud 未确认撤销，请到其安全设置中移除对应的应用密码。"))
+                            Text(L10n.text("If Nextcloud cannot confirm revocation, remove the app password in its Security settings."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
                         Divider()
@@ -183,8 +181,7 @@ struct AccountReviewSheet: View {
                         if selected.contains(where: { MicrosoftGrant($0) != nil }) { MicrosoftAccountNotice() }
                     }
                     if failure == .preview {
-                        Text(ccText("Could not verify the affected connections. No change was submitted. Close and reload the account.",
-                                    "无法核实受影响的连接。未提交更改，请关闭窗口并重新加载账户。"))
+                        Text(L10n.text("Could not verify the affected connections. No change was submitted. Close and reload the account."))
                             .foregroundStyle(DesktopWarning())
                     } else if failure == .submission {
                         Text(L10n.text("This action could not be confirmed. Close this window, reload and check recent receipts before trying again."))
@@ -200,7 +197,7 @@ struct AccountReviewSheet: View {
                     .accessibilityIdentifier("account-retirement-cancel")
                 if failure == nil, let review {
                     if case .installation = request.target {
-                        Button(ccText("Change selection", "重新选择")) {
+                        Button(L10n.text("Change selection")) {
                             self.review = nil
                             xeroRevocationPreview = nil
                         }.disabled(working)
@@ -289,11 +286,11 @@ struct AccountReviewSheet: View {
 
 extension AccountImpact {
     var cleanupCounts: [(title: String, count: Int)] {
-        [(ccText("Local drafts", "本地草稿"), drafts),
-         (ccText("Remote draft references", "远端草稿引用"), remoteReferences),
-         (ccText("Submission records", "提交记录"), submissions),
-         (ccText("Sync checkpoints", "同步检查点"), checkpoints),
-         (ccText("Pending approvals", "待处理审批"), reviews)].filter { $0.1 > 0 }
+        [(L10n.text("Local drafts"), drafts),
+         (L10n.text("Remote draft references"), remoteReferences),
+         (L10n.text("Submission records"), submissions),
+         (L10n.text("Sync checkpoints"), checkpoints),
+         (L10n.text("Pending approvals"), reviews)].filter { $0.1 > 0 }
     }
 }
 
@@ -308,16 +305,16 @@ struct AccountImpactSummary: View {
                 : L10n.text("Access stops. Aides will clear the credentials and keep eligible settings for reconnection."))
             SettingsDetail(L10n.text("Components (\(impact.components.count))"), value: names(impact.components))
             SettingsDetail(L10n.text("Areas (\(impact.areas.count))"), value: names(impact.areas))
-            SettingsDetail(ccText("Connections", "连接"), value: String(impact.connections))
-            SettingsDetail(ccText("Area bindings", "领域绑定"), value: String(impact.bindings))
-            SettingsDetail(ccText("Automations", "自动化"), value: String(impact.plans))
+            SettingsDetail(L10n.text("Connections"), value: String(impact.connections))
+            SettingsDetail(L10n.text("Area bindings"), value: String(impact.bindings))
+            SettingsDetail(L10n.text("Automations"), value: String(impact.plans))
             if let count = impact.resourceSelections, count > 0 {
-                SettingsDetail(ccText("Bindings losing resource selections", "将清除资源选择的绑定"), value: String(count))
+                SettingsDetail(L10n.text("Bindings losing resource selections"), value: String(count))
             }
             Text(L10n.text("Data to clear")).desktopUIFont(.body, weight: .semibold)
             let counts = impact.cleanupCounts
             if counts.isEmpty {
-                Text(ccText("No draft, submission, sync or approval records to clear.", "没有要清理的草稿、提交、同步或审批记录。"))
+                Text(L10n.text("No draft, submission, sync or approval records to clear."))
                     .foregroundStyle(DesktopSecondary())
             } else {
                 ForEach(counts.indices, id: \.self) { i in
@@ -362,7 +359,7 @@ struct AccountReceiptView: View {
             ForEach(receipt.results, id: \.connection) { result in
                 VStack(alignment: .leading, spacing: 3) {
                     let title = labels.connections[result.connection] ??
-                        ccText("Connection #\(result.connection.accountTag)", "连接 #\(result.connection.accountTag)")
+                        L10n.text("Connection #\(result.connection.accountTag)")
                     if title != labels.account || receipt.results.count > 1 {
                         Text(verbatim: title).desktopUIFont(.callout, weight: .medium)
                     }
@@ -391,9 +388,8 @@ extension AccountActionReceipt.Outcome {
         if xero == true { return xeroLabel }
         guard nextcloud == true else { return provider.managementLabel }
         if provider == .accepted {
-            return ccText("Nextcloud accepted the app password revocation.", "Nextcloud 已接受应用密码撤销请求。")
+            return L10n.text("Nextcloud accepted the app password revocation.")
         }
-        return ccText("Local access stopped. Remove this app password in Nextcloud Security settings.",
-                      "本地访问已停止。请在 Nextcloud 安全设置中移除此应用密码。")
+        return L10n.text("Local access stopped. Remove this app password in Nextcloud Security settings.")
     }
 }

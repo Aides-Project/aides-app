@@ -10,11 +10,10 @@ enum DesktopTheme: String, CaseIterable, Identifiable, Sendable {
     var title: String { title(in: DesktopLocalization.shared.language) }
 
     func title(in language: AppLanguage) -> String {
-        let chinese = language.resolved == .simplifiedChinese
         switch self {
-        case .sunlitIsle: return chinese ? "晴屿" : "Sunlit Isle"
-        case .blueprint: return chinese ? "蓝图" : "Blueprint"
-        case .study: return chinese ? "书房" : "Study"
+        case .sunlitIsle: L10n.text("Sunlit Isle", id: "theme.sunlitIsle", language: language)
+        case .blueprint: L10n.text("Blueprint", id: "theme.blueprint", language: language)
+        case .study: L10n.text("Study", id: "theme.study", language: language)
         }
     }
 

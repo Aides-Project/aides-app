@@ -41,13 +41,70 @@ struct ComponentCollaborationPanel: View {
 
     var body: some View {
         if client.collaborationSource(binding, component: "travel", entry: "itinerary") {
-            Button(ComponentCopy.prefersLegacyChinese ? "与其他组件一起规划" : "Plan with other components") {
+            Button(L10n.text("Plan with other components", id: "component.collaboration.plan",
+                             language: AppLanguage.match(client.componentPreferences ?? ComponentCopy.preferred))) {
                 presented = true
             }
             .buttonStyle(.desktopFlat)
             .sheet(isPresented: $presented) {
                 TravelPlanner(workspace: workspace, client: client, itinerary: binding, epoch: client.epoch)
             }
+        }
+    }
+}
+
+// Keep notice state independent of the current translation. A language change
+// should update a visible notice without rerunning its action.
+private enum PlannerNotice {
+    case service(ExternalServiceState)
+    case unknownResult, expired, cannotOpenCopy, declined, alreadyRecorded, unknownBooking
+    case multipleMatches, checkFields, cannotReadCopy, createTrip, checkDates
+    case inboxUnavailable, partialResults, noMail, alreadyLinked, saved
+
+    @MainActor func text(in language: AppLanguage) -> String {
+        switch self {
+        case .service(let state): state.message
+        case .unknownResult:
+            L10n.text("Check Activity and reload before trying again.",
+                      id: "component.collaboration.unknownResult", language: language)
+        case .expired:
+            L10n.text("The temporary comparison expired. Choose a source again.",
+                      id: "component.collaboration.expired", language: language)
+        case .cannotOpenCopy:
+            L10n.text("Couldn’t open that copy. Choose a local UTF-8 text file.",
+                      id: "component.collaboration.cannotOpenCopy", language: language)
+        case .declined:
+            L10n.text("Declined.", id: "component.collaboration.declined", language: language)
+        case .alreadyRecorded:
+            L10n.text("Already recorded. Nothing changed.", id: "component.collaboration.alreadyRecorded", language: language)
+        case .unknownBooking:
+            L10n.text("No matching booking. Check the trip.", id: "component.collaboration.unknownBooking", language: language)
+        case .multipleMatches:
+            L10n.text("Multiple matches. Select one booking manually.",
+                      id: "component.collaboration.multipleMatches", language: language)
+        case .checkFields:
+            L10n.text("Check the confirmation fields and time zones or enter them manually.",
+                      id: "component.collaboration.checkFields", language: language)
+        case .cannotReadCopy:
+            L10n.text("Couldn’t read that copy. Choose another local UTF-8 text file.",
+                      id: "component.collaboration.cannotReadCopy", language: language)
+        case .createTrip:
+            L10n.text("Create a trip in Itinerary first.", id: "component.collaboration.createTrip", language: language)
+        case .checkDates:
+            L10n.text("Check the UTC dates and the 31-day limit.", id: "component.collaboration.checkDates", language: language)
+        case .inboxUnavailable:
+            L10n.text("Inbox unavailable. Check access and try later.",
+                      id: "component.collaboration.inboxUnavailable", language: language)
+        case .partialResults:
+            L10n.text("Partial results. Narrow the date range.",
+                      id: "component.collaboration.partialResults", language: language)
+        case .noMail:
+            L10n.text("No matching mail.", id: "component.collaboration.noMail", language: language)
+        case .alreadyLinked:
+            L10n.text("Already linked. Check the existing calendar event.",
+                      id: "component.collaboration.alreadyLinked", language: language)
+        case .saved:
+            L10n.text("Saved. Reload to review the updated record.", id: "component.collaboration.saved", language: language)
         }
     }
 }
@@ -72,7 +129,7 @@ private struct TravelPlanner: View {
     @ViewState private var chosenFile = false
     @ViewState private var weather = ""
     @ViewState private var maps = ""
-    @ViewState private var notice = ""
+    @ViewState private var notice: PlannerNotice?
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var reviewingAction = false
     @ViewState private var waiting: Value?
@@ -94,11 +151,10 @@ private struct TravelPlanner: View {
 
     enum Purpose { case openMail, saveBooking, saveEvent }
 
-    private var zh: Bool {
-        ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
-            .first(where: { ["zh-Hans","en"].contains($0) }) == "zh-Hans"
+    private var language: AppLanguage {
+        AppLanguage.match(client.componentPreferences ?? ComponentCopy.preferred)
     }
-    private func title(_ english: String, _ chinese: String) -> String { zh ? chinese : english }
+
     private var current: Bool {
         client.epoch == epoch && workspace.isConnected && workspace.connectionError == nil &&
         !workspace.hasPendingTransition && client.collaborationSource(itinerary, component:"travel", entry:"itinerary")
@@ -119,20 +175,18 @@ private struct TravelPlanner: View {
         guard let selected, selected.text("start").count >= 10 else { return nil }
         return String(selected.text("start").prefix(10))
     }
-    private var unknown: String {
-        title("Check Activity and reload before trying again.", "请先核对活动记录并重新加载，再决定是否重试。")
-    }
 
     var body: some View {
         VStack(alignment:.leading, spacing:12) {
             HStack {
-                Text(title("Plan a trip", "行程协作")).desktopUIFont(.title2, weight:.semibold)
+                Text(L10n.text("Plan a trip",
+                               id: "component.collaboration.title", language: language)).desktopUIFont(.title2, weight:.semibold)
                 if work != nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(L10n.text("Done"), action: close).keyboardShortcut(.cancelAction)
+                Button(L10n.text("Done", language: language), action: close).keyboardShortcut(.cancelAction)
                     .disabled(exitBlocked)
             }
-            if !notice.isEmpty { Text(verbatim:notice).foregroundStyle(DesktopSecondary()) }
+            if let notice { Text(verbatim: notice.text(in: language)).foregroundStyle(DesktopSecondary()) }
             if current {
                 ScrollView {
                     VStack(alignment:.leading, spacing:14) {
@@ -173,14 +227,14 @@ private struct TravelPlanner: View {
             try? await Task.sleep(for: .seconds(180))
             if !Task.isCancelled {
                 clearMail()
-                notice = title("The temporary comparison expired. Choose a source again.", "临时比较已过期，请重新选择来源。")
+                notice = .expired
             }
         }
         .fileImporter(isPresented: $chosenFile, allowedContentTypes: [.plainText]) { result in
             guard current else { return }
             guard case .success(let file) = result else {
                 if case .failure(let error) = result, (error as? CocoaError)?.code != .userCancelled {
-                    notice = title("Couldn’t open that copy. Choose a local UTF-8 text file.", "无法打开副本，请选择本机 UTF-8 文本文件。")
+                    notice = .cannotOpenCopy
                 }
                 return
             }
@@ -206,7 +260,7 @@ private struct TravelPlanner: View {
                         guard let id = review["approval"] else { throw ServerError.invalidResponse }
                         let response = try await client.pageRequest("approve",binding:page,
                             fields:["approval":id,"allow":.bool(approved)])
-                        guard approved else { notice = title("Declined.", "已拒绝。"); return }
+                        guard approved else { notice = .declined; return }
                         try finish(response, purpose: purpose)
                     }
                 }
@@ -223,11 +277,14 @@ private struct TravelPlanner: View {
     }
 
     @ViewBuilder private var plans: some View {
-        Button(trips.isEmpty ? title("Load active trips", "载入未归档行程") : L10n.text("Reload")) {
+        let loadTitle = trips.isEmpty
+            ? L10n.text("Load active trips", id: "component.collaboration.loadTrips", language: language)
+            : L10n.text("Reload", language: language)
+        Button(loadTitle) {
             launch(kind: .read) { try await loadTrips() }
         }.buttonStyle(.desktopFlatProminent)
         if !trips.isEmpty {
-            DesktopPicker(title("Trip", "行程"), selection: $trip, options:
+            DesktopPicker(L10n.text("Trip", id: "component.collaboration.trip", language: language), selection: $trip, options:
                 [.init("", "—")] + trips.map { .init($0.fieldID, $0.text("title")) })
             .onChange(of: trip) { _, choice in
                 clearMail()
@@ -237,25 +294,38 @@ private struct TravelPlanner: View {
         }
         if !items.isEmpty {
             let available = items.filter { $0.text("status") != "cancelled" && !$0.text("start").isEmpty }
-            DesktopPicker(title("Departure or stay", "出发或住宿"), selection: $item, options:
-                [.init("", "—")] + available.map { .init($0.fieldID, $0.text("title") + " (" + $0.text("start") + ")") })
+            let language = self.language
+            let options = available.map { item in
+                let title = item.text("title")
+                let start = item.text("start")
+                let label = L10n.text("\(title) (\(start))", id: "component.collaboration.itemSummary", language: language)
+                return DesktopOption(item.fieldID, label)
+            }
+            DesktopPicker(L10n.text("Departure or stay", id: "component.collaboration.item", language: language),
+                          selection: $item, options: [.init("", "—")] + options)
             .onChange(of: item) { weather = ""; maps = ""; owner = "" }
         }
     }
 
     @ViewBuilder private var booking: some View {
-        Text(title("Booking changes", "预订变更")).desktopUIFont(.headline)
-        Text(title("Choose one inbox and a UTC date range, up to 31 days. Mail is temporary. Gmail is excluded.",
-                   "选择一个收件箱和不超过 31 天的 UTC 日期范围。邮件只供临时比较，不含 Gmail。")).foregroundStyle(DesktopSecondary())
+        Text(L10n.text("Booking changes",
+                       id: "component.collaboration.bookingChanges", language: language)).desktopUIFont(.headline)
+        Text(L10n.text("Choose one inbox and a UTC date range, up to 31 days. Mail is temporary. Gmail is excluded.",
+                       id: "component.collaboration.mailScope", language: language)).foregroundStyle(DesktopSecondary())
         if !mail.isEmpty {
-            sourcePicker(title("Inbox","收件箱"), pages:mail, selection:$account)
+            sourcePicker(L10n.text("Inbox",
+                                   id: "component.collaboration.inbox", language: language), pages:mail, selection:$account)
                 .onChange(of:account) { clearMail() }
             if let mailbox {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), alignment: .leading)]) {
-                    TextField(title("From YYYY-MM-DD", "起日 YYYY-MM-DD"),text:$after).desktopInput()
-                    TextField(title("Before YYYY-MM-DD", "止日（不含）YYYY-MM-DD"),text:$before).desktopInput()
+                    TextField(L10n.text("From YYYY-MM-DD",
+                                        id: "component.collaboration.fromDate", language: language), text: $after).desktopInput()
+                    TextField(L10n.text("Before YYYY-MM-DD",
+                                        id: "component.collaboration.beforeDate", language: language), text: $before).desktopInput()
                 }.onChange(of:[after,before]) { clearMail() }
-                Button(title("Find mail", "查邮件")) { launch(kind: .read) { try await find(mailbox) } }
+                Button(L10n.text("Find mail", id: "component.collaboration.findMail", language: language)) {
+                    launch(kind: .read) { try await find(mailbox) }
+                }
                 ForEach(messages, id:\.fieldID) { message in
                     Button {
                         launch {
@@ -272,53 +342,61 @@ private struct TravelPlanner: View {
                     }
                 }
             }
-        } else { Text(title("No eligible mailbox. You can still enter a booking by hand.", "没有可用的邮箱。仍可手填预订。")) }
-        Button(title("Choose a text copy…", "选择文本副本…")) { chosenFile = true }
-        Text(title("Use a UTF-8 file up to 64 KiB that you may keep. Review changes before saving them to this trip.",
-                   "请选择你有权保留的 UTF-8 文本文件，最大 64 KiB。复核变更后才会保存到本行程。"))
+        } else {
+            Text(L10n.text("No eligible mailbox. You can still enter a booking by hand.",
+                           id: "component.collaboration.noInbox", language: language))
+        }
+        Button(L10n.text("Choose a text copy…",
+                         id: "component.collaboration.chooseCopy", language: language)) { chosenFile = true }
+        Text(L10n.text("Use a UTF-8 file up to 64 KiB that you may keep. Review changes before saving them to this trip.",
+                       id: "component.collaboration.copyScope", language: language))
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         if let draft, let revision {
             ForEach(draft.changes, id: \.field) { change in
                 bookingChange(change)
             }
             if let input = try? draft.input(revision:revision) {
-                Button(title("Review one booking", "复核此预订")) {
+                Button(L10n.text("Review one booking", id: "component.collaboration.reviewBooking", language: language)) {
                     launch {
                         try await review(itinerary, action:draft.updating ? "edititem" : "saveitem",
                                          operation:"saveitem", input:input, purpose:.saveBooking)
                     }
                 }
             } else {
-                Text(title("Temporary comparison only. No copy will be saved.", "仅临时比较，不会保存副本。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Temporary comparison only. No copy will be saved.",
+                               id: "component.collaboration.temporaryOnly", language: language)).foregroundStyle(DesktopSecondary())
             }
         }
     }
 
     private func bookingChange(_ change: ReservationCandidate.Change) -> some View {
+        let language = self.language
         let field = switch change.field {
-        case .code: title("Booking reference", "预订号")
-        case .title: title("Title", "行程名称")
-        case .from: title("From", "出发地")
-        case .to: title("To", "目的地")
-        case .start: title("Departure", "出发时间")
-        case .zone: title("Departure time zone", "出发时区")
-        case .end: title("Arrival", "到达时间")
-        case .endZone: title("Arrival time zone", "到达时区")
-        case .status: title("Status", "状态")
+        case .code: L10n.text("Booking reference", id: "component.collaboration.bookingReference", language: language)
+        case .title: L10n.text("Title", id: "component.collaboration.tripTitle", language: language)
+        case .from: L10n.text("From", id: "component.collaboration.origin", language: language)
+        case .to: L10n.text("To", id: "component.collaboration.destination", language: language)
+        case .start: L10n.text("Departure", id: "component.collaboration.departure", language: language)
+        case .zone: L10n.text("Departure time zone", id: "component.collaboration.departureZone", language: language)
+        case .end: L10n.text("Arrival", id: "component.collaboration.arrival", language: language)
+        case .endZone: L10n.text("Arrival time zone", id: "component.collaboration.arrivalZone", language: language)
+        case .status: L10n.text("Status", id: "component.collaboration.status", language: language)
         }
         func display(_ value: String) -> String {
             guard change.field == .status else { return value }
             return switch value {
-            case "confirmed": title("Confirmed", "已确认")
-            case "cancelled": title("Cancelled", "已取消")
+            case "confirmed": L10n.text("Confirmed", id: "component.collaboration.confirmed", language: language)
+            case "cancelled": L10n.text("Cancelled", id: "component.collaboration.cancelled", language: language)
             default: value
             }
         }
         return VStack(alignment: .leading, spacing: 4) {
             if let before = change.before {
                 Text(verbatim: field).desktopUIFont(.body, weight: .medium)
-                ReviewField(title: title("Current", "当前值"), value: display(before))
-                ReviewField(title: title("Proposed", "拟改为"), value: display(change.after))
+                ReviewField(title: L10n.text("Current", id: "component.collaboration.currentValue", language: language),
+                            value: display(before))
+                ReviewField(title: L10n.text("Proposed", id: "component.collaboration.proposedValue", language: language),
+                            value: display(change.after))
             } else {
                 ReviewField(title: field, value: display(change.after))
             }
@@ -326,23 +404,30 @@ private struct TravelPlanner: View {
     }
 
     @ViewBuilder private var calendar: some View {
-        Text(title("Calendar", "日历")).desktopUIFont(.headline)
+        Text(L10n.text("Calendar", id: "component.collaboration.calendar", language: language)).desktopUIFont(.headline)
         if let departure {
-            ReviewField(title: title("Departure", "出发时间"), value: departure.date + " " + departure.time + " " + departure.zone)
+            ReviewField(title: L10n.text("Departure", id: "component.collaboration.departure", language: language),
+                        value: departure.date + " " + departure.time + " " + departure.zone)
             ForEach(sources("calendar",["calendar"]), id:\.fieldID) { page in
-                Button(title("Review in ", "复核并添加到 ") + client.pagePresentation(page).label) {
+                Button(L10n.text("Review in \(client.pagePresentation(page).label)",
+                                 id: "component.collaboration.reviewIn", language: language)) {
                     launch { try await add(departure, to: page) }
                 }
             }
             let areas = workspace.state.areas.filter { $0.id != client.area }
-            DesktopPicker(title("Request in another Area", "请求其他领域添加"), selection: $owner, options:
+            DesktopPicker(L10n.text("Request in another Area",
+                                    id: "component.collaboration.otherArea", language: language), selection: $owner, options:
                 [.init("", "—")] + areas.map { .init($0.id.uuidString, $0.name) })
             if let area = workspace.state.areas.first(where: { $0.id.uuidString == owner }) {
-                Text(title("Send this exact request yourself in a local Chat in this Area. Review in the owning conversation.",
-                           "请在当前领域的本地对话中亲自发送下列请求，再到归属对话审批。"))
-                Text(verbatim:departure.command(area:area.name,chinese:zh)).textSelection(.enabled)
+                Text(L10n.text("To use this example, send it yourself in a local chat in this Area. Check the details and any approvals in that chat.",
+                               id: "component.collaboration.checkExample", language: language))
+                Text(verbatim: TravelRequestExample.text(departure.description, area: area.name, language: language))
+                    .textSelection(.enabled)
             }
-        } else { Text(title("Choose a confirmed departure with an unambiguous time.", "请选择时间明确、已确认的出发行程。")) }
+        } else {
+            Text(L10n.text("Choose a confirmed departure with an unambiguous time.",
+                           id: "component.collaboration.selectDeparture", language: language))
+        }
     }
 
     private func sourcePicker(_ label: String, pages: [Value], selection: Binding<String>) -> some View {
@@ -360,19 +445,23 @@ private struct TravelPlanner: View {
     }
 
     @ViewBuilder private var location: some View {
-        Text(title("Weather and routes", "天气与路线")).desktopUIFont(.headline)
-        Text(title("Choose a configured location. Enter route endpoints in Maps. No itinerary is sent.",
-                   "请选择已配置的地点，在地图中输入起终点。不会发送行程。")).foregroundStyle(DesktopSecondary())
+        Text(L10n.text("Weather and routes",
+                       id: "component.collaboration.weatherAndRoutes", language: language)).desktopUIFont(.headline)
+        Text(L10n.text("Choose a configured location. Enter route endpoints in Maps. No itinerary is sent.",
+                       id: "component.collaboration.locationScope", language: language)).foregroundStyle(DesktopSecondary())
         let forecasts = sources("weather", ["weather","appleforecast"])
         let routes = sources("maps",["maps"])
         if forecasts.isEmpty && routes.isEmpty {
-            Text(title("Enable Weather or Maps in this Area.", "请在此领域启用天气或地图。"))
+            Text(L10n.text("Enable Weather or Maps in this Area.",
+                           id: "component.collaboration.enableLocation", language: language))
         }
         if !forecasts.isEmpty && day == nil {
-            Text(title("Choose a departure or stay to see a forecast.", "请选择出发或住宿日期，再查看预报。"))
+            Text(L10n.text("Choose a departure or stay to see a forecast.",
+                           id: "component.collaboration.selectForecast", language: language))
         }
         if !forecasts.isEmpty, let day {
-            sourcePicker(title("Weather","天气"),pages:forecasts,selection:$weather)
+            sourcePicker(L10n.text("Weather",
+                                   id: "component.collaboration.weather", language: language), pages: forecasts, selection: $weather)
             if let source = forecasts.first(where: { $0.fieldID == weather }) {
                 if client.usesAppleWeather(source) {
                     ComponentWeatherPanel(workspace:workspace, client:client, binding:source,
@@ -386,7 +475,8 @@ private struct TravelPlanner: View {
             }
         }
         if !routes.isEmpty {
-            sourcePicker(title("Maps","地图"),pages:routes,selection:$maps)
+            sourcePicker(L10n.text("Maps",
+                                   id: "component.collaboration.maps", language: language), pages: routes, selection: $maps)
             if let source = routes.first(where: { $0.fieldID == maps }), client.mapConnector(for:source) != nil {
                 ComponentMapPanel(workspace:workspace, client:client, binding:source, title:client.entryTitle(source))
                     .id(source.fieldID)
@@ -400,7 +490,7 @@ private extension TravelPlanner {
 
     func launch(kind: RequestKind = .review, _ action: @escaping @MainActor () async throws -> Void) {
         guard work == nil, current else { return }
-        notice = ""
+        notice = nil
         reviewingAction = kind == .review
         work = Task { @MainActor in
             defer { work = nil; reviewingAction = false }
@@ -411,22 +501,21 @@ private extension TravelPlanner {
                 return
             } catch let error as ReservationCandidate.Problem {
                 switch error {
-                case .duplicate: notice = title("Already recorded. Nothing changed.", "已记录，无变更。")
-                case .unknownBooking: notice = title("No matching booking. Check the trip.", "没有匹配的预订，请检查行程。")
-                case .ambiguous: notice = title("Multiple matches. Select one booking manually.", "匹配项不唯一，请手工选择。")
-                default: notice = title("Check the confirmation fields and time zones or enter them manually.", "请核对确认单字段和时区，或手工填写。")
+                case .duplicate: notice = .alreadyRecorded
+                case .unknownBooking: notice = .unknownBooking
+                case .ambiguous: notice = .multipleMatches
+                default: notice = .checkFields
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 switch kind {
                 case .review:
-                    notice = unknown
+                    notice = .unknownResult
                     item = ""; trip = ""; revision = nil; items = []; trips = []; clearMail()
                 case .read:
-                    notice = ExternalServiceState.operationError(error)
+                    notice = .service(ExternalServiceState.classify(error) ?? .unavailable)
                 case .file:
-                    notice = title("Couldn’t read that copy. Choose another local UTF-8 text file.",
-                                   "无法读取副本，请选择另一个本机 UTF-8 文本文件。")
+                    notice = .cannotReadCopy
                 }
             }
         }
@@ -462,7 +551,7 @@ private extension TravelPlanner {
         guard let all = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
         guard result["total"]?.intValue == all.count else { throw ServerError.invalidResponse }
         trips = all.filter { !$0.flag("archived") }
-        if trips.isEmpty { notice = title("Create a trip in Itinerary first.", "请先在行程页面新建行程。") }
+        if trips.isEmpty { notice = .createTrip }
     }
 
     func loadItems(_ choice: String) async throws {
@@ -483,21 +572,21 @@ private extension TravelPlanner {
         guard let start = format.date(from:after), let end = format.date(from:before),
               format.string(from:start) == after, format.string(from:end) == before,
               (86400...2678400).contains(end.timeIntervalSince(start)) else {
-            notice = title("Check the UTC dates and the 31-day limit.", "请核对 UTC 日期，最多 31 天。")
+            notice = .checkDates
             return
         }
         let result = try await read(page,source:"inbox",operation:"inbox",
             input:.object(["after":.string(after),"before":.string(before)]))
         guard page == mailbox, ["ok","empty","partial"].contains(result.text("status")) else {
-            notice = title("Inbox unavailable. Check access and try later.", "收件箱不可用，请检查权限后稍后重试。")
+            notice = .inboxUnavailable
             return
         }
         guard let results = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
         messages = results
         expiry = UUID()
         if result.text("status") == "partial" || !result.text("next").isEmpty {
-            notice = title("Partial results. Narrow the date range.", "仅显示部分结果，请缩小日期范围。")
-        } else if messages.isEmpty { notice = title("No matching mail.", "没有匹配的邮件。") }
+            notice = .partialResults
+        } else if messages.isEmpty { notice = .noMail }
     }
 
     func add(_ departure: TravelEvent, to page: Value) async throws {
@@ -506,7 +595,7 @@ private extension TravelPlanner {
         guard let revision = result["revision"] else { throw ServerError.invalidResponse }
         guard let existing = result["items"]?.arrayValue else { throw ServerError.invalidResponse }
         if !existing.isEmpty {
-            notice = title("Already linked. Check the existing calendar event.", "已关联，请核对已有日程。")
+            notice = .alreadyLinked
             return
         }
         try await review(page,action:"new",operation:"commit",
@@ -555,7 +644,7 @@ private extension TravelPlanner {
         } else {
             guard data["changed"]?.intValue == 1, data["revision"]?.intValue != nil else { throw ServerError.invalidResponse }
             clearMail()
-            notice = title("Saved. Reload to review the updated record.", "已保存，请重新加载查看记录。")
+            notice = .saved
             if purpose == .saveBooking { trip = ""; items = []; revision = nil }
         }
     }
@@ -566,8 +655,16 @@ struct ForecastCoverage: View {
     let dates: [String]
     var body: some View {
         if !dates.contains(day) {
-            Text(verbatim:day + (ComponentCopy.prefersLegacyChinese ? " 不在本次预报范围内。" : " is outside this forecast."))
+            Text(verbatim: L10n.text("\(day) is outside this forecast.", id: "component.collaboration.outsideForecast"))
                 .foregroundStyle(DesktopWarning())
         } else { Text(verbatim:day).desktopUIFont(.headline) }
+    }
+}
+
+/// Copyable text only. No lookup, calendar write or approval is requested here.
+enum TravelRequestExample {
+    static func text(_ departure: String, area: String, language: AppLanguage) -> String {
+        L10n.text("Add travel event \(departure) to \(area) calendar",
+                  id: "component.collaboration.travelExample", language: language)
     }
 }

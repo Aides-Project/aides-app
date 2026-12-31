@@ -20,24 +20,23 @@ struct ChatProjectEditOriginal: View {
            [.modify, .delete, .move].contains(file.kind), let deadline = file.expires {
             VStack(alignment: .leading, spacing: 4) {
                 if deadline > .now {
-                    Button(ccText("Verify and save original as…", "核验并另存原件…"), action: save)
+                    Button(L10n.text("Verify and save original as…"), action: save)
                         .desktopLink().disabled(pending != nil)
                         .accessibilityIdentifier("edit-original")
                     if saved {
-                        Label(ccText("Copy saved on this Mac", "副本已存到本机"), systemImage: "checkmark.circle")
+                        Label(L10n.text("Copy saved on this Mac"), systemImage: "checkmark.circle")
                     }
-                    Text(ccText("Available for verification until ", "可核对至 ") +
-                         deadline.formatted(date: .abbreviated, time: .shortened))
+                    let until = deadline.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
+                    Text(L10n.text("Available for verification until \(until)", id: "chatProjectEditOriginal.availableUntil"))
                         .foregroundStyle(DesktopSecondary())
                 } else {
-                    Text(ccText("Original recovery expired", "原件取回期限已过")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Original recovery expired")).foregroundStyle(DesktopWarning())
                 }
                 if pending != nil { ProgressView().controlSize(.small) }
                 if failed {
-                    Text(ccText("Couldn’t save the original", "未能另存原件")).foregroundStyle(DesktopWarning())
-                    Text(ccText("Check project access, the original on the target Mac and the new filename. Existing files are kept.",
-                                "请核对项目授权、目标设备上的原件和另存文件名。已有文件不会被替换。"))
-                    Button(ccText("Check again", "重新核对")) { failed = false; refresh() }.desktopLink()
+                    Text(L10n.text("Couldn’t save the original")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Check project access, the original on the target Mac and the new filename. Existing files are kept."))
+                    Button(L10n.text("Check again", id: "chatProjectEditActionSheet.checkAgain")) { failed = false; refresh() }.desktopLink()
                 }
             }
             .desktopUIFont(.callout).padding(.horizontal, 14).padding(.bottom, 5)
@@ -61,11 +60,10 @@ struct ChatProjectEditOriginal: View {
             defer { if !Task.isCancelled { pending = nil } }
             do {
                 let picker = NSSavePanel()
-                picker.nameFieldStringValue = ccText("Original.txt", "原件.txt")
+                picker.nameFieldStringValue = L10n.text("Original.txt")
                 picker.allowedContentTypes = [.plainText]
                 picker.allowsOtherFileTypes = false
-                picker.message = ccText("Save a new text copy on this Mac. This won’t change the project or resolve the unknown result.",
-                                        "在本机另存新的文本副本。此操作不会修改项目，原操作结果仍待核实。")
+                picker.message = L10n.text("Save a new text copy on this Mac. This won’t change the project or resolve the unknown result.")
                 guard let parent = panelOwner.window, await SourcePanel.present(picker, in: parent),
                       panelOwner.window === parent, let url = picker.url, current() else { return }
                 let scoped = url.startAccessingSecurityScopedResource()

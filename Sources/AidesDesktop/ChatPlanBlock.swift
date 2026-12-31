@@ -71,11 +71,9 @@ enum PlanStage: Equatable {
         guard run == .waiting, step.action == .createReport else { return nil }
         switch step.status {
         case .dispatched:
-            return ccText("Report creation was interrupted. Check the result in task details before trying again.",
-                          "创建报告时中断，结果待核验。请先查看任务详情，再决定是否重试。")
+            return L10n.text("Report creation was interrupted. Check the result in task details before trying again.")
         case .unknown:
-            return ccText("Aides couldn’t verify the original report and didn’t create another copy. Check the target folder and task details.",
-                          "未能核实原报告，Aides 没有重新创建。请核对目标文件夹和任务详情。")
+            return L10n.text("Aides couldn’t verify the original report and didn’t create another copy. Check the target folder and task details.")
         default: return nil
         }
     }
@@ -157,13 +155,11 @@ struct TaskOperationPlan: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("task-plan-disclosure")
             .accessibilityLabel(L10n.text("Task plan"))
-            .accessibilityValue(ccText("\(progress.verified) of \(progress.total) steps verified",
-                                       "已核验 \(progress.verified) 项，共 \(progress.total) 项"))
+            .accessibilityValue(L10n.text("\(progress.verified) of \(progress.total) steps verified"))
             .accessibilityHint(expanded ? L10n.text("Hide steps") : L10n.text("Show steps"))
             if progress.finalReplyLimited {
                 Text(receiptSummary(progress)).fontWeight(.medium)
-                Text(ccText("The final reply reached its length limit. Review the results in Task operation details. No need to repeat the actions.",
-                            "最终答复达到了长度上限。可在“任务操作详情”中查看结果，无需重复执行。"))
+                Text(L10n.text("The final reply reached its length limit. Review the results in Task operation details. No need to repeat the actions."))
                     .accessibilityIdentifier("verified-operations-reply-limited")
             }
             if expanded {
@@ -182,11 +178,11 @@ struct TaskOperationPlan: View {
     private func receiptSummary(_ progress: PlanProgress) -> String {
         var facts = [String]()
         if let exit = progress.checkExit {
-            facts.append(exit == 0 ? ccText("Check passed (exit code 0)", "检查通过（退出码 0）")
-                                   : ccText("Check failed (exit code \(exit))", "检查未通过（退出码 \(exit)）"))
+            facts.append(exit == 0 ? L10n.text("Check passed (exit code 0)")
+                                   : L10n.text("Check failed (exit code \(exit))"))
         }
-        if progress.reportVerified { facts.append(ccText("Report created and verified", "已创建并核验报告")) }
-        return facts.isEmpty ? ccText("All operation results verified", "所有操作结果均已核验") : facts.joined(separator: " · ")
+        if progress.reportVerified { facts.append(L10n.text("Report created and verified")) }
+        return facts.isEmpty ? L10n.text("All operation results verified") : facts.joined(separator: " · ")
     }
 
     private func row(_ step: OperationPlan.Step, current: Bool) -> some View {

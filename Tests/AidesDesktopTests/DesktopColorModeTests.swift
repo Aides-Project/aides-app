@@ -19,7 +19,7 @@ struct DesktopColorModeTests {
             #expect(pages(query) == [.appearance])
         }
         for query in ["System", "跟随系统"] {
-            #expect(pages(query) == [.general, .appearance])
+            #expect(pages(query) == [.appearance])
         }
         #expect(L10n.lookup("Color mode", language: .simplifiedChinese) == "颜色模式")
         #expect(L10n.lookup("Theme", language: .simplifiedChinese) == "主题")

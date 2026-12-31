@@ -73,18 +73,16 @@ private struct EditResultReader: View {
                                     disclosure: $disclosure, refresh: refresh)
                 }
             } else if failed || (empty && (scope.awaiting || (pause != nil && issue == nil))) {
-                Text(ccText("Can’t verify these changes. Check the target Mac and project access.",
-                            "暂时无法核实更改，请检查目标设备和项目授权。"))
+                Text(L10n.text("Can’t verify these changes. Check the target Mac and project access."))
                     .foregroundStyle(DesktopWarning())
-                Button(ccText("Check again", "重新核对"), action: refresh).desktopLink()
+                Button(L10n.text("Check again", id: "chatProjectEditActionSheet.checkAgain"), action: refresh).desktopLink()
                     .accessibilityIdentifier("project-edit-recheck")
             } else if scope.awaiting {
-                ProgressView(ccText("Checking the requested changes", "正在核对待确认的更改")).controlSize(.small)
+                ProgressView(L10n.text("Checking the requested changes")).controlSize(.small)
             }
             if cancel && !scope.archived {
                 if !scope.awaiting {
-                    Text(ccText("Canceling stops the remaining steps and keeps any changes already made.",
-                                "取消只会停止后续步骤，已写入的更改会保留。"))
+                    Text(L10n.text("Canceling stops the remaining steps and keeps any changes already made."))
                 }
                 Button(L10n.text("Cancel run")) {
                     Task {
@@ -178,10 +176,9 @@ private struct EditSummaryCard: View {
                 if reading.unknown > 0 || reading.conflicts > 0 {
                     HStack {
                         if reading.conflicts > 0 {
-                            Text(ccText("\(reading.conflicts) changed since this edit",
-                                        "\(reading.conflicts) 项有后续修改"))
+                            Text(L10n.text("\(reading.conflicts) changed since this edit"))
                         }
-                        Button(ccText("Check again", "重新核对"), action: refresh).desktopLink()
+                        Button(L10n.text("Check again", id: "chatProjectEditActionSheet.checkAgain"), action: refresh).desktopLink()
                     }.foregroundStyle(DesktopWarning()).padding(.horizontal, gutter).padding(.vertical, 5)
                 }
                 ForEach(visible) { file in
@@ -215,7 +212,7 @@ private struct EditSummaryCard: View {
                     if let totals = reading.totals {
                         counts(totals.added, totals.removed)
                     } else if reading.active > 0 {
-                        Text(ccText("Exact line counts unavailable", "无法精确统计行数"))
+                        Text(L10n.text("Exact line counts unavailable"))
                             .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
                     }
                     if results.target != workspace.deviceID || reading.pending > 0 {
@@ -230,7 +227,7 @@ private struct EditSummaryCard: View {
                     holdPosition?()
                     disclosure.toggleAll(reading)
                 } label: {
-                    Text(all ? ccText("Collapse changes", "收起更改") : ccText("View changes", "查看更改"))
+                    Text(all ? L10n.text("Collapse changes") : L10n.text("View changes"))
                         .padding(.horizontal, 12 * scale).padding(.vertical, 5 * scale)
                         .overlay(Capsule().strokeBorder(palette.edge.color, lineWidth: border))
                         .contentShape(.capsule)
@@ -249,7 +246,7 @@ private struct EditSummaryCard: View {
         }
         .font(.system(size: 14.6 * scale).monospacedDigit()).fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ccText("\(added) lines added, \(removed) lines removed", "新增 \(added) 行，删除 \(removed) 行"))
+        .accessibilityLabel(L10n.text("\(added) lines added, \(removed) lines removed"))
     }
 
     private func actions(_ file: ProjectEditFile?) -> some View {
@@ -275,7 +272,7 @@ private struct EditSummaryCard: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         if file.directoryPaths != nil, open {
-                            Text(ccText("Folder paths", "文件夹路径"))
+                            Text(L10n.text("Folder paths"))
                         } else {
                             path(file.name)
                         }
@@ -297,7 +294,7 @@ private struct EditSummaryCard: View {
             }
             .background(open ? palette.hover.background : Color.clear, in: .rect)
             .accessibilityIdentifier("edit-file-\(file.id)")
-            .accessibilityValue(open ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
+            .accessibilityValue(open ? L10n.text("Expanded") : L10n.text("Collapsed"))
             .accessibilityHint(kind)
             if open, let paths = file.directoryPaths {
                 ChatProjectEditDirectory(paths: paths).padding(.horizontal, gutter)
@@ -334,11 +331,11 @@ private struct EditSummaryCard: View {
         let count = reading.files.count - 3
         let title: String
         if reading.hasDirectories {
-            title = disclosure.more ? ccText("Show fewer", "收起其余项") :
-                ccText(count == 1 ? "Show 1 more item" : "Show \(count) more items", "展开其余 \(count) 项")
+            title = disclosure.more ? L10n.text("Show fewer") :
+                L10n.plural("chatProjectEditSummary.showMoreItems", count: count)
         } else {
-            title = disclosure.more ? ccText("Show fewer files", "收起其余文件") :
-                ccText(count == 1 ? "Show 1 more file" : "Show \(count) more files", "展开其余 \(count) 个文件")
+            title = disclosure.more ? L10n.text("Show fewer files") :
+                L10n.plural("chatProjectEditSummary.showMoreFiles", count: count)
         }
         return Button {
             holdPosition?()

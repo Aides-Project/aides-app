@@ -131,8 +131,7 @@ struct SelectionSheet: View {
             Text(kind == .dictionary ? L10n.text("Look up on a connected Mac") : L10n.text("Choose a destination"))
                 .desktopUIFont(.headline)
             if kind == .dictionary {
-                Text(ccText("The selected text will be sent to the Mac you choose.",
-                            "所选文本将发送到你选择的 Mac。")).desktopUIFont(.callout)
+                Text(L10n.text("The selected text will be sent to the Mac you choose.")).desktopUIFont(.callout)
             }
             ForEach(choices) { target in
                 Button { choose(target) } label: {
@@ -220,7 +219,7 @@ private struct SelectionCardEditor: View {
                 .lineLimit(2...6).desktopInput(.multiline).disabled(review.started)
             TextField(L10n.text("Answer"),text:$card.answer,axis:.vertical)
                 .lineLimit(3...10).desktopInput(.multiline).disabled(review.started)
-            Text(ccText("First review on \(card.nextDate)", "首次复习日期 \(card.nextDate)")).desktopUIFont(.callout)
+            Text(L10n.text("First review on \(card.nextDate)")).desktopUIFont(.callout)
             if let message = review.message { Text(verbatim:message) }
             if review.busy { ProgressView().controlSize(.small) }
             if !review.started {

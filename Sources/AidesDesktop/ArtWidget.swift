@@ -111,6 +111,7 @@ struct ArtWidgetContent: View {
         }
         .environment(\.componentMessages, page.localized ? page.copy : nil)
         .environment(\.locale, L10n.locale)
+        .environment(\.layoutDirection, page.copy.direction)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
         .accessibilityLabel(page.localize(page.content.text("accessibility")))
@@ -198,7 +199,7 @@ struct ArtWidgetContent: View {
                 }
                 Spacer(minLength: 0)
                 if !rotation.list {
-                    control(ccText("Work details and usage rights", "作品详情与使用权"), "info.circle", "details",
+                    control(L10n.text("Work details and usage rights"), "info.circle", "details",
                             action: showDetails)
                         .accessibilityHint(Text(verbatim: notice))
                 }

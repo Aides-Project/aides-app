@@ -107,12 +107,12 @@ struct CenterManage: View {
     private func installation(_ scope: CenterManagementScope) -> some View {
         let package = scope.package
         return VStack(alignment: .leading, spacing: 0) {
-            Text(ccText("Workspace installation", "工作区安装"))
+            Text(L10n.text("Workspace installation"))
                 .desktopUIFont(.title3, weight: .semibold).accessibilityAddTraits(.isHeader)
             CenterDetailFact(label: L10n.text("Workspace host"), value: model.hostName, width: width)
             if !package.canJoinArea {
                 let reason = package.flag("invalid")
-                    ? ccText("The host could not verify this installation.", "主机无法核验这份安装。")
+                    ? L10n.text("The host could not verify this installation.")
                     : package.componentSummary
                 Text(verbatim: reason).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
             }
@@ -125,7 +125,7 @@ struct CenterManage: View {
                 }
                 policy(scope).padding(.vertical, 6)
             } else {
-                Text(ccText("Updates are unavailable for this installation.", "此安装来源不支持更新。"))
+                Text(L10n.text("Updates are unavailable for this installation."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if model.client.connections.contains(where: { $0.text("installation") == package.fieldID }) {
@@ -141,14 +141,13 @@ struct CenterManage: View {
 
     @ViewBuilder private func updateAction(_ package: ComponentJSON) -> some View {
         if !model.readOnly, item.entry != nil, ["available", "repair"].contains(item.status) {
-            Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : ccText("Review update", "复核更新")) {
+            Button(package.flag("invalid") || item.status == "repair" ? L10n.text("Repair…") : L10n.text("Review update")) {
                 model.review(item)
             }
             .accessibilityIdentifier("center-review-update")
         } else {
             SettingsActions {
-                Text(ccText("No verified replacement is available. Reload the signed catalog to check again.",
-                            "暂时没有可核验的替代版本。请重新载入签名目录后再检查。"))
+                Text(L10n.text("No verified replacement is available. Reload the signed catalog to check again."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 Button(L10n.text("Reload")) { Task { await model.load(force: true) } }
@@ -161,11 +160,11 @@ struct CenterManage: View {
             VStack(alignment: .leading, spacing: 0) {
                 let source = package.isOfficial ? L10n.text("Official") :
                     (package.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
-                CenterDetailFact(label: ccText("Source", "来源"), value: source, width: width)
+                CenterDetailFact(label: L10n.text("Source"), value: source, width: width)
                 if package.text("source") == "github", !package.text("repository").isEmpty {
-                    CenterDetailFact(label: ccText("Repository", "仓库"), value: package.text("repository"), width: width)
+                    CenterDetailFact(label: L10n.text("Repository"), value: package.text("repository"), width: width)
                 }
-                CenterDetailFact(label: ccText("Installation ID", "安装实例 ID"), value: package.fieldID, width: width)
+                CenterDetailFact(label: L10n.text("Installation ID"), value: package.fieldID, width: width)
                 if !package.text("digest").isEmpty {
                     CenterDetailFact(label: "SHA-256", value: package.text("digest"), width: width)
                 }
@@ -174,7 +173,7 @@ struct CenterManage: View {
                         Link(L10n.text("View in Marketplace"), destination: url).desktopLink()
                     }
                     if let url = package.packageRepositoryURL {
-                        Link(ccText("View repository", "查看仓库"), destination: url).desktopLink()
+                        Link(L10n.text("View repository"), destination: url).desktopLink()
                     }
                 }
             }
@@ -190,7 +189,7 @@ struct CenterManage: View {
                 if choice != value { savePolicy(choice, scope: scope) }
             }
         } else {
-            Text(ccText("Update policy unavailable on this host.", "当前主机未提供更新策略。"))
+            Text(L10n.text("Update policy unavailable on this host."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
@@ -213,8 +212,7 @@ struct CenterManage: View {
                 guard scope.session == host else { return }
             } catch {
                 guard scope.session == host else { return }
-                failure = ccText("The change could not be confirmed. Check the refreshed installation before trying again.",
-                                 "未能确认操作结果。请先核对刷新后的安装状态，再决定是否重试。")
+                failure = L10n.text("The change could not be confirmed. Check the refreshed installation before trying again.")
             }
             // Read back after success, revision conflicts and lost receipts. Never replay a write.
             await model.load()
@@ -228,7 +226,7 @@ struct CenterAccess: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(ccText("Actual access", "实际访问范围")).desktopUIFont(.title3, weight: .semibold)
+            Text(L10n.text("Actual access")).desktopUIFont(.title3, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
             if !model.connected || model.client.revision == nil {
                 Text(L10n.text("Reconnect in Settings → Server to manage components."))
@@ -237,8 +235,7 @@ struct CenterAccess: View {
                     CenterAreas(scope: scope, manage: false, busy: .constant(false))
                 } else { Text(L10n.text("This installation changed. Reopen the component to continue.")) }
             } else {
-                Text(ccText("Installation alone grants no access. Choose an Area and review permissions before enabling. Actions follow that Area’s approval settings.",
-                            "仅安装不会授予访问权。请选择领域，核对权限后再启用。操作仍须遵守该领域的审批设置。"))
+                Text(L10n.text("Installation alone grants no access. Choose an Area and review permissions before enabling. Actions follow that Area’s approval settings."))
                     .desktopContentFont().fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)

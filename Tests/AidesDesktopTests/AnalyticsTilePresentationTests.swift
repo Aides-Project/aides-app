@@ -19,11 +19,11 @@ struct AnalyticsTilePresentationTests {
         for data in cases {
             let report = try #require(AnalyticsTileReport(data, source: data.text("source"),
                                                           resource: data.text("resource"), days: 7))
-            for chinese in [false, true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
                 for scheme in [ColorScheme.light, .dark] {
                     for width in [190, 380] {
                         for size in [13, 20] {
-                            let summary = AnalyticsTileSummary(report: report, chinese: chinese)
+                            let summary = AnalyticsTileSummary(report: report, language: language)
                                 .frame(width: CGFloat(width)).environment(\.colorScheme, scheme)
                                 .environment(\.desktopTypography, DesktopTypography(ui: size))
                             let image = try #require(ImageRenderer(content: summary).cgImage)

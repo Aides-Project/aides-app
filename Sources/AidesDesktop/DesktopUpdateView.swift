@@ -21,8 +21,7 @@ struct ComponentUpdateNotice: View {
     let hostName: String
 
     var message: String {
-        ccText("Workspace components may update automatically on \(hostName) during this check.",
-               "检查时，\(hostName) 上符合策略的工作区组件可能自动更新。")
+        L10n.text("Workspace components may update automatically on \(hostName) during this check.")
     }
 
     var body: some View {
@@ -67,7 +66,7 @@ struct DesktopUpdateView: View {
         guard let host = liveHost else { return nil }
         if let workspace { return workspace.componentHostName }
         if host.address == ServerEndpoint.localAddress { return L10n.text("This Mac") }
-        let fallback = ccText("Remote workspace", "远程工作区")
+        let fallback = L10n.text("Remote workspace")
         return host.workspace.map { fallback + " (" + String($0.uuidString.prefix(8)) + ")" } ?? fallback
     }
 
@@ -89,7 +88,7 @@ struct DesktopUpdateView: View {
                     }
                 } header: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        DesktopSectionHeader(ccText("Aides on this Mac", "本机 Aides"))
+                        DesktopSectionHeader(L10n.text("Aides on this Mac"))
                         if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                             Text(verbatim: version).desktopUIFont(.callout, weight: .regular, monospacedDigit: true)
                                 .foregroundStyle(palette.secondary.color)
@@ -136,7 +135,7 @@ struct DesktopUpdateView: View {
             }
             let client = ComponentClient(workspace: workspace, area: nil)
             let scale = displayScale > 1 ? 2 : 1
-            let locale = ccText("en", "zh")
+            let locale = DesktopLocalization.shared.language.legacyCatalogTag
             async let prepared: Void = media.prepare(locale: locale, scale: scale)
             let signed = try? await client.request("index")
             await prepared
@@ -208,14 +207,14 @@ struct ComponentUpdateRows: View {
         case .changed:
             Text(L10n.text("The workspace changed. Check again for this workspace."))
         case .checked(let rows):
-            if rows.isEmpty { Text(ccText("No official components eligible for updates.", "没有可检查更新的官方组件。")) }
+            if rows.isEmpty { Text(L10n.text("No official components eligible for updates.")) }
             ForEach(rows, id: \.installationKey) { row in
                 HStack(spacing: 10) {
                     CenterArt(entry: ComponentUpdateArtwork(row)?.entry(in: media),
                               kind: "mono", size: 18, fallback: row.componentSymbol)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: row.text("name").isEmpty
-                             ? ccText("Installation ", "安装实例 ") + String(row.installationKey.prefix(8))
+                             ? L10n.text("Installation ") + String(row.installationKey.prefix(8))
                              : row.text("name"))
                             .desktopUIFont(.body, weight: .medium).fixedSize(horizontal: false, vertical: true)
                         ComponentUpdateLabel(notice: row)

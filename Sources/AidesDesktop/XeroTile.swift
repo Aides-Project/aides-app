@@ -32,9 +32,10 @@ struct XeroTile: View {
                               online:online,active:active && phase == .active,visible:visible)
     }
 
-    private var chinese: Bool {
-        let order = ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
-        return order.first(where:{ $0 == "en" || $0 == "zh-Hans" }) == "zh-Hans"
+    private var language: AppLanguage {
+        let package = client.installations.first { $0["id"] == binding["installation"] }
+        return ComponentCopy(tables: package?["locales"]?.objectValue ?? [:],
+                             preferences: client.componentPreferences).controlLanguage
     }
 
     private func clear() {
@@ -72,24 +73,25 @@ struct XeroTile: View {
         let face = XeroTileFace(online: online, foreground: visible && active && phase == .active,
                                 grant: grant, session: session)
         let model = face.model(title: widgetTitle ?? title, size: size, presentation: presentation,
-                               chinese: chinese, missingView: missingView)
+                               language: language, missingView: missingView)
         WidgetFace(model: model, open: openAction(grant, face.week)) {
             if let grant {
                 Button {
                     showingDetails = access == grant
                 } label: {
-                    Label(L10n.text("Source details"), systemImage: "info.circle")
+                    Label(L10n.text("Source details", language: language), systemImage: "info.circle")
                         .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
                 }
-                .help(L10n.text("Source details"))
+                .help(L10n.text("Source details", language: language))
                 .accessibilityIdentifier("xero-week-details")
                 .desktopPopover(isPresented: $showingDetails) {
                     if access == grant { details(grant) }
                 }
-                let check = chinese ? "查询本周应付" : "Check this week’s bills"
-                let scope = grant.accountLabel + "\n" + (chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant
+                let check = L10n.text("Check this week’s bills", language: language)
+                let scope = grant.accountLabel + "\n" + L10n.text("Xero organisation \(grant.tenant)", language: language)
                 Button { read(grant) } label: {
-                    Text(verbatim: chinese ? "查询" : "Check").desktopUIFont(.callout, weight: .medium)
+                    Text(verbatim: L10n.text("Check", id: "xero.tile.check", language: language))
+                        .desktopUIFont(.callout, weight: .medium)
                         .frame(minHeight: 20).contentShape(.rect)
                 }
                 .disabled(work != nil || session.busy)
@@ -129,15 +131,15 @@ struct XeroTile: View {
                 Text(verbatim: grant.accountLabel).desktopUIFont(.headline)
                 ComponentSourceButton(workspace: workspace, client: client, binding: binding)
             }
-            Text(verbatim: (chinese ? "Xero 组织 " : "Xero organisation ") + grant.tenant)
+            Text(verbatim: L10n.text("Xero organisation \(grant.tenant)", language: language))
                 .desktopUIFont(.callout).textSelection(.enabled)
             if let week = grant.week(in: session) {
-                XeroTileSummary(week: week, chinese: chinese)
-                Button(chinese ? "打开本周应付筛选" : "Open payable filters") { open(grant, week: week) }
+                XeroTileSummary(week: week, language: language)
+                Button(L10n.text("Open payable filters", language: language)) { open(grant, week: week) }
                     .buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("xero-week-open")
                 if missingView {
-                    Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Choose a compatible view in Area Settings.", language: language)).foregroundStyle(DesktopWarning())
                 }
             }
         }
@@ -174,66 +176,66 @@ enum XeroTileFace {
 
     @MainActor
     func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
-               chinese: Bool, missingView: Bool) -> WidgetFaceModel {
+               language: AppLanguage, missingView: Bool) -> WidgetFaceModel {
         func status(_ state: WidgetFaceState, _ message: String?) -> WidgetFaceModel {
             WidgetFaceModel(title: title, size: size, state: state,
-                            message: message ?? state.caption(chinese: chinese), presentation: presentation)
+                            message: message, presentation: presentation, language: language)
         }
         switch self {
         case .status(.denied, _):
-            return status(.denied, chinese ? "请在领域设置中选择 Xero 组织并允许查询本周应付。" :
-                "Choose a Xero organisation and allow bill checks in Area Settings.")
+            return status(.denied, L10n.text("Choose a Xero organisation and allow bill checks in Area Settings.", language: language))
         case let .status(state, message): return status(state, message)
         case let .ready(grant, week):
-            let organisation = (chinese ? "组织 …" : "Org …") + String(grant.tenant.suffix(8))
+            let suffix = String(grant.tenant.suffix(8))
+            let organisation = L10n.text("Org …\(suffix)", language: language)
             guard let week else {
-                let check = chinese ? "查询本周应付" : "Check this week’s bills"
+                let check = L10n.text("Check this week’s bills", language: language)
                 return status(.empty, "\(check)\n\(organisation)\n\(grant.accountLabel)")
             }
-            let warning = missingView ? L10n.text("Choose a compatible view in Area Settings.") : nil
+            let warning = missingView ? L10n.text("Choose a compatible view in Area Settings.", language: language) : nil
             guard let count = week.count else {
-                let partial = chinese ? "结果不完整，笔数未知。" : "Incomplete results. Count unknown."
+                let partial = L10n.text("Incomplete results. Count unknown.", language: language)
                 return status(.error, [partial, warning].compactMap { $0 }.joined(separator: "\n"))
             }
-            let locale = Locale(identifier: chinese ? "zh-Hans" : "en")
-            let dates = "\(week.from) – \(week.to)"
+            let locale = L10n.locale
+            let dates = L10n.text("\(week.from) – \(week.to)", language: language)
             let stamp = week.fetched.ISO8601Format().replacingOccurrences(of: "T", with: " ")
                 .replacingOccurrences(of: "Z", with: " UTC")
             // The compact two-column list omits detail labels. Identify the
             // organisation in its first row even when the card has an alias.
             let compactList = size == .medium && (presentation?.maxRows(for: size) ?? 3) > 1
-            let label = chinese ? "到期未清应付" : "Unpaid bills due"
+            let label = L10n.text("Unpaid bills due", language: language)
             let rows = [
                 WidgetFaceRow(title: compactList ? label + "\n" + organisation : label,
                               value: count.formatted(.number.locale(locale)), detail: compactList ? nil : organisation),
-                WidgetFaceRow(title: chinese ? "到期日 UTC" : "Due (UTC)", value: dates),
-                WidgetFaceRow(title: chinese ? "更新于" : "Updated", value: stamp),
-                WidgetFaceRow(title: chinese ? "账户" : "Account", value: grant.accountLabel)
+                WidgetFaceRow(title: L10n.text("Due (UTC)", language: language), value: dates),
+                WidgetFaceRow(title: L10n.text("Updated", id: "xero.tile.updated", language: language), value: stamp),
+                WidgetFaceRow(title: L10n.text("Account", id: "xero.account", language: language), value: grant.accountLabel)
             ]
-            return WidgetFaceModel(title: title, size: size, rows: rows, message: warning, presentation: presentation)
+            return WidgetFaceModel(title: title, size: size, rows: rows, message: warning, presentation: presentation, language: language)
         }
     }
 }
 
 struct XeroTileSummary: View {
     let week: XeroTileWeek
-    let chinese: Bool
+    let language: AppLanguage
 
     var body: some View {
-        let locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        let locale = L10n.locale
         VStack(alignment:.leading,spacing:4) {
-            Text(verbatim:chinese ? "到期未清的应付账单" : "Outstanding bills due").desktopUIFont(.callout)
-            Text(verbatim:"\(week.from) – \(week.to) UTC").desktopUIFont(.caption)
+            Text(verbatim: L10n.text("Outstanding bills due", language: language)).desktopUIFont(.callout)
+            Text(verbatim: L10n.text("\(week.from) – \(week.to) UTC", language: language)).desktopUIFont(.caption)
             if let count = week.count {
                 Text(verbatim:count.formatted(.number.locale(locale)))
                     .desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
             } else {
-                Text(verbatim:chinese ? "结果不完整，笔数未知。" : "Incomplete results. Count unknown.")
+                Text(verbatim: L10n.text("Incomplete results. Count unknown.", language: language))
                     .foregroundStyle(DesktopWarning())
             }
             let stamp = week.fetched.formatted(.dateTime.year().month().day().hour().minute().second()
                 .timeZone().locale(locale))
-            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+            Text(verbatim: L10n.text("Updated \(stamp)", language: language)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal:false,vertical:true)
         .accessibilityElement(children:.combine)

@@ -108,17 +108,15 @@ struct ComponentPageNavigation: View {
                 }
             }
             if !separate.isEmpty {
-                hint("sidebar.left", ccText("Open separately in this Area’s sidebar under Pages",
-                                             "请在此领域侧栏的「页面」中单独打开"), names: separate)
+                hint("sidebar.left", L10n.text("Open separately in this Area’s sidebar under Pages"), names: separate)
             }
             if !setup.isEmpty {
-                hint("slider.horizontal.3", ccText("Check page access in Area settings → Components",
-                                                   "请在领域设置 → 组件中检查页面授权"), names: setup)
+                hint("slider.horizontal.3", L10n.text("Check page access in Area settings → Components"), names: setup)
             }
             if routes.contains(.offline) {
                 Text(L10n.text("Could not reach the workspace host. Check the connection and reload."))
             } else if routes.contains(.unverified) {
-                Text(ccText("Page access changed. Reload to check again.", "页面权限已变化，请重新加载后核实。"))
+                Text(L10n.text("Page access changed. Reload to check again."))
             }
         }
         .fixedSize(horizontal: false, vertical: true)

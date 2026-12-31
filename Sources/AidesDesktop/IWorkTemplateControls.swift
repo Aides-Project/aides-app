@@ -25,7 +25,7 @@ struct IWorkTemplateRows: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: title).desktopUIFont(.headline)
                 if list.rows.isEmpty {
-                    Text(verbatim: copy?.message("ui.no_results") ?? "No results").foregroundStyle(DesktopSecondary())
+                    Text(verbatim: copy?.message("ui.no_results") ?? L10n.lookup("No results", language: copy?.controlLanguage ?? DesktopLocalization.shared.language)).foregroundStyle(DesktopSecondary())
                 }
                 ForEach(list.rows) { row in
                     let active = row == controls.choice.selected
@@ -42,7 +42,7 @@ struct IWorkTemplateRows: View {
                     .disabled(!controls.source.create)
                 }
                 if let next = list.next {
-                    Text(verbatim: (copy?.message("ui.template_next") ?? "Next offset") + " \(next)")
+                    Text(verbatim: (copy?.message("ui.template_next") ?? L10n.lookup("Next offset", language: copy?.controlLanguage ?? DesktopLocalization.shared.language)) + " \(next)")
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
@@ -63,10 +63,10 @@ struct IWorkTemplateField: View {
                     icon: { Image(systemName: "checkmark.circle") }
                     .desktopUIFont(.body)
                     .accessibilityAddTraits(.isSelected)
-                Button(copy?.message("ui.template_clear") ?? "Clear selection") { controls.select(nil) }
+                Button(copy?.message("ui.template_clear") ?? L10n.lookup("Clear selection", language: copy?.controlLanguage ?? DesktopLocalization.shared.language)) { controls.select(nil) }
                     .buttonStyle(.desktopFlat).accessibilityIdentifier("component-template-clear")
             } else {
-                Text(verbatim: copy?.message("ui.template_default") ?? "Default").desktopUIFont(.body)
+                Text(verbatim: copy?.message("ui.template_default") ?? L10n.lookup("Default", language: copy?.controlLanguage ?? DesktopLocalization.shared.language)).desktopUIFont(.body)
             }
         }
         .accessibilityElement(children: .contain)

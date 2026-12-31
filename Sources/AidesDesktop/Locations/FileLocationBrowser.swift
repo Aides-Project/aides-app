@@ -151,7 +151,7 @@ struct FileLocationBrowser: View {
                                 Label(L10n.text("Details"),systemImage:"info.circle")
                             }
                             .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle())
-                            .accessibilityLabel(Text(verbatim:ccText("Details for \(item.name)", "查看 \(item.name) 的详情")))
+                            .accessibilityLabel(Text(verbatim:L10n.text("Details for \(item.name)")))
                         }
                     }
                 }

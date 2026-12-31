@@ -132,7 +132,7 @@ struct PresentationRows: View {
                 }.padding(.horizontal,8).accessibilityHidden(true)
             }
             if filtered.isEmpty && !rows.isEmpty && !search.isEmpty {
-                Text(ccText("No records match this filter.", "没有符合此筛选条件的记录。"))
+                Text(L10n.text("No records match this filter."))
                     .foregroundStyle(DesktopSecondary())
             }
             LazyVStack(alignment:.leading,spacing:0) {

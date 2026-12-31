@@ -14,13 +14,18 @@ struct MastoWidgetFaceTests {
         let failed = MastoTileState(event: .init("private remote message", at: now),
                                     canRead: true, pending: nil, now: now)
         for size in WidgetGridSize.allCases {
-            for chinese in [false, true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                let chinese = language == .simplifiedChinese
                 let face = MastoTileFace(title: "Alias", size: size, presentation: nil,
-                                         locale: Locale(identifier: chinese ? "zh-Hans" : "en"), chinese: chinese)
+                                         locale: language.resolved.locale, language: language)
                 func model(_ state: MastoTileState?, online: Bool = true, active: Bool = true,
                            error: Bool = false) -> WidgetFaceModel {
                     face.model(state, online: online, active: active, couldNotOpen: error, now: now)
                 }
+                let stale = MastoTileState(event: .init("stale", at: now), canRead: true, pending: nil, now: now)
+                #expect(model(stale).message == (chinese
+                    ? "收藏可能已变化\n本机草稿数暂不可用"
+                    : "Bookmarks may be stale\nDrafts unavailable"))
                 let normal = model(current)
                 #expect(normal.rows.first?.title == (chinese ? "已查看收藏" : "Bookmarks checked"))
                 #expect(normal.rows.count == (size == .small ? 1 : 2))
@@ -64,7 +69,7 @@ struct MastoWidgetFaceTests {
         let declaration = try #require(try WidgetPresentation.parse(template))
         for size in WidgetGridSize.allCases {
             let face = MastoTileFace(title: "Alias", size: size, presentation: declaration,
-                                     locale: Locale(identifier: "en"), chinese: false)
+                                     locale: Locale(identifier: "en"), language: .english)
             func model(_ state: MastoTileState, _ time: Date) -> WidgetFaceModel {
                 face.model(state, online: true, active: true, couldNotOpen: false, now: time)
             }

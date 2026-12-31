@@ -142,7 +142,7 @@ struct ComponentPreview: View {
     var previewContent: some View {
         Group {
             VStack(alignment: .leading, spacing: 16) {
-                Label(ccText("Offline component preview", "离线组件预览"), systemImage: "rectangle.on.rectangle")
+                Label(L10n.text("Offline component preview"), systemImage: "rectangle.on.rectangle")
                     .foregroundStyle(DesktopSecondary())
                 if let fixture, let model = fixture.widget {
                     Card(model: model)
@@ -156,7 +156,7 @@ struct ComponentPreview: View {
                         if fixture.mode == "empty" || fixture.page.primaryListEmpty(data:fixture.displayData, fields:state) {
                             Text(fixture.page.emptyMessage ?? L10n.text("No results"))
                         } else if fixture.data.isEmpty && !fixture.page.sources.isEmpty {
-                            Text(ccText("No sample data supplied.", "未提供示例数据。")).foregroundStyle(DesktopSecondary())
+                            Text(L10n.text("No sample data supplied.")).foregroundStyle(DesktopSecondary())
                         }
                         let inspection = lastAction == "inspect" && fixture.github?.canInspect == true
                             ? fixture.data["githubPreview"]?["inspect"] : nil
@@ -170,7 +170,7 @@ struct ComponentPreview: View {
                             github:fixture.github, driveLabels:fixture.driveLabels,
                             webDAVOperations:fixture.webDAVOperations,cloudflareOperations:fixture.cloudflareOperations)
                         if !lastAction.isEmpty {
-                            DisclosureGroup(ccText("Last preview action", "上次预览操作")) {
+                            DisclosureGroup(L10n.text("Last preview action")) {
                                 Text(verbatim: lastAction).desktopCodeFont().textSelection(.enabled)
                             }
                         }

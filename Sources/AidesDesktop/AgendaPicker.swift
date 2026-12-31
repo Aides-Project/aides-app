@@ -8,24 +8,29 @@ struct AgendaPicker: View {
     let selected: ComponentJSON
     let configure: () -> Void
     let open: (String) -> Void
-    @ViewState private var presented = false
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let current: AgendaSource
+        let sources: [AgendaSource]
+    }
+    @ViewState private var presented: Selection?
 
     var body: some View {
         let choices = AgendaSource.candidates(client, from: selected)
         if let current = choices.first {
             ViewThatFits(in: .horizontal) {
-                HStack { menu(current, choices); controls }
-                VStack(alignment: .leading) { menu(current, choices); controls }
+                HStack { menu(current, choices); controls(current, choices) }
+                VStack(alignment: .leading) { menu(current, choices); controls(current, choices) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 8)
-            .sheet(isPresented: $presented) {
-                AgendaSheet(client: client, current: current, sources: choices) { target in
-                    presented = false
-                    if let target, current.current(in: client), target.current(in: client) { open(target.id) }
+            .sheet(item: $presented) { selection in
+                AgendaSheet(client: client, current: selection.current, sources: selection.sources) { target in
+                    presented = nil
+                    if let target, selection.current.current(in: client), target.current(in: client) { open(target.id) }
                 }
             }
-            .onChange(of: choices) { presented = false }
+            .onChange(of: choices.map(\.access)) { presented = nil }
             .accessibilityIdentifier("agenda-picker")
         }
     }
@@ -47,9 +52,9 @@ struct AgendaPicker: View {
             .help(current.label)
     }
 
-    private var controls: some View {
+    private func controls(_ current: AgendaSource, _ choices: [AgendaSource]) -> some View {
         HStack {
-            Button { presented = true } label: {
+            Button { presented = Selection(current: current, sources: choices) } label: {
                 Label(L10n.text("All sources"), systemImage: "calendar.day.timeline.left")
             }
             .accessibilityIdentifier("agenda-all-sources")
@@ -58,7 +63,7 @@ struct AgendaPicker: View {
     }
 }
 
-private struct AgendaSheet: View {
+struct AgendaSheet: View {
     let client: ComponentClient
     let current: AgendaSource
     let sources: [AgendaSource]
@@ -73,6 +78,7 @@ private struct AgendaSheet: View {
                 Text(L10n.text("All sources")).desktopUIFont(.title2, weight: .semibold)
                 Spacer()
                 Button(L10n.text("Reload")) { refresh = UUID() }
+                    .accessibilityIdentifier("agenda-reload-all")
                 Button(L10n.text("Done")) { finish(nil) }.keyboardShortcut(.cancelAction)
             }
             Text(L10n.text("This view is read only. Open a source to review or edit an item."))
@@ -92,10 +98,12 @@ private struct AgendaSheet: View {
                         .labelsHidden().desktopSelectionControl()
                 }
             }
-            if AgendaSource.candidates(client, from: current.binding) == sources {
-                AgendaRows(client: client, sources: sources, day: day, filter: filter, open: finish)
-                    .id(Query(day: CivilDate.key(day), filter: filter, token: refresh, zone: TimeZone.current.identifier,
-                              locale: L10n.locale.identifier))
+            let live = AgendaSource.candidates(client, from: current.binding)
+            if live.first?.access == current.access, live.map(\.access) == sources.map(\.access) {
+                // A new locale only changes presentation. Keep the authorized
+                // read and the user's date, filter and reload token intact.
+                AgendaRows(client: client, sources: live, day: day, filter: filter, open: finish)
+                    .id(Query(day: CivilDate.key(day), filter: filter, token: refresh, zone: TimeZone.current.identifier))
             } else {
                 Text(L10n.text("Review access")).foregroundStyle(DesktopSecondary())
             }
@@ -103,6 +111,7 @@ private struct AgendaSheet: View {
         .buttonStyle(.desktopFlat)
         .padding(20)
         .frame(minWidth: 440, idealWidth: 650, minHeight: 400, idealHeight: 570, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agenda-sheet")
         .modalBackdropDismiss { finish(nil) }
         // Account and connector expiry invalidate the client epoch earlier.
@@ -118,7 +127,6 @@ private struct AgendaSheet: View {
         let filter: AgendaFilter
         let token: UUID
         let zone: String
-        let locale: String
     }
 
     private func shift(_ delta: Int) {
@@ -127,13 +135,23 @@ private struct AgendaSheet: View {
 }
 
 private struct AgendaRows: View {
+    private enum Notice {
+        case review, service(ExternalServiceState)
+        var message: String {
+            switch self {
+            case .review: L10n.text("Review access")
+            case .service(let state): state.message
+            }
+        }
+    }
+
     let client: ComponentClient
     let sources: [AgendaSource]
     let day: Date
     let filter: AgendaFilter
     let open: (AgendaSource) -> Void
     @ViewState private var rows = [String: [AgendaWeek.Entry]]()
-    @ViewState private var notices = [String: String]()
+    @ViewState private var notices = [String: Notice]()
     @ViewState private var retries = [String: Int]()
 
     var body: some View {
@@ -184,11 +202,11 @@ private struct AgendaRows: View {
                         notices[source.id] = nil
                         retries[source.id, default: 0] += 1
                     }
-                    .accessibilityLabel(L10n.text("Reload") + ", " + source.label)
+                    .accessibilityLabel(L10n.text("Reload, \(source.label)", id: "agenda.reloadSource"))
                 }
             }
             if let notice = notices[source.id] {
-                Text(notice).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
+                Text(notice.message).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
             }
         }
     }
@@ -207,7 +225,8 @@ private struct AgendaRows: View {
     }
 
     private func load(_ source: AgendaSource, week: AgendaWeek) async {
-        guard source.readable else { notices[source.id] = L10n.text("Review access"); return }
+        guard rows[source.id] == nil, notices[source.id] == nil else { return }
+        guard source.readable else { notices[source.id] = .review; return }
         do {
             let result = try await source.load(client, start: day, filter: filter.request)
             var entries = [AgendaWeek.Entry]()
@@ -218,11 +237,11 @@ private struct AgendaRows: View {
             }
             guard !Task.isCancelled, source.current(in: client) else { return }
             rows[source.id] = entries
-            notices[source.id] = partial ? L10n.text("Some results are incomplete.") : nil
+            notices[source.id] = partial ? .service(.partial) : nil
         } catch {
             guard !Task.isCancelled, source.current(in: client) else { return }
             rows[source.id] = nil
-            notices[source.id] = ExternalServiceState.operationError(error)
+            notices[source.id] = .service(ExternalServiceState.classify(error) ?? .unavailable)
         }
     }
 }

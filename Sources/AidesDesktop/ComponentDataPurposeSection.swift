@@ -102,8 +102,7 @@ struct ComponentDataPurposeSection: View {
     }
 
     private var cloudRequirement: some View {
-        ComponentSettingText(ccText("Cloud use also requires an eligible source and a host permission check for every request.",
-                                    "仅开启此项不会授权云端请求。来源须具备资格，主机会逐次核对权限。"), .detail)
+        ComponentSettingText(L10n.text("Cloud use also requires an eligible source and a host permission check for every request."), .detail)
     }
 
     @ViewBuilder private func requirements(_ selection: Selection) -> some View {
@@ -188,7 +187,7 @@ struct ComponentDataPurposeSection: View {
                     if !review.selection.canScopeResources {
                         note("These resource identifiers cannot be distinguished or are too long. Use a smaller selection or separate connectors to set individual limits.")
                     } else if !changes.isEmpty {
-                        DesktopSectionHeader(ccText("Additional uses by resource", "各项资源新增的用途"))
+                        DesktopSectionHeader(L10n.text("Additional uses by resource"))
                         ForEach(changes.indices, id: \.self) { index in
                             let change = changes[index]
                             SettingsDetail(change.resource, value: change.uses.map(\.label).joined(separator: "\n"))

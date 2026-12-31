@@ -23,8 +23,8 @@ struct ChatProjectEditReview: View {
         let added = items.reduce(0) { $0 + (diffs[$1.id]?.added ?? 0) }
         let removed = items.reduce(0) { $0 + (diffs[$1.id]?.removed ?? 0) }
         let title = plan.sequence == 1
-            ? ccText("Proposed files (\(items.count))", "提议变更的文件（\(items.count)）")
-            : ccText("Verified files (\(items.count))", "已核验的文件（\(items.count)）")
+            ? L10n.text("Proposed files (\(items.count))")
+            : L10n.text("Verified files (\(items.count))")
         return "\(title)   +\(added)  −\(removed)"
     }
 
@@ -34,10 +34,9 @@ struct ChatProjectEditReview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     context
-                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    ReviewField(title: L10n.text("Execution device"), value: device)
                     if awaitingReceipt || plan.hasUnknownOutcome {
-                        Label(ccText("Check the receipt and files on the execution device. The decision will not be sent again.",
-                                     "请核对回执和执行设备上的文件。不会重复提交本次决定。"),
+                        Label(L10n.text("Check the receipt and files on the execution device. The decision will not be sent again."),
                               systemImage: "questionmark.circle")
                             .foregroundStyle(DesktopWarning())
                     }
@@ -119,7 +118,7 @@ struct ChatProjectEditReview: View {
 
     private var reviewButton: some View {
         Button(selection.ids.isEmpty ? L10n.text("Reject all…") :
-            ccText("Review selected (\(selection.ids.count))…", "复核所选文件（\(selection.ids.count)）…")) {
+            L10n.text("Review selected (\(selection.ids.count))…")) {
             confirming = selection.decision(for: plan, at: .now)
         }.buttonStyle(DesktopButtonStyle(prominent: !selection.ids.isEmpty))
             .accessibilityIdentifier("project-edits-review-selection")
@@ -170,7 +169,7 @@ struct ChatProjectEditReview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     context?.target
-                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    ReviewField(title: L10n.text("Execution device"), value: device)
                     ActivityExpiry(date: min(plan.expires, plan.recoveryExpires))
                     if !bound.selected.isEmpty {
                         Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
@@ -260,9 +259,7 @@ private struct ProjectEditLine: View {
         .desktopCodeFont().padding(3)
         .background(line.changed ? (line.old == nil ? Color.green : Color.red).opacity(0.11) : Color.clear)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ccText(
-            "\(kind), old \(old), new \(new), \(line.text), \(ending)",
-            "\(kind)，原行号 \(old)，新行号 \(new)，\(line.text)，\(ending)")))
+        .accessibilityLabel(Text(verbatim: L10n.text("\(kind), old \(old), new \(new), \(line.text), \(ending)")))
     }
 }
 
@@ -290,7 +287,7 @@ private struct ProjectEditDifference: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: item.operation).desktopUIFont(.headline)
-                    ReviewField(title: ccText("Execution device", "执行设备"), value: device)
+                    ReviewField(title: L10n.text("Execution device"), value: device)
                     Text(verbatim: "\(item.beforeBytes) → \(item.afterBytes) B").desktopCodeFont()
                     SettingsActions {
                         Toggle(L10n.text("Show all lines"), isOn: $complete).toggleStyle(.checkbox)
@@ -302,8 +299,7 @@ private struct ProjectEditDifference: View {
                             NSPasteboard.general.setString(text, forType: .string)
                         }
                     }
-                    Text(ccText("Original and new line numbers, change, text and line ending",
-                                "原行号、新行号、变更、文本和行尾")).foregroundStyle(ReviewSecondary())
+                    Text(L10n.text("Original and new line numbers, change, text and line ending")).foregroundStyle(ReviewSecondary())
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 1) {
                             if diff.rows.isEmpty {
@@ -324,7 +320,7 @@ private struct ProjectEditDifference: View {
                             }
                         }
                     }
-                    DisclosureGroup(ccText("Content digests (SHA-256)", "内容摘要（SHA-256）")) {
+                    DisclosureGroup(L10n.text("Content digests (SHA-256)")) {
                         Text(verbatim: (item.beforeDigest ?? "—") + " → " + (item.afterDigest ?? "—"))
                             .desktopCodeFont().textSelection(.enabled)
                     }

@@ -227,7 +227,7 @@ struct SettingsOverlay: View {
     private var unavailableResults: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !isAvailable(.server) {
-                Text(ccText("Unavailable in preview", "预览中不可用"))
+                Text(L10n.text("Unavailable in preview"))
             } else if workspace.isConnectionBusy {
                 Text(L10n.text("Connecting to the workspace…"))
             } else {
@@ -293,15 +293,14 @@ struct SettingsOverlay: View {
             !workspace.isPreview && workspace.previewHost == nil
         if needsConnection && !refreshing {
             if !isAvailable(.server) {
-                ContentUnavailableView(ccText("Unavailable in preview", "预览中不可用"), systemImage: "eye.slash")
+                ContentUnavailableView(L10n.text("Unavailable in preview"), systemImage: "eye.slash")
             } else if workspace.isConnectionBusy {
                 ProgressView(L10n.text("Connecting to the workspace…"))
             } else {
                 ContentUnavailableView {
                     Label(L10n.text("Not connected"), systemImage: "wifi.slash")
                 } description: {
-                    Text(ccText("Reconnect to review the current workspace before trying again.",
-                                "请重新连接，核对工作区的当前状态后再重试。"))
+                    Text(L10n.text("Reconnect to review the current workspace before trying again."))
                 } actions: {
                     Button(L10n.text("Server")) { leave(.pane(.server)) }
                         .buttonStyle(.desktopFlatProminent)
@@ -421,26 +420,25 @@ enum SettingsGroup: CaseIterable {
 enum SettingsPane: String, CaseIterable {
     case general, appearance, models, homeAgent, usage, memory, permissions, aboutMe, server, devices, accounts, archivedChats, application
 
-    var title: String { self == .aboutMe ? ccText("Time zone & preferences", "时区与偏好") : L10n.lookup(titleKey) }
+    var title: String { self == .aboutMe ? L10n.text("Time zone & preferences") : L10n.lookup(titleKey) }
 
     func matches(_ search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let languages: Set<AppLanguage> = [.english, .simplifiedChinese, DesktopLocalization.shared.language]
         func matchesKey(_ key: String) -> Bool {
-            key.localizedCaseInsensitiveContains(query) ||
-                L10n.lookup(key, language: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+            languages.contains { L10n.lookup(key, language: $0).localizedCaseInsensitiveContains(query) }
         }
         if query.isEmpty || matchesKey(titleKey) { return true }
         switch self {
         case .general:
             return ["Language", "Follow-up behavior", "Queue", "Steer"].contains(where: matchesKey) ||
-                AppLanguage.allCases.contains { matchesKey($0.label(in: .english)) }
+                AppLanguage.allCases.contains { $0.label.localizedCaseInsensitiveContains(query) }
         case .appearance:
             return ["Color mode", "Theme", "Font sizes", "Interface", "Code", "Content", "Reset font sizes"]
                 .contains(where: matchesKey) ||
                 DesktopAppearance.allCases.contains { matchesKey($0.label(in: .english)) } ||
-                DesktopTheme.allCases.contains {
-                    $0.title(in: .english).localizedCaseInsensitiveContains(query) ||
-                        $0.title(in: .simplifiedChinese).localizedCaseInsensitiveContains(query)
+                DesktopTheme.allCases.contains { theme in
+                    languages.contains { theme.title(in: $0).localizedCaseInsensitiveContains(query) }
                 }
         case .models:
             return ["Download model", "Connect provider", "API Key", "Default local chat model", "Global reply preference"]
@@ -457,9 +455,9 @@ enum SettingsPane: String, CaseIterable {
         case .permissions:
             return ["Operation reviewer", "Cloud request review", "Local review model"].contains(where: matchesKey)
         case .aboutMe:
-            return ["About me", "关于我", "Preferred name", "我的称呼", "姓名", "昵称", "Time zone for new schedules",
-                    "新建定时任务的默认时区", "时区与偏好", "Schedule time zone", "Saved name", "已存称呼",
-                    "工作区默认时区", "Workspace default", "Default time zone"].contains { $0.localizedCaseInsensitiveContains(query) }
+            return ["About me", "Time zone & preferences", "Preferred name", "Time zone for new schedules",
+                    "Saved name", "Workspace default", "settings.search.nameAliases", "settings.search.scheduleZone",
+                    "settings.search.workspaceZone"].contains(where: matchesKey)
         case .server:
             return ["Server address", "Pair with a Server", "Saved on this Mac", "Create local workspace"]
                 .contains(where: matchesKey)
@@ -569,7 +567,7 @@ private struct ArchivedChatSettings: View {
                     Button {
                         navigate(nil)
                     } label: {
-                        Label(L10n.text("Back to Archived Chats"), systemImage: "chevron.left")
+                        Label(L10n.text("Back to Archived Chats"), systemImage: "chevron.backward")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .buttonStyle(.desktopFlat)
@@ -597,7 +595,7 @@ private struct ArchivedChatSettings: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: chatTitle(record.chat)).desktopUIFont(.body)
                                     if let report = record.chat.report, !report.trimmed.isEmpty {
-                                        Label(ccText("Includes a report", "含归档报告"), systemImage: "doc.text")
+                                        Label(L10n.text("Includes a report"), systemImage: "doc.text")
                                             .desktopUIFont(.callout)
                                             .foregroundStyle(palette.secondary.color)
                                     }
@@ -608,7 +606,7 @@ private struct ArchivedChatSettings: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true)
-                            Image(systemName: "chevron.right").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
+                            Image(systemName: "chevron.forward").foregroundStyle(palette.secondary.color).accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 5)

@@ -3,8 +3,8 @@ import SwiftUI
 
 extension ComponentMailProfile {
     var title: String {
-        let direction = sending ? ccText("Outgoing mail (SMTP)", "发送邮件（SMTP）") :
-            ccText("Incoming mail (IMAP)", "接收邮件（IMAP）")
+        let direction = sending ? L10n.text("Outgoing mail (SMTP)") :
+            L10n.text("Incoming mail (IMAP)")
         return preset ? "iCloud " + direction : direction
     }
 

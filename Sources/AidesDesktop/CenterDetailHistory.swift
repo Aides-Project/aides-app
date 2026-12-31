@@ -83,7 +83,7 @@ struct CenterDetailHistory: View {
         let releases = Self.releases(for: item, detail: detail, in: model)
         VStack(alignment: .leading, spacing: 16) {
             if releases.isEmpty {
-                Text(ccText("No official changelog is available for this component.", "此组件暂无官方更新日志。"))
+                Text(L10n.text("No official changelog is available for this component."))
                     .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
             }
             ForEach(releases) { release in
@@ -97,18 +97,16 @@ struct CenterDetailHistory: View {
     private var upgradeNotice: String? {
         // New installs already show compatibility blockers in the header.
         if item.installation != nil && item.status == "incompatible" {
-            return ccText("This update is incompatible with your current Aides setup.",
-                          "当前 Aides 环境与此更新不兼容。")
+            return L10n.text("This update is incompatible with your current Aides setup.")
         }
         guard item.needsUpdate else { return nil }
         if let changes = CenterUpdateImpact.changes(package: item.installation, entry: item.entry) {
             if !changes.isEmpty {
-                return ccText("Review changes to permissions or destinations before updating.",
-                              "更新前请核对权限或外发目标的变化。")
+                return L10n.text("Review changes to permissions or destinations before updating.")
             }
             if !item.requiresUpdateReview { return nil }
         }
-        return ccText("Review operations and destinations before updating.", "更新前请核对操作和外发目标。")
+        return L10n.text("Review operations and destinations before updating.")
     }
 
     private func notes(_ release: CenterDetailRelease) -> some View {
@@ -118,21 +116,21 @@ struct CenterDetailHistory: View {
                 Text(verbatim: notice).desktopUIFont(.body).foregroundStyle(DesktopWarning())
             }
             if release.changes.isEmpty {
-                Text(ccText("No release notes for this version.", "此版本暂无更新说明。"))
+                Text(L10n.text("No release notes for this version."))
                     .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
             } else {
                 if release.language != model.locale {
-                    Text(release.language == "en" ? ccText("English original", "英文原文") : ccText("Chinese original", "中文原文"))
+                    Text(release.language == "en" ? L10n.text("English original") : L10n.text("Chinese original"))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 Text(verbatim: release.changes).desktopContentFont()
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            Text(verbatim: release.minimum.isEmpty ? ccText("Minimum version unknown", "最低版本要求未知") :
-                ccText("Requires Aides ", "最低要求为 Aides ") + release.minimum)
+            Text(verbatim: release.minimum.isEmpty ? L10n.text("Minimum version unknown") :
+                L10n.text("Requires Aides ") + release.minimum)
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if let url = release.url {
-                Link(ccText("View release on GitHub", "在 GitHub 查看发布说明"), destination: url)
+                Link(L10n.text("View release on GitHub"), destination: url)
                     .desktopLink().desktopUIFont(.callout)
             }
         }
@@ -162,13 +160,13 @@ struct CenterReleaseHeading: View {
         if release.latest || release.installed {
             HStack(spacing: 6) {
                 if release.latest {
-                    Text(ccText("Latest", "最新"))
+                    Text(L10n.text("Latest"))
                         .foregroundStyle(palette.link)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(palette.selection.background, in: Capsule())
                 }
                 if release.installed {
-                    Text(ccText("Installed", "已安装")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Installed")).foregroundStyle(DesktopSecondary())
                 }
             }
             .desktopUIFont(.caption, weight: .medium)

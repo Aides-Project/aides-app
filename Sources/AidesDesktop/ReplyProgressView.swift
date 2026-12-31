@@ -89,7 +89,7 @@ struct ReplyProgressView: View {
                 disclosure(resolved)
             } else if turn == nil, edits, task.status == .waiting || task.status == .failed || task.status == .cancelled {
                 Text(task.projectEditReview == true
-                     ? ccText("File changes awaiting review", "文件更改待确认") : fallbackTitle)
+                     ? L10n.text("File changes awaiting review") : fallbackTitle)
             }
             if let session {
                 if restore {
@@ -131,7 +131,7 @@ struct ReplyProgressView: View {
                     }
                 }
             } else if expanded || turn != nil {
-                Text(ccText("Connect to the workspace to check progress.", "请连接工作区以核对进度。"))
+                Text(L10n.text("Connect to the workspace to check progress."))
             }
         }
         .desktopUIFont(.callout)
@@ -165,8 +165,7 @@ struct ReplyProgressView: View {
     }
 
     static func coverage(_ event: TaskProgress) -> String {
-        ccText("\(event.verified) checked, \(event.missing) missing",
-               "已核对 \(event.verified) 项，缺少 \(event.missing) 项")
+        L10n.text("\(event.verified) checked, \(event.missing) missing")
     }
 
     private func disclosure(_ event: TaskProgress?) -> some View {
@@ -175,9 +174,9 @@ struct ReplyProgressView: View {
             title = L10n.text("Result unknown")
         } else if let agents = event?.validatedSubagents(for: task) {
             let summary = ChatSubagentProgress.summary(agents, replyRunning: task.status == .running)
-            title = task.status == .running || task.status == .completed ? summary : fallbackTitle + ccText(". ", "。") + summary
+            title = task.status == .running || task.status == .completed ? summary : fallbackTitle + L10n.text(". ") + summary
         } else if task.projectEditReview == true {
-            title = ccText("File changes awaiting review", "文件更改待确认")
+            title = L10n.text("File changes awaiting review")
         } else if turn != nil, task.hasOperations == true || event?.operation != nil || event?.workers?.isEmpty == false {
             title = L10n.text("Recorded steps")
         } else if task.status == .completed, task.hasOperations == true || event?.operation != nil {
@@ -220,7 +219,7 @@ struct ReplyProgressView: View {
     }
 
     @ViewBuilder private var retrySteps: some View {
-        Text(ccText("Couldn’t load the steps.", "未能读取执行步骤。")).foregroundStyle(DesktopWarning())
+        Text(L10n.text("Couldn’t load the steps.")).foregroundStyle(DesktopWarning())
         Button(task.researchFailure == nil ? L10n.text("Retry") : L10n.text("Reload details")) { retryID += 1 }
             .desktopLink()
     }
@@ -304,8 +303,7 @@ struct ReplyRecovery: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if task.hostRecovery == .resultUnknown {
-                Text(ccText("The host action may have run. Check the target before making another request. Aides won’t repeat it.",
-                            "主机上的操作可能已经执行。请先核对目标，再决定是否另发请求。Aides 不会重复执行。"))
+                Text(L10n.text("The host action may have run. Check the target before making another request. Aides won’t repeat it."))
                     .foregroundStyle(DesktopWarning())
                 checkOutcome
             } else if task.hostRecovery == .receiptSaved {
@@ -314,24 +312,19 @@ struct ReplyRecovery: View {
                     event?.operation == nil
                 if let code = task.hostExitCode {
                     if mayContinue {
-                        Text(ccText("Terminal exit code \(code). Verify the result before continuing.",
-                                    "终端退出码为 \(code)。请核实结果再继续。"))
+                        Text(L10n.text("Terminal exit code \(code). Verify the result before continuing."))
                     } else {
-                        Text(ccText("Terminal exit code \(code). Check the recorded result.",
-                                    "终端退出码为 \(code)。请核对已记录的结果。"))
+                        Text(L10n.text("Terminal exit code \(code). Check the recorded result."))
                             .accessibilityIdentifier("reply-recorded-result")
                     }
                 } else if mayContinue {
-                    Text(ccText("Check the recorded result before continuing. New actions require approval.",
-                                "请先核实已记录的结果。继续后仍需审批新操作。"))
+                    Text(L10n.text("Check the recorded result before continuing. New actions require approval."))
                 } else {
-                    Text(ccText("The host recorded a response. Check the target before making another request.",
-                                "主机已记录回执。请核对目标，再决定是否另发请求。"))
+                    Text(L10n.text("The host recorded a response. Check the target before making another request."))
                 }
                 if mayContinue {
                     if event?.unresolvedDelivery == true {
-                        Text(ccText("The last model request may already count toward usage. Continuing may use another request.",
-                                    "上次模型请求可能已计入用量。继续可能会再消耗一次请求。"))
+                        Text(L10n.text("The last model request may already count toward usage. Continuing may use another request."))
                             .foregroundStyle(DesktopWarning())
                     }
                     retry
@@ -344,28 +337,24 @@ struct ReplyRecovery: View {
                 Text(L10n.text("Review the project settings before sending a new request."))
             } else if task.status == .waiting {
                 if event?.unresolvedDelivery == true {
-                    Text(ccText("Delivery is unconfirmed. This request may already count toward usage. Check the recorded outcome before making a new request.",
-                                "尚未确认请求是否送达，可能已计入用量。请先核对结果，再决定是否另发请求。"))
+                    Text(L10n.text("Delivery is unconfirmed. This request may already count toward usage. Check the recorded outcome before making a new request."))
                         .foregroundStyle(DesktopWarning())
                     checkOutcome
                 } else if task.needsFreshMessage {
-                    Text(ccText("The original authorization is missing. This reply can’t continue. Choose the model and sources again, then send a new message.",
-                                "缺少原授权，这条回复无法继续。请在新消息中重新选择模型和来源后发送。"))
+                    Text(L10n.text("The original authorization is missing. This reply can’t continue. Choose the model and sources again, then send a new message."))
                         .accessibilityIdentifier("reply-new-message-required")
                 } else if event?.requiresReview == true {
                     Text(L10n.text("Review your sources and send a new message to continue."))
                         .accessibilityIdentifier("reply-review-required")
                 } else if !archived {
                     if task.hostRecovery == .approvalExpired {
-                        Text(ccText("The pending action wasn’t sent. Continuing requires a new review.",
-                                    "待审批的操作没有发出。继续后需要重新核对操作。"))
+                        Text(L10n.text("The pending action wasn’t sent. Continuing requires a new review."))
                     }
                     retry
                 }
             } else if task.status == .failed {
                 if task.error == RunSummary.reselectForNewMessage {
-                    Text(ccText("This one-time selection has expired. You can’t retry this reply. Add the materials you need to a new message and send it.",
-                                "这次选择已失效，无法重试这条回复。请在新消息中重新添加所需资料后发送。"))
+                    Text(L10n.text("This one-time selection has expired. You can’t retry this reply. Add the materials you need to a new message and send it."))
                         .accessibilityIdentifier("reply-selection-expired")
                 } else {
                     Text(L10n.text("Check the model and your connection, then send a new message."))

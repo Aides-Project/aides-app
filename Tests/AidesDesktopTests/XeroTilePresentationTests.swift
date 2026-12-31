@@ -41,16 +41,16 @@ extension XeroTileFocusTests {
         let partial = zero.updating("status",.string("partial")).updating("count",nil).updating("items",.array([]))
         for data in [zero,partial] {
             let week = try #require(XeroTileWeek(data))
-            for chinese in [false,true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
                 for scheme in [ColorScheme.light,.dark] {
                     for size in [13,20] {
                         for width in [190,380] {
-                            let view = XeroTileSummary(week:week,chinese:chinese).frame(width:CGFloat(width))
+                            let view = XeroTileSummary(week:week,language: language).frame(width:CGFloat(width))
                                 .environment(\.desktopTypography,DesktopTypography(ui:size))
                                 .environment(\.colorScheme,scheme)
                             let image = try #require(ImageRenderer(content:view).cgImage)
                             #expect(image.width == width && image.height > 55)
-                            print("Xero",data.text("status"),chinese ? "zh-Hans" : "en",scheme,size,image.width,image.height)
+                            print("Xero",data.text("status"),language.rawValue,scheme,size,image.width,image.height)
                         }
                     }
                 }

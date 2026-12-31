@@ -21,7 +21,13 @@ struct HubSpotWidgetFaceTests {
         await failure.read()
         let failureGrant = try #require(failure.access)
         for size in WidgetGridSize.allCases {
-            for code in ["en", "zh-Hans"] {
+            let labels = [
+                ("en", "At least 3 due", "Portal #123", size == .small ? "Hides at" : "Hidden at",
+                 "Count expired. Refresh in HubSpot."),
+                ("zh-Hans", "至少 3 项到期", "门户 #123", size == .small ? "隐藏" : "隐藏于",
+                 "数量已过期，请在 HubSpot 刷新。")
+            ]
+            for (code, due, portal, hidden, expiry) in labels {
                 func project(_ session: HubSpotTileSession, _ access: HubSpotTileAccess?,
                              online: Bool = true, active: Bool = true, expired: Bool = false,
                              unavailable: Bool = false, now: Date = .now) -> WidgetFaceModel {
@@ -30,11 +36,10 @@ struct HubSpotWidgetFaceTests {
                                            session: session, expired: expired, unavailable: unavailable, now: now)
                 }
                 let normal = project(host.session, grant)
-                let chinese = code == "zh-Hans"
-                #expect(normal.rows.first?.value == (chinese ? "至少 3 项到期" : "At least 3 due"))
-                #expect(normal.rows.first?.title == (chinese ? "门户 #123" : "Portal #123"))
+                #expect(normal.rows.first?.value == due)
+                #expect(normal.rows.first?.title == portal)
                 #expect(normal.rows.count == (size == .small ? 1 : 3))
-                #expect(normal.accessibilityLabel.contains(chinese ? "隐藏" : (size == .small ? "Hides" : "Hidden")))
+                #expect(normal.accessibilityLabel.contains(hidden))
                 let cases: [(WidgetFaceModel, WidgetFaceState)] = [
                     (normal, .normal), (project(empty, grant), .empty), (project(failure.session, failureGrant), .error),
                     (project(host.session, nil), .denied), (project(host.session, grant, online: false), .offline),
@@ -45,6 +50,7 @@ struct HubSpotWidgetFaceTests {
                 ]
                 for (model, state) in cases {
                     #expect(model.size == size && model.title == "CRM" && model.state == state)
+                    if state == .expired { #expect(model.message == expiry) }
                     if state != .normal {
                         #expect(model.rows.isEmpty && model.trend.isEmpty && model.message != nil)
                         #expect(!model.accessibilityLabel.contains("#123"))

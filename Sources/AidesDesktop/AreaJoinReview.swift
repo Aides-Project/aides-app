@@ -91,7 +91,7 @@ struct AreaJoinReview: View {
         let candidate = action?.current
         let eligible = candidate.map { AreaComponentActivation.canAdd(client: client, item: $0) } == true
         let loading = client.revision == nil && client.message == nil
-        let areaHeading = ccText("Area: \(area.name)", "领域　\(area.name)")
+        let areaHeading = L10n.text("Area: \(area.name)")
         VStack(alignment: .leading, spacing: 0) {
             PageHeading(action?.target.name ?? item.componentName,
                         description: action?.target.subtitle(area: areaHeading) ?? areaHeading)
@@ -110,7 +110,7 @@ struct AreaJoinReview: View {
                         // timeout. Only ask for the original receipt here.
                         Text(checkFailure ?? ComponentActivationError.unknown.localizedDescription)
                             .foregroundStyle(DesktopWarning())
-                        Button(ccText("Check result", "核实结果")) { checkReceipt(action) }
+                        Button(L10n.text("Check result", id: "areaAddSheet.checkResult")) { checkReceipt(action) }
                             .disabled(checking)
                         if checking { ProgressView().controlSize(.small) }
                     } else {

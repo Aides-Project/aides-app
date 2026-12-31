@@ -10,10 +10,10 @@ struct CenterHeader {
         let offered = item.entry?.text("version") ?? ""
         guard let installation = item.installation else { return offered.isEmpty ? [] : [offered] }
         let current = installation["manifest"]?.text("version") ?? ""
-        let label = current.isEmpty ? ccText("Installed version unknown", "已安装版本未知")
-            : ccText("Installed ", "已安装 ") + current
+        let label = current.isEmpty ? L10n.text("Installed version unknown")
+            : L10n.text("Installed ") + current
         guard !offered.isEmpty, current != offered else { return [label] }
-        return [label, ccText("Catalog ", "目录版本 ") + offered]
+        return [label, L10n.text("Catalog ") + offered]
     }
 
     var action: String? {
@@ -66,7 +66,7 @@ struct CenterDetail: View {
                 CenterDetailPermissions(item: item, width: width)
             case .history:
                 if item.copy != nil && loaded?.0 != key {
-                    ProgressView(ccText("Loading changelog…", "正在载入更新日志…")).controlSize(.small)
+                    ProgressView(L10n.text("Loading changelog…")).controlSize(.small)
                 } else {
                     CenterDetailHistory(item: item, detail: detail)
                 }
@@ -120,7 +120,7 @@ struct CenterDetail: View {
                     Text(verbatim: blockedReason).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
                     if model.connected && item.status != "incompatible" {
-                        Button(ccText("Reload", "重新载入")) { Task { await model.load(force: true) } }
+                        Button(L10n.text("Reload", id: "centerDetail.reload")) { Task { await model.load(force: true) } }
                             .buttonStyle(.desktopFlat)
                             .disabled(model.loading || model.checking || model.client.busy)
                     }
@@ -131,17 +131,15 @@ struct CenterDetail: View {
 
     private var blockedReason: String {
         if !model.connected {
-            return ccText("Reconnect to the workspace to install components.", "重新连接工作区后才能安装组件。")
+            return L10n.text("Reconnect to the workspace to install components.")
         }
         if item.status == "offline" {
-            return ccText("The cached catalog is read-only. Reconnect and reload to install.",
-                          "缓存目录仅供浏览。请联网后重新载入，再安装组件。")
+            return L10n.text("The cached catalog is read-only. Reconnect and reload to install.")
         }
         if item.status == "incompatible" {
-            return ccText("Update the App Server to install this version.", "请更新 App Server 后再安装此版本。")
+            return L10n.text("Update the App Server to install this version.")
         }
-        return ccText("This version is unavailable. Reload to check the signed catalog.",
-                      "当前版本不可用。请重新载入以核对签名目录。")
+        return L10n.text("This version is unavailable. Reload to check the signed catalog.")
     }
 
     private func performAction() {
@@ -184,13 +182,13 @@ struct CenterDetail: View {
     }
 
     @ViewBuilder private var firstTabs: some View {
-        tab(.overview, ccText("Overview", "概览"))
-        tab(.permissions, ccText("Permissions & Data", "权限与数据"))
+        tab(.overview, L10n.text("Overview"))
+        tab(.permissions, L10n.text("Permissions & Data"))
     }
 
     @ViewBuilder private var lastTabs: some View {
-        tab(.history, ccText("Changelog", "更新日志"))
-        if item.installation != nil { tab(.manage, ccText("Manage", "管理")) }
+        tab(.history, L10n.text("Changelog"))
+        if item.installation != nil { tab(.manage, L10n.text("Manage")) }
     }
 
     private func tab(_ value: CenterTab, _ label: String) -> some View {

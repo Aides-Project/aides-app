@@ -33,13 +33,11 @@ struct ChatComparisonReview: Identifiable {
     }
 
     static var changed: String {
-        ccText("Your draft was kept. Review the materials, recipient and permissions again.",
-               "已保留草稿，请重新核对材料、接收方和授权。")
+        L10n.text("Your draft was kept. Review the materials, recipient and permissions again.")
     }
 
     static var unsupported: String {
-        ccText("This host cannot send the materials separately. Your draft was kept. Update the host or review your choices.",
-               "此主机不支持分开发送材料。已保留草稿，请更新主机或调整选择。")
+        L10n.text("This host cannot send the materials separately. Your draft was kept. Update the host or review your choices.")
     }
 
     static func digest(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
@@ -121,24 +119,18 @@ struct ChatComparisonReviewSheet: View {
     }
 
     private var requestSummary: String {
-        let count = draft.separateChecks ? ccText(
-            "3 requests, or 4 if coordination is needed while one check is pending.",
-            "正常完成共 3 次请求。如需协调等待中的另一项，共 4 次。") : ccText(
-            "2 requests if the main model works alone, or up to 5 in total with two subtasks.",
-            "由主模型独立完成时共请求 2 次，分给两项子任务时合计最多 5 次。")
-        let cost = review.target.route.kind.isLocal ? "" : ccText(
-            " Requests to this cloud model may count toward your plan or incur charges.",
-            "请求同一云端模型可能占用额度或产生费用。")
-        return count + cost + ccText(" No other sources will be queried.", "本次不检索其他来源。")
+        let count = draft.separateChecks ? L10n.text("3 requests, or 4 if coordination is needed while one check is pending.") : L10n.text("2 requests if the main model works alone, or up to 5 in total with two subtasks.")
+        let cost = review.target.route.kind.isLocal ? "" : L10n.text(" Requests to this cloud model may count toward your plan or incur charges.")
+        return count + cost + L10n.text(" No other sources will be queried.")
     }
 
     var body: some View {
         let multiline = draft.originals.contains { $0.contains(where: \.isNewline) }
         let ready = (!multiline || reviewedContinuations) && ChatComparisonGrant(review, edited: draft) != nil
         return VStack(alignment: .leading, spacing: 12) {
-            Text(ccText("Review what each subtask receives", "核对每项子任务收到的内容"))
+            Text(L10n.text("Review what each subtask receives"))
                 .desktopUIFont(.headline)
-            Text(verbatim: ccText("Recipient ", "接收方 ") + review.recipient)
+            Text(verbatim: L10n.text("Recipient ") + review.recipient)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollViewReader { reader in
               ScrollView {
@@ -147,7 +139,7 @@ struct ChatComparisonReviewSheet: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     ForEach(draft.originals.indices, id: \.self) { index in
                         let name = "I\(index + 1)"
-                        Text(verbatim: ccText("\(name) assistant and main", "\(name) 助手和主答"))
+                        Text(verbatim: L10n.text("\(name) assistant and main"))
                             .desktopUIFont(.body, weight: .medium)
                         Text(verbatim: draft.originals[index])
                             .desktopContentFont()
@@ -157,20 +149,17 @@ struct ChatComparisonReviewSheet: View {
                             .accessibilityIdentifier("comparison-original-\(name)")
                     }
                     if multiline {
-                        Text(verbatim: ccText(
-                            "These originals include extra lines. To choose who gets a note, cancel and move it above both originals.",
-                            "原文包含续行。要为某段附注另选接收方，请取消，将附注移到两份原文之前。"))
+                        Text(verbatim: L10n.text("These originals include extra lines. To choose who gets a note, cancel and move it above both originals."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
-                        Toggle(ccText("Include every line shown in both originals", "两份原文都按以上范围发送，含全部续行"),
+                        Toggle(L10n.text("Include every line shown in both originals"),
                                isOn: $reviewedContinuations)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("comparison-check-lines")
                     }
                     ComparisonScopeEditor(draft: $draft, supportsSeparateChecks: review.supportsSeparateChecks)
                     if draft.hasWithheld {
-                        Text(verbatim: ccText("The original draft will stay in this window on this Mac.",
-                                              "原稿将留在本机的此窗口中。"))
+                        Text(verbatim: L10n.text("The original draft will stay in this window on this Mac."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
@@ -185,7 +174,7 @@ struct ChatComparisonReviewSheet: View {
                 Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning())
             } else if draft.choices.contains(nil) {
                 let remaining = draft.choices.filter { $0 == nil }.count
-                Text(verbatim: ccText("Choose recipients for \(remaining) more.", "还有 \(remaining) 段待选择"))
+                Text(verbatim: L10n.text("Choose recipients for \(remaining) more."))
                     .desktopUIFont(.callout)
             } else if draft.requiresCopyReview && !draft.copiesApproved && draft.previewDelivery != nil {
                 ComparisonCopyLocation(request: $locateCopies)
@@ -194,11 +183,10 @@ struct ChatComparisonReviewSheet: View {
                     .desktopUIFont(.callout, weight: .medium)
                     .fixedSize(horizontal: false, vertical: true)
             } else if multiline && !reviewedContinuations {
-                Text(verbatim: ccText("Review all lines of both originals first.", "请先确认两份原文的全部续行。"))
+                Text(verbatim: L10n.text("Review all lines of both originals first."))
                     .desktopUIFont(.callout)
             } else {
-                Text(verbatim: ccText("These materials cannot be sent as selected. Cancel to adjust the draft.",
-                                      "当前材料无法按此范围发送。请取消并调整原稿。"))
+                Text(verbatim: L10n.text("These materials cannot be sent as selected. Cancel to adjust the draft."))
                     .foregroundStyle(DesktopWarning())
             }
             HStack {

@@ -139,7 +139,7 @@ struct InboxAttachmentPicker: View {
             }.pickerStyle(.radioGroup).labelsHidden()
                 .accessibilityLabel(title).accessibilityIdentifier("inbox-attachment-picker")
             if let selection = choices.first(where:{ $0.id == state.text("incoming") }) {
-                DisclosureGroup(ccText("Verify attachment checksum", "核对附件校验值")) {
+                DisclosureGroup(L10n.text("Verify attachment checksum")) {
                     Text(verbatim: "SHA-256 " + selection.digest).desktopUIFont(.caption)
                         .foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                 }

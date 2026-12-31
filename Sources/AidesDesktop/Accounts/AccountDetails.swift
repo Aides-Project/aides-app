@@ -8,7 +8,7 @@ extension AccountConnectionSummary {
     }
 
     var scopeTitle: String {
-        status == .active ? ccText("Granted permissions", "已授予权限") : ccText("Previous permissions", "上次授予的权限")
+        status == .active ? L10n.text("Granted permissions") : L10n.text("Previous permissions")
     }
 
     func scopeSummary(_ values: [String]) -> String {
@@ -208,12 +208,12 @@ struct AccountDetails: View {
                     Text(L10n.text("Managed by the workspace server")).desktopUIFont(.callout)
                 }
                 if !connection.scopes.isEmpty {
-                    SettingsDetail(ccText("Permission codes", "权限代码"), value: connection.scopes.joined(separator: ", "))
+                    SettingsDetail(L10n.text("Permission codes"), value: connection.scopes.joined(separator: ", "))
                 }
                 SettingsDetail(L10n.text("Installation ID"), value: connection.installation.uuidString)
                 SettingsDetail(L10n.text("Connection ID"), value: connection.id.uuidString)
                 SettingsDetail(L10n.text("Connector"), value: connection.entry)
-                SettingsDetail(ccText("Connection profile", "连接配置"), value: connection.declaration)
+                SettingsDetail(L10n.text("Connection profile"), value: connection.declaration)
                 SettingsDetail(L10n.text("Connection method"), value: connection.method)
                 ForEach(connection.bindings) { binding in
                     SettingsDetail(binding.areaName + "\n" + binding.name, value: binding.id.uuidString)
@@ -235,7 +235,7 @@ struct AccountDetails: View {
             let name = binding.name + (duplicate ? " #" + binding.id.accountTag : "")
             SettingsDetail(name, value: connection.bindingLabel(binding))
             if !binding.operations.isEmpty {
-                DisclosureGroup(ccText("Selected operations (\(binding.operations.count))", "所选操作（\(binding.operations.count)）")) {
+                DisclosureGroup(L10n.text("Selected operations (\(binding.operations.count))")) {
                     Text(verbatim: binding.operations.joined(separator: ", ")).textSelection(.enabled)
                 }
             }
@@ -244,7 +244,7 @@ struct AccountDetails: View {
                     binding.ruleNames.indices.contains(index) && !binding.ruleNames[index].isEmpty
                         ? binding.ruleNames[index] : id.accountTag
                 }
-                SettingsDetail(ccText("Automations (\(binding.rules.count))", "自动化（\(binding.rules.count)）"),
+                SettingsDetail(L10n.text("Automations (\(binding.rules.count))"),
                                value: names.joined(separator: ", "))
             }
         }

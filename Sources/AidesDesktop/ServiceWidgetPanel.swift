@@ -105,7 +105,7 @@ struct ServiceWidgetPanel: View {
                        decision: Result<ServiceWidgetLease, ServiceWidgetLease.Blocker>,
                        snapshot: ServiceWidgetSession.Snapshot?) -> WidgetFaceModel {
         if workspace.isConnectionBusy || workspace.hasPendingTransition {
-            return face.status(.loading, ccText("Connecting…", "正在连接…"))
+            return face.status(.loading, L10n.text("Connecting…"))
         }
         switch decision {
         case .failure(let blocker):

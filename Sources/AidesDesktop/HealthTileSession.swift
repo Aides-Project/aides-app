@@ -11,9 +11,9 @@ final class HealthTileSession {
 
         var name: String {
             switch self {
-            case .sleep: ccText("Sleep", "睡眠")
-            case .activity: ccText("Exercise", "运动")
-            case .weight: ccText("Weight", "体重")
+            case .sleep: L10n.text("Sleep")
+            case .activity: L10n.text("Exercise")
+            case .weight: L10n.text("Weight")
             }
         }
     }

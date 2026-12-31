@@ -16,13 +16,12 @@ struct HealthReview: View {
             VStack(alignment: .leading, spacing: 6) {
                 NativeReportLine {
                     Button { presented = true } label: {
-                        Label(ccText("Review health", "健康回顾"), systemImage: "chart.bar.xaxis")
+                        Label(L10n.text("Review health"), systemImage: "chart.bar.xaxis")
                     }.buttonStyle(.desktopFlatProminent).disabled(choices.isEmpty).accessibilityIdentifier("health-review")
-                    Button(ccText("Manage sources…", "管理来源…"), action: configure)
+                    Button(L10n.text("Manage sources…"), action: configure)
                 }
                 if choices.isEmpty {
-                    Text(ccText("Connect a source and allow at least one health metric in this Area.",
-                                "请连接来源，并在此领域允许至少一项健康指标。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Connect a source and allow at least one health metric in this Area.")).foregroundStyle(DesktopSecondary())
                 }
             }
             .buttonStyle(.desktopFlat)
@@ -94,21 +93,20 @@ private struct HealthReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(ccText("Review health", "健康回顾")).desktopUIFont(.title2, weight: .semibold)
+                Text(L10n.text("Review health")).desktopUIFont(.title2, weight: .semibold)
                 Spacer()
                 Button(L10n.text("Done"), action: close).keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(ccText("For personal review on this workspace host and authorized device. No saved copy or AI access. Close this sheet to discard readings and summaries.",
-                                "仅供本人在工作区主机和授权设备上回顾。不保存副本，不交给 AI。关闭后清除读数和汇总。"))
+                    Text(L10n.text("For personal review on this workspace host and authorized device. No saved copy or AI access. Close this sheet to discard readings and summaries."))
                         .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                     metricControls
                     periodControls
                     actions
                     if let failure { Text(verbatim: failure).foregroundStyle(DesktopWarning()) }
                     if current, reviewed == filter, let report, let deadline, deadline > .now {
-                        Text(ccText("Readings hidden at ", "读数将隐藏于 ") +
+                        Text(L10n.text("Readings hidden at ") +
                              deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second()))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         Divider()
@@ -145,54 +143,53 @@ private struct HealthReviewSheet: View {
         let metrics = [HealthTileSession.Metric.sleep, .activity, .weight].filter { metric in
             choices.contains { $0.metric == metric.rawValue }
         }
-        DesktopPicker(ccText("Metric", "指标"), selection: $filter.metric,
+        DesktopPicker(L10n.text("Metric"), selection: $filter.metric,
                       options: metrics.map { DesktopOption($0.rawValue, $0.name) })
-        DesktopPicker(ccText("Primary account", "主账户"), selection: $filter.primary,
-                      options: [.init("", ccText("Choose an account", "选择账户"))] +
+        DesktopPicker(L10n.text("Primary account"), selection: $filter.primary,
+                      options: [.init("", L10n.text("Choose an account"))] +
                           primary.map { DesktopOption($0.id, $0.label) })
         if !secondary.isEmpty {
-            DesktopPicker(ccText("Compare separately", "并列查看"), selection: $filter.secondary,
-                          options: [.init("", ccText("None", "无"))] +
+            DesktopPicker(L10n.text("Compare separately"), selection: $filter.secondary,
+                          options: [.init("", L10n.text("None"))] +
                               secondary.map { DesktopOption($0.id, $0.label) })
         }
         if filter.metric == "weight" {
-            DesktopPicker(ccText("Unit", "单位"), selection: $filter.unit,
+            DesktopPicker(L10n.text("Unit"), selection: $filter.unit,
                           options: [.init("kg", "kg"), .init("lb", "lb")])
-            DesktopPicker(ccText("Origin", "来源"), selection: $filter.origin, options: [
-                .init("both", ccText("Scale and manual", "体重秤与手填")),
-                .init("scale", ccText("Scale", "体重秤")),
-                .init("manual", ccText("Manual", "手填"))
+            DesktopPicker(L10n.text("Origin"), selection: $filter.origin, options: [
+                .init("both", L10n.text("Scale and manual")),
+                .init("scale", L10n.text("Scale")),
+                .init("manual", L10n.text("Manual", id: "healthReview.manual"))
             ])
         }
         if filter.metric == "activity", selected.contains(where: { $0.provider == "polar" }) {
-            Toggle(ccText("Include Polar training heart rate (bpm)", "显示 Polar 训练平均心率（次/分）"),
+            Toggle(L10n.text("Include Polar training heart rate (bpm)"),
                    isOn: $filter.heartRate).toggleStyle(.switch)
         }
     }
 
     @ViewBuilder private var periodControls: some View {
-        DesktopPicker(ccText("Period", "区间"), selection: $filter.period, options: [
-            .init(7, ccText("7 days", "7 天")),
-            .init(30, ccText("30 days", "30 天")),
-            .init(0, ccText("Custom", "自定"))
+        DesktopPicker(L10n.text("Period"), selection: $filter.period, options: [
+            .init(7, L10n.text("7 days")),
+            .init(30, L10n.text("30 days")),
+            .init(0, L10n.text("Custom"))
         ])
         if filter.period == 0 {
-            DatePicker(ccText("From", "开始"), selection: $filter.from, in: ...Date.now, displayedComponents: .date)
+            DatePicker(L10n.text("From", id: "healthReview.from"), selection: $filter.from, in: ...Date.now, displayedComponents: .date)
         }
-        DatePicker(ccText("Through", "截至"), selection: $filter.through, in: ...Date.now, displayedComponents: .date)
+        DatePicker(L10n.text("Through"), selection: $filter.through, in: ...Date.now, displayedComponents: .date)
         if !(1...90).contains(filter.days) {
-            Text(ccText("Choose 1 to 90 days.", "请选择 1 到 90 天。"))
+            Text(L10n.text("Choose 1 to 90 days."))
         } else {
-            Text(ccText("Includes the end date. Compares the preceding period of the same length. Sources are never added together.",
-                        "包含结束日，并对照此前等长区间。不同来源分别统计。"))
+            Text(L10n.text("Includes the end date. Compares the preceding period of the same length. Sources are never added together."))
                 .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var actions: some View {
         NativeReportLine {
-            Button(failure != nil ? ccText("Try again", "重试") :
-                    report == nil ? ccText("Run report", "生成报告") : ccText("Refresh", "刷新")) {
+            Button(failure != nil ? L10n.text("Try again") :
+                    report == nil ? L10n.text("Run report", id: "healthReview.runReport") : L10n.text("Refresh")) {
                 clear()
                 deadline = .now.addingTimeInterval(180)
                 ticket = UUID()
@@ -202,7 +199,7 @@ private struct HealthReviewSheet: View {
             .disabled(!current || ticket != nil || selected.isEmpty || !(1...90).contains(filter.days))
             if ticket != nil { ProgressView().controlSize(.small) }
             if report != nil || ticket != nil {
-                Button(ccText("Clear", "清除")) { clear() }.accessibilityIdentifier("health-clear")
+                Button(L10n.text("Clear")) { clear() }.accessibilityIdentifier("health-clear")
             }
         }
     }
@@ -243,8 +240,7 @@ private struct HealthReviewSheet: View {
             if ticket == id && !Task.isCancelled {
                 clear()
                 failure = ExternalServiceState.classify(error)?.message ??
-                    ccText("Check access and connectivity, or try a shorter period.",
-                           "请检查授权和连接，或缩短查询区间重试。")
+                    L10n.text("Check access and connectivity, or try a shorter period.")
             }
         }
     }

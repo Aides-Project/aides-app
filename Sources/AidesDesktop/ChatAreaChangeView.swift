@@ -4,10 +4,10 @@ import SwiftUI
 private extension HandoffNotice.Action {
     var optionTitle: String {
         switch self {
-        case .markRead: ccText("Mark this email as read", "将这封邮件标为已读")
-        case .pauseRule: ccText("Pause this rule", "暂停这条规则")
-        case .rename: ccText("Rename this file", "重命名此文件")
-        case .shiftEvent: ccText("Move this event", "移动此日程")
+        case .markRead: L10n.text("Mark this email as read")
+        case .pauseRule: L10n.text("Pause this rule")
+        case .rename: L10n.text("Rename this file")
+        case .shiftEvent: L10n.text("Move this event")
         }
     }
 }
@@ -16,11 +16,11 @@ private extension AreaChange {
     var summary: String {
         switch self {
         case let .rename(name):
-            ccText("New name: \(name)", "新名称为「\(name)」")
+            L10n.text("New name: \(name)")
         case let .shiftEvent(minutes):
             minutes < 0
-                ? ccText("Move \(minutes.magnitude) minutes earlier", "提前 \(minutes.magnitude) 分钟")
-                : ccText("Move \(minutes) minutes later", "延后 \(minutes) 分钟")
+                ? L10n.text("Move \(minutes.magnitude) minutes earlier")
+                : L10n.text("Move \(minutes) minutes later")
         case .markRead, .pauseRule: operation.optionTitle
         }
     }
@@ -31,7 +31,7 @@ private extension WorkspaceSource {
         guard let location = WorkspaceSourceDetails(self, in: state).location else { return nil }
         switch destination {
         case .inbox:
-            return ccText("Inbox in \(location)", "\(location) 的收件箱")
+            return L10n.text("Inbox in \(location)")
         case let .chat(id):
             let chats = WorkspaceLookup.destinations(for: self, from: origin, in: state)
             guard let item = chats.first(where: { $0.id == id }) else { return nil }
@@ -88,33 +88,31 @@ struct ChatAreaChangeEditor: View {
                     }
                 if selected {
                     if offer == .rename {
-                        TextField(ccText("New file name", "新文件名"), text: $parameter)
+                        TextField(L10n.text("New file name"), text: $parameter)
                             .accessibilityIdentifier("area-change-name")
                         if !parameter.isEmpty && action == nil {
-                            Text(ccText("Enter a valid file name without a path.", "请输入有效的文件名，不含路径。"))
+                            Text(L10n.text("Enter a valid file name without a path."))
                                 .foregroundStyle(DesktopWarning())
                         }
                     } else if offer == .shiftEvent {
-                        TextField(ccText("Minutes", "分钟数"), text: $parameter)
+                        TextField(L10n.text("Minutes"), text: $parameter)
                             .accessibilityIdentifier("area-change-minutes")
-                        Text(ccText("Move 1–720 minutes. Enter -45 for 45 minutes earlier or 45 for 45 minutes later.",
-                                    "可提前或延后 1–720 分钟。提前 45 分钟填 -45，延后 45 分钟填 45。"))
+                        Text(L10n.text("Move 1–720 minutes. Enter -45 for 45 minutes earlier or 45 for 45 minutes later."))
                         if let action { Text(verbatim: action.summary).bold() }
                     }
                 }
-                Text(ccText("Send request to", "更改请求送往")).bold()
+                Text(L10n.text("Send request to")).bold()
                 destinationChoice(.inbox, id: "inbox")
                 ForEach(WorkspaceLookup.destinations(for: hit.source, from: target.area, in: workspace.state)) { chat in
                     destinationChoice(.chat(chat.id), id: "chat-" + chat.id.uuidString)
                 }
                 if let destination, address(destination) == nil {
-                    Text(ccText("Destination unavailable. Select again.", "收件处已失效，请重新选择。"))
+                    Text(L10n.text("Destination unavailable. Select again."))
                         .foregroundStyle(DesktopWarning())
                 }
-                Text(ccText("Adding to the draft won’t send anything. The receiving Area must approve the change separately.",
-                            "加入草稿不会发送。发送后，需在目标领域另行审批。"))
+                Text(L10n.text("Adding to the draft won’t send anything. The receiving Area must approve the change separately."))
                     .foregroundStyle(DesktopSecondary())
-                Button(ccText("Add to draft", "加入草稿")) {
+                Button(L10n.text("Add to draft")) {
                     guard available, let action, let destination, address(destination) != nil,
                           workspace.stageAreaChange(hit: hit, action: action, destination: destination,
                                                     target: target, options: options) else { failed = true; return }
@@ -124,8 +122,7 @@ struct ChatAreaChangeEditor: View {
                 .buttonStyle(.desktopFlatProminent)
                 .accessibilityIdentifier("area-change-stage")
             } else {
-                Text(ccText("The offer changed. Return to search and choose again.",
-                            "可用操作已变化，请返回搜索并重新选择。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("The offer changed. Return to search and choose again.")).foregroundStyle(DesktopWarning())
             }
             Button(L10n.text("Cancel"), action: cancel)
                 .buttonStyle(.desktopFlat).accessibilityIdentifier("area-change-cancel")
@@ -163,13 +160,13 @@ struct ChatAreaChangeBar: View {
                                           from: target?.area, in: workspace.state) {
                 Text(verbatim: draft.title).bold()
                 Text(verbatim: action.summary)
-                Text(verbatim: ccText("Request to \(title)", "请求送往 \(title)"))
-                Text(ccText("Requires separate approval in the receiving Area.", "发送后，仍需在目标领域另行审批。"))
+                Text(verbatim: L10n.text("Request to \(title)"))
+                Text(L10n.text("Requires separate approval in the receiving Area."))
                     .foregroundStyle(DesktopSecondary())
             } else {
                 Text(verbatim: WorkspaceLookup.unavailableRequest).foregroundStyle(DesktopWarning())
             }
-            Button(ccText("Remove change request", "移除更改请求")) {
+            Button(L10n.text("Remove change request")) {
                 guard token == workspace.changeDraftIDs[chat.id],
                       ChatReviewBaseline(selection).matches(workspace.turnSelections[chat.id]) else { return }
                 workspace.removeChange(in: chat.id)

@@ -10,19 +10,19 @@ enum CenterAreaStatus: Equatable {
     var label: String {
         switch self {
         case .unknown: L10n.text("Unknown")
-        case .notAdded: ccText("Not added", "未加入")
+        case .notAdded: L10n.text("Not added")
         case .legacyRestriction: ComponentClient.hostUpdateHint
-        case .unconfigured: ccText("Added. Continue setup.", "已加入，请继续设置")
-        case .retired: ccText("New permissions unavailable", "无法新增授权")
-        case .account: ccText("Check account access", "需检查账户授权")
-        case .resource: ccText("Check resource access", "需检查资源授权")
-        case .missingStorage: ccText("Workspace data not linked. Repair setup.", "工作区数据未绑定，请修复设置")
-        case .pending: ccText("Awaiting approval", "待审批")
+        case .unconfigured: L10n.text("Added. Continue setup.")
+        case .retired: L10n.text("New permissions unavailable")
+        case .account: L10n.text("Check account access")
+        case .resource: L10n.text("Check resource access")
+        case .missingStorage: L10n.text("Workspace data not linked. Repair setup.")
+        case .pending: L10n.text("Awaiting approval", id: "centerManageStatus.awaitingApproval")
         case .review: L10n.text("Review required")
-        case .partial: ccText("Some features enabled", "部分功能已启用")
-        case .available: ccText("Enabled", "已启用")
+        case .partial: L10n.text("Some features enabled")
+        case .available: L10n.text("Enabled")
         case .unavailable: L10n.text("Unavailable")
-        case .disabled: ccText("Disabled", "已停用")
+        case .disabled: L10n.text("Disabled", id: "centerManageStatus.disabled")
         }
     }
 

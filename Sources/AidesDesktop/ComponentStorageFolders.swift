@@ -134,8 +134,7 @@ struct ComponentStorageToolbar: View {
                 }
             }
             if let files = storage.nextcloud, !files.allowed.contains("save") {
-                Text(ccText("To save a copy, allow downloads and storage, then choose an output folder and enable file listing and saving.",
-                            "如需另存副本，请允许下载和存储，选择输出文件夹，并启用文件列表与保存。"))
+                Text(L10n.text("To save a copy, allow downloads and storage, then choose an output folder and enable file listing and saving."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if let output = storage.binding["fileSelections"]?["output"]?["name"]?.stringValue {
                 SettingsDetail(L10n.text("Download folder"), value: output)
@@ -147,13 +146,13 @@ struct ComponentStorageToolbar: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             DisclosureGroup(L10n.text("Technical details")) {
-                SettingsDetail(ccText("Connection ID", "连接编号"), value: storage.account.fieldID)
+                SettingsDetail(L10n.text("Connection ID", id: "componentStorageFolders.connectionId"), value: storage.account.fieldID)
                 if storage.profile != .webdav || storage.nextcloud != nil {
-                    SettingsDetail(ccText("Resource identifier", "资源标识"),
+                    SettingsDetail(L10n.text("Resource identifier"),
                                    value: storage.binding.strings("resources").joined(separator: "\n"))
                 }
                 if let folders, storage.profile != .webdav, !folders.current.isEmpty {
-                    SettingsDetail(ccText("Folder IDs", "文件夹编号"), value: folders.current)
+                    SettingsDetail(L10n.text("Folder IDs"), value: folders.current)
                 }
             }
         }.fixedSize(horizontal:false,vertical:true)
@@ -162,14 +161,14 @@ struct ComponentStorageToolbar: View {
     private func currentFolder(_ folders: ComponentStorageFolders) -> String {
         if storage.profile == .webdav {
             let root = storage.nextcloud == nil ? "" : storage.binding.strings("resources").first ?? ""
-            if folders.current.isEmpty { return root.isEmpty ? ccText("Authorized root", "已授权的根目录") : root }
+            if folders.current.isEmpty { return root.isEmpty ? L10n.text("Authorized root") : root }
             return (root == "/" || root.isEmpty ? "" : root + "/") + folders.current
         }
         guard let id = folders.current.split(separator: "/").last else {
-            return ccText("Authorized root", "已授权的根目录")
+            return L10n.text("Authorized root")
         }
         // These providers return IDs for the currently displayed path.
         // A child's label from an older listing is not its verified name.
-        return ccText("Folder ID \(id)", "文件夹编号 \(id)")
+        return L10n.text("Folder ID \(id)")
     }
 }

@@ -25,9 +25,9 @@ struct ChatTableProjectionTests {
         }
         let weekend = show(.weekend)
         #expect(weekend.rows.map(\.id) == [5,0])
-        #expect(weekend.totals.first?.label(chinese: true) == "小计 110 分钟")
+        #expect(weekend.totals.first?.label(language: .simplifiedChinese) == "小计 110 分钟")
         #expect(show(.weekdays).totals.first?.amount == "170")
-        #expect(show(.all).totals.first?.label(chinese: false) == "Total 280 min")
+        #expect(show(.all).totals.first?.label(language: .english) == "Total 280 min")
         #expect(show(.weekend, [0: "27"]).totals.first?.amount == "45")
         #expect(show(.all, [1: "No match"]).totals.isEmpty)
         let exported = input.table.csv(indices: weekend.rows.map(\.id))
@@ -45,10 +45,20 @@ struct ChatTableProjectionTests {
     @Test func zeroAndAbsentAndMissingNeverCollapseIntoOneValue() throws {
         let input = try source([["day","minutes"], ["2026-12-26","0"], ["2026-12-22",""]], days: [5,1])
         let partial = ChatTableProjection(table: input.table, source: input, filters: [:], sort: [], group: .weekend)
-        #expect(partial.totals.first?.label(chinese: true) == "小计 0 分钟，缺失 1 项")
+        #expect(partial.totals.first?.label(language: .simplifiedChinese) == "小计 0 分钟，缺失 1 项")
         let empty = ChatTableProjection(table: input.table, source: input, filters: [:], sort: [], group: .weekdays)
         #expect(empty.totals.first?.amount == nil)
         #expect(empty.totals.first?.missing == 5)
+        #expect(empty.totals.first?.label(language: .english) == "min 5 missing")
+        #expect(empty.totals.first?.label(language: .simplifiedChinese) == "分钟 缺失 5 项")
+    }
+
+    @Test func localizedTotalsKeepSourceLabelsAndExactDecimals() {
+        let amount = "0.1234567890123456789012345"
+        let value = ChatTableProjection.Total(column: "amount ([[1]]%)", amount: amount, missing: 1, subtotal: true)
+        #expect(value.label(language: .english) == "Subtotal 0.1234567890123456789012345 amount ([[1]]%), 1 missing")
+        #expect(value.label(language: .simplifiedChinese) == "小计 0.1234567890123456789012345 amount ([[1]]%)，缺失 1 项")
+        #expect(value.amount == amount)
     }
 
     @Test func categoryGroupsAndUnitsDoNotCombineCurrenciesOrTrustGeneratedData() throws {

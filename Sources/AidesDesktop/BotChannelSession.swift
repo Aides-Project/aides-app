@@ -21,19 +21,18 @@ extension ComponentClient {
               let route = nativeHostOperation(.object(["operation": .string(operation)]), page: binding)?["execution"],
               route.text("capability") == "service", route["profile"]?.fieldID == name, route.text("action") == op.action
         else { return label }
-        var lines = [label, name == "discord" ? "Discord" : "Telegram", ccText("Area ", "领域 ") + binding.text("area")]
+        var lines = [label, name == "discord" ? "Discord" : "Telegram", L10n.text("Area ") + binding.text("area")]
         if op == .confirm {
-            lines.append(ccText("Replaces the previous binding for this user and chat, including in other areas.",
-                                "将替换此用户和会话的原绑定，包括其他领域的绑定。"))
+            lines.append(L10n.text("Replaces the previous binding for this user and chat, including in other areas."))
         } else if op == .unbind {
-            lines.append(ccText("Removes linked messages and subscriptions.", "清退关联的来信和订阅。"))
+            lines.append(L10n.text("Removes linked messages and subscriptions."))
         } else if op == .subscribe || op.action == "send" {
             lines.append(name == "discord" ?
-                ccText("Visible to everyone who can read this server channel.", "所有能访问该服务器频道的成员都能看到。") :
-                ccText("Visible in this private chat.", "仅此私聊可见。"))
+                L10n.text("Visible to everyone who can read this server channel.") :
+                L10n.text("Visible in this private chat."))
             lines.append(op == .subscribe ?
-                ccText("Status only. Each notification needs separate approval.", "仅状态，每次通知仍须单独审批。") :
-                ccText("Send once on approval. No mentions.", "审批后立即发送一次，不提及任何人。"))
+                L10n.text("Status only. Each notification needs separate approval.") :
+                L10n.text("Send once on approval. No mentions."))
         }
         return lines.joined(separator: "\n")
     }
@@ -53,7 +52,42 @@ final class BotChannelSession {
     private(set) var data: BotChannelData
     private(set) var pending: JSON?
     private(set) var busy = false
-    private(set) var notice: String?
+
+    private enum Feedback {
+        case previewExpired, approvalExpired, resultUnknown, targetChanged, readFailed
+        case bindingSaved, subscriptionSaved
+        case pickup(String?)
+    }
+
+    private var feedback: Feedback?
+    var notice: String? {
+        switch feedback {
+        case nil: nil
+        case .pickup(let message): message
+        case .previewExpired:
+            L10n.text("Preview expired. Read the inbox again.",
+                      id: "component.botChannel.previewExpired", language: language)
+        case .approvalExpired:
+            L10n.text("Approval expired. Check Activity before starting over.",
+                      id: "component.botChannel.approvalExpired", language: language)
+        case .resultUnknown:
+            L10n.text("Result unknown. Check Activity and read the receipts before acting. Nothing will be resent automatically.",
+                      id: "component.botChannel.resultUnknown", language: language)
+        case .targetChanged:
+            L10n.text("The target or permission changed. Read the inbox again.",
+                      id: "component.botChannel.targetChanged", language: language)
+        case .readFailed:
+            L10n.text("Could not read this source. Check the account and try again.",
+                      id: "component.botChannel.readFailed", language: language)
+        case .bindingSaved:
+            L10n.text("Saved. Read the inbox to verify the change.",
+                      id: "component.botChannel.bindingSaved", language: language)
+        case .subscriptionSaved:
+            L10n.text("Saved. Read subscriptions and receipts to verify.",
+                      id: "component.botChannel.subscriptionSaved", language: language)
+        }
+    }
+
     private var work: Task<Void, Never>?
     private var closed = false
     private var input: JSON?
@@ -101,16 +135,19 @@ final class BotChannelSession {
         return true
     }
 
-    func copy(_ en: String, _ zh: String) -> String {
-        let languages = ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
-        return languages.first(where: { $0 == "en" || $0 == "zh-Hans" }) == "zh-Hans" ? zh : en
+    var language: AppLanguage {
+        AppLanguage.match(client.componentPreferences ?? ComponentCopy.preferred)
+    }
+
+    var inboxTitle: String {
+        L10n.text("Inbox", id: "component.botChannel.inbox", language: language)
     }
 
     func close() {
         closed = true
         work?.cancel()
         forget()
-        notice = nil
+        feedback = nil
     }
 
     private func forget() {
@@ -126,27 +163,22 @@ final class BotChannelSession {
         if let deadline, now >= deadline {
             work?.cancel()
             forget()
-            notice = copy("Preview expired. Read the inbox again.", "预览已过期，请重新读取收件箱。")
+            feedback = .previewExpired
             return
         }
         let time = Int(now.timeIntervalSince1970)
         if pending != nil, let reviewDeadline, now >= reviewDeadline {
             forget()
-            notice = copy("Approval expired. Check Activity before starting over.", "审批已过期，请先查看活动记录。")
+            feedback = .approvalExpired
         } else if data.needsPruning(now: time) {
             data.prune(now: time)
         }
     }
 
-    private var recover: String {
-        copy("Result unknown. Check Activity and read the receipts before acting. Nothing will be resent automatically.",
-             "结果未知。请先查看活动记录并读取回执。系统不会自动重发。")
-    }
-
     private func run(_ action: Action, perform: @escaping @MainActor () async throws -> Void) {
         guard !busy, current, permits(action) else { return }
         busy = true
-        notice = nil
+        feedback = nil
         work = Task {
             defer { busy = false; work = nil }
             do {
@@ -160,10 +192,9 @@ final class BotChannelSession {
                     close()
                     await client.refresh(force: true)
                 } else if case ServerError.response(409, _) = error {
-                    notice = copy("The target or permission changed. Read the inbox again.", "目标或权限已变化，请重新读取收件箱。")
+                    feedback = .targetChanged
                 } else {
-                    notice = action.action == "read" ?
-                        copy("Could not read this source. Check the account and try again.", "读取失败，请检查账户后重试。") : recover
+                    feedback = action.action == "read" ? .readFailed : .resultUnknown
                 }
             }
         }
@@ -229,7 +260,7 @@ final class BotChannelSession {
         pending = nil
         input = nil
         do { try complete(response, action: action, value: value, id: id) }
-        catch { forget(); notice = recover }
+        catch { forget(); feedback = .resultUnknown }
     }
 
     private func complete(_ response: JSON, action: Action, value: JSON, id: JSON) throws {
@@ -237,15 +268,15 @@ final class BotChannelSession {
         client.activityChanged()
         guard response.text("status") == "ok", let result = response["data"] else {
             if response.text("status") != "denied" { forget() }
-            notice = response.text("status") == "unknown" ? recover : response.pickupNotice
+            feedback = response.text("status") == "unknown" ? .resultUnknown : .pickup(response.pickupNotice)
             return
         }
         try data.accept(result, for: action, input: value, approval: id)
         switch action {
         case .confirm, .unbind, .mute, .dismiss:
-            notice = copy("Saved. Read the inbox to verify the change.", "已保存，请重新读取收件箱核对变更。")
+            feedback = .bindingSaved
         case .subscribe, .unsubscribe:
-            notice = copy("Saved. Read subscriptions and receipts to verify.", "已保存，请读取订阅与回执核对变更。")
+            feedback = .subscriptionSaved
         default: break
         }
     }

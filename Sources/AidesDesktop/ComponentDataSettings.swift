@@ -75,7 +75,7 @@ struct ComponentDataSettings: View {
                 }.padding(12)
             } else if let exportedFile {
                 SettingsPairLayout(stackedSpacing: 8) {
-                    Text(verbatim: ccText("Saved \(exportedFile) on this Mac.", "已将“\(exportedFile)”保存到这台 Mac。"))
+                    Text(verbatim: L10n.text("Saved \(exportedFile) on this Mac."))
                         .fixedSize(horizontal: false, vertical: true)
                     Button(L10n.text("Close")) { self.exportedFile = nil }
                         .buttonStyle(.desktopFlat)
@@ -97,9 +97,9 @@ struct ComponentDataSettings: View {
     private func collectionActions(empty: Bool) -> some View {
         SettingsPairLayout(stackedSpacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
-                DesktopSectionHeader(ccText("Collections", "集合"))
+                DesktopSectionHeader(L10n.text("Collections"))
                 if empty {
-                    Text(verbatim: ccText("No collections in this Area.", "此领域还没有集合。"))
+                    Text(verbatim: L10n.text("No collections in this Area."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
@@ -110,7 +110,7 @@ struct ComponentDataSettings: View {
                         exportedFile = nil
                         draft.begin()
                     } label: {
-                        Label(ccText("New collection", "新建集合"), systemImage: "plus")
+                        Label(L10n.text("New collection", id: "componentBindings.newCollection"), systemImage: "plus")
                     }
                     .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("area-collection-new")
@@ -144,7 +144,7 @@ struct ComponentDataSettings: View {
                 .accessibilityIdentifier("area-collection-name")
             if draft.tooLong {
                 Text(verbatim: draft.name.trimmed.count > 120 ? L10n.text("Use up to 120 characters.") :
-                    ccText("Shorten this name to fit the server’s size limit.", "名称超过服务器的大小限制，请缩短。"))
+                    L10n.text("Shorten this name to fit the server’s size limit."))
                     .foregroundStyle(DesktopWarning())
             }
             SettingsActions(alignment: .trailing) {
@@ -246,7 +246,7 @@ struct ComponentDataSettings: View {
                         }
                     }
                 } label: {
-                    ComponentDisclosureLabel(ccText("View copies", "查看副本"), summary: String(row.copies.count))
+                    ComponentDisclosureLabel(L10n.text("View copies"), summary: String(row.copies.count))
                 }
                 .componentDisclosure(identifier: "area-data-copies-" + row.id)
             }
@@ -260,18 +260,17 @@ struct ComponentDataSettings: View {
         VStack(alignment: .leading, spacing: 4) {
             if let notice = row.managerNotice(in: client) { Text(verbatim: notice) }
             if row.sourceBound {
-                Text(verbatim: ccText("View this data in its source component. It can’t be exported or transferred.",
-                                      "请在来源组件中查看。此集合不能导出或移交。"))
+                Text(verbatim: L10n.text("View this data in its source component. It can’t be exported or transferred."))
             } else if row.documents {
                 if client.catalog?["copies"]?.arrayValue == nil {
-                    Text(verbatim: ccText("Update the App Server to list copies.", "请更新 App Server 后查看副本。"))
+                    Text(verbatim: L10n.text("Update the App Server to list copies."))
                 } else if !supportsImport {
                     Text(L10n.text("Update the App Server to import copies from this Mac."))
                 } else if row.copies.isEmpty {
                     Text(L10n.text("No documents imported."))
                 }
             } else if let count = row.dataset["recordCount"]?.intValue, count >= 0 {
-                Text(verbatim: ccText(count == 1 ? "1 record" : "\(count) records", "\(count) 条记录"))
+                Text(verbatim: L10n.plural("componentDataSettings.records", count: count))
                     .monospacedDigit()
             }
         }
@@ -281,7 +280,7 @@ struct ComponentDataSettings: View {
 
     private func collectionDetails(_ row: AreaCollection) -> some View {
         let managers = row.managers(in: client.installations)
-        return DisclosureGroup(row.paused ? ccText("View details", "查看详情") : ccText("Manage collection", "管理集合")) {
+        return DisclosureGroup(row.paused ? L10n.text("View details") : L10n.text("Manage collection")) {
             VStack(alignment: .leading, spacing: 12) {
                 if !row.paused {
                     SettingsPairLayout(stackedSpacing: 8) {
@@ -296,22 +295,21 @@ struct ComponentDataSettings: View {
                                 }
                             }
                         } else if !row.sourceBound {
-                            Text(verbatim: ccText("No other installed component can manage this collection.",
-                                                  "没有其他已安装的组件可接管此集合。"))
+                            Text(verbatim: L10n.text("No other installed component can manage this collection."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         }
-                        Button(ccText("Delete collection…", "删除集合…"), role: .destructive) { delete(row.dataset) }
+                        Button(L10n.text("Delete collection…"), role: .destructive) { delete(row.dataset) }
                             .buttonStyle(.desktopFlat)
                             .accessibilityIdentifier("area-data-delete-" + row.id)
                     }
                 }
-                identifier(ccText("Dataset ID", "数据集 ID"), row.id)
+                identifier(L10n.text("Dataset ID"), row.id)
                 if let revision = row.dataset["revision"]?.intValue {
-                    SettingsDetail(ccText("Revision", "修订号"), value: String(revision)).monospacedDigit()
+                    SettingsDetail(L10n.text("Revision"), value: String(revision)).monospacedDigit()
                 }
                 if let manager = row.manager {
                     if manager.componentName != row.dataset.fieldName {
-                        SettingsDetail(ccText("Managing component", "管理组件"), value: manager.componentName)
+                        SettingsDetail(L10n.text("Managing component"), value: manager.componentName)
                     }
                     if let version = manager["manifest"]?["version"]?.stringValue {
                         SettingsDetail(L10n.text("Version"), value: version).monospacedDigit()
@@ -429,12 +427,11 @@ struct ComponentDataSettings: View {
             let migration = preview["migration"]
             var lines = reviewTarget(dataset)
             if let previous = client.installations.first(where: { $0.fieldID == dataset.text("manager") }) {
-                lines.append(AreaDataReview.field(ccText("Current manager", "当前管理组件"), previous.componentName))
+                lines.append(AreaDataReview.field(L10n.text("Current manager"), previous.componentName))
             }
             lines += AreaDataReview.manager(item)
             if client.supportsMembership && !client.isMember(item) {
-                lines.append(ccText("The new manager still needs to be added to this Area.",
-                                    "移交后仍需将新管理组件加入此领域。"))
+                lines.append(L10n.text("The new manager still needs to be added to this Area."))
             }
             if let migration {
                 guard let from = migration["from"]?.intValue, let to = migration["to"]?.intValue,
@@ -485,8 +482,7 @@ struct ComponentDataSettings: View {
             do {
                 result = try await client.requestData("export", ["dataset": .string(dataset.fieldID), "format": .string(format.rawValue)])
             } catch ServerError.response(403, let reason) {
-                let next = ccText("Access to \(dataset.fieldName) was denied. Check access in the source component.",
-                                  "无权访问“\(dataset.fieldName)”，请检查来源组件中的访问权限。")
+                let next = L10n.text("Access to \(dataset.fieldName) was denied. Check access in the source component.")
                 throw StorageError(next + "\n" + L10n.error(reason))
             }
             guard let value = result["data"] else { throw ServerError.invalidResponse }
@@ -504,8 +500,7 @@ struct ComponentDataSettings: View {
                 return
             }
             let panel = format.exportPanel(dataset: dataset)
-            panel.message = ccText("Save on this Mac. Replacing a file overwrites its contents.",
-                                   "保存到这台 Mac。替换已有文件会覆盖其内容。")
+            panel.message = L10n.text("Save on this Mac. Replacing a file overwrites its contents.")
             guard let url = try await choose(panel, scope) else { return }
             let data = try await Task.detached { try format.encode(value) }.value
             try scope.check(workspace, client: client)
@@ -528,7 +523,7 @@ struct ComponentDataSettings: View {
             let bytes = try AreaCopyExport.verifiedBytes(result, for: row)
             let panel = NSSavePanel()
             panel.nameFieldStringValue = row.fieldName
-            panel.message = ccText("Save on this Mac.", "保存到这台 Mac。") + "\n" +
+            panel.message = L10n.text("Save on this Mac.") + "\n" +
                 L10n.text("Choose a new file name. Existing files cannot be replaced.")
             if let type = UTType(filenameExtension: (row.fieldName as NSString).pathExtension) {
                 panel.allowedContentTypes = [type]
@@ -578,8 +573,7 @@ extension ComponentClient {
             // A lost reply can follow a committed change. change() reconciles
             // the catalog once. Never replay a create, restore or transfer.
             if case ServerError.response(let status, _) = error, (400..<500).contains(status) { throw error }
-            let next = ccText("The change wasn’t confirmed. Check the collection list before trying again.",
-                              "尚未确认更改结果。请先核对集合列表，再决定是否重试。")
+            let next = L10n.text("The change wasn’t confirmed. Check the collection list before trying again.")
             throw StorageError(next + "\n" + L10n.error(error.localizedDescription))
         }
     }

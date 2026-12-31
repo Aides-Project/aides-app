@@ -29,7 +29,7 @@ struct ChatShareChartTests {
             #expect(plot.adjacent(to: 0, forward: true) == 1)
             #expect(plot.adjacent(to: 0, forward: false) == 3)
             let data = ChatChartData(chart: chart, sha256: "")
-            let table = try #require(data.table(indices: indices, chinese: false))
+            let table = try #require(data.table(indices: indices, language: .english))
             for row in plot.rows {
                 #expect(table.rows[row.id] == [.number(Double(row.id + 1)), .string(row.label), .number(row.value)])
             }
@@ -69,7 +69,7 @@ struct ChatShareChartTests {
                 let chart = try spending(kind, values)
                 let context = ChatChartContext(chart: chart, visibleIndices: Array(values.indices),
                                                selection: .constant(0), zoom: .constant(1),
-                                               resetID: 0, isExpanded: false, chinese: kind == .donut)
+                                               resetID: 0, isExpanded: false, language: kind == .donut ? .simplifiedChinese : .english)
                 let graphic = ChatShareChart(context: context).frame(width: 250)
                     .environment(\.desktopTypography, DesktopTypography(ui: 20))
                     .environment(\.colorScheme, kind == .donut ? .dark : .light)
@@ -133,7 +133,7 @@ struct ChatShareChartTests {
             let selected = selection.value
             let binding = Binding<Int?>(get: { selected }, set: { selection.value = $0 })
             let context = ChatChartContext(chart: chart, visibleIndices: [0, 1, 2, 3], selection: binding,
-                                           zoom: .constant(1), resetID: 0, isExpanded: false, chinese: false)
+                                           zoom: .constant(1), resetID: 0, isExpanded: false, language: .english)
             ChatShareChart(context: context)
         }
     }

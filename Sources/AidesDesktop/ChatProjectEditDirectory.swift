@@ -6,13 +6,13 @@ extension ProjectEditResults {
         let selected = Set(items)
         let targets = files.filter { selected.contains($0.id) }
         if let first = targets.first, targets.count == 1, let paths = first.directoryPaths {
-            return ccText("folder creation", "创建文件夹") + " " + paths.joined(separator: ccText(", ", "，"))
+            return L10n.text("folder creation") + " " + paths.joined(separator: L10n.text(", ", id: "summary.separator"))
         }
         if let focused { return focused.name }
         if targets.contains(where: { $0.directoryPaths != nil }) {
-            return ccText("\(items.count) changes", "\(items.count) 项修改")
+            return L10n.text("\(items.count) changes")
         }
-        return ccText(items.count == 1 ? "1 file" : "\(items.count) files", "\(items.count) 个文件")
+        return L10n.plural("chatProjectEditDirectory.files", count: items.count)
     }
 
     /// A folder review addresses one indivisible chain of missing levels.
@@ -49,8 +49,7 @@ struct ChatProjectEditDirectory: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            Text(ccText("Undo removes only the original folders created in this step, and only while they’re empty. Existing folders and later additions are kept.",
-                        "撤销只会移除本次创建、未被替换且仍为空的文件夹。原有文件夹和后来添加的内容都会保留。"))
+            Text(L10n.text("Undo removes only the original folders created in this step, and only while they’re empty. Existing folders and later additions are kept."))
                 .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         }

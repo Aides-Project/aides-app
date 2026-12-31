@@ -60,14 +60,16 @@ extension WorkspaceAccountSummary {
     }
 
     var connectionSummary: String {
-        var parts = [connections.count == 1 ? L10n.text("1 connection") : L10n.text("\(connections.count) connections")]
+        var parts = [L10n.plural("account.connectionCount", count: connections.count)]
         if paused { parts.append(L10n.text("Account paused")) }
         let visible = connections.filter { !paused || $0.status != .paused }
         let groups = Dictionary(grouping:visible, by:\.accessLabel)
         var seen = Set<String>()
         for row in visible where seen.insert(row.accessLabel).inserted {
             let count = groups[row.accessLabel]?.count ?? 0
-            parts.append(count == connections.count ? row.accessLabel : "\(row.accessLabel) (\(count))")
+            let total = count.formatted(.number.locale(L10n.locale))
+            parts.append(count == connections.count ? row.accessLabel :
+                L10n.text("\(row.accessLabel) (\(total))", id: "account.connectionGroup"))
         }
         return parts.joined(separator: "\n")
     }
@@ -167,7 +169,7 @@ struct AccountsIndex: View {
             Section {
                 if filter != .all {
                     Text(L10n.text("No accounts match this purpose.")).foregroundStyle(DesktopSecondary())
-                    Button(ccText("Show all accounts", "显示全部账户")) { filter = .all }
+                    Button(L10n.text("Show all accounts")) { filter = .all }
                 } else if canAdd {
                     Text(L10n.text("No third-party accounts in this workspace.")).foregroundStyle(DesktopSecondary())
                 }

@@ -46,8 +46,7 @@ struct ComponentNotesPanel: View {
                     .preference(key: SettingsDraftKey.self, value: (session.dirty || session.comparison != nil) && !session.verified)
                     .preference(key: SettingsBusyKey.self, value: session.waiting != nil || (session.editing != nil && session.busy))
             } else if failed || session != nil {
-                Text(ccText("Couldn’t verify Notes access. Check the device and Notes permissions, then reload.",
-                            "无法核实备忘录访问权限。请检查目标设备和备忘录权限，再重新载入。"))
+                Text(L10n.text("Couldn’t verify Notes access. Check the device and Notes permissions, then reload."))
                     .foregroundStyle(DesktopWarning())
                 if copy != nil {
                     Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
@@ -142,7 +141,7 @@ struct ComponentNoteForm: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}
         } message: {
             if session.editing == .create {
-                Text(ccText("The unsaved note on this page will be discarded.", "将丢弃此页尚未保存的新备忘录。"))
+                Text(L10n.text("The unsaved note on this page will be discarded."))
             } else {
                 Text(L10n.text("Only unsaved changes will be lost. The original note will not be deleted."))
             }
@@ -179,7 +178,7 @@ struct ComponentNoteForm: View {
                 Button(label("search")) { session.browse(.search) }.disabled(!session.canSearch)
             }
             if !session.query.trimmed.isEmpty && !session.canSearch {
-                Text(ccText("Use a search term of up to 256 UTF-8 bytes.", "搜索词最长为 256 个 UTF-8 字节。"))
+                Text(L10n.text("Use a search term of up to 256 UTF-8 bytes."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
             }
         }
@@ -195,8 +194,8 @@ struct ComponentNoteForm: View {
         if let listing = session.listing {
             if session.rows.isEmpty {
                 if listing == .search {
-                    Text(ccText("No notes match this search.", "没有符合搜索条件的备忘录。")).foregroundStyle(DesktopSecondary())
-                    Button(ccText("Clear search", "清除搜索")) { session.changeQuery(""); focused = true }
+                    Text(L10n.text("No notes match this search.")).foregroundStyle(DesktopSecondary())
+                    Button(L10n.text("Clear search", id: "centerBrowse.clearSearch")) { session.changeQuery(""); focused = true }
                 } else { Text(label("empty")).foregroundStyle(DesktopSecondary()) }
             }
             ForEach(Array(session.rows.enumerated()), id: \.element.id) { index, row in

@@ -28,11 +28,10 @@ enum ComponentActivationReceiptImpact {
             let nickname = page["widgetLayout"]?.text("name").trimmed ?? ""
             let name = nickname.isEmpty ? client.entryTitle(page) : nickname
             let kind = L10n.text(page.text("kind") == "widget" ? "Widget" : "Page")
-            return name + ccText(" (" + kind + ")", "（" + kind + "）")
+            return name + L10n.text(" (\(kind))")
         }
-        let list = Set(names).sorted().joined(separator: ccText(", ", "、"))
-        return ccText("Check unconfirmed actions for \(list) in Area activity before continuing. Their status may no longer be visible after this change. Do not repeat these actions.",
-                      "请先在领域活动中核对\(list)里尚未确认结果的操作。更改后可能无法再查看这些状态，请勿重复执行。")
+        let list = Set(names).sorted().joined(separator: L10n.text(", ", id: "list.separator"))
+        return L10n.text("Check unconfirmed actions for \(list) in Area activity before continuing. Their status may no longer be visible after this change. Do not repeat these actions.")
     }
 
     static func affected(changes: [ComponentJSON], item: ComponentJSON, area: UUID,

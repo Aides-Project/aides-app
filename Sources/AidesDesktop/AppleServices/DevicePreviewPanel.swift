@@ -98,7 +98,7 @@ final class DevicePreviewPanel: NSObject, NSWindowDelegate, PDFViewDelegate {
         panel.isRestorable = false
         panel.hidesOnDeactivate = false
         panel.title = name
-        panel.subtitle = ccText("Quick Look on this Mac closes within 20 seconds", "本机快速查看将在 20 秒内关闭")
+        panel.subtitle = L10n.text("Quick Look on this Mac closes within 20 seconds")
         panel.delegate = self
         window = panel
         if let copy {

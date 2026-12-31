@@ -16,7 +16,7 @@ struct HealthReviewResult: View {
                     }
                 }
             }
-            DisclosureGroup(ccText("How averages are calculated", "均值计算方法")) {
+            DisclosureGroup(L10n.text("How averages are calculated")) {
                 Text(method).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -25,21 +25,18 @@ struct HealthReviewResult: View {
     private var method: String {
         switch report.text("metric") {
         case "sleep":
-            ccText("Mean sleep per measured night, by source date or local wake date. Unknown or overlapping sleep is excluded. Span includes awake time.",
-                   "按来源归属日或当地醒来日期，计算有效夜晚的平均睡着时长。时长未知或区间重叠的夜晚不计入均值。卧床跨度含清醒时间。")
+            L10n.text("Mean sleep per measured night, by source date or local wake date. Unknown or overlapping sleep is excluded. Span includes awake time.")
         case "activity":
-            ccText("Mean exercise time per active day, by local start date. Polar reports training duration. Google Health includes pauses.",
-                   "按当地开始日统计有运动记录的日均运动时长。Polar 采用训练时长，Google Health 包含暂停时间。")
+            L10n.text("Mean exercise time per active day, by local start date. Polar reports training duration. Google Health includes pauses.")
         default:
-            ccText("Measurements are averaged within each local day, then across measured days.",
-                   "先按测量当地日期计算每日均值，再对有效日取平均。")
+            L10n.text("Measurements are averaged within each local day, then across measured days.")
         }
     }
 
     private func column(_ row: ComponentJSON, choice: HealthReviewChoice, primary: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if choices.count > 1 {
-                Text(primary ? ccText("Primary", "主来源") : ccText("Separate", "对照来源"))
+                Text(primary ? L10n.text("Primary") : L10n.text("Separate"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             Text(verbatim: choice.label)
@@ -47,23 +44,23 @@ struct HealthReviewResult: View {
             if let fetched = row["fetched"]?.intValue {
                 let time = Date(timeIntervalSince1970: Double(fetched))
                 let stamp = time.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute().timeZone())
-                Text(verbatim: ccText("Last sync", "上次同步") + " " + stamp).foregroundStyle(DesktopSecondary())
+                Text(verbatim: L10n.text("Last sync") + " " + stamp).foregroundStyle(DesktopSecondary())
             }
             if let notice = Self.notice(row.text("status")) { Text(notice).foregroundStyle(DesktopSecondary()) }
             if let wait = row["retryAfter"]?.intValue {
-                Text(ccText("Retry after \(wait) s", "\(wait) 秒后重试"))
+                Text(L10n.text("Retry after \(wait) s"))
             }
             if ["ok", "partial"].contains(row.text("status")), let current = row["current"] {
                 let unit = current.text("unit")
                 if row.text("status") == "ok", let delta = row["delta"] {
                     let text = Self.measurement(delta, unit: unit, signed: true)
-                    Text(verbatim: ccText("Change in average", "均值变化") + "  " + text)
+                    Text(verbatim: L10n.text("Change in average") + "  " + text)
                         .monospacedDigit().desktopUIFont(.headline)
                 }
-                period(current, title: ccText("Current", "本期"), primary: primary)
+                period(current, title: L10n.text("Current", id: "analyticsComparisonResult.current"), primary: primary)
                 if let previous = row["previous"] {
                     Divider()
-                    period(previous, title: ccText("Previous", "前期"), primary: primary)
+                    period(previous, title: L10n.text("Previous", id: "analyticsComparisonResult.previous"), primary: primary)
                 }
             }
         }.accessibilityElement(children: .contain)
@@ -72,13 +69,13 @@ struct HealthReviewResult: View {
     static func notice(_ status: String) -> String? {
         switch status {
         case "ok": nil
-        case "partial": ccText("Incomplete results. No comparison calculated.", "结果不完整，未计算变化。")
-        case "empty": ccText("No records in these periods.", "这两个区间没有记录。")
-        case "rateLimited": ccText("Request limit reached.", "已达到请求上限。")
-        case "offline": ccText("Source offline. Reconnect and refresh.", "来源离线，请连接后刷新。")
-        case "timeout", "timedOut": ccText("Reading timed out. Refresh to try again.", "读取超时，请刷新重试。")
-        case "denied": ccText("Check access to this metric.", "请检查此指标的授权。")
-        default: ccText("Check the account or choose fewer days.", "请检查账户或缩短区间。")
+        case "partial": L10n.text("Incomplete results. No comparison calculated.")
+        case "empty": L10n.text("No records in these periods.")
+        case "rateLimited": L10n.text("Request limit reached.")
+        case "offline": L10n.text("Source offline. Reconnect and refresh.")
+        case "timeout", "timedOut": L10n.text("Reading timed out. Refresh to try again.")
+        case "denied": L10n.text("Check access to this metric.")
+        default: L10n.text("Check the account or choose fewer days.")
         }
     }
 
@@ -96,25 +93,25 @@ struct HealthReviewResult: View {
                 }
             }
             if valid > 0 {
-                Text(verbatim: ccText("Average", "均值") + "  " + Self.measurement(row["mean"], unit: unit))
+                Text(verbatim: L10n.text("Average") + "  " + Self.measurement(row["mean"], unit: unit))
                     .monospacedDigit().desktopUIFont(.title3, weight: .medium)
             }
             if primary, valid > 0, let total = row["total"] {
-                Text(verbatim: ccText("Total", "合计") + "  " + Self.measurement(total, unit: unit))
+                Text(verbatim: L10n.text("Total") + "  " + Self.measurement(total, unit: unit))
             }
             NativeReportLine {
-                Text(ccText("Measured \(valid)/\(days.count)", "有效 \(valid)/\(days.count)"))
+                Text(L10n.text("Measured \(valid)/\(days.count)"))
                 if missing > unknown {
-                    Text(ccText("Missing \(missing - unknown)", "缺测 \(missing - unknown)"))
+                    Text(L10n.text("Missing \(missing - unknown)"))
                 }
-                if unknown > 0 { Text(ccText("Unknown \(unknown)", "未知 \(unknown)")) }
+                if unknown > 0 { Text(L10n.text("Unknown \(unknown)")) }
             }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if valid > 0 { HealthReviewTrend(days: days, unit: unit) }
-            DisclosureGroup(ccText("Daily details", "逐日明细")) {
+            DisclosureGroup(L10n.text("Daily details")) {
                 ForEach(days.indices, id: \.self) { index in
                     let day = days[index]
                     let values = day.items("items")
-                    let value = values.isEmpty ? ccText("Missing", "缺测") : Self.measurement(day["value"], unit: unit)
+                    let value = values.isEmpty ? L10n.text("Missing") : Self.measurement(day["value"], unit: unit)
                     VStack(alignment: .leading, spacing: 5) {
                         NativeReportLine {
                             Text(verbatim: day.text("date"))
@@ -131,7 +128,7 @@ struct HealthReviewResult: View {
     }
 
     static func measurement(_ value: ComponentJSON?, unit: String, signed: Bool = false) -> String {
-        guard case let .number(number) = value, number.isFinite else { return ccText("Unknown", "未知") }
+        guard case let .number(number) = value, number.isFinite else { return L10n.text("Unknown") }
         let sign = number < 0 ? "−" : signed && number > 0 ? "+" : ""
         let magnitude = unit == "seconds" ? (abs(number) * 1000).rounded() / 1000 : abs(number)
         guard unit == "seconds" else {
@@ -139,14 +136,14 @@ struct HealthReviewResult: View {
         }
         guard let hours = Int(exactly: (magnitude / 3600).rounded(.down)),
               let minutes = Int(exactly: (magnitude / 60).rounded(.down).truncatingRemainder(dividingBy: 60))
-        else { return ccText("Unknown", "未知") }
+        else { return L10n.text("Unknown") }
         let seconds = (magnitude.truncatingRemainder(dividingBy: 60) * 1000).rounded() / 1000
         var parts = [String]()
-        if hours > 0 { parts.append(ccText("\(hours) h", "\(hours) 小时")) }
-        if minutes > 0 { parts.append(ccText("\(minutes) min", "\(minutes) 分")) }
+        if hours > 0 { parts.append(L10n.text("\(hours) h")) }
+        if minutes > 0 { parts.append(L10n.text("\(minutes) min", id: "healthReviewResult.min")) }
         if seconds > 0 || parts.isEmpty {
             let text = seconds.formatted(.number.precision(.fractionLength(0...3)).locale(L10n.locale))
-            parts.append(ccText("\(text) s", "\(text) 秒"))
+            parts.append(L10n.text("\(text) s"))
         }
         return sign + parts.joined(separator: " ")
     }
@@ -154,9 +151,9 @@ struct HealthReviewResult: View {
     private func detail(_ row: ComponentJSON) -> String {
         var fields = [String]()
         switch row.text("device") {
-        case "manual": fields.append(ccText("Manual", "手填"))
-        case "scale": fields.append(ccText("Scale", "体重秤"))
-        case "Google wearable": fields.append(ccText("Google wearable", "Google 穿戴设备"))
+        case "manual": fields.append(L10n.text("Manual", id: "healthReview.manual"))
+        case "scale": fields.append(L10n.text("Scale"))
+        case "Google wearable": fields.append(L10n.text("Google wearable"))
         case "": break
         default: fields.append(row.text("device"))
         }
@@ -166,12 +163,12 @@ struct HealthReviewResult: View {
         } else {
             fields.append([row["start"]?.stringValue, row["end"]?.stringValue].compactMap { $0 }.joined(separator: " → "))
             if let span = row["spanSeconds"] {
-                fields.append(ccText("Asleep", "睡着") + " " + Self.measurement(row["asleepSeconds"], unit: "seconds"))
-                fields.append(ccText("Span", "卧床跨度") + " " + Self.measurement(span, unit: "seconds"))
+                fields.append(L10n.text("Asleep") + " " + Self.measurement(row["asleepSeconds"], unit: "seconds"))
+                fields.append(L10n.text("Span") + " " + Self.measurement(span, unit: "seconds"))
                 for key in ["startOffsetSeconds", "endOffsetSeconds"] {
                     if let seconds = row[key]?.intValue {
-                        fields.append((key == "startOffsetSeconds" ? ccText("Start trim", "起始修剪") :
-                                        ccText("End trim", "结束修剪")) + " \(seconds) s")
+                        fields.append((key == "startOffsetSeconds" ? L10n.text("Start trim") :
+                                        L10n.text("End trim")) + " \(seconds) s")
                     }
                 }
             }
@@ -181,13 +178,13 @@ struct HealthReviewResult: View {
                     fields.append("UTC" + (minutes < 0 ? "−" : "+") + String(format: "%02d:%02d", abs(minutes)/60, abs(minutes)%60))
                 } else if row["device"] == nil && !row.text("start").hasSuffix("Z") &&
                             !row.text("start").dropFirst(19).contains(where: { $0 == "+" || $0 == "-" }) {
-                    fields.append(ccText("Local offset unknown", "当地时差未知"))
+                    fields.append(L10n.text("Local offset unknown"))
                 }
             }
             if let meters = row["distanceMeters"] { fields.append(Self.measurement(meters, unit: "m")) }
-            if let rate = row["averageBpm"]?.intValue { fields.append(ccText("Training average \(rate) bpm", "训练平均 \(rate) 次/分")) }
+            if let rate = row["averageBpm"]?.intValue { fields.append(L10n.text("Training average \(rate) bpm")) }
         }
-        if let revision = row["modified"]?.stringValue { fields.append(ccText("Updated", "更新") + " " + revision) }
+        if let revision = row["modified"]?.stringValue { fields.append(L10n.text("Updated", id: "healthReviewResult.updated") + " " + revision) }
         if !row.fieldID.isEmpty { fields.append("#" + row.fieldID) }
         return fields.filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -233,15 +230,15 @@ private struct HealthReviewTrend: View {
                         Text(verbatim: HealthReviewResult.measurement(days[selection]["value"], unit: unit))
                     }
                 } else {
-                    Text(ccText("Daily trend", "每日趋势"))
+                    Text(L10n.text("Daily trend"))
                 }
                 Spacer()
                 Button { selection = max(0, (selection ?? days.count) - 1) } label: {
                     Image(systemName: "chevron.left")
-                }.accessibilityLabel(ccText("Previous day", "前一天")).disabled(selection == 0)
+                }.accessibilityLabel(L10n.text("Previous day")).disabled(selection == 0)
                 Button { selection = min(days.count - 1, (selection ?? -1) + 1) } label: {
                     Image(systemName: "chevron.right")
-                }.accessibilityLabel(ccText("Next day", "后一天")).disabled(selection == days.count - 1)
+                }.accessibilityLabel(L10n.text("Next day")).disabled(selection == days.count - 1)
             }.desktopUIFont(.caption).monospacedDigit()
         }.padding(.vertical, 4)
     }

@@ -42,7 +42,7 @@ private struct ActionReviewTarget: Equatable {
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         } else {
             guard turn.route.kind == .mlx else { return nil }
-            recipient = ccText("MLX on the execution host", "执行主机上的 MLX") + "\n" + modelLabel
+            recipient = L10n.text("MLX on the execution host") + "\n" + modelLabel
         }
     }
 
@@ -206,8 +206,7 @@ private final class ActionReviewMonitor {
                 let _: AgentActionReviewState = try await client.post(route, body: answer)
             } catch {
                 guard current, workspace.error == nil else { return }
-                workspace.error = ccText("Couldn’t confirm your decision. Check the task before continuing.",
-                                         "无法确认本步决定是否已送达。请先查看任务状态。")
+                workspace.error = L10n.text("Couldn’t confirm your decision. Check the task before continuing.")
             }
         }
     }
@@ -270,33 +269,28 @@ private struct ActionReviewSheet: View {
 
     private var title: String {
         switch prompt.action {
-        case "search_web": ccText("Review web search", "核对网页搜索")
-        case "open_url": ccText("Review website request", "核对网页访问")
-        case "terminal_start_in": ccText("Review command and working directory", "核对终端命令和工作目录")
-        case "terminal_resize": ccText("Review terminal window size", "核对终端窗口大小")
-        case "terminal_write": ccText("Review terminal input", "核对终端输入")
-        case "terminal_stop": ccText("Review stopping a terminal session", "核对停止终端会话")
-        default: ccText("Review terminal command", "核对终端命令")
+        case "search_web": L10n.text("Review web search")
+        case "open_url": L10n.text("Review website request")
+        case "terminal_start_in": L10n.text("Review command and working directory")
+        case "terminal_resize": L10n.text("Review terminal window size")
+        case "terminal_write": L10n.text("Review terminal input")
+        case "terminal_stop": L10n.text("Review stopping a terminal session")
+        default: L10n.text("Review terminal command")
         }
     }
 
     private var risk: String {
         switch prompt.action {
         case "terminal_stop":
-            ccText("Stopping the session ends running commands. It won’t undo earlier changes.",
-                   "停止会话将终止其中运行的命令，不会撤销已执行的更改。")
+            L10n.text("Stopping the session ends running commands. It won’t undo earlier changes.")
         case "terminal_resize":
-            ccText("Resizing notifies the running program and may change how it behaves.",
-                   "调整窗口大小会通知正在运行的程序，可能改变其行为。")
+            L10n.text("Resizing notifies the running program and may change how it behaves.")
         case "search_web":
-            ccText("The search service will receive the full query. Check for private data from the terminal.",
-                   "搜索服务会收到完整搜索词。请检查其中是否含有来自终端的私人资料。")
+            L10n.text("The search service will receive the full query. Check for private data from the terminal.")
         case "open_url":
-            ccText("The site may receive private terminal data in the URL. Check the domain, path and parameters.",
-                   "网址可能把终端中的私人资料发给目标网站。请核对域名、路径和参数。")
+            L10n.text("The site may receive private terminal data in the URL. Check the domain, path and parameters.")
         default:
-            ccText("Web content can mislead the model. Commands can access files and the network. Stopping won’t undo earlier actions.",
-                   "网页内容可能误导模型。命令可读写文件和联网，停止任务不会撤销已执行的操作。")
+            L10n.text("Web content can mislead the model. Commands can access files and the network. Stopping won’t undo earlier actions.")
         }
     }
 
@@ -307,41 +301,40 @@ private struct ActionReviewSheet: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    ReviewField(title: ccText("Requested from", "发起设备"), value: requester)
-                    ReviewField(title: ccText("Execution host", "执行主机"), value: host)
-                    ReviewField(title: ccText("Host account", "主机账户"), value: prompt.offer.account)
-                    ReviewField(title: ccText("Receiving model", "接收结果的模型"), value: recipient)
+                    ReviewField(title: L10n.text("Requested from", id: "agentActionReview.requestedFrom"), value: requester)
+                    ReviewField(title: L10n.text("Execution host"), value: host)
+                    ReviewField(title: L10n.text("Host account"), value: prompt.offer.account)
+                    ReviewField(title: L10n.text("Receiving model"), value: recipient)
                     if prompt.action == "search_web" {
-                        ReviewField(title: ccText("Search service", "搜索服务"), value: prompt.offer.searchProvider)
+                        ReviewField(title: L10n.text("Search service"), value: prompt.offer.searchProvider)
                     } else if prompt.action == "open_url",
                               let domain = URL(string: prompt.value)?.host(percentEncoded: true) {
-                        ReviewField(title: ccText("Website", "目标网站"), value: domain)
+                        ReviewField(title: L10n.text("Website", id: "agentActionReview.website"), value: domain)
                     } else if prompt.action == "terminal_start" {
-                        ReviewField(title: ccText("Working directory", "工作目录"),
-                                    value: ccText("Home folder of the host account", "执行主机上该账户的个人文件夹"))
+                        ReviewField(title: L10n.text("Working directory"),
+                                    value: L10n.text("Home folder of the host account"))
                     }
                     if let session = prompt.session {
-                        ReviewField(title: ccText("Terminal session", "终端会话"), value: session)
+                        ReviewField(title: L10n.text("Terminal session"), value: session)
                     }
                     if let window = prompt.terminalWindow {
                         if let directory = window.directory {
-                            literal(ccText("Working directory", "工作目录"), value: directory)
+                            literal(L10n.text("Working directory"), value: directory)
                         }
                         if let command = window.command {
-                            literal(ccText("Command", "命令"), value: command)
+                            literal(L10n.text("Command"), value: command)
                         }
-                        ReviewField(title: ccText("Terminal window", "终端窗口"),
-                            value: ccText("\(window.columns) columns × \(window.rows) rows",
-                                          "\(window.columns) 列 × \(window.rows) 行"))
+                        ReviewField(title: L10n.text("Terminal window"),
+                            value: L10n.text("\(window.columns) columns × \(window.rows) rows"))
                     }
                     if let offset = prompt.offset {
-                        ReviewField(title: ccText("UTF-8 byte offset", "UTF-8 字节偏移量"), value: String(offset))
+                        ReviewField(title: L10n.text("UTF-8 byte offset"), value: String(offset))
                     }
                     Divider()
-                    literal(ccText("Full request", "本步请求全文"), value: prompt.value)
+                    literal(L10n.text("Full request"), value: prompt.value)
                     let escaped = prompt.visibleActionValue
                     if escaped != prompt.value {
-                        literal(ccText("With spaces and control characters escaped", "空格和控制字符的转义对照"),
+                        literal(L10n.text("With spaces and control characters escaped"),
                                 value: escaped)
                     }
                 }
@@ -377,15 +370,15 @@ private struct ActionReviewSheet: View {
     }
 
     private var stopButton: some View {
-        Button(ccText("Stop task", "停止任务"), role: .destructive, action: stop)
+        Button(L10n.text("Stop task"), role: .destructive, action: stop)
             .disabled(!canStop).accessibilityIdentifier("chat-agent-action-stop")
     }
 
     private var decisions: some View {
         HStack {
-            Button(ccText("Decline this step", "拒绝本步"), role: .cancel) { decide(false) }
+            Button(L10n.text("Decline this step"), role: .cancel) { decide(false) }
                 .keyboardShortcut(.defaultAction).accessibilityIdentifier("chat-agent-action-decline")
-            Button(ccText("Allow this step only", "仅允许本步")) { decide(true) }
+            Button(L10n.text("Allow this step only")) { decide(true) }
                 .accessibilityIdentifier("chat-agent-action-allow")
         }
     }

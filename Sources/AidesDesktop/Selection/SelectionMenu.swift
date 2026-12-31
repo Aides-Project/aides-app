@@ -156,7 +156,7 @@ struct SelectionMenu {
         }
         var index = (menu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) } ?? 0) + 1
         if let memory, source == nil, let field = view as? SelectionTextView {
-            let item = SelectionMenuItem(ccText("Remember selection…", "记住所选文字…"), id: "remember") {
+            let item = SelectionMenuItem(L10n.text("Remember selection…"), id: "remember") {
                 [weak field, weak window = field.window] in
                 guard let field, let window, field.window === window,
                       field.actions?.memory?.fields === memory.fields, field.actions?.source == nil,

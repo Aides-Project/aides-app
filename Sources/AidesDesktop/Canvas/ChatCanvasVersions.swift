@@ -1,10 +1,6 @@
 import AidesCore
 import SwiftUI
 
-func canvasLabel(_ english: String, _ chinese: String) -> String {
-    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
-}
-
 struct ChatCanvasVersions: View {
     let context: ChatBlockContext
     let document: CanvasDocument
@@ -17,10 +13,10 @@ struct ChatCanvasVersions: View {
             Button {
                 presented = true
             } label: {
-                Text(verbatim: canvasLabel("Versions", "版本") + "  " + version)
+                Text(verbatim: L10n.text("Versions") + "  " + version)
             }
-            .help(canvasLabel("Edit and manage canvas versions", "修改和管理画布版本"))
-            .accessibilityLabel(canvasLabel("Canvas versions", "画布版本"))
+            .help(L10n.text("Edit and manage canvas versions"))
+            .accessibilityLabel(L10n.text("Canvas versions"))
             .accessibilityValue(version)
             .accessibilityIdentifier("canvas-versions")
             .disabled(!context.isCurrent || context.chat.archivedAt != nil)
@@ -28,10 +24,9 @@ struct ChatCanvasVersions: View {
                 CanvasVersionSheet(context: context, document: document, liveState: state)
             }
         } else {
-            Text(verbatim: canvasLabel("Read-only snapshot \(version)", "只读快照 \(version)"))
+            Text(verbatim: L10n.text("Read-only snapshot \(version)"))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
-                .help(canvasLabel("You can’t edit this snapshot or replace its data.",
-                                  "无法编辑此快照或更换其数据。"))
+                .help(L10n.text("You can’t edit this snapshot or replace its data."))
                 .accessibilityIdentifier("canvas-snapshot-version")
         }
     }
@@ -119,15 +114,14 @@ private struct CanvasVersionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ReadingHeader(title: canvasLabel("Canvas versions", "画布版本"), symbol: "clock.arrow.circlepath",
+            ReadingHeader(title: L10n.text("Canvas versions"), symbol: "clock.arrow.circlepath",
                           identifier: "canvas-versions", busy: pending != nil) { leave(.close) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(verbatim: loaded?.work.title ?? document.work.title).desktopUIFont(.headline)
                     if !history.isEmpty { versionPicker.disabled(needsVerification) }
                     if source == nil {
-                        Text(canvasLabel("This version is missing from chat history. Open the latest canvas in the chat.",
-                                         "聊天记录中找不到这个版本。请从聊天中打开最新画布。"))
+                        Text(L10n.text("This version is missing from chat history. Open the latest canvas in the chat."))
                             .foregroundStyle(DesktopWarning())
                     } else if let loaded, let source, context.isCurrent {
                         controls(loaded, source: source)
@@ -144,7 +138,7 @@ private struct CanvasVersionSheet: View {
             if let failure {
                 Text(verbatim: failure).foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
                 if needsVerification {
-                    Button(canvasLabel("Return to chat to verify", "返回聊天核对")) { leave(.close) }
+                    Button(L10n.text("Return to chat to verify")) { leave(.close) }
                 }
             }
         }
@@ -167,15 +161,14 @@ private struct CanvasVersionSheet: View {
     }
 
     @ViewBuilder private var versionPicker: some View {
-        DesktopPicker(canvasLabel("Version to edit", "选择版本"), selection: Binding(get: { number }, set: {
+        DesktopPicker(L10n.text("Version to edit"), selection: Binding(get: { number }, set: {
             if $0 != number { leave(.version($0)) }
         }), options: history.map { item in
-            let suffix = item == latest ? canvasLabel(" (Latest)", "（最新）") : ""
+            let suffix = item == latest ? L10n.text(" (Latest)") : ""
             return DesktopOption(item.reference.revision, "v\(item.reference.revision)" + suffix)
         })
         if let latest, latest.reference.revision != number {
-            Text(canvasLabel("A newer revision exists. Edit the latest, restore this version, or save a separate copy.",
-                             "已有新版本。可以切换到最新版继续修改，也可恢复这个版本或另存副本。"))
+            Text(L10n.text("A newer revision exists. Edit the latest, restore this version, or save a separate copy."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
     }
@@ -183,7 +176,7 @@ private struct CanvasVersionSheet: View {
     @ViewBuilder private func controls(_ current: CanvasDocument, source: ArtifactAccess) -> some View {
         Text(verbatim: current.work.summary).desktopContentFont()
         if let comparison {
-            DisclosureGroup(canvasLabel("Compare v\(comparedVersion ?? 1) → v\(number)", "比较 v\(comparedVersion ?? 1) → v\(number)")) {
+            DisclosureGroup(L10n.text("Compare v\(comparedVersion ?? 1) → v\(number)")) {
                 VStack(alignment: .leading, spacing: 6) {
                     let difference = CanvasComparison.between(comparison, current)
                     Text(verbatim: comparison.work.title + " → " + current.work.title)
@@ -192,15 +185,15 @@ private struct CanvasVersionSheet: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).desktopUIFont(.callout)
             }
         }
-        DesktopEditableField(canvasLabel("Canvas name", "画布名称"), text: $name)
+        DesktopEditableField(L10n.text("Canvas name"), text: $name)
         if !validName {
-            Text(canvasLabel("Enter a name up to 256 UTF-8 bytes.", "请输入名称，最多 256 个 UTF-8 字节。"))
+            Text(L10n.text("Enter a name up to 256 UTF-8 bytes."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         }
         let values = source.reference == context.block.artifact ? liveState : current.savedState ?? current.work.initialState
         let controls = current.work.controls.filter { $0.kind != .button }
         if !controls.isEmpty {
-            Text(canvasLabel("Include these current values when saving or asking for changes", "保存或请求修改时带入以下当前参数"))
+            Text(L10n.text("Include these current values when saving or asking for changes"))
                 .desktopUIFont(.callout, weight: .medium)
             ForEach(controls) { control in
                 Toggle(isOn: Binding(get: { chosen.contains(control.id) }, set: { on in
@@ -217,8 +210,7 @@ private struct CanvasVersionSheet: View {
             }
         }
         let parameters = (values.objectValue ?? [:]).filter { chosen.contains($0.key) }
-        Text(canvasLabel("Saving runs a safety check in the isolated player and adds a new message. Restore uses the exact saved version.",
-                         "保存时会在隔离环境中试运行，通过后新增一条消息。恢复会使用原版本的完整内容。"))
+        Text(L10n.text("Saving runs a safety check in the isolated player and adds a new message. Restore uses the exact saved version."))
             .foregroundStyle(DesktopSecondary()).desktopUIFont(.callout)
         Text(verbatim: workspace.workspaceHostLabel).desktopUIFont(.callout)
         saveButtons(source: source, parameters: parameters)
@@ -230,14 +222,13 @@ private struct CanvasVersionSheet: View {
     @ViewBuilder private func saveButtons(source: ArtifactAccess, parameters: [String: ComponentJSON]) -> some View {
         if let parent, latest == source {
             if let originalHead, originalHead != parent {
-                Text(canvasLabel("The original changed after you requested this draft. Start again from the latest version or save the draft separately.",
-                                 "生成草稿后原作已有更新。请从最新版重新修改，或另存草稿。"))
+                Text(L10n.text("The original changed after you requested this draft. Start again from the latest version or save the draft separately."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                Button(canvasLabel("Edit latest original", "基于原作最新版修改")) {
+                Button(L10n.text("Edit latest original")) {
                     leave(.original(originalHead))
                 }.accessibilityIdentifier("canvas-rebase")
             } else {
-                Button(canvasLabel("Test and apply to original v\(parent.reference.revision)", "试运行并应用到原作 v\(parent.reference.revision)")) {
+                Button(L10n.text("Test and apply to original v\(parent.reference.revision)")) {
                     save(.adopt, source: source, base: parent, parameters: parameters)
                 }.disabled(!validName).buttonStyle(.desktopFlatProminent).accessibilityIdentifier("canvas-adopt")
             }
@@ -247,22 +238,22 @@ private struct CanvasVersionSheet: View {
 
     @ViewBuilder private func actions(_ source: ArtifactAccess, parameters: [String: ComponentJSON]) -> some View {
         if source == latest {
-            Button(canvasLabel("Save new version", "保存为新版本")) {
+            Button(L10n.text("Save new version")) {
                 save(.save, source: source, base: source, parameters: parameters)
             }.disabled(!validName).accessibilityIdentifier("canvas-save")
         } else if let latest {
-            Button(canvasLabel("Restore as a new version", "恢复为新版本")) {
+            Button(L10n.text("Restore as a new version")) {
                 save(.restore, source: source, base: latest, parameters: [:])
             }.accessibilityIdentifier("canvas-restore")
         }
-        Button(canvasLabel("Save a copy", "另存副本")) {
+        Button(L10n.text("Save a copy", id: "chatCanvasVersions.saveACopy")) {
             save(.branch, source: source, base: nil, parameters: parameters)
         }.disabled(!validName).accessibilityIdentifier("canvas-branch")
     }
 
     @ViewBuilder private func editForm(_ current: CanvasDocument, source: ArtifactAccess,
                                        parameters: [String: ComponentJSON]) -> some View {
-        Text(canvasLabel("Ask for changes", "让助手修改")).desktopUIFont(.headline)
+        Text(L10n.text("Ask for changes")).desktopUIFont(.headline)
         if let target, let model {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: model.localPickerName)
@@ -270,10 +261,9 @@ private struct CanvasVersionSheet: View {
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             .accessibilityElement(children: .combine)
-            Text(canvasLabel("Send this version’s complete source, checked values and request to this model once. Preview the draft before applying it.",
-                             "本次只向该模型发送所选版本的完整源码、勾选的参数和修改要求。请预览新草稿后再应用。"))
+            Text(L10n.text("Send this version’s complete source, checked values and request to this model once. Preview the draft before applying it."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DisclosureGroup(canvasLabel("Review source", "查看源码"), isExpanded: $inspectSource) {
+            DisclosureGroup(L10n.text("Review source"), isExpanded: $inspectSource) {
                 if inspectSource {
                     let encoder = JSONEncoder()
                     let data = try? encoder.encode(current.work)
@@ -281,11 +271,11 @@ private struct CanvasVersionSheet: View {
                         .desktopCodeFont().textSelection(.enabled)
                 }
             }
-            TextField(canvasLabel("Describe the change", "输入修改要求"), text: $question, axis: .vertical)
+            TextField(L10n.text("Describe the change"), text: $question, axis: .vertical)
                 .lineLimit(2...6).desktopInput(.multiline)
                 .accessibilityIdentifier("canvas-follow-up")
-            Button(model.kind.isLocal ? canvasLabel("Send to local model", "发送给本地模型") :
-                       canvasLabel("Allow once and send to cloud", "仅本次允许并发送到云端")) {
+            Button(model.kind.isLocal ? L10n.text("Send to local model") :
+                       L10n.text("Allow once and send to cloud")) {
                 perform {
                     try await ChatCanvasRevision.ask(request, source: source, parameters: parameters,
                                                       target: target, context: context)
@@ -295,11 +285,11 @@ private struct CanvasVersionSheet: View {
                       workspace.state.tasks.contains { $0.chatID == context.chat.id && $0.isPendingReply })
             .accessibilityIdentifier("canvas-request-edit")
             if request.count > 20_000 {
-                Text(canvasLabel("Shorten the request to 20,000 characters.", "请将修改要求缩短到 20,000 字以内。"))
+                Text(L10n.text("Shorten the request to 20,000 characters."))
                     .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
             }
         } else {
-            Text(canvasLabel("Choose a model in this chat to request changes.", "请在本聊天中选择用于修改的模型。"))
+            Text(L10n.text("Choose a model in this chat to request changes."))
         }
     }
 
@@ -326,7 +316,7 @@ private struct CanvasVersionSheet: View {
             name = item.work.title
             loaded = item
         } catch {
-            if !Task.isCancelled { failure = canvasLabel("This version is unavailable.", "此版本不可用。") }
+            if !Task.isCancelled { failure = L10n.text("This version is unavailable.") }
         }
     }
 
@@ -353,15 +343,12 @@ private struct CanvasVersionSheet: View {
                 if Task.isCancelled || !context.isCurrent { return }
                 switch CanvasWriteIssue(error) {
                 case .conflict:
-                    failure = canvasLabel("Version conflict. Open the latest original to edit again, or save a copy.",
-                                          "版本冲突。请打开原作最新版重新修改，或另存副本。")
+                    failure = L10n.text("Version conflict. Open the latest original to edit again, or save a copy.")
                 case .declined:
-                    failure = canvasLabel("The host declined the request. Check access and version history before retrying.",
-                                          "主机拒绝了请求，请核对权限和版本记录后再试。")
+                    failure = L10n.text("The host declined the request. Check access and version history before retrying.")
                 case .unknown:
                     needsVerification = true
-                    failure = canvasLabel("Result unconfirmed. Check for a new message or version in this chat before submitting again.",
-                                          "结果尚未确认。请先回到聊天核对是否已新增消息或版本，以免重复提交。")
+                    failure = L10n.text("Result unconfirmed. Check for a new message or version in this chat before submitting again.")
                 }
             }
         }

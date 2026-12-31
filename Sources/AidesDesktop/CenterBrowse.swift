@@ -23,7 +23,7 @@ struct CenterBrowseLayout {
 }
 
 private func componentCount(_ count: Int) -> String {
-    ccText(count == 1 ? "1 component" : "\(count) components", "\(count) 个组件")
+    L10n.plural("centerBrowse.components", count: count)
 }
 
 private struct BrowseLink<Label: View>: View {
@@ -82,11 +82,11 @@ struct CenterBrowse: View {
         if !daily.isEmpty {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
-                    heading(ccText("Everyday tools", "日常工具"))
+                    heading(L10n.text("Everyday tools"))
                     Spacer(minLength: 0)
                     BrowseLink(id: "center-see-all", action: { model.navigate(.all) }) {
                         HStack(spacing: 4) {
-                            Text(ccText("See all", "查看全部")).desktopUIFont(.callout)
+                            Text(L10n.text("See all")).desktopUIFont(.callout)
                             Image(systemName: "chevron.right").desktopUIFont(.caption2)
                         }.frame(minHeight: 24)
                     }
@@ -98,7 +98,7 @@ struct CenterBrowse: View {
         let topics = model.topics
         if !topics.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                heading(ccText("Explore by task", "按场景探索"))
+                heading(L10n.text("Explore by task"))
                 let columns = layout.topicColumns
                 let gap: CGFloat = columns == 1 ? 9 : 14
                 let tracks = Array(repeating: GridItem(.flexible(), spacing: gap), count: columns)
@@ -122,8 +122,8 @@ struct CenterBrowse: View {
     private func countLabel(_ count: Int) -> String {
         let amount = componentCount(count)
         switch model.page {
-        case .search: return ccText("Found \(amount)", "找到 \(amount)")
-        case .topic: return ccText("Choose from \(amount)", "按需选择，共 \(amount)")
+        case .search: return L10n.text("Found \(amount)")
+        case .topic: return L10n.text("Choose from \(amount)")
         default: return amount
         }
     }
@@ -154,10 +154,10 @@ struct CenterBrowse: View {
     }
 
     private var catalogTitle: String {
-        guard let catalog = model.catalog else { return ccText("Catalog unavailable", "无法获取官方目录") }
-        if !model.connected { return ccText("Reconnect to the workspace to install components.", "重新连接工作区后才能安装组件。") }
-        if catalog.flag("cached") { return ccText("Offline catalog is read-only", "离线目录仅供浏览") }
-        return ccText("Update the App Server to install components.", "更新工作区服务器后可安装组件。")
+        guard let catalog = model.catalog else { return L10n.text("Catalog unavailable", id: "centerBrowse.catalogUnavailable") }
+        if !model.connected { return L10n.text("Reconnect to the workspace to install components.") }
+        if catalog.flag("cached") { return L10n.text("Offline catalog is read-only") }
+        return L10n.text("Update the App Server to install components.", id: "centerBrowse.updateTheAppServerToInstallComponents")
     }
 
     private var catalogNotice: some View {
@@ -174,14 +174,15 @@ struct CenterBrowse: View {
             if cached {
                 let checked = model.catalog?.text("checkedAt") ?? ""
                 let date = try? Date(checked, strategy: .iso8601)
-                Text(date.map { ccText("Last verified ", "上次核验时间 ") + $0.formatted(date: .abbreviated, time: .shortened) }
-                     ?? ccText("Last verification time unknown", "上次核验时间未知"))
-                .foregroundStyle(DesktopSecondary())
+                let style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale)
+                Text(date.map { L10n.text("Last verified \($0.formatted(style))", id: "centerBrowse.lastVerified") }
+                     ?? L10n.text("Last verification time unknown"))
+                    .foregroundStyle(DesktopSecondary())
             }
             SettingsActions {
                 if model.connected { retry }
                 BrowseLink(id: "center-view-installed", action: { model.navigate(.installed) }) {
-                    Text(ccText("View installed", "查看已安装"))
+                    Text(L10n.text("View installed"))
                 }.desktopLink()
             }
         }
@@ -190,7 +191,7 @@ struct CenterBrowse: View {
     }
 
     private var retry: some View {
-        Button(ccText("Reload", "重新加载")) { Task { await model.load(force: true) } }
+        Button(L10n.text("Reload")) { Task { await model.load(force: true) } }
             .buttonStyle(.desktopFlat)
             .disabled(!model.connected || model.loading || model.checking || model.client.busy)
     }
@@ -199,16 +200,16 @@ struct CenterBrowse: View {
         VStack(spacing: 11) {
             Image(systemName: catalog ? "shippingbox" : "magnifyingglass")
                 .desktopUIFont(.largeTitle).foregroundStyle(DesktopSecondary())
-            heading(catalog ? ccText("No published components yet", "暂无已发布的组件")
-                            : ccText("No matching components", "没有找到匹配的组件"))
+            heading(catalog ? L10n.text("No published components yet")
+                            : L10n.text("No matching components", id: "centerBrowse.noMatchingComponents"))
             if catalog { retry }
             else if case .search = model.page {
-                Button(ccText("Clear search", "清除搜索")) { model.search("") }
+                Button(L10n.text("Clear search", id: "centerBrowse.clearSearch")) { model.search("") }
                     .buttonStyle(.desktopFlat)
                     .accessibilityIdentifier("center-clear-empty-search")
             } else {
                 BrowseLink(id: "center-browse-all", action: { model.navigate(.all) }) {
-                    Text(ccText("Browse all components", "浏览全部组件"))
+                    Text(L10n.text("Browse all components"))
                 }.desktopLink().desktopUIFont(.body)
             }
         }
@@ -303,7 +304,7 @@ private struct CenterFeature: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityHint(ccText("View component details", "查看组件详情"))
+            .accessibilityHint(L10n.text("View component details"))
             BrowseLink(id: "center-feature-action", action: { model.action(item) }) {
                 Text(verbatim: item.actionTitle).desktopUIFont(.callout, weight: .semibold)
             }

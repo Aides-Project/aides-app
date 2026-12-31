@@ -56,8 +56,8 @@ struct ComponentNotionAccount: View {
                 Text(verbatim: NotionConnection.origin).desktopUIFont(.callout).textSelection(.enabled)
             }
             if let replacing {
-                NativePanelFact(ccText("Account", "账号"), replacementLabel ?? replacing.fieldName)
-                DisclosureGroup(ccText("Account ID", "账号 ID")) {
+                NativePanelFact(L10n.text("Account", id: "componentNotionAccount.account"), replacementLabel ?? replacing.fieldName)
+                DisclosureGroup(L10n.text("Account ID")) {
                     Text(verbatim: replacing.fieldID).desktopUIFont(.caption).textSelection(.enabled)
                 }
                 Text(L10n.text("Use the same account and keep or reduce its scopes. Review bindings in every Area before using them again."))

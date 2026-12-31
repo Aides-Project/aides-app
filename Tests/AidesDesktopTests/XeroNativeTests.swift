@@ -27,6 +27,14 @@ struct XeroNativeTests {
                  "paid":.string("0"),"credited":.string("100"),"balance":.string("9900")])
     }
 
+    @Test func invoiceCopyKeepsStatusAndAmountDistinct() {
+        #expect(L10n.lookup("xero.invoice.status.paid", language: .simplifiedChinese) == "已付清")
+        #expect(L10n.lookup("xero.invoice.amount.paid", language: .simplifiedChinese) == "已付")
+        #expect(L10n.plural("xero.outstanding.due", count: 1, language: .english) == "1 outstanding bill due")
+        #expect(L10n.plural("xero.outstanding.due", count: 2, language: .english) == "2 outstanding bills due")
+        #expect(L10n.plural("xero.outstanding.due", count: 0, language: .simplifiedChinese) == "到期未清应付 0 笔")
+    }
+
     @Test func invoiceMustBeOnThisPageInThisOrganisation() throws {
         var f = try form("invoices")
         f.result = f.result?.updating("side",.string("payable")).updating("from",f.fields["from"])
@@ -167,11 +175,11 @@ extension XeroNativeTests {
             .updating("items",.array([group]))
         for form in [original,profit,payables] {
             let result = try #require(XeroNativeResult(form))
-            for chinese in [false,true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
                 for scheme in [ColorScheme.light,.dark] {
                     for size in [13,20] {
                         for width in [280,540] {
-                            let view = XeroNativeRows(result:result,chinese:chinese,allowed:operations,
+                            let view = XeroNativeRows(result:result,language: language,allowed:operations,
                                                       perform:{ _ in },useWeek:{})
                                 .frame(width:CGFloat(width))
                                 .environment(\.desktopTypography,DesktopTypography(ui:size))

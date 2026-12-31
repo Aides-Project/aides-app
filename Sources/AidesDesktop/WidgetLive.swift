@@ -66,7 +66,7 @@ struct WidgetLive: View {
     @ViewBuilder private func dayAction(_ projection: WidgetLiveProjection, list: ComponentJSON, response: ComponentJSON,
                                         select: @escaping (ComponentJSON) -> Void) -> some View {
         let items = ComponentPage.rows(response)
-        let title = ccText("Open record", "打开记录")
+        let title = L10n.text("Open record")
         if items.count == 1, let row = items.first {
             Button { select(row) } label: { Text(verbatim: title) }
                 .buttonStyle(.desktopFlat)

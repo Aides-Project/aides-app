@@ -43,16 +43,23 @@ struct ChatTableProjection: Sendable {
         let missing: Int
         let subtotal: Bool
 
-        func label(chinese: Bool) -> String {
-            let name = ["minutes", "分钟"].contains(column.lowercased()) ? (chinese ? "分钟" : "min") : column
-            let title = subtotal ? (chinese ? "小计" : "Subtotal") : (chinese ? "合计" : "Total")
-            var parts = [String]()
-            if let amount { parts.append("\(title) \(amount) \(name)") }
-            if missing > 0 {
-                let subject = amount == nil ? name + " " : ""
-                parts.append(subject + (chinese ? "缺失 \(missing) 项" : "\(missing) missing"))
+        func label(language: AppLanguage = DesktopLocalization.shared.language) -> String {
+            // Only the familiar minute unit has a host-supplied short label.
+            // Keep every other source column and currency exactly as received.
+            let name = ["minutes", "分钟"].contains(column.lowercased())
+                ? L10n.text("min", id: "chatTable.minuteUnit", language: language) : column
+            guard let amount else {
+                guard missing > 0 else { return "" }
+                return L10n.plural("chatTable.allMissing", count: missing, values: [name], language: language)
             }
-            return parts.joined(separator: chinese ? "，" : ", ")
+            // Format the exact decimal only for display, never through Double.
+            let number = Decimal(string: amount, locale: Locale(identifier: "en_US_POSIX"))?
+                .formatted(.number.locale(language.resolved.locale).precision(.significantDigits(1...38))) ?? amount
+            let sum = subtotal
+                ? L10n.text("Subtotal \(number) \(name)", id: "chatTable.subtotal", language: language)
+                : L10n.text("Total \(number) \(name)", id: "chatTable.total", language: language)
+            guard missing > 0 else { return sum }
+            return L10n.plural("chatTable.someMissing", count: missing, values: [sum], language: language)
         }
     }
 

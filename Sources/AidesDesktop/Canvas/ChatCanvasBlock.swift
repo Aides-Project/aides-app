@@ -235,10 +235,8 @@ private struct ChatCanvasSurface: View {
             }
             controls
             Text(priorPlan == nil
-                 ? ccText("Based on this week’s reading. Adjusting goals won’t change the log.",
-                          "按本周阅读时长试算，调整目标不会修改记录。")
-                 : ccText("Unsaved preview. Your reading log and saved files haven’t changed.",
-                          "未保存预览。阅读记录和已保存的文件保持不变。"))
+                 ? L10n.text("Based on this week’s reading. Adjusting goals won’t change the log.")
+                 : L10n.text("Unsaved preview. Your reading log and saved files haven’t changed."))
                 .desktopUIFont(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -278,7 +276,7 @@ private struct ChatCanvasSurface: View {
     @ViewBuilder private var controls: some View {
         actions
         if let savedFile {
-            Label(canvasLabel("Saved on this Mac", "已保存到本机") + "  " + savedFile, systemImage: "checkmark")
+            Label(L10n.text("Saved on this Mac", id: "chatCanvasBlock.savedOnThisMac") + "  " + savedFile, systemImage: "checkmark")
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .privacySensitive()
         }

@@ -10,9 +10,8 @@ struct AnalyticsNativeResult: View {
     let canSelect: (String) -> Bool
     private var value: ComponentJSON { receipt.value }
     private var ga: Bool { receipt.request.source == .ga4 }
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
-    private var missing: String { text("No data","无数据") }
+    private var language: AppLanguage { page.copy.controlLanguage }
+    private var missing: String { L10n.lookup("analytics.noData", language: language) }
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
@@ -25,7 +24,7 @@ struct AnalyticsNativeResult: View {
                 }.foregroundStyle(DesktopSecondary())
                 if let query = value["keyword"]?.stringValue {
                     NativeReportLine {
-                        Text(text("Exact query","完全匹配的关键词"))
+                        Text(L10n.lookup("analytics.exactQuery", language: language))
                         Text(verbatim: query)
                     }
                 }
@@ -39,26 +38,27 @@ struct AnalyticsNativeResult: View {
             }
             if let notice { Text(notice).foregroundStyle(DesktopWarning()) }
             if let retry = value["retryAfter"]?.intValue {
-                Text(text("Retry after \(retry) seconds.","请在 \(retry) 秒后重试。"))
+                Text(L10n.plural("analytics.retryAfter", count: retry, language: language))
             }
-            if value.flag("sampled") { Text(text("Sampled data","数据经过采样")) }
-            if value.flag("thresholded") { Text(text("Some values were withheld.","部分数值因阈值限制而隐藏。")) }
-            if value.flag("otherRow") { Text(text("Some values are grouped as (other).","部分数值合并在（其他）行。")) }
+            if value.flag("sampled") { Text(L10n.lookup("analytics.sampled", language: language)) }
+            if value.flag("thresholded") { Text(L10n.lookup("analytics.withheld", language: language)) }
+            if value.flag("otherRow") { Text(L10n.lookup("analytics.otherRow", language: language)) }
             if value.flag("topRowsOnly") {
-                Text(text("Only top rows are shown. Both totals are queried separately.",
-                          "下方仅显示主要行，两期总量分别查询。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.lookup("analytics.topRows", language: language)).foregroundStyle(DesktopSecondary())
             }
-            Text(verbatim: text("Fetched ", "获取时间 ") + value.text("fetched"))
+            Text(verbatim: L10n.text("Fetched \(value.text("fetched"))", id: "analytics.fetched", language: language))
                 .foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             if let index = receipt.page {
                 NativeReportLine {
-                    if index > 1 { Button(text("Previous page","上一页")) { turn(index-1) } }
-                    Text(text("Page \(index)","第 \(index) 页")).monospacedDigit()
-                    if let next = receipt.next { Button(text("Next page","下一页")) { turn(next) } }
+                    if index > 1 { Button(L10n.lookup("analytics.page.previous", language: language)) { turn(index-1) } }
+                    let pageNumber = index.formatted(.number.locale(L10n.locale))
+                    Text(L10n.text("Page \(pageNumber)", id: "analytics.page.number", language: language))
+                        .monospacedDigit()
+                    if let next = receipt.next { Button(L10n.lookup("analytics.page.next", language: language)) { turn(next) } }
                 }
                 if receipt.rows.isEmpty && receipt.status == "ok" {
-                    Text(receipt.request.listing ? text("No resources on this page.", "本页没有资源。") :
-                         text("No detail rows on this page.","本页没有明细行。")).foregroundStyle(DesktopSecondary())
+                    Text(receipt.request.listing ? L10n.lookup("analytics.page.noResources", language: language) :
+                         L10n.lookup("analytics.page.noDetails", language: language)).foregroundStyle(DesktopSecondary())
                 }
             }
             if let node = page.resultNode(for:receipt.request.name) {
@@ -74,29 +74,29 @@ struct AnalyticsNativeResult: View {
     }
 
     private var scope: String {
-        if !ga { return text("Final Google web search clicks","已定稿的 Google 网页搜索点击量") }
-        return value.text("traffic") == "organic" ? "google / organic" : text("All traffic","全部流量")
+        if !ga { return L10n.lookup("analytics.finalClicks", language: language) }
+        return value.text("traffic") == "organic" ? "google / organic" : L10n.lookup("analytics.allTraffic", language: language)
     }
 
     private var notice: String? {
         switch receipt.status {
         case "ok": nil
         case "empty" where receipt.request.listing && (receipt.page ?? 1) > 1:
-            text("No resources on this page.", "本页没有资源。")
-        case "empty" where receipt.request.listing: text("No accessible resources in this account.","此账号暂无可访问资源。")
-        case "empty": text("No measurements for these periods.","这两个周期没有实测值。")
+            L10n.lookup("analytics.page.noResources", language: language)
+        case "empty" where receipt.request.listing: L10n.lookup("analytics.noResources", language: language)
+        case "empty": L10n.lookup("analytics.noMeasurements", language: language)
         case "partial" where receipt.request.listing:
-            text("Only some resources were returned.", "仅返回部分资源。")
-        case "partial": text("Incomplete results. Try an earlier end date.","结果不完整，请尝试更早的截止日期。")
-        case "offline": text("Offline. Check your connection.","当前离线，请检查连接。")
-        case "rateLimited": text("Rate limited.","已触及频率限制。")
-        default: text("Source unavailable. Try later.","来源暂不可用，请稍后重试。")
+            L10n.lookup("analytics.someResources", language: language)
+        case "partial": L10n.lookup("analytics.incomplete", language: language)
+        case "offline": L10n.lookup("analytics.offline", language: language)
+        case "rateLimited": L10n.lookup("analytics.rateLimited", language: language)
+        default: L10n.lookup("analytics.unavailable", language: language)
         }
     }
 
     @ViewBuilder private var periods: some View {
-        period("previous",title:text("Previous","前期"))
-        period("current",title:text("Current","本期"))
+        period("previous",title:L10n.lookup("analytics.previous", language: language))
+        period("current",title:L10n.lookup("analytics.current", language: language))
     }
 
     private func format(_ number: ComponentJSON?, percent: Bool = false) -> String {
@@ -109,11 +109,13 @@ struct AnalyticsNativeResult: View {
         VStack(alignment:.leading,spacing:4) {
             Text(title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             Text(verbatim:value.text(key+"Start")+" – "+value.text(key+"End")).desktopUIFont(.caption)
-            metric(ga ? text("Sessions","会话") : text("Clicks","点击"),format(value[key]))
+            let label = ga ? L10n.lookup("analytics.sessions", language: language)
+                           : L10n.lookup("analytics.clicks", language: language)
+            metric(label, format(value[key]))
             if !ga {
-                metric(text("Impressions","曝光"),format(value[key+"Impressions"]))
-                metric(text("CTR","点击率"),format(value[key+"CTR"],percent:true))
-                metric(text("Avg. position","平均排名"),format(value[key+"Position"]))
+                metric(L10n.lookup("analytics.impressions", language: language),format(value[key+"Impressions"]))
+                metric(L10n.lookup("analytics.ctr", language: language),format(value[key+"CTR"],percent:true))
+                metric(L10n.lookup("analytics.position", language: language),format(value[key+"Position"]))
             }
         }.padding(12).background(palette.shade.color,in:.rect(cornerRadius:10))
     }
@@ -122,11 +124,13 @@ struct AnalyticsNativeResult: View {
         if receipt.status == "ok", let previous = value["previous"]?.intValue,
            let delta = value["delta"]?.intValue {
             let signed = delta.formatted(.number.sign(strategy:.always()).locale(L10n.locale))
-            metric(ga ? text("Session change","会话变化") : text("Click change","点击变化"),signed)
+            let label = ga ? L10n.lookup("analytics.sessionChange", language: language)
+                           : L10n.lookup("analytics.clickChange", language: language)
+            metric(label, signed)
             if previous == 0 {
-                Text(text("Zero baseline. No percentage.","基期为零，无法计算变化率。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.lookup("analytics.zeroBaseline", language: language)).foregroundStyle(DesktopSecondary())
             } else if case let .number(percent) = value["changePercent"] {
-                metric(text("Relative change","变化率"),format(.number(percent / 100),percent:true))
+                metric(L10n.lookup("analytics.relativeChange", language: language),format(.number(percent / 100),percent:true))
             }
         }
     }
@@ -144,7 +148,9 @@ struct AnalyticsNativeResult: View {
             }
             if receipt.request.listing {
                 let id = item.text("resource")
-                Button(canSelect(id) ? text("Select","选择") : text("Review access…","复核访问权限…")) { select(id) }
+                let action = canSelect(id) ? L10n.lookup("analytics.select", language: language)
+                                           : L10n.lookup("analytics.reviewAccess", language: language)
+                Button(action) { select(id) }
             }
         }
         .padding(12).frame(maxWidth:.infinity,alignment:.leading)

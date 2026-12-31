@@ -83,14 +83,17 @@ extension SettingsFieldDraftTests {
             return .object(["revision": .number(Double(catalog.revision)),
                             "installations": .array(catalog.revision == 2 ? [item] : [])])
         }
+        let interfaceNames = AppLanguage.allCases.map(\.label)
+        #expect(interfaceNames.contains("English") && interfaceNames.contains("简体中文"))
+        #expect(!interfaceNames.contains("System") && !interfaceNames.contains("跟随系统"))
         for stamp in 1...3 {
             catalog.revision = stamp
             await client.refresh(languagesOnly: true)
             #expect(client.revision == stamp)
             let expected = stamp == 2 ? ["en", "fr", "zh-Hans"] : []
             #expect(client.installations.flatMap { $0.strings("languages") } == expected)
-            #expect(LanguagePicker.options(in: local.language).map(\.title) == ["跟随系统", "English", "简体中文"])
-            #expect(LanguagePicker.options(in: peer.language).map(\.title) == ["System", "English", "简体中文"])
+            #expect(LanguagePicker.options(in: local.language).map(\.title) == interfaceNames)
+            #expect(LanguagePicker.options(in: peer.language).map(\.title) == interfaceNames)
             #expect(local.language == .simplifiedChinese && peer.language == .english)
         }
     }

@@ -336,14 +336,14 @@ struct ComponentApprovalSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Label(ccText("Review operation", "复核操作"), systemImage: "checkmark.shield")
+            Label(L10n.text("Review operation"), systemImage: "checkmark.shield")
                 .desktopUIFont(.body, weight: .semibold)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.vertical, 14)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let project { ReviewField(title: ccText("Project", "项目"), value: project) }
+                    if let project { ReviewField(title: L10n.text("Project"), value: project) }
                     let fields = OperationReview(summary: summary, detail: detail)
                     if let fields {
                         if let operationTitle, operationTitle.matches(fields) {
@@ -469,8 +469,8 @@ enum ActivitySection: CaseIterable {
 
     var title: String {
         switch self {
-        case .verify: ccText("Check the result", "需核对结果")
-        case .review: ccText("Needs attention", "待处理")
+        case .verify: L10n.text("Check the result")
+        case .review: L10n.text("Needs attention")
         case .running: L10n.text("In progress")
         case .history: L10n.text("Chats")
         }
@@ -586,12 +586,12 @@ struct ComponentReceipts: View {
                 Button(L10n.text("Cancel run")) { Task { await inbox?.cancelModel(row) } }
                     .disabled(inbox?.busy == true)
             } else {
-                Button(ccText("Check status", "核对状态")) { Task { await inbox?.reload() } }
+                Button(L10n.text("Check status", id: "componentReceipts.checkStatus")) { Task { await inbox?.reload() } }
                     .disabled(inbox?.busy == true)
                     .accessibilityIdentifier("check-receipt-status")
             }
             if row.status == .unknown {
-                DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                DisclosureGroup(L10n.text("Receipt ID")) {
                     Text(verbatim: row.id.uuidString).desktopCodeFont().textSelection(.enabled)
                 }
             } else if row.summary != row.operation && !row.needsReview {
@@ -624,7 +624,7 @@ struct ComponentReceipts: View {
     // Activity carries the time of the request, not a completion timestamp.
     private func requestTime(_ date: Date) -> some View {
         let time = date.formatted(.dateTime.year().month().day().hour().minute().second().locale(L10n.locale))
-        return Text(verbatim: ccText("Requested at ", "请求时间　") + time)
+        return Text(verbatim: L10n.text("Requested at ") + time)
             .desktopUIFont(.callout).foregroundStyle(ReviewSecondary())
     }
 

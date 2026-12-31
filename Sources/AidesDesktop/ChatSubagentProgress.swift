@@ -52,54 +52,51 @@ struct ChatSubagentProgress: View {
 
     static func summary(_ agents: [SubagentProgress], replyRunning: Bool = false) -> String {
         let count = agents.count
-        var parts = [ccText(count == 1 ? "1 subtask" : "\(count) subtasks", "\(count) 项子任务")]
+        var parts = [L10n.plural("chatSubagentProgress.subtasks", count: count)]
         for stage in [SubagentProgress.Stage.running, .queued, .completed, .failed, .timedOut, .cancelled] {
             let n = agents.filter { $0.stage == stage }.count
             guard n > 0 else { continue }
             switch stage {
-            case .running: parts.append(ccText("\(n) running", "\(n) 项进行中"))
-            case .queued: parts.append(ccText("\(n) queued", "\(n) 项排队中"))
-            case .completed: parts.append(ccText("\(n) completed", "\(n) 项完成"))
-            case .failed: parts.append(ccText("\(n) failed", "\(n) 项失败"))
-            case .timedOut: parts.append(ccText("\(n) timed out", "\(n) 项超时"))
+            case .running: parts.append(L10n.text("\(n) running"))
+            case .queued: parts.append(L10n.text("\(n) queued"))
+            case .completed: parts.append(L10n.text("\(n) completed"))
+            case .failed: parts.append(L10n.text("\(n) failed"))
+            case .timedOut: parts.append(L10n.text("\(n) timed out"))
             case .cancelled:
                 let sent = agents.filter { $0.stage == .cancelled && $0.sentToCloud == true }.count
-                if n > sent { parts.append(ccText("\(n - sent) cancelled", "\(n - sent) 项已取消")) }
-                if sent > 0 { parts.append(ccText("stopped waiting for \(sent)", "\(sent) 项已停止等待")) }
+                if n > sent { parts.append(L10n.text("\(n - sent) cancelled")) }
+                if sent > 0 { parts.append(L10n.text("stopped waiting for \(sent)")) }
             }
         }
-        let counts = parts.joined(separator: ccText(", ", "，"))
+        let counts = parts.joined(separator: L10n.text(", ", id: "summary.separator"))
         guard replyRunning && agents.allSatisfy(\.isFinished) else { return counts }
-        return ccText("Generating your reply… ", "正在生成回复… ") + counts
+        return L10n.text("Generating your reply… ") + counts
     }
 
     static func title(_ agent: SubagentProgress, originalMessages: Bool = false) -> String {
-        let route = agent.local ? ccText("Local", "本机") : ccText("Cloud", "云端")
+        let route = agent.local ? L10n.text("Local", id: "chatSubagentProgress.local") : L10n.text("Cloud")
         // Assignment and source order are independent. Keep each source noun
         // and its number together even in a narrow, large-type transcript.
         if let index = agent.sourceOrdinal {
             switch agent.source {
             case .message:
-                return ccText("Subtask \(agent.ordinal), material\u{00A0}\(index) in this message (\(route))",
-                              "第 \(agent.ordinal) 项　本条消息中的材\u{2060}料\u{00A0}\(index)（\(route)）")
+                return L10n.text("Subtask \(agent.ordinal), material\u{00A0}\(index) in this message (\(route))")
             case .document:
                 if originalMessages {
-                    return ccText("Subtask \(agent.ordinal), original\u{00A0}S\(index) (\(route))",
-                                  "第 \(agent.ordinal) 项　原\u{2060}文\u{00A0}S\(index)（\(route)）")
+                    return L10n.text("Subtask \(agent.ordinal), original\u{00A0}S\(index) (\(route))")
                 }
-                return ccText("Subtask \(agent.ordinal), selected document\u{00A0}\(index) (\(route))",
-                              "第 \(agent.ordinal) 项　所选文\u{2060}档\u{00A0}\(index)（\(route)）")
+                return L10n.text("Subtask \(agent.ordinal), selected document\u{00A0}\(index) (\(route))")
             default: break
             }
         }
         let source = switch agent.source {
-        case .message: ccText("Message", "本条消息")
-        case .document: ccText("Document", "文档")
-        case .component: ccText("Component", "组件")
-        case .tasks: ccText("Tasks", "任务")
-        case .notes: ccText("Notes", "笔记")
+        case .message: L10n.text("Message", id: "chatSubagentProgress.message")
+        case .document: L10n.text("Document")
+        case .component: L10n.text("Component")
+        case .tasks: L10n.text("Tasks")
+        case .notes: L10n.text("Notes")
         }
-        return ccText("Subtask \(agent.ordinal), \(source) (\(route))", "第 \(agent.ordinal) 项　\(source)（\(route)）")
+        return L10n.text("Subtask \(agent.ordinal), \(source) (\(route))")
     }
 
     static func status(_ agent: SubagentProgress) -> String {
@@ -107,52 +104,48 @@ struct ChatSubagentProgress: View {
         case .queued: L10n.text("Queued")
         case .running:
             switch agent.continuation {
-            case .page: ccText("Checking the next page", "正在核对下一页")
-            case .followUp: ccText("Asking the model a follow-up", "正在向模型追问")
+            case .page: L10n.text("Checking the next page")
+            case .followUp: L10n.text("Asking the model a follow-up")
             case nil: L10n.text("In progress")
             }
-        case .completed: ccText("Completed", "已完成")
+        case .completed: L10n.text("Completed")
         case .failed:
             switch agent.failure {
-            case .unverified: ccText("Couldn’t verify the citation", "引文未能核实")
-            case .missingSource: ccText("No material available", "没有可用材料")
-            case .request: ccText("Request didn’t complete", "请求未完成")
+            case .unverified: L10n.text("Couldn’t verify the citation")
+            case .missingSource: L10n.text("No material available")
+            case .request: L10n.text("Request didn’t complete")
             case nil: L10n.text("Failed")
             }
-        case .timedOut: ccText("Timed out", "已超时")
+        case .timedOut: L10n.text("Timed out")
         case .cancelled:
-            agent.sentToCloud == true ? ccText("Stopped waiting", "已停止等待") : ccText("Cancelled", "已取消")
+            agent.sentToCloud == true ? L10n.text("Stopped waiting") : L10n.text("Cancelled")
         }
-        return ccText("Round \(agent.round), ", "第 \(agent.round) 轮，") + label
+        return L10n.text("Round \(agent.round), ") + label
     }
 
     static func stopNotice(_ agent: SubagentProgress, subscriptionOnly: Bool = false) -> String? {
         guard agent.stage == .cancelled, agent.sentToCloud == true else { return nil }
         if subscriptionOnly {
-            return ccText(
-                "The host stopped waiting for this result. The request was already sent and may still count toward your subscription limit.",
-                "主机已停止等待此项结果。已发出的请求仍可能占用订阅额度。")
+            return L10n.text("The host stopped waiting for this result. The request was already sent and may still count toward your subscription limit.")
         }
-        return ccText(
-            "The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.",
-            "主机已停止等待此项结果。请求已发出，仍可能占用额度或产生费用。")
+        return L10n.text("The host stopped waiting for this result. The request was already sent and may still count toward your plan’s usage limit or incur charges.")
     }
 
     static func stopLabel(_ agent: SubagentProgress, stopping: Bool) -> String {
-        stopping ? ccText("Stopping #\(agent.ordinal)…", "正在停止第 \(agent.ordinal) 项…")
-                 : ccText("Stop #\(agent.ordinal)", "停止第 \(agent.ordinal) 项")
+        stopping ? L10n.text("Stopping #\(agent.ordinal)…")
+                 : L10n.text("Stop #\(agent.ordinal)")
     }
 
     /// Per-worker totals come from the host ledger. They do not include
     /// other workers, planning or the main reply. A missing count is not 0.
     static func usage(_ agent: SubagentProgress) -> String? {
         guard agent.continuing, let calls = agent.modelCalls else { return nil }
-        let input = agent.inputTokens.map(String.init) ?? ccText("unknown", "未知")
-        let output = agent.outputTokens.map(String.init) ?? ccText("unknown", "未知")
-        let count = ccText(calls == 1 ? "1 model request" : "\(calls) model requests", "累计请求模型 \(calls) 次")
-        let usage = count + "\n" + ccText("Tokens in \(input), out \(output)", "词元输入 \(input)，输出 \(output)")
+        let input = agent.inputTokens.map(String.init) ?? L10n.text("unknown")
+        let output = agent.outputTokens.map(String.init) ?? L10n.text("unknown")
+        let count = L10n.plural("chatSubagentProgress.modelRequests", count: calls)
+        let usage = count + "\n" + L10n.text("Tokens in \(input), out \(output)")
         guard !agent.local, calls > 0 else { return usage }
-        return usage + "\n" + ccText("Actual charges or plan usage unknown", "实际费用或额度扣减未知")
+        return usage + "\n" + L10n.text("Actual charges or plan usage unknown")
     }
 
     var body: some View {
@@ -227,7 +220,7 @@ struct ChatSubagentProgress: View {
 
     private func timedStatus(_ agent: SubagentProgress, _ start: Date, _ end: Date) -> some View {
         let seconds = max(0, Int(end.timeIntervalSince(start)))
-        let elapsed = ccText(" (\(seconds)s)", "（用\u{2060}时\u{00A0}\(seconds)\u{00A0}秒）")
+        let elapsed = L10n.text(" (\(seconds)s)")
         return Text(verbatim: Self.status(agent) + elapsed).monospacedDigit()
     }
 }

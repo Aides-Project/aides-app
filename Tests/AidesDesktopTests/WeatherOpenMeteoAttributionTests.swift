@@ -66,19 +66,17 @@ final class WeatherOpenMeteoAttributionTests: XCTestCase {
 
     func testBothSurfacesUseOnlyFixedLinksForLiveCachedAndStaleData() async throws {
         let client = await client()
-        // Exercise the active application language and both explicit display
-        // languages, even on machines that only ever run tests in one locale.
-        let current = DesktopLocalization.shared.language.resolved
-        for language in [AppLanguage.system, .english, .simplifiedChinese] {
-            let preferences = language == .system ? nil : [language.rawValue]
-            let page = try ComponentPage(content, preferences: preferences)
-            let resolved = language == .system ? current : language
-            let expected = resolved == .simplifiedChinese ? "数据整理自 Open-Meteo" : "Adapted from Open-Meteo"
+        // Legacy credit pages contain only English and Simplified Chinese.
+        // Use the matched page language even on a device with another UI.
+        for language in [nil] + AppLanguage.allCases.map(Optional.some) {
+            let page = try ComponentPage(content, preferences: language.map { [$0.rawValue] })
+            let resolved = language ?? DesktopLocalization.shared.language
+            let expected = resolved.legacyCatalogTag == "zh" ? "数据整理自 Open-Meteo" : "Adapted from Open-Meteo"
             for kind in ["view", "widget"] {
                 for state in ["live", "cached", "stale"] {
                     let data = reading.updating("cacheState", .string(state)).updating("url", .string("https://example.invalid/"))
                     let credit = try XCTUnwrap(Credit(client: client, binding: binding(kind), page: page, data: ["forecast": data]))
-                    XCTAssertEqual(credit.sourceLabel, expected, "\(language.rawValue) \(kind) \(state)")
+                    XCTAssertEqual(credit.sourceLabel, expected, "\(resolved.rawValue) \(kind) \(state)")
                     XCTAssertEqual(Credit.source.absoluteString, "https://open-meteo.com/")
                     XCTAssertEqual(Credit.license.absoluteString, "https://creativecommons.org/licenses/by/4.0/")
                 }

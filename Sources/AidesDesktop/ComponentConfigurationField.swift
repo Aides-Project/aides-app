@@ -69,12 +69,16 @@ struct ComponentConfigurationField: Identifiable {
         }
     }
 
-    @MainActor func textValue(_ text: String) -> ComponentJSON? {
+    @MainActor func textValue(_ text: String, locale: Locale = L10n.locale) -> ComponentJSON? {
         if text.isEmpty { return explicitEmpty }
-        if spec.text("format") == "decimal", let separator = Locale.current.decimalSeparator, separator != "." {
-            return .string(text.replacingOccurrences(of: separator, with: "."))
-        }
-        return .string(text)
+        guard spec.text("format") == "decimal" else { return .string(text) }
+        return .string(ComponentNumberFormat(locale: locale).storedDecimal(text))
+    }
+
+    func displayedText(_ value: ComponentJSON?, locale: Locale) -> String {
+        let raw = value?.stringValue ?? ""
+        guard spec.text("format") == "decimal" else { return raw }
+        return ComponentNumberFormat(locale: locale).displayedDecimal(raw)
     }
 
     static func optionName(_ item: ComponentJSON) -> String {
@@ -82,20 +86,23 @@ struct ComponentConfigurationField: Identifiable {
         item.stringValue?.trimmed.isEmpty == true ? item.prettyJSON : item.printable
     }
 
-    var limits: String? {
+    func limits(locale: Locale) -> String? {
         switch spec.text("type") {
         case "integer", "number":
-            let lo = spec["minimum"]?.printable, hi = spec["maximum"]?.printable
+            let format = ComponentNumberFormat(locale: locale)
+            let lo = spec["minimum"].map { format.display($0.printable) }
+            let hi = spec["maximum"].map { format.display($0.printable) }
             if let lo, let hi { return "\(lo) – \(hi)" }
             if let lo { return "≥ \(lo)" }
             if let hi { return "≤ \(hi)" }
         case "array":
             let lo = spec["minItems"]?.intValue ?? 0
             if let hi = spec["maxItems"]?.intValue {
-                if lo > 0 { return ccText("\(lo)–\(hi) items", "\(lo)–\(hi) 项") }
-                return ccText("Up to \(hi) items", "最多 \(hi) 项")
+                if lo == hi { return L10n.plural("componentConfigurationList.items", count: hi) }
+                if lo > 0 { return L10n.text("\(lo)–\(hi) items") }
+                return L10n.plural("componentConfigurationList.maximum", count: hi)
             }
-            if lo > 0 { return ccText("At least \(lo) items", "至少 \(lo) 项") }
+            if lo > 0 { return L10n.plural("componentConfigurationList.minimum", count: lo) }
         default: break
         }
         return nil
@@ -103,7 +110,7 @@ struct ComponentConfigurationField: Identifiable {
 
     /// Presentation feedback only. The host still checks the entire draft.
     func invalidValue(_ value: ComponentJSON) -> String? {
-        let invalid = ccText("Invalid value. Edit this field.", "值无效，请修改。")
+        let invalid = L10n.text("Invalid value. Edit this field.")
         switch spec.text("type") {
         case "integer", "number":
             guard case let .number(n) = value else { return PageField.Issue.number.message }
@@ -117,11 +124,11 @@ struct ComponentConfigurationField: Identifiable {
                 else { return PageField.Issue.date.message }
             }
             if string.count < (spec["minLength"]?.intValue ?? 0) || string.count > (spec["maxLength"]?.intValue ?? 524288) {
-                return ccText("Check the text length.", "请检查文字长度。")
+                return L10n.text("Check the text length.")
             }
             if spec.text("format") == "decimal" {
                 let node = spec.updating("type", .string("decimal"))
-                if PageField.canonical(string, node: node, locale: Locale(identifier: "en_US_POSIX")) != value {
+                if PageField.protocolNumber(string, node: node) != value {
                     return PageField.Issue.decimal(spec["scale"]?.intValue ?? 8).message
                 }
             }
@@ -129,7 +136,7 @@ struct ComponentConfigurationField: Identifiable {
         case "array":
             guard let list = value.arrayValue else { return invalid }
             if list.count < (spec["minItems"]?.intValue ?? 0) || list.count > (spec["maxItems"]?.intValue ?? 10000) {
-                return ccText("Check the number of items.", "请调整项目数量。")
+                return L10n.text("Check the number of items.")
             }
         default: break
         }

@@ -182,7 +182,7 @@ private struct WidgetMoveGrip: ViewModifier {
                     .frame(width: 14, height: 40)
                     .background(palette.surface.color, in: .capsule)
                     .contentShape(.rect)
-                    .help(ccText("Drag to move", "拖动以移动"))
+                    .help(L10n.text("Drag to move"))
                     .accessibilityHidden(true)
             }
         }

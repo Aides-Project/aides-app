@@ -20,20 +20,20 @@ struct CenterSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ManagementSidebarHeader(title: ccText("Components", "组件"), identifier: "component-center",
+            ManagementSidebarHeader(title: L10n.text("Components"), identifier: "component-center",
                                     back: { dismiss() }) {
                 CenterSearch(width: width, focusToken: focusToken, submit: closeOverlay, escape: escape)
             }
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
-                        row(.discover, "safari", ccText("Discover", "发现"))
-                        row(.all, "square.grid.2x2", ccText("All Components", "全部组件"))
-                        heading(ccText("Workspace", "工作区"))
-                        row(.installed, "shippingbox", ccText("Installed", "已安装"), count: model.connected ? model.client.installations.count : 0)
-                        row(.updates, "arrow.up.circle", ccText("Available Updates", "可用更新"), count: model.connected ? model.updates.count : 0)
+                        row(.discover, "safari", L10n.text("Discover"))
+                        row(.all, "square.grid.2x2", L10n.text("All Components"))
+                        heading(L10n.text("Workspace"))
+                        row(.installed, "shippingbox", L10n.text("Installed"), count: model.connected ? model.client.installations.count : 0)
+                        row(.updates, "arrow.up.circle", L10n.text("Available Updates"), count: model.connected ? model.updates.count : 0)
                         if model.connected && !model.categories.isEmpty {
-                            heading(ccText("Categories", "分类"))
+                            heading(L10n.text("Categories"))
                             ForEach(model.categories, id: \.self) { category in
                                 row(.category(category), categoryIcon(category), ccCategory(category))
                             }
@@ -90,7 +90,7 @@ struct CenterSidebar: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if count > 0 {
-                Text(count.formatted())
+                Text(count.formatted(.number.locale(L10n.locale)))
                     .desktopUIFont(.caption, weight: badge ? .semibold : .regular, monospacedDigit: true)
                     .foregroundStyle(badge ? palette.link : palette.text.color)
                     .padding(.horizontal, badge ? 4 : 0)
@@ -134,8 +134,8 @@ struct CenterSidebar: View {
                 Image(systemName: "chevron.right").desktopUIFont(.caption2).accessibilityHidden(true)
             }
         }
-        .help(ccText("Workspace and Sources", "工作区与数据来源") + "\n" + model.hostName)
-        .accessibilityHint(ccText("Workspace and Sources", "工作区与数据来源"))
+        .help(L10n.text("Workspace and Sources") + "\n" + model.hostName)
+        .accessibilityHint(L10n.text("Workspace and Sources"))
         .accessibilityIdentifier("component-center-host")
     }
 }

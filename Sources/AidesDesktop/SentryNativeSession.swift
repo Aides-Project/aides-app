@@ -31,7 +31,7 @@ final class SentryNativeSession {
     var deadline: Date { lease.deadline(in:client) }
     var busy: Bool { work != nil }
     var locked: Bool { busy || pending != nil || !current }
-    var chinese: Bool { page.copy.languages.first { ["en","zh-Hans"].contains($0) } == "zh-Hans" }
+    var language: AppLanguage { page.copy.controlLanguage }
 
     init?(client: ComponentClient, binding: ComponentJSON, page: ComponentPage, connected: @escaping () -> Bool,
           linksFor: @escaping (ComponentJSON,ComponentJSON,ComponentJSON) -> ComponentServiceLinks?) {

@@ -152,24 +152,22 @@ struct WidgetGalleryCatalog {
             return
         }
         if incomplete {
-            problem = ccText("Some widget definitions could not be verified. Reload the gallery.",
-                             "部分小组件定义未能核实，请重新载入。")
+            problem = L10n.text("Some widget definitions could not be verified. Reload the gallery.")
         }
         guard entries.isEmpty, problem == nil else { return }
         canJoin = candidates.contains { AreaComponentActivation.canAdd(client: client, item: $0) }
         if installed.isEmpty {
-            emptyText = ccText("No components are installed in this workspace.", "此工作区尚未安装组件。")
+            emptyText = L10n.text("No components are installed in this workspace.")
         } else if canJoin && client.members.isEmpty {
-            emptyText = ccText("Add a component with widgets to this Area.", "请先在此领域添加带小组件的组件。")
+            emptyText = L10n.text("Add a component with widgets to this Area.")
         } else if canJoin {
-            emptyText = ccText("None of the components in this Area include widgets.", "此领域的组件都没有小组件。")
+            emptyText = L10n.text("None of the components in this Area include widgets.")
         } else if !candidates.isEmpty {
             problem = ComponentClient.hostUpdateHint
         } else if unavailable {
-            emptyText = ccText("No widgets are available. Check installed components in Component Center.",
-                               "暂无可用的小组件，请在组件中心检查已安装的组件。")
+            emptyText = L10n.text("No widgets are available. Check installed components in Component Center.")
         } else {
-            emptyText = ccText("Installed components do not include widgets.", "已安装的组件都没有小组件。")
+            emptyText = L10n.text("Installed components do not include widgets.")
         }
     }
 

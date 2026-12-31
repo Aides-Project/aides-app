@@ -7,7 +7,7 @@ import SwiftUI
 struct LarkNativePanel: View {
     let access: LarkNativeAccess
     let selection: LarkSelection
-    let chinese: Bool
+    let language: AppLanguage
     let perform: (LarkRequest) -> Void
 
     @ViewState private var selected = ""
@@ -23,33 +23,33 @@ struct LarkNativePanel: View {
     @ViewState private var composing = false
     @ViewState private var creating = false
 
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var row: ComponentJSON? { selection.rows.first { $0.fieldID == selected } }
     private var region: String {
-        access.source == "feishu" ? label("Feishu (Mainland China)","飞书（中国大陆）") : label("Lark (International)","Lark（国际版）")
+        access.source == "feishu" ? L10n.text("Feishu (Mainland China)", language: language)
+            : L10n.text("Lark (International)", language: language)
     }
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(verbatim:region).desktopUIFont(.headline)
-            NativePanelFact(label("Account","账号"), access.accountLabel)
+            NativePanelFact(L10n.text("Account", id: "component.forms.account", language: language), access.accountLabel)
             if composing {
-                NativePanelFact(label("Folder","文件夹"), access.resource)
+                NativePanelFact(L10n.text("Folder", language: language), access.resource)
             } else {
-                DisclosureGroup(label("Source details","来源详情")) {
-                    NativePanelFact(label("Account ID","账号 ID"), access.accountID)
-                    NativePanelFact(label("Folder","文件夹"), access.resource)
+                DisclosureGroup(L10n.text("Source details", language: language)) {
+                    NativePanelFact(L10n.text("Account ID", language: language), access.accountID)
+                    NativePanelFact(L10n.text("Folder", language: language), access.resource)
                 }.textSelection(.enabled)
             }
             metadata
             if selection.ready {
                 if composing {
-                    LarkWriteEditor(selection:selection,row:row,creating:creating,chinese:chinese,
+                    LarkWriteEditor(selection:selection,row:row,creating:creating,language:language,
                                     perform:perform,cancel:{ composing = false })
                 } else {
                     if filterChanged {
-                        Text(label("Apply your filter or restore the original value before editing.",
-                                   "请先应用筛选条件或恢复原值，再进行编辑。")).foregroundStyle(DesktopSecondary())
+                        Text(L10n.text("Apply your filter or restore the original value before editing.", language: language))
+                            .foregroundStyle(DesktopSecondary())
                     } else {
                         pagination
                     }
@@ -59,11 +59,11 @@ struct LarkNativePanel: View {
                 }
             } else if LarkNativeAccess.writes.contains(selection.operation) {
                 if selection.verified {
-                    Label(label("Verified by reading back the change","已回读并核实变更"),systemImage:"checkmark.circle")
+                    Label(L10n.text("Verified by reading back the change", language: language),systemImage:"checkmark.circle")
                     Text(verbatim:selection.result.fieldID)
                 } else {
-                    Text(label("Check the original before trying again. The change could not be verified.",
-                               "无法核实变更，请先在原件中对账，再决定是否重新操作。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Check the original before trying again. The change could not be verified.", language: language))
+                        .foregroundStyle(DesktopWarning())
                 }
             }
         }
@@ -82,19 +82,24 @@ struct LarkNativePanel: View {
         }
         if !path.isEmpty { Text(verbatim:path.joined(separator:" › ")) }
         if !result.text("revision").isEmpty {
-            NativePanelFact(label("Document","文档"), result.text("document"))
-            NativePanelFact(label("Revision","修订"), result.text("revision"))
+            NativePanelFact(L10n.text("Document", language: language), result.text("document"))
+            NativePanelFact(L10n.text("Revision", id: "component.lark.revision", language: language), result.text("revision"))
         }
         let state = switch result.text("status") {
-        case "empty": label("No matches on this page","本页没有匹配项")
-        case "partial": label("Partial results","部分结果")
-        case "offline": label("Offline. Reconnect and search again.","离线，请重新连接后检索。")
+        case "empty": L10n.text("No matches on this page", language: language)
+        case "partial": L10n.text("Partial results", language: language)
+        case "offline": L10n.text("Offline. Reconnect and search again.", language: language)
         case "rateLimited":
-            label("Rate limited. Retry after ","已限流，请在 ") + (result["retryAfter"]?.printable ?? "—") + label(" seconds."," 秒后重试。")
+            if let seconds = result["retryAfter"]?.intValue {
+                L10n.plural("component.lark.retryAfter", count: seconds, language: language)
+            } else {
+                L10n.text("Rate limited. Retry after \(result["retryAfter"]?.printable ?? "—") seconds.",
+                    id: "component.lark.retryAfterUnavailable", language: language)
+            }
         default: ""
         }
         if !state.isEmpty { Text(verbatim: state).desktopUIFont(.callout) }
-        NativePanelFact(label("As of","更新时间"), result.text("asOf"))
+        NativePanelFact(L10n.text("As of", id: "component.forms.asOf", language: language), result.text("asOf"))
     }
 
     @ViewBuilder private var pagination: some View {
@@ -102,28 +107,29 @@ struct LarkNativePanel: View {
         let next = selection.turn(to:selection.page + 1)
         if previous != nil || next != nil {
             NativePanelActions {
-                if let previous { send(previous,label("Previous","上一页")) }
-                Text(verbatim:label("Page ","第 ") + String(selection.page) + label(""," 页"))
-                if let next { send(next,label("Next","下一页")) }
+                if let previous { send(previous,L10n.text("Previous", id: "component.forms.previousPage", language: language)) }
+                Text(verbatim:L10n.text("Page \(selection.page.formatted(.number.locale(language.resolved.locale)))",
+                    id: "component.forms.page", language: language))
+                if let next { send(next,L10n.text("Next", id: "component.forms.nextPage", language: language)) }
             }
         }
     }
 
     @ViewBuilder private var navigate: some View {
         let title = switch selection.operation {
-        case "search": label("Document or Base","文档或多维表格")
-        case "tables": label("Table","数据表")
-        case "views": label("View","视图")
-        default: label("Field","字段")
+        case "search": L10n.text("Document or Base", language: language)
+        case "tables": L10n.text("Table", id: "component.lark.table", language: language)
+        case "views": L10n.text("View", id: "component.lark.view", language: language)
+        default: L10n.text("Field", id: "component.lark.field", language: language)
         }
         picker(title,selection.rows)
         if let row, let route = selection.open(row) {
             let name = switch route.operation {
-            case "blocks": label("Read document blocks","阅读文档块")
-            case "tables": label("Load tables","读取数据表")
-            case "views": label("Load views","读取视图")
-            case "fields": label("Load visible fields","读取可见字段")
-            default: label("Read records","读取记录")
+            case "blocks": L10n.text("Read document blocks", language: language)
+            case "tables": L10n.text("Load tables", language: language)
+            case "views": L10n.text("Load views", language: language)
+            case "fields": L10n.text("Load visible fields", language: language)
+            default: L10n.text("Read records", language: language)
             }
             send(route,name)
         }
@@ -131,7 +137,7 @@ struct LarkNativePanel: View {
 
     private func picker(_ title: String, _ rows: [ComponentJSON]) -> some View {
         DesktopPicker(title, selection: $selected, options: [
-            DesktopOption("", label("Choose…","请选择…"))
+            DesktopOption("", L10n.text("Choose…", id: "component.forms.chooseOption", language: language))
         ] + rows.map { DesktopOption($0.fieldID, $0.text("title"), detail: $0.fieldID) })
         .accessibilityIdentifier("lark-select-" + selection.operation)
     }
@@ -140,58 +146,61 @@ struct LarkNativePanel: View {
         if access.allowed.contains(route.operation) {
             Button(title) { perform(route) }.accessibilityIdentifier("lark-" + route.operation)
         } else {
-            Text(label("Enable this action for the selected account and area to continue.",
-                       "请在当前账号和领域中启用此操作后继续。")).foregroundStyle(DesktopSecondary())
+            Text(L10n.text("Enable this action for the selected account and area to continue.", language: language))
+                .foregroundStyle(DesktopSecondary())
         }
     }
 
     @ViewBuilder private var document: some View {
         if !selection.input.text("block").isEmpty { Text(verbatim:selection.input.text("block")) }
-        TextField(label("Block ID","文档块 ID"),text:filterBinding).desktopInput()
+        TextField(L10n.text("Block ID", language: language),text:filterBinding).desktopInput()
         if let focus = selection.filter(filter) {
-            send(focus,filter.isEmpty ? label("Read from the start","从头阅读") : label("Locate block","定位文档块"))
+            send(focus,filter.isEmpty ? L10n.text("Read from the start", language: language)
+                : L10n.text("Locate block", language: language))
         }
         if access.allowed.contains("append") {
-            Button(label("Append a paragraph…","追加段落…")) { composing = true }
+            Button(L10n.text("Append a paragraph…", language: language)) { composing = true }
                 .disabled(filterChanged)
         } else {
-            Text(label("Read-only document","文档只读")).foregroundStyle(DesktopSecondary())
+            Text(L10n.text("Read-only document", language: language)).foregroundStyle(DesktopSecondary())
         }
     }
 
     @ViewBuilder private var records: some View {
-        if let reload = selection.reloadFields() { send(reload,label("Choose another field","重新选择字段")) }
+        if let reload = selection.reloadFields() { send(reload,L10n.text("Choose another field", language: language)) }
         if selection.currentSchema, let column = selection.column {
             if !selection.input.text("query").isEmpty {
-                NativePanelFact(label("Filter","筛选"), selection.input.text("query"))
+                NativePanelFact(L10n.text("Filter", id: "component.lark.filter", language: language), selection.input.text("query"))
             }
-            TextField(label("Filter by title or cell","按标题或单元格筛选"),text:filterBinding).desktopInput()
+            TextField(L10n.text("Filter by title or cell", language: language),text:filterBinding).desktopInput()
             if let search = selection.filter(filter) {
-                send(search,filter.isEmpty ? label("Clear filter and reload","清除筛选并刷新") : label("Apply filter","应用筛选"))
+                send(search,filter.isEmpty ? L10n.text("Clear filter and reload", language: language)
+                    : L10n.text("Apply filter", language: language))
             }
             if column.editable && !filterChanged {
                 if access.allowed.contains("create") {
-                    Button(label("New record…","新增记录…")) { selected = ""; creating = true; composing = true }
+                    Button(L10n.text("New record…",
+                        id: "component.lark.newRecord", language: language)) { selected = ""; creating = true; composing = true }
                 }
                 let editable = selection.rows.filter(selection.editable)
                 if access.allowed.contains("update"), !editable.isEmpty {
-                    picker(label("Record to edit","要修改的记录"),editable)
+                    picker(L10n.text("Record to edit", language: language),editable)
                     if let row, selection.editable(row) {
                         Text(verbatim:row.text("before"))
-                        Button(label("Edit this cell…","修改此单元格…")) { creating = false; composing = true }
+                        Button(L10n.text("Edit this cell…", language: language)) { creating = false; composing = true }
                     }
                 } else if !access.allowed.contains("update") {
-                    Text(label("To edit cells, enable updates for this account and area.",
-                               "如需编辑单元格，请在此账号和领域启用更新操作。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("To edit cells, enable updates for this account and area.", language: language))
+                        .foregroundStyle(DesktopSecondary())
                 } else if !selection.rows.isEmpty {
-                    Text(label("No editable records on this page.","本页无可修改记录。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("No editable records on this page.", language: language)).foregroundStyle(DesktopSecondary())
                 }
             } else if !column.editable {
-                Text(label("Read-only field","字段只读")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Read-only field", language: language)).foregroundStyle(DesktopSecondary())
             }
         } else {
-            Text(label("The field or view changed. Reload the fields and select again.",
-                       "字段或视图已变化，请重新读取并选择字段。")).foregroundStyle(DesktopWarning())
+            Text(L10n.text("The field or view changed. Reload the fields and select again.", language: language))
+                .foregroundStyle(DesktopWarning())
         }
     }
 }

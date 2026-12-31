@@ -8,15 +8,44 @@ import Testing
 struct MastoNativeSessionTests {
     typealias J = ComponentJSON
 
-    @Test(arguments: [false, true])
-    func audiencesAndUnverifiedOutcomesRemainExplicit(_ chinese: Bool) {
-        let words = MastoNativeWords(chinese: chinese)
+    @Test(arguments: [AppLanguage.english, .simplifiedChinese])
+    func audiencesAndUnverifiedOutcomesRemainExplicit(_ language: AppLanguage) {
+        let words = MastoNativeWords(language: language)
+        let chinese = language == .simplifiedChinese
         let choices = ["private", "direct", "unlisted", "public"].map(words.audience)
         #expect(Set(choices).count == 4)
         #expect(choices.allSatisfy { !$0.contains("·") })
         #expect(choices[1].contains(chinese ? "无端到端加密" : "no end-to-end encryption"))
         #expect(choices[2].contains(chinese ? "仍公开" : "public on profile"))
         #expect(words.notice("unknown").contains(chinese ? "勿重发" : "Do not resend"))
+        #expect(words.retry(after: 1) == (chinese ? "请在 1 秒后重试。" : "Retry after 1 second."))
+        #expect(words.retry(after: 2) == (chinese ? "请在 2 秒后重试。" : "Retry after 2 seconds."))
+    }
+
+    @Test func changingDisplayLanguageKeepsTheReviewedDraftAndDoesNotSend() async throws {
+        let host = Host()
+        host.client.componentPreferences = ["en"]
+        let session = try await host.start()
+        session.edit(host.draft)
+        session.requestPreview()
+        try await approve(session)
+        let preview = try #require(session.preview)
+        let callCount = host.calls.count
+        #expect(host.commands.last?["input"]?["language"] == .string("en"))
+        #expect(MastoNativeWords.display(for: host.client).language == .english)
+
+        host.client.componentPreferences = ["zh-Hans"]
+        let translated = MastoNativeWords.display(for: host.client)
+        #expect(translated.audience(session.draft.visibility) == "关注者和被提及的账号")
+        #expect(session.current && session.draft == host.draft && session.draft.language == "en")
+        #expect(session.preview?.expiry == preview.expiry)
+        #expect(host.calls.count == callCount && host.published.isEmpty)
+        session.post()
+        try await settle(session)
+        #expect(host.commands.last?["input"]?["language"] == .string("en"))
+        #expect(host.commands.last?["input"]?["review"] == .string(host.token))
+        try await approve(session, allow: false)
+        #expect(host.published.isEmpty && session.draft == host.draft)
     }
 
     @MainActor final class Host {
@@ -316,8 +345,8 @@ extension MastoNativeSessionTests {
             }
             try await approve(session)
             let calls = host.calls.count
-            for chinese in [false,true] {
-                let words = MastoNativeWords(chinese:chinese)
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                let words = MastoNativeWords(language: language)
                 for theme in [ColorScheme.light,.dark] {
                     for width in [340,720] {
                         let panel = VStack(alignment:.leading) {
@@ -328,7 +357,7 @@ extension MastoNativeSessionTests {
                         .environment(\.desktopTypography,DesktopTypography(ui:width == 340 ? 20 : 13))
                         .environment(\.colorScheme,theme)
                         let rendered = try #require(ImageRenderer(content:panel).cgImage)
-                        print("Mastodon",mode,chinese ? "zh-Hans" : "en",theme,rendered.width,rendered.height)
+                        print("Mastodon",mode,language.rawValue,theme,rendered.width,rendered.height)
                         #expect(rendered.width == width)
                         #expect(rendered.height > 150)
                     }

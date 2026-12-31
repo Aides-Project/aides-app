@@ -62,7 +62,7 @@ struct ComponentPickerLocaleTests {
             return window
         }
         defer { for window in windows { window.close() } }
-        for language in [AppLanguage.english, .simplifiedChinese, .system, .english] {
+        for language in AppLanguage.allCases + [.english] {
             settings.language = language
             for _ in 0..<4 {
                 for window in windows { window.contentView?.layoutSubtreeIfNeeded() }

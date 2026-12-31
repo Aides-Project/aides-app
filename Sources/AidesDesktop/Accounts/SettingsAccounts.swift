@@ -21,7 +21,7 @@ struct SettingsAccounts: View {
                 .id(id).id(session)
         } else {
             ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash",
-                description: Text(ccText("Reconnect in Settings → Server to manage accounts.", "请在设置 → 服务器中重新连接后管理账户。")))
+                description: Text(L10n.text("Reconnect in Settings → Server to manage accounts.")))
         }
     }
 }

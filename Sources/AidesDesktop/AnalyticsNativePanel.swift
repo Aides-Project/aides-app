@@ -62,14 +62,12 @@ struct AnalyticsNativePanel: View {
                     if !Task.isCancelled { session.close() }
                 }
                 if reviewUnavailable {
-                    Text(ccText("Could not open access review. Reload the sources and try again.",
-                                "无法打开访问复核，请重新载入来源后重试。"))
+                    Text(L10n.text("Could not open access review. Reload the sources and try again."))
                         .foregroundStyle(DesktopWarning())
                     Button(L10n.text("Reload")) { reload = UUID() }.disabled(session.locked)
                 }
             } else if session != nil || failed {
-                Text(ccText("Check the connection and display permissions in Manage sources, then reload.",
-                            "请在管理来源中检查连接和展示权限，然后重新载入。"))
+                Text(L10n.text("Check the connection and display permissions in Manage sources, then reload."))
                 Button(L10n.text("Reload")) { reload = UUID() }
             } else { ProgressView().controlSize(.small) }
         }
@@ -120,8 +118,7 @@ struct AnalyticsNativeControls: View {
     private var ga: Bool { access.source == .ga4 }
     private var report: Bool { access.allowed.contains("report") }
     private var details: Bool { access.allowed.contains("details") }
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private var language: AppLanguage { page.copy.controlLanguage }
     private func selection(_ key: String) -> Binding<String> {
         Binding(get:{ session.fields.text(key) },set:{ session.set(key,to:$0) })
     }
@@ -134,12 +131,13 @@ struct AnalyticsNativeControls: View {
             if access.allowed.contains(access.source.directory) { button(access.source.directory) }
             if access.resources.isEmpty || (!report && !details) {
                 Text(page.localize("@l10n:page."+access.source.rawValue+".intro"))
-                Text(text("Allow the report or details and display access for the selected resource.",
-                          "请为选中的资源允许读取报表或明细，并授予展示权限。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.lookup("analytics.access.required", language: language)).foregroundStyle(DesktopSecondary())
             } else {
-                DesktopPicker(ga ? text("GA4 property","GA4 属性") : text("Site","站点"),
+                let resourceLabel = ga ? L10n.lookup("analytics.property", language: language)
+                                       : L10n.lookup("analytics.site", language: language)
+                DesktopPicker(resourceLabel,
                               selection: selection("resource"), options: [
-                    DesktopOption("", text("Choose…","请选择…"))
+                    DesktopOption("", L10n.lookup("analytics.choose", language: language))
                 ] + access.resources.map { DesktopOption($0, $0) })
                 .help(session.fields.text("resource"))
                 if access.resources.contains(session.fields.text("resource")) {
@@ -152,11 +150,11 @@ struct AnalyticsNativeControls: View {
             if session.busy { ProgressView().controlSize(.small) }
             if let problem = session.problem {
                 if problem == "denied" {
-                    Text(text("Permission denied.","权限已被拒绝。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.lookup("analytics.denied", language: language)).foregroundStyle(DesktopWarning())
                 } else if let issue = ExternalServiceState(rawValue:problem), issue != .unavailable {
                     Text(issue.message).foregroundStyle(DesktopWarning())
                 } else {
-                    Text(text("Check access, dates and the connection, then retry.","请核对权限、日期与连接后重试。"))
+                    Text(L10n.lookup("analytics.retryHint", language: language))
                         .foregroundStyle(DesktopWarning())
                 }
             }
@@ -182,40 +180,38 @@ struct AnalyticsNativeControls: View {
         VStack(alignment:.leading,spacing:10) {
             Text(page.localize("@l10n:page."+access.source.rawValue+".scope"))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DesktopPicker(text("Days per period","每期天数"), selection: selection("days"),
-                          options: ["7","14","28"].map { DesktopOption($0, $0) })
-            Toggle(text("Choose an end date","指定截止日期"),isOn:Binding(
+            DesktopPicker(L10n.lookup("analytics.daysPerPeriod", language: language), selection: selection("days"),
+                          options: [7, 14, 28].map { DesktopOption(String($0), $0.formatted(.number.locale(L10n.locale))) })
+            Toggle(L10n.lookup("analytics.chooseEndDate", language: language),isOn:Binding(
                 get:{ !session.fields.text("endDate").isEmpty },set:{ enabled in
                     let day = CivilDate.calendar.date(byAdding:.day,value:-3,to:.now) ?? .now
                     session.set("endDate",to:enabled ? CivilDate.key(day) : "")
                 })).toggleStyle(.switch)
             if let date = CivilDate.parse(session.fields.text("endDate")) {
-                DatePicker(text("Through","截至"),selection:Binding(get:{ date },
+                DatePicker(L10n.lookup("analytics.through", language: language),selection:Binding(get:{ date },
                     set:{ session.set("endDate",to:CivilDate.key($0)) }),displayedComponents:.date)
                     .environment(\.calendar,CivilDate.calendar)
-                    .environment(\.locale,Locale(identifier:chinese ? "zh-Hans":"en"))
+                    .environment(\.locale,L10n.locale)
             }
             if ga {
-                DesktopPicker(text("Traffic","流量"), selection: selection("traffic"), options: [
+                DesktopPicker(L10n.lookup("analytics.traffic", language: language), selection: selection("traffic"), options: [
                     .init("organic", "google / organic"),
-                    .init("all", text("All traffic","全部流量"))
+                    .init("all", L10n.lookup("analytics.allTraffic", language: language))
                 ])
             }
             if report && session.fields.text("keyword").isEmpty { button("report") }
             if details {
-                let label = text("Exact query for both periods (optional)","两期完全匹配的关键词（可选）")
+                let label = L10n.lookup("analytics.exactQueryOptional", language: language)
                 Text(label).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 TextField(label,text:selection("keyword")).accessibilityLabel(label)
                     .desktopInput()
                 if !session.fields.text("keyword").isEmpty {
                     if session.prepare("details") == nil {
-                        Text(text("Use up to 256 UTF-8 bytes without surrounding whitespace or control characters.",
-                                  "请勿使用首尾空白或控制字符，最多 256 个 UTF-8 字节。"))
+                        Text(L10n.lookup("analytics.queryHint", language: language))
                     }
-                    Button(text("Clear query","清除关键词")) { session.set("keyword",to:"") }
+                    Button(L10n.lookup("analytics.clearQuery", language: language)) { session.set("keyword",to:"") }
                 }
-                Text(text("Running details sends the query to Google Search Console.",
-                          "查询明细时会将关键词发送到 Google Search Console。"))
+                Text(L10n.lookup("analytics.queryNotice", language: language))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 button("details")
             }

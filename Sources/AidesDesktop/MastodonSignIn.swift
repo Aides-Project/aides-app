@@ -43,12 +43,11 @@ enum MastodonSignIn {
 
         var message: String {
             switch self {
-            case .instance: ccText("Check the public HTTPS address of your Mastodon server.", "请检查 Mastodon 实例的公共 HTTPS 地址。")
-            case .version: ccText("This connection requires Mastodon 4.3 or later.", "连接需要 Mastodon 4.3 或更高版本。")
-            case .metadata: ccText("Could not verify the instance’s sign-in endpoints. Ask its administrator to check OAuth discovery and S256 support.",
-                                   "无法验证实例的登录地址。请联系管理员检查 OAuth 服务发现和 S256 支持。")
-            case .scopes: ccText("This instance does not support the selected permissions. Review your selection.", "实例不支持所选权限，请检查权限选择。")
-            case .registration: ccText("Could not register Aides on this instance. Check whether app registration is allowed.", "无法在此实例注册 Aides，请确认实例是否允许应用注册。")
+            case .instance: L10n.text("Check the public HTTPS address of your Mastodon server.")
+            case .version: L10n.text("This connection requires Mastodon 4.3 or later.")
+            case .metadata: L10n.text("Could not verify the instance’s sign-in endpoints. Ask its administrator to check OAuth discovery and S256 support.")
+            case .scopes: L10n.text("This instance does not support the selected permissions. Review your selection.")
+            case .registration: L10n.text("Could not register Aides on this instance. Check whether app registration is allowed.")
             case .rateLimited: ExternalServiceState.rateLimited.message
             }
         }

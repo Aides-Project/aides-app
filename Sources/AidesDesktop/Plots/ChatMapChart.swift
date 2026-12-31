@@ -20,21 +20,20 @@ struct ChatMapChart: View {
         plot = ChatMapPlot(chart: context.chart, visibleIndices: context.visibleIndices)
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var route: Bool { context.chart.kind == .route }
     private var hint: String {
-        chinese ? "拖动平移，点按标记或用左右键选择地点。按住 Shift 和方向键平移。"
-            : "Drag to pan. Click a marker or use left and right arrows to select a place. Shift and arrows pan."
+        L10n.text("Drag to pan. Click a marker or use left and right arrows to select a place. Shift and arrows pan.", language: language)
     }
 
     private var readout: String {
         if let index = hover ?? context.selection.wrappedValue,
            let pin = plot?.pins.first(where: { $0.index == index }) {
             let name = context.pointName(pin.name, series: context.chart.points[index].series) ?? pin.name
-            return "\(index + 1)  \(name)\n\(pin.coordinate.latitude)°, \(pin.coordinate.longitude)°"
+            return "\(index + 1)  \(name)\n\(context.number(pin.coordinate.latitude))°, \(context.number(pin.coordinate.longitude))°"
         }
         let count = context.visibleIndices.count
-        return chinese ? "共 \(count) 个地点，北向上" : "\(count) " + (count == 1 ? "place" : "places") + ", north up"
+        return L10n.plural("plot.places", count: count, language: language)
     }
 
     var body: some View {
@@ -60,16 +59,15 @@ struct ChatMapChart: View {
                     }
                 }
                 Text(verbatim: route
-                     ? (chinese ? "离线示意图按给定的地点顺序直线连接，不用于导航。"
-                        : "This offline map connects stops in the supplied order with straight lines. Do not use for navigation.")
-                     : (chinese ? "离线地图上的标记编号对应原始行。" : "Marker numbers on this offline map match source rows."))
+                     ? (L10n.text("This offline map connects stops in the supplied order with straight lines. Do not use for navigation.", language: language))
+                     : (L10n.text("Marker numbers on this offline map match source rows.", language: language)))
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .environment(\.layoutDirection, .leftToRight)
             .privacySensitive()
         } else {
-            Text(chinese ? "无法显示地点，请查看数据。" : "Places unavailable. View the data below.")
+            Text(L10n.text("Places unavailable. View the data below.", language: language))
                 .desktopUIFont(.callout)
         }
     }
@@ -199,7 +197,7 @@ private extension ChatMapChart {
         }
         func label(_ value: Double, latitude: Bool) -> GraphicsContext.ResolvedText {
             let suffix = latitude ? (value >= 0 ? "N" : "S") : (value >= 0 ? "E" : "W")
-            let number = abs(value).formatted(.number.precision(.fractionLength(0...7)))
+            let number = abs(value).formatted(.number.locale(language.locale).precision(.fractionLength(0...7)))
             return graphics.resolve(Text(verbatim: number + "°" + suffix).font(font).foregroundColor(ink))
         }
         func place(_ mark: GraphicsContext.ResolvedText, origins: [CGPoint]) {
@@ -212,7 +210,7 @@ private extension ChatMapChart {
                 return
             }
         }
-        let northMark = graphics.resolve(Text(verbatim: chinese ? "↑ 北" : "↑ N").font(font.bold()).foregroundColor(ink))
+        let northMark = graphics.resolve(Text(verbatim: L10n.text("↑ N", id: "plot.north", language: language)).font(font.bold()).foregroundColor(ink))
         let width = northMark.measure(in: box.size).width
         place(northMark, origins: [CGPoint(x: box.maxX - width - 8, y: box.minY + 6),
                                    CGPoint(x: box.maxX - width - 8 - 2 * margin, y: box.minY + 6),

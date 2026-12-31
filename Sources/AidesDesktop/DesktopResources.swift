@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 /// Choose a single layout. A packaged app must never fall back to SwiftPM's
@@ -12,13 +13,6 @@ enum DesktopResources {
     }()
 
     static func root(in bundle: URL) -> URL? {
-        func directory(_ url: URL) -> Bool {
-            (try? FileManager.default.attributesOfItem(atPath: url.path)[.type]) as? FileAttributeType == .typeDirectory
-        }
-        guard directory(bundle) else { return nil }
-        let contents = bundle.appending(component: "Contents")
-        if (try? FileManager.default.attributesOfItem(atPath: contents.path)) == nil { return bundle }
-        let resources = contents.appending(component: "Resources")
-        return directory(contents) && directory(resources) ? resources : nil
+        InterfaceLanguageCatalog.resources(in: bundle)
     }
 }

@@ -91,7 +91,7 @@ struct OperationReviewerSettings: View {
             Toggle(isOn: Binding(get: { status.selection != nil }, set: { configure($0 ? .enable : .disable) })) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L10n.text("Enable reviewer"))
-                    Text(ccText("Changes apply immediately to the workspace.", "更改立即对整个工作区生效。"))
+                    Text(L10n.text("Changes apply immediately to the workspace."))
                         .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
                 }
             }
@@ -99,7 +99,7 @@ struct OperationReviewerSettings: View {
             .disabled(busy || (status.selection == nil && (!inventoryReady || installation?.status != .downloaded || variant == nil)))
             if let active = status.selection {
                 if active.model != choice {
-                    SettingsDetail(ccText("Current reviewer", "当前审核模型"), value: active.model.displayName)
+                    SettingsDetail(L10n.text("Current reviewer"), value: active.model.displayName)
                 }
                 Text(label(status.state))
                     .desktopUIFont(.callout)
@@ -130,7 +130,7 @@ struct OperationReviewerSettings: View {
                 .accessibilityIdentifier("operation-reviewer-cancel-download")
             } else if installation?.status != .downloaded {
                 let size = modelBytes(variant.sizeBytes)
-                Button(ccText("Download (\(size))", "下载（\(size)）")) { download = variant }
+                Button(L10n.text("Download (\(size))")) { download = variant }
             } else if let active = status.selection {
                 if active.model != choice {
                     Button(L10n.text("Use selected reviewer")) { configure(.enable) }

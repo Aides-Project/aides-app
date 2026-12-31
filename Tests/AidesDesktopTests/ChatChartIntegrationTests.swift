@@ -48,22 +48,22 @@ struct ChatChartIntegrationTests {
             for series in data.names.indices { filter.toggle(series, in: data) }
             let visible = data.indices(hiding: filter.hidden)
             #expect(!visible.isEmpty && ChatChartGraphic.canDraw(data.chart, indices: visible))
-            let projected = try await data.projectedRows(visible, chinese: true)
+            let projected = try await data.projectedRows(visible, language: .simplifiedChinese)
             #expect(projected.rows.map { $0[0] } == visible.map { .number(Double($0 + 1)) })
             if !filter.hidden.isEmpty {
-                let filtered = try await data.csv(visible, chinese: true)
+                let filtered = try await data.csv(visible, language: .simplifiedChinese)
                 #expect(String(decoding: filtered, as: UTF8.self).split(separator: "\r\n").count == visible.count + 1)
-                #expect(ChatChartGraphic.png(data: data, hidden: filter.hidden, chinese: true,
+                #expect(ChatChartGraphic.png(data: data, hidden: filter.hidden, language: .simplifiedChinese,
                                              typography: .init(), scheme: .dark, accent: .init(.blue)) != nil)
             }
             filter.reset()
             #expect(filter.selected == nil && filter.zoom == 1 && filter.hidden.isEmpty)
-            let bytes = try #require(ChatChartGraphic.png(data: data, hidden: [], chinese: false,
+            let bytes = try #require(ChatChartGraphic.png(data: data, hidden: [], language: .english,
                                       typography: .init(), scheme: .light, accent: .init(.blue)))
             let bitmap = try #require(NSBitmapImageRep(data: bytes)?.cgImage)
             #expect(bitmap.width == 1920)
             #expect(bitmap.height >= 450, "Missing plot area for \(kind)")
-            let rows = try await data.csv(Array(data.chart.points.indices), chinese: false)
+            let rows = try await data.csv(Array(data.chart.points.indices), language: .english)
             #expect(String(decoding: rows, as: UTF8.self).split(separator: "\r\n").count == data.chart.points.count + 1)
             regions.insert(bytes)
         }
@@ -94,9 +94,9 @@ struct ChatChartIntegrationTests {
             #expect(values.reduce(0, +) == 280)
             #expect(values.suffix(2).reduce(0, +) == 110)
             #expect(values.map { ($0 - 40) * ($0 - 40) }.reduce(0, +) == 1600)
-            let table = try await data.projectedRows(indices, chinese: chinese)
+            let table = try await data.projectedRows(indices, language: chinese ? .simplifiedChinese : .english)
             #expect(table.rows.map { $0[2] } == values.map(ComponentJSON.number))
-            let csv = try await data.csv(indices, chinese: chinese)
+            let csv = try await data.csv(indices, language: chinese ? .simplifiedChinese : .english)
             let rows = String(decoding: csv, as: UTF8.self).split(separator: "\r\n")
             #expect(rows.first?.contains(chinese ? "分钟" : "Minutes") == true)
             #expect(rows.dropFirst().compactMap { $0.split(separator: ",").last.flatMap { Double($0) } } == values)
@@ -112,7 +112,7 @@ struct ChatChartIntegrationTests {
             points[5] = .init(label: points[5].label, y: saturday)
             let chart = try ChatChart(kind: .bar, title: data.chart.title, unit: data.chart.unit, points: points)
             let updated = ChatChartData(chart: chart, sha256: ArtifactFormat.digest(try JSONEncoder().encode(chart)))
-            let bytes = try #require(ChatChartGraphic.png(data: updated, hidden: [], chinese: true,
+            let bytes = try #require(ChatChartGraphic.png(data: updated, hidden: [], language: .simplifiedChinese,
                 typography: .init(), scheme: .light, accent: DesktopAccent(theme: theme)))
             let bitmap = try #require(NSBitmapImageRep(data: bytes))
             // Probe the seven centers in the PNG's sRGB samples, without
@@ -167,7 +167,7 @@ struct ChatChartIntegrationTests {
                                     narrow: Bool, to file: URL) async throws {
         let context = ChatChartContext(chart: data.chart, visibleIndices: data.indices(hiding: []),
                                        selection: .constant(nil), zoom: .constant(1), resetID: 0,
-                                       isExpanded: false, chinese: !narrow)
+                                       isExpanded: false, language: !narrow ? .simplifiedChinese : .english)
         let palette = theme.palette(dark: dark)
         let view = ChatChartGraphic(data: data, context: context, hidden: []) { _ in }
             .frame(width: narrow ? 320 : 704)
@@ -206,7 +206,7 @@ struct ChatChartIntegrationTests {
             var body: some View {
                 let context = ChatChartContext(chart: data.chart, visibleIndices: data.indices(hiding: []),
                                                selection: $index, zoom: .constant(1),
-                                               resetID: 0, isExpanded: false, chinese: false)
+                                               resetID: 0, isExpanded: false, language: .english)
                 ScrollView(.horizontal) {
                     ChatChartGraphic(data: data, context: context, hidden: []) { _ in }.frame(width: 600)
                 }
@@ -254,9 +254,9 @@ struct ChatChartIntegrationTests {
         let hidden: Set<Int> = [1]
         let indices = data.indices(hiding: hidden)
         #expect(!ChatChartGraphic.canDraw(data.chart, indices: indices))
-        #expect(ChatChartGraphic.png(data: data, hidden: hidden, chinese: true,
+        #expect(ChatChartGraphic.png(data: data, hidden: hidden, language: .simplifiedChinese,
                                     typography: .init(), scheme: .dark, accent: .init(.purple)) == nil)
-        let emptySeries = try await data.projectedRows(indices, chinese: true)
+        let emptySeries = try await data.projectedRows(indices, language: .simplifiedChinese)
         #expect(emptySeries.rows.map { $0.last } == [.null, .null])
         #expect(ChatChartGraphic.canDraw(data.chart, indices: Array(chart.points.indices)))
     }

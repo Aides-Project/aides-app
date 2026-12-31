@@ -114,8 +114,7 @@ struct GoogleDriveResourcePicker: View {
                     Button(L10n.text("Cancel")) { request = nil; candidate = nil }
                 }
             } else if !scope.current(client) {
-                Text(ccText("The connection changed. Reopen this setting to verify access.",
-                            "连接已变更。请重新打开此设置以核实访问权限。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("The connection changed. Reopen this setting to verify access.")).foregroundStyle(DesktopWarning())
             } else if availability == nil || availability == .unavailable {
                 if let failure {
                     Text(failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -193,8 +192,8 @@ struct GoogleDriveResourcePicker: View {
         VStack(alignment:.leading,spacing:3) {
             Label(item.title,systemImage:item.folder ? "folder" : "doc").desktopUIFont(.headline)
             DisclosureGroup(L10n.text("Technical details")) {
-                if let drive = item.driveID { SettingsDetail(ccText("Drive ID", "云盘编号"), value: drive) }
-                SettingsDetail(ccText("Item ID", "项目编号"), value: item.id)
+                if let drive = item.driveID { SettingsDetail(L10n.text("Drive ID"), value: drive) }
+                SettingsDetail(L10n.text("Item ID"), value: item.id)
             }.desktopUIFont(.caption)
         }.accessibilityElement(children:.contain)
     }

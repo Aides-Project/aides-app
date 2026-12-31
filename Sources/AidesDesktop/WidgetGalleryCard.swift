@@ -45,8 +45,10 @@ struct WidgetGallerySample: View, Equatable {
     let tables: [String: ComponentJSON]
 
     var body: some View {
+        let copy = ComponentCopy(tables: tables, preferences: preferences)
         WidgetFace(model: .sample(title: title, size: size, component: component, entry: entry,
-                                  template: template, copy: ComponentCopy(tables: tables, preferences: preferences)))
+                                  template: template, copy: copy))
+            .environment(\.layoutDirection, copy.direction)
     }
 }
 
@@ -92,9 +94,9 @@ struct WidgetGalleryCard: View {
 
     static func specification(_ size: WidgetGridSize) -> String {
         switch size {
-        case .small: ccText("Small", "小号") + " 1 × 1"
-        case .medium: ccText("Medium", "中号") + " 2 × 1"
-        case .large: ccText("Large", "大号") + " 2 × 2"
+        case .small: L10n.text("Small", id: "widgetGalleryCard.small") + " 1 × 1"
+        case .medium: L10n.text("Medium", id: "widgetGalleryCard.medium") + " 2 × 1"
+        case .large: L10n.text("Large", id: "widgetGalleryCard.large") + " 2 × 2"
         }
     }
 

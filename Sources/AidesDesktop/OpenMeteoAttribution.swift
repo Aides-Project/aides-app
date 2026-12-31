@@ -38,8 +38,7 @@ struct OpenMeteoAttribution: View {
               case let .number(temp) = reading["temp"], temp.isFinite
         else { return nil }
 
-        let language: AppLanguage = page.copy.languages.first == "zh-Hans" ? .simplifiedChinese : .english
-        sourceLabel = L10n.lookup("Adapted from Open-Meteo", language: language)
+        sourceLabel = L10n.lookup("Adapted from Open-Meteo", language: page.copy.controlLanguage)
         // Leave the component's plain-text fallback intact on older hosts and
         // in offline previews. Only replace this exact top-level credit.
         controls = page.controls.filter {

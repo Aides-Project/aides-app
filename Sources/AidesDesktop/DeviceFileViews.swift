@@ -46,7 +46,7 @@ extension Workspace {
         var roles = [String]()
         if deviceID == id { roles.append(L10n.text("This Mac")) }
         if includeHost, files.board.host == id { roles.append(L10n.text("Workspace host")) }
-        return roles.isEmpty ? label : label + " (" + roles.joined(separator: ccText(", ", "、")) + ")"
+        return roles.isEmpty ? label : label + " (" + roles.joined(separator: L10n.text(", ", id: "list.separator")) + ")"
     }
 
     /// Only an explicit UUID selects a Mac. A nil value is the picker’s
@@ -113,12 +113,12 @@ struct DeviceFolderSettings: View {
         if let grant = profile.grant {
             VStack(alignment: .leading, spacing: 6) {
                 if workspace.presence(of: profile.id) == .unknown {
-                    Text(verbatim: ccText("Last shared folder　", "上次共享的文件夹　") + grant.label)
+                    Text(verbatim: L10n.text("Last shared folder　") + grant.label)
                 } else {
                     Label { Text(verbatim: grant.label) } icon: { Image(systemName: "folder") }
                 }
                 if profile.id == workspace.deviceID, let folder = files.folder, folder.grant == grant {
-                    DisclosureGroup(ccText("Folder location", "文件夹位置")) {
+                    DisclosureGroup(L10n.text("Folder location")) {
                         Text(verbatim: folder.url.path).textSelection(.enabled)
                     }
                 }
@@ -129,8 +129,7 @@ struct DeviceFolderSettings: View {
                 .accessibilityLabel(L10n.text("Stop sharing folder") + " · " + grant.label +
                                     " · " + workspace.deviceLabel(profile.id))
                 .disabled(files.changingAccess)
-                Text(ccText("Unfinished plans for this folder will stop. Files stay on the device.",
-                            "此文件夹未完成的计划将停止。设备上的文件会保留。"))
+                Text(L10n.text("Unfinished plans for this folder will stop. Files stay on the device."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             .desktopUIFont(.callout)
@@ -175,8 +174,7 @@ private struct FolderHandoff: View {
                     let project = workspace.state.projects.first { $0.id == pending.project }?.name
                     Text(verbatim: [area, project, chat.title].compactMap { $0 }.joined(separator: " → "))
                     if expired {
-                        Text(ccText("This request expired. Request a folder again from the chat.",
-                                    "请求已过期。请从对话重新请求选择文件夹。"))
+                        Text(L10n.text("This request expired. Request a folder again from the chat."))
                     } else if profile.id == workspace.deviceID {
                         Text(L10n.text("Share file names in this chat’s area and project. Reading or changing files requires a separate plan."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -264,13 +262,11 @@ struct FileReview: View {
                 Label(grant.label, systemImage: "folder")
             }
             if state.uncertain {
-                Text(ccText("The plan couldn’t be verified. Refresh before deciding.",
-                            "无法核实计划，请刷新后再决定。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("The plan couldn’t be verified. Refresh before deciding.")).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Refresh")) { files.registration.retry() }
                     .disabled(files.registration.checking)
             } else if ticket.status == .unknown {
-                Text(ccText("Check the folder on the target Mac before starting another plan.",
-                            "请先在目标 Mac 上核对文件夹，再发起其他计划。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("Check the folder on the target Mac before starting another plan.")).foregroundStyle(DesktopWarning())
             } else if state.canCancel {
                 Text(L10n.text("Expires at \(b.expires.deviceTimestamp)"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
@@ -278,8 +274,7 @@ struct FileReview: View {
                     Text(L10n.text("The plan changed or access expired. Review the device and folder."))
                         .foregroundStyle(DesktopWarning())
                 } else if workspace.presence(of: b.target) == .offline {
-                    Text(ccText("The target Mac needs to reconnect before the plan expires.",
-                                "目标 Mac 需要在计划到期前重新连接。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("The target Mac needs to reconnect before the plan expires.")).foregroundStyle(DesktopWarning())
                 }
                 if ticket.status == .dispatched {
                     ProgressView(value: Double(ticket.outcomes.filter { $0 != .ready }.count),
@@ -298,18 +293,14 @@ struct FileReview: View {
             }
             if state.partialFailure {
                 Text(ticket.outcomes.contains(.skipped)
-                     ? ccText("Existing files were skipped. Check only the failed items on the target Mac.",
-                              "同名文件已跳过。请在目标 Mac 上只核对失败项。")
-                     : ccText("Check the failed items on the target Mac. Don’t repeat completed steps.",
-                              "请在目标 Mac 上核对失败项，避免重复处理已完成的文件。"))
+                     ? L10n.text("Existing files were skipped. Check only the failed items on the target Mac.")
+                     : L10n.text("Check the failed items on the target Mac. Don’t repeat completed steps."))
                     .foregroundStyle(DesktopWarning())
             } else if b.steps.contains(where: \.conflict) {
                 if ticket.status == .pending && !ticket.outcomes.contains(.ready) {
-                    Text(ccText("All destinations already exist. Cancel this plan to choose another name.",
-                                "目标名称已存在。请取消计划后换一个名称。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("All destinations already exist. Cancel this plan to choose another name.")).foregroundStyle(DesktopWarning())
                 } else {
-                    Text(ccText("Existing destinations are skipped. No files will be overwritten.",
-                                "已有同名项目会跳过，不会覆盖文件。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Existing destinations are skipped. No files will be overwritten.")).foregroundStyle(DesktopWarning())
                 }
             }
             ForEach(Array(b.steps.enumerated()), id: \.element.id) { index, step in
@@ -324,7 +315,7 @@ struct FileReview: View {
                 .accessibilityElement(children: .combine)
             }
             if let digest = b.digest {
-                DisclosureGroup(ccText("Content digest", "内容摘要值")) {
+                DisclosureGroup(L10n.text("Content digest")) {
                     Text(verbatim: digest).desktopUIFont(.caption, design: .monospaced).textSelection(.enabled)
                 }
             }
@@ -354,7 +345,7 @@ struct FileReview: View {
                 .buttonStyle(.desktopFlatProminent)
             }
             if state.canCancel {
-                Button(ccText("Cancel plan", "取消计划")) {
+                Button(L10n.text("Cancel plan")) {
                     submit { await files.decide(ticket, .cancel) }
                 }
             }
@@ -591,10 +582,10 @@ struct DeviceFilePanel: View {
         }
         if loading == nil, pageIssue == nil, visiblePage != nil || profile.folderPaging != true {
             if entries.isEmpty {
-                Text(ccText("No shared files on this page.", "此页没有可见的共享文件。"))
+                Text(L10n.text("No shared files on this page."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else if (intent == .read || intent == .rename) && entries.allSatisfy(\.directory) {
-                Text(ccText("Only folders on this page. Choose a page with files.", "此页只有文件夹，请选择有文件的页面。"))
+                Text(L10n.text("Only folders on this page. Choose a page with files."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
@@ -622,7 +613,7 @@ struct DeviceFilePanel: View {
                 Task { await files.change(.requestFolder, on:target, chat:chat) }
             }
             .disabled(files.changingAccess || previewing)
-            Text(verbatim: ccText("Choose the folder on ", "请在此设备上选择文件夹　") + workspace.deviceLabel(target.id))
+            Text(verbatim: L10n.text("Choose the folder on ") + workspace.deviceLabel(target.id))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if target.grant != nil {
                 Text(L10n.text("Choosing another folder replaces the shared folder on this device and cancels its unfinished plans."))
@@ -660,8 +651,8 @@ struct DeviceFilePanel: View {
                 }
                 let validDestination = DeviceFilePlanPresentation.validDestination(name, for: intent)
                 if !validDestination && !name.isEmpty {
-                    Text(intent == .save ? ccText("Use a file name ending in .md, without a path.", "请输入以 .md 结尾的文件名，不要包含路径。") :
-                            ccText("Use a single valid name without a path.", "请输入有效名称，不要包含路径。"))
+                    Text(intent == .save ? L10n.text("Use a file name ending in .md, without a path.") :
+                            L10n.text("Use a single valid name without a path."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
                 let needsPage = [.read, .rename, .organize].contains(intent) && profile.folderPaging == true

@@ -137,13 +137,11 @@ enum ChatSettingEdit: Equatable {
     var limit: Int { self == .preference ? 2_000 : 3_000 }
 
     static var preferenceHelp: String {
-        ccText("A workspace default. This turn’s source limits can exclude it. Sending it to a cloud model requires approval for this message.",
-               "这是工作区的默认偏好。本轮的来源限制可能会排除它。发给云模型前，需单独批准本条消息使用这项偏好。")
+        L10n.text("A workspace default. This turn’s source limits can exclude it. Sending it to a cloud model requires approval for this message.")
     }
 
     var sizeHelp: String {
-        ccText("Use up to \(limit) characters and \(limit * 4) UTF-8 bytes. Some emoji take more space.",
-               "请缩短至 \(limit) 个字符、\(limit * 4) 个 UTF-8 字节以内。部分表情符号占用的空间较多。")
+        L10n.text("Use up to \(limit) characters and \(limit * 4) UTF-8 bytes. Some emoji take more space.")
     }
 
     func withinLimit(_ text: String) -> Bool {
@@ -214,15 +212,13 @@ struct ChatSettingsSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if let date = chat.messages.last?.createdAt {
                             let value = date.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(L10n.locale))
-                            Text(verbatim: ccText("Last message on \(value)", "最后一条消息于 \(value)"))
+                            Text(verbatim: L10n.text("Last message on \(value)"))
                                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         }
                     }
-                    Text(ccText("This chat becomes read-only on all workspace devices. You can include a short report.",
-                                "归档后，工作区所有设备上的这段对话都将变为只读。可附上一份简短报告。"))
+                    Text(L10n.text("This chat becomes read-only on all workspace devices. You can include a short report."))
                         .desktopUIFont(.callout)
-                    Text(ccText("Archiving permanently removes Home history that depends on tasks in this chat.",
-                                "归档会永久删除主页中依赖本对话任务的历史记录。"))
+                    Text(L10n.text("Archiving permanently removes Home history that depends on tasks in this chat."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     if edit.hasPendingTask(in: workspace.state) {
                         Text(L10n.text("Finish or cancel the chat’s work before archiving.")).foregroundStyle(DesktopWarning())
@@ -242,7 +238,7 @@ struct ChatSettingsSheet: View {
                     TextEditor(text: $draft.value)
                         .frame(height: typography.uiSize * 5)
                         .accessibilityLabel(edit.field)
-                        .desktopInput(.multiline, label: ccText("Short report (optional)", "简短报告（可选）"))
+                        .desktopInput(.multiline, label: L10n.text("Short report (optional)"))
                         .accessibilityIdentifier("chat-archive-report")
                 }
                 if !edit.withinLimit(draft.value.trimmed) {

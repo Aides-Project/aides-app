@@ -35,15 +35,15 @@ struct XeroWidgetFaceTests {
             (zero, .normal), (idle, .empty), (partial, .error), (denied, .denied)
         ]
         for size in WidgetGridSize.allCases {
-            for chinese in [false, true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
                 for (face, expected) in cases {
                     let model = face.model(title: "Alias", size: size, presentation: nil,
-                                           chinese: chinese, missingView: false)
+                                           language: language, missingView: false)
                     #expect(model.state == expected && model.title == "Alias" && model.size == size)
                     #expect(!model.accessibilityLabel.contains(host.tenant))
                     switch expected {
                     case .normal:
-                        #expect(model.rows.first?.value == "0")
+                        #expect(model.rows.first?.value == 0.formatted(.number.locale(L10n.locale)))
                         try #require(model.rows.count == (size == .small ? 1 : size == .medium ? 3 : 4))
                         if size != .small {
                             #expect(model.rows[1].value == "2025-12-29 – 2026-01-04")
@@ -52,12 +52,12 @@ struct XeroWidgetFaceTests {
                     case .empty:
                         #expect(model.rows.isEmpty && model.accessibilityLabel.contains(String(host.tenant.suffix(8))))
                     case .error:
-                        #expect(model.rows.isEmpty && model.accessibilityLabel.contains(chinese ? "笔数未知" : "Count unknown"))
+                        #expect(model.rows.isEmpty && model.accessibilityLabel.contains(language == .simplifiedChinese ? "笔数未知" : "Count unknown"))
                     default:
                         #expect(model.rows.isEmpty && !model.accessibilityLabel.contains(String(host.tenant.suffix(8))))
                     }
                     if ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_FACE_RENDER"] == "1" {
-                        try render(model, canOpen: face.week != nil, chinese: chinese)
+                        try render(model, canOpen: face.week != nil, language: language)
                     }
                 }
             }
@@ -90,15 +90,15 @@ struct XeroWidgetFaceTests {
         let expired = projection(host)
         for size in WidgetGridSize.allCases {
             let live = normal.model(title: "Bills", size: size, presentation: presentation,
-                                    chinese: false, missingView: true)
-            #expect(live.rows.map(\.value) == ["17"])
+                                    language: .english, missingView: true)
+            #expect(live.rows.map(\.value) == [17.formatted(.number.locale(L10n.locale))])
             #expect(live.message != nil)
             let blocked: [(XeroTileFace, WidgetFaceState)] = [
                 (hidden, .loading), (offline, .offline), (stale, .empty), (expired, .expired)
             ]
             for (face, state) in blocked {
                 let model = face.model(title: "Bills", size: size, presentation: presentation,
-                                       chinese: false, missingView: false)
+                                       language: .english, missingView: false)
                 #expect(face.week == nil && model.state == state && model.rows.isEmpty)
                 #expect(!model.accessibilityLabel.contains("sample."))
             }
@@ -106,13 +106,13 @@ struct XeroWidgetFaceTests {
         #expect(host.calls == ["page", "invoke"])
     }
 
-    private func render(_ model: WidgetFaceModel, canOpen: Bool, chinese: Bool) throws {
+    private func render(_ model: WidgetFaceModel, canOpen: Bool, language: AppLanguage) throws {
         let frame = WidgetGridGeometry(width: 384).size(for: model.size)
         let open: (() -> Void)? = canOpen ? { _ = Issue.record("Unexpected navigation") } : nil
         let card = WidgetFace(model: model, open: open) {
             Button("Details", systemImage: "info.circle") { Issue.record("Unexpected details") }
             if model.state != .denied {
-                Button(chinese ? "查询" : "Check") { Issue.record("Unexpected read") }
+                Button(L10n.text("Check", id: "xero.tile.check", language: language)) { Issue.record("Unexpected read") }
             }
         }.frame(width: frame.width, height: frame.height)
         for scheme in [ColorScheme.light, .dark] {

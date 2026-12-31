@@ -251,7 +251,7 @@ struct HomeAgentPage: View {
                 Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.left") }
                     .desktopLink().accessibilityIdentifier("home-agent-back")
             } else if shape.pending > 0 {
-                Button(shape.pending == 1 ? L10n.text("Show 1 update") : L10n.text("Show \(shape.pending) updates")) {
+                Button(L10n.plural("home.showUpdates", count: shape.pending)) {
                     guard !checking, let live = workspace.home.snapshot else { return }
                     order = live.items.map(\.id)
                     reading.scroll.wrappedValue.scrollTo(edge: .top)
@@ -797,7 +797,7 @@ private extension HomeAgentPage {
         }
         guard current(), !checking, !sending, focus.field?.hasMarkedText() != true else { return }
         let id = conversation ?? UUID()
-        let language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        let language = DesktopLocalization.shared.language.legacyCatalogTag
         reading.sending = true
         reading.failure = nil
         Task {
@@ -823,7 +823,7 @@ private extension HomeAgentPage {
               reading.scopeEdit == edit, reading.target.conversation == conversationID,
               workspace.home.canRequery(edit, conversationID: conversationID, workspaceID: workspaceID) else { return }
         let lease = session
-        let language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        let language = DesktopLocalization.shared.language.legacyCatalogTag
         reading.sending = true
         reading.failure = nil
         Task {

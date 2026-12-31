@@ -67,7 +67,7 @@ struct WorkspaceComponents: View {
                 back: model.back, forward: model.forward, canBack: model.canBack, canForward: model.canForward,
                 identifier: "component-center",
                 information: model.page == .sources ? nil :
-                    (ccText("Workspace and Sources", "工作区与数据来源"), { model.navigate(.sources) })
+                    (L10n.text("Workspace and Sources"), { model.navigate(.sources) })
             )
             if let issue = model.uninstallIssue {
                 SettingsActions {
@@ -188,10 +188,10 @@ struct WorkspaceComponents: View {
 
 extension CenterModel {
     var connectionStatus: String {
-        if workspace.isConnectionBusy { return ccText("Connecting…", "正在连接…") }
-        if workspace.hasPendingTransition { return ccText("Workspace switch pending", "工作区切换待处理") }
-        if workspace.localRecovery != nil { return ccText("Pairing required", "需要配对") }
-        return connected ? ccText("Connected", "已连接") : ccText("Disconnected", "未连接")
+        if workspace.isConnectionBusy { return L10n.text("Connecting…") }
+        if workspace.hasPendingTransition { return L10n.text("Workspace switch pending") }
+        if workspace.localRecovery != nil { return L10n.text("Pairing required") }
+        return connected ? L10n.text("Connected") : L10n.text("Disconnected", id: "workspaceComponents.disconnected")
     }
 
     // Pending switches and lost local pairings require their own recovery UI.
@@ -216,11 +216,10 @@ struct CenterConnectionRecovery: View {
                 .accessibilityAddTraits(.isHeader)
             Text(verbatim: model.connectionStatus).desktopUIFont(.body, weight: .medium)
             if !model.workspace.isConnectionBusy {
-                Text(ccText("Reconnect in Settings → Server to manage components.",
-                            "请在设置 → 服务器中重新连接，然后管理组件。"))
+                Text(L10n.text("Reconnect in Settings → Server to manage components.", id: "workspaceComponents.reconnectInSettingsServerToManageComponents"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if model.canRetryConnection {
-                    Button(ccText("Reconnect", "重新连接")) {
+                    Button(L10n.text("Reconnect")) {
                         Task {
                             guard model.canRetryConnection else { return }
                             await model.workspace.retryConnection()
@@ -230,7 +229,7 @@ struct CenterConnectionRecovery: View {
                     .disabled(model.workspace.isWorking)
                     .accessibilityIdentifier("component-center-reconnect")
                 } else {
-                    Button(ccText("Back to workspace", "返回工作区")) { dismiss() }
+                    Button(L10n.text("Back to workspace")) { dismiss() }
                         .buttonStyle(.desktopFlat)
                 }
             }

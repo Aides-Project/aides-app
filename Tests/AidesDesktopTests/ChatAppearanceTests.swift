@@ -38,7 +38,7 @@ struct ChatAppearanceTests {
             let accent = DesktopAccent(theme: .study)
             let paper = DesktopTheme.study.palette(dark: dark).surface
             let diagram = try #require(MermaidGraphic.png(layout, scheme: scheme, accent: accent))
-            let plot = try #require(ChatChartGraphic.png(data: chart, hidden: [], chinese: false,
+            let plot = try #require(ChatChartGraphic.png(data: chart, hidden: [], language: .english,
                                                         typography: .init(), scheme: scheme, accent: accent))
             for data in [diagram, plot] {
                 let bitmap = try #require(NSBitmapImageRep(data: data))

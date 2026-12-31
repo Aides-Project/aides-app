@@ -7,8 +7,8 @@ import Testing
 struct ShopWidgetFaceTests {
     private typealias Host = ShopTileFocusTests.Host
 
-    private func models(_ host: Host, size: WidgetGridSize, chinese: Bool) throws -> [WidgetFaceModel] {
-        let face = ShopWidgetFace(title:"Stock", size:size, presentation:nil, chinese:chinese)
+    private func models(_ host: Host, size: WidgetGridSize, language: AppLanguage) throws -> [WidgetFaceModel] {
+        let face = ShopWidgetFace(title:"Stock", size:size, presentation:nil, language: language)
         let grant = try #require(host.access)
         let data = try #require(host.session.snapshot?.data["low"])
         let empty = data.updating("items",.array([])).updating("status",.string("empty"))
@@ -24,25 +24,25 @@ struct ShopWidgetFaceTests {
         let host = Host()
         await host.client.refresh(force:true)
         let grant = try #require(host.access)
-        let face = ShopWidgetFace(title:"Stock",size:.small,presentation:nil,chinese:false)
+        let face = ShopWidgetFace(title:"Stock",size:.small,presentation:nil,language: .english)
         let idle = face.model(online:true,foreground:true,configured:true,grant:grant,session:host.session,checking:false)
         #expect(idle.message?.contains(host.shop) == true)
         #expect(idle.message?.contains("#10") == true)
         #expect(host.actions.isEmpty)
         await host.read()
         for size in WidgetGridSize.allCases {
-            for chinese in [false,true] {
-                let cases = try models(host,size:size,chinese:chinese)
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                let cases = try models(host,size:size,language: language)
                 #expect(cases.map(\.state) == [.normal,.empty,.error,.denied])
                 #expect(cases.allSatisfy { $0.size == size && $0.title == "Stock" && $0.trend.isEmpty })
                 let normal = cases[0]
                 #expect(normal.rows.count == (size == .small ? 1 : 2))
-                #expect(normal.rows.first?.title.contains(chinese ? "第 1 页" : "Page 1") == true)
+                #expect(normal.rows.first?.title.contains(language == .simplifiedChinese ? "第 1 页" : "Page 1") == true)
                 #expect(normal.rows.first?.title.contains("-1") == true)
-                #expect(normal.rows.first?.value == (chinese ? "低库存 1 项" : "1 low"))
+                #expect(normal.rows.first?.value == (language == .simplifiedChinese ? "低库存 1 项" : "1 low"))
                 #expect(normal.rows.first?.detail?.contains("West") == true)
                 if size != .small {
-                    #expect(normal.rows.last?.value == (chinese ? "-2 件" : "-2 units"))
+                    #expect(normal.rows.last?.value == (language == .simplifiedChinese ? "-2 件" : "-2 units"))
                     #expect(normal.rows.last?.title == "Blue")
                     #expect(normal.rows.last?.detail == "#30")
                 }
@@ -55,6 +55,29 @@ struct ShopWidgetFaceTests {
             }
         }
         #expect(host.actions == ["page","invoke"])
+    }
+
+    @Test func localizingInventoryDoesNotReinterpretIdentifiersOrReadAgain() async throws {
+        let host = Host()
+        await host.read()
+        let data = try #require(host.session.snapshot?.data["low"])
+        let item = try #require(data.items("items").first)
+        let filter = try #require(ShopTileFilter(host.settings.updating("threshold", .number(3))))
+        let name = "West [[2]]"
+        let sku = "18446744073709551615"
+        let sample = data.updating("threshold", .number(3)).updating("warehouse", .string(name))
+        for (count, units) in [(1, "1 unit"), (2, "2 units"), (-2, "-2 units")] {
+            let row = item.updating("id", .string(sku)).updating("available", .number(Double(count)))
+            let result = sample.updating("items", .array([row]))
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                let face = ShopWidgetFace(title: "Stock", size: .medium, presentation: nil, language: language)
+                let model = face.result(result, filter: filter)
+                #expect(model.rows.first?.detail?.contains(name) == true)
+                #expect(model.rows.last?.detail == "#\(sku)")
+                #expect(model.rows.last?.value == (language == .english ? units : "\(count) 件"))
+            }
+        }
+        #expect(host.actions == ["page", "invoke"])
     }
 
     @Test func partialCoverageAndRowLimitsNeverPresentSampleValues() async throws {
@@ -79,7 +102,7 @@ struct ShopWidgetFaceTests {
         ])
         let presentation = try #require(try WidgetPresentation.parse(declaration))
         for size in WidgetGridSize.allCases {
-            let face = ShopWidgetFace(title:"Stock",size:size,presentation:presentation,chinese:false)
+            let face = ShopWidgetFace(title:"Stock",size:size,presentation:presentation,language: .english)
             let projection = face.result(partial,filter:grant.filter)
             #expect(projection.rows.count == presentation.maxRows(for:size))
             #expect(projection.rows.first?.value == "7 low")
@@ -96,7 +119,7 @@ struct ShopWidgetFaceTests {
     @Test func inactiveOfflineExpiredAndChangedGrantSuppressPreviousRows() async throws {
         let host = Host()
         await host.read()
-        let face = ShopWidgetFace(title:"Stock",size:.large,presentation:nil,chinese:false)
+        let face = ShopWidgetFace(title:"Stock",size:.large,presentation:nil,language: .english)
         func current(online: Bool = true, foreground: Bool = true, configured: Bool = true,
                      checking: Bool = false) -> WidgetFaceModel {
             face.model(online:online,foreground:foreground,configured:configured,
@@ -122,12 +145,12 @@ struct ShopWidgetFaceTests {
         var actions = 0
         for size in WidgetGridSize.allCases {
             let frame = WidgetGridGeometry(width:384).size(for:size)
-            for chinese in [false,true] {
-                for model in try models(host,size:size,chinese:chinese) {
+            for language in [AppLanguage.english, .simplifiedChinese] {
+                for model in try models(host,size:size,language: language) {
                     for enlarged in [false,true] {
                         let view = WidgetFace(model:model,open:{ actions += 1 }) {
                             Button("Details",systemImage:"info.circle") { actions += 1 }.frame(width:20,height:24)
-                            Button(chinese ? "检查" : "Check") { actions += 1 }
+                            Button(language == .simplifiedChinese ? "检查" : "Check") { actions += 1 }
                         }
                         .frame(width:frame.width,height:frame.height)
                         .environment(\.desktopTypography, DesktopTypography(ui:enlarged ? 20 : 13))

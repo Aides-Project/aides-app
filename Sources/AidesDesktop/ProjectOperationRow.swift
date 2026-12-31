@@ -274,7 +274,7 @@ struct ProjectOperationRow: View {
             Label(L10n.text("The component result is unknown. Verify it with the service before starting another request."),
                   systemImage: "questionmark.circle").foregroundStyle(DesktopWarning())
             if let row = details.componentReview, !row.text("operationID").isEmpty {
-                DisclosureGroup(ccText("Receipt ID", "回执编号")) {
+                DisclosureGroup(L10n.text("Receipt ID")) {
                     Text(verbatim: row.text("operationID")).desktopCodeFont().textSelection(.enabled)
                 }
             }
@@ -304,7 +304,7 @@ struct ProjectOperationRow: View {
             .textSelection(.enabled).foregroundStyle(.primary)
         } else if !details.entries.isEmpty, let chat = workspace.state.chats.first(where: { $0.id == task.chatID }),
            let project = workspace.project(for: chat) {
-            ReviewField(title: ccText("Project folder", "项目文件夹"), value: project.name)
+            ReviewField(title: L10n.text("Project folder"), value: project.name)
         }
         if let deadline = details.componentDeadline { ActivityExpiry(date: deadline) }
         if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil && details.plan == nil {
@@ -313,8 +313,8 @@ struct ProjectOperationRow: View {
         ForEach(details.entries, id: \.id) { entry in
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n.text(entry.action.label)).fontWeight(.medium).foregroundStyle(.primary)
-                ReviewField(title: ccText("Target", "目标"), value: entry.target)
-                ReviewField(title: ccText("Device", "设备"), value: entry.deviceName)
+                ReviewField(title: L10n.text("Target"), value: entry.target)
+                ReviewField(title: L10n.text("Device"), value: entry.deviceName)
                 Text(L10n.text(entry.reasonLabel))
                 if let expires = entry.expires, entry.status == .pending || entry.status == .approved {
                     ActivityExpiry(date: expires)
@@ -330,7 +330,7 @@ struct ProjectOperationRow: View {
                 }
                 if let code = entry.exitCode,
                    archived || details.plan?.steps.first(where: { $0.id == entry.id })?.exitCode == nil {
-                    ReviewField(title: ccText("Exit code", "退出码"), value: String(code))
+                    ReviewField(title: L10n.text("Exit code"), value: String(code))
                 }
                 if let changes = entry.changes {
                     Divider()
@@ -338,9 +338,9 @@ struct ProjectOperationRow: View {
                     Text(verbatim: changes).desktopCodeFont().foregroundStyle(.primary)
                     Divider()
                 }
-                DisclosureGroup(ccText("Verification details", "校验详情")) {
-                    ReviewField(title: ccText("Payload", "数据量"), value: "\(entry.payloadBytes) B")
-                    ReviewField(title: ccText("Script SHA-256", "脚本 SHA-256"), value: entry.scriptDigest)
+                DisclosureGroup(L10n.text("Verification details")) {
+                    ReviewField(title: L10n.text("Payload"), value: "\(entry.payloadBytes) B")
+                    ReviewField(title: L10n.text("Script SHA-256"), value: entry.scriptDigest)
                 }
             }
             .textSelection(.enabled)

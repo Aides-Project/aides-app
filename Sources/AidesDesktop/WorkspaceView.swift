@@ -555,7 +555,7 @@ struct WorkspaceView: View {
                                 selectPage(page, in: area.id, lease: lease, manage: false)
                             }
                             if page.installation != nil, navigation.page == .component(page.id) {
-                                Button(ccText("Manage features for \(page.name)", "管理“\(page.name)”的功能")) {
+                                Button(L10n.text("Manage features for \(page.name)")) {
                                     selectPage(page, in: area.id, lease: lease, manage: true)
                                 }
                             }
@@ -1017,7 +1017,7 @@ struct WorkspaceView: View {
                 if !workspace.isConnectionBusy {
                     SettingsActions(alignment: stacked ? .leading : .trailing) {
                         LocalPairingRecoveryButton(workspace: workspace)
-                        Button(workspace.hasPendingTransition ? ccText("Resume switch", "继续切换") : L10n.text("Retry")) {
+                        Button(workspace.hasPendingTransition ? L10n.text("Resume switch") : L10n.text("Retry")) {
                             Task { await workspace.retryConnection() }
                         }
                         if !workspace.isLocalMode && !workspace.hasPendingTransition {
@@ -1046,10 +1046,10 @@ struct WorkspaceView: View {
                 ? L10n.text("Starting the local server…") : L10n.text("Connecting to the workspace…")
         }
         if workspace.hasPendingTransition {
-            return ccText("Workspace switch incomplete", "工作区切换尚未完成")
+            return L10n.text("Workspace switch incomplete")
         }
         if workspace.isConnected {
-            return ccText("Check your workspace connection", "请检查工作区连接")
+            return L10n.text("Check your workspace connection")
         }
         return workspace.isLocalMode ? L10n.text("Local server unavailable") : L10n.text("Remote server disconnected")
     }

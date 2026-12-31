@@ -55,7 +55,7 @@ final class AppleCalendarAdapter: AppleServiceAdapter {
         guard provider.access == access else { throw AppleFailure.revoked }
 
         func displayLabel(_ source: EventCalendar) -> String {
-            if virtual { return ccText("Add to the system calendar only", "仅向系统日历添加日程") }
+            if virtual { return L10n.text("Add to the system calendar only") }
             let suffix = source.writable ? "" : " (" + L10n.lookup("Read only") + ")"
             func clean(_ value: String) -> String {
                 String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })

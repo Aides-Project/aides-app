@@ -7,8 +7,7 @@ enum WorkspaceLookup {
     static let maximumSources = 8
 
     static var unavailableRequest: String {
-        ccText("You can’t request changes in another Area here. Remove this choice before sending. It won’t become a reference.",
-               "无法从这里请求跨领域更改。请移除此选择后再发送。系统不会自动改为引用。")
+        L10n.text("You can’t request changes in another Area here. Remove this choice before sending. It won’t become a reference.")
     }
 
     static func accepts(_ selection: TurnSelection, in options: ContextOptions,
@@ -141,13 +140,13 @@ extension TurnSelection {
 extension ReviewedInterval {
     func summary(in chat: Chat) -> String {
         guard let index = start(in: chat) else {
-            return ccText("Review conversation range again", "请重新核对对话范围")
+            return L10n.text("Review conversation range again")
         }
         let lower = chat.messages.prefix(index).filter { $0.role == .user }.count + 1
         let upper = lower + ids.count / 2 - 1
         if lower == upper {
-            return ccText("Only turn \(lower) from this chat", "仅本聊天第 \(lower) 轮")
+            return L10n.text("Only turn \(lower) from this chat")
         }
-        return ccText("This chat, turns \(lower)–\(upper)", "本聊天第 \(lower) 至 \(upper) 轮")
+        return L10n.text("This chat, turns \(lower)–\(upper)")
     }
 }

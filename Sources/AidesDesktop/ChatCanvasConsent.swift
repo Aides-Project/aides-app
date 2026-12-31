@@ -40,10 +40,10 @@ extension ContextOptions {
 
 extension CanvasSummarySelection {
     var canvasLabel: String {
-        allowExport ? ccText("Canvas and export", "画布与导出") : ccText("Canvas only", "仅画布")
+        allowExport ? L10n.text("Canvas and export") : L10n.text("Canvas only")
     }
 
     var projectionLabel: String {
-        allowExport ? ccText("Weekly projection and export", "周报试算与导出") : ccText("Weekly projection", "周报试算")
+        allowExport ? L10n.text("Weekly projection and export") : L10n.text("Weekly projection")
     }
 }

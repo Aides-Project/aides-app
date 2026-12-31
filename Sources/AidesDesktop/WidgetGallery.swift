@@ -70,12 +70,12 @@ struct WidgetGallery: View {
         workspace.state.areas.contains { $0.id == area.id && $0.name == area.name }
     }
 
-    private var heading: String { ccText("Edit widgets", "编辑小组件") }
-    private var all: String { ccText("All widgets", "全部小组件") }
+    private var heading: String { L10n.text("Edit widgets") }
+    private var all: String { L10n.text("All widgets") }
     private var destination: String {
         let name = SidebarName.area(area, in: workspace.state.areas)
         if client.widgetLayout.readOnlyReason != nil { return name }
-        return ccText("Add to \(name)", "添加到「\(name)」")
+        return L10n.text("Add to \(name)")
     }
 
     var body: some View {
@@ -85,8 +85,7 @@ struct WidgetGallery: View {
                     .componentArtwork(client: client, workspace: workspace)
             } else {
                 VStack(spacing: 14) {
-                    Text(ccText("The workspace or Area changed. Reopen the widget gallery.",
-                                "工作区或领域已变化，请重新打开小组件列表。"))
+                    Text(L10n.text("The workspace or Area changed. Reopen the widget gallery."))
                     Button(L10n.text("Done"), action: done).keyboardShortcut(.cancelAction)
                 }.padding()
             }
@@ -152,7 +151,7 @@ struct WidgetGallery: View {
                               canBack: back != nil, canForward: forward != nil, identifier: "widget-gallery",
                               contextTitle: selected?.componentName ?? all)
             if !rows.isEmpty {
-                Text(ccText("Samples", "示例"))
+                Text(L10n.text("Samples"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .padding(.horizontal, layout.inset).padding(.bottom, 8)
             }
@@ -185,7 +184,7 @@ struct WidgetGallery: View {
             ManagementSidebarHeader(title: heading, identifier: "widget-gallery", back: done) {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
-                    TextField(ccText("Search widgets", "搜索小组件"), text: $query)
+                    TextField(L10n.text("Search widgets"), text: $query)
                         .focused($searching)
                         .accessibilityIdentifier("widget-gallery-search")
                     DesktopClearSearch(text: $query) { searching = true }
@@ -298,7 +297,7 @@ struct WidgetGallery: View {
                                               definition: definition, size: size)
         let choices = placement.choices
         let readOnly = client.widgetLayout.readOnlyReason != nil
-        let status = readOnly ? ccText("Preview only", "仅预览") : Self.status(choices)
+        let status = readOnly ? L10n.text("Preview only") : Self.status(choices)
         let cardKind: WidgetGalleryCard.Kind = readOnly ? .preview : choices.count > 1 ? .choose : kind(choices.first?.action)
         let sample = WidgetGallerySample(
             generation: item.text("generation"), title: definition.title, size: size,
@@ -318,12 +317,12 @@ struct WidgetGallery: View {
     }
 
     private static func status(_ choices: [WidgetGalleryPlacement.Choice]) -> String {
-        guard choices.count > 1 else { return choices.first?.label ?? ccText("Unavailable", "不可用") }
-        let choose = ccText("Choose source", "选择来源")
+        guard choices.count > 1 else { return choices.first?.label ?? L10n.text("Unavailable") }
+        let choose = L10n.text("Choose source")
         let added = choices.count { $0.action == .added }
-        if added > 0 { return ccText("✓ \(added) added", "✓ 已添加 \(added) 个") + "\n" + choose }
+        if added > 0 { return L10n.text("✓ \(added) added") + "\n" + choose }
         if choices.contains(where: { $0.action == .pending }) {
-            return ccText("Saving…", "正在保存…") + "\n" + choose
+            return L10n.text("Saving…") + "\n" + choose
         }
         return choose
     }
@@ -345,16 +344,16 @@ struct WidgetGallery: View {
                 if client.catalog == nil && catalog.problem == nil {
                     ProgressView().controlSize(.small)
                 } else if !query.trimmed.isEmpty, catalog.problem == nil || client.widgetLayout.readOnlyReason != nil {
-                    Text(ccText("No matching widgets.", "未找到匹配的小组件。"))
-                    Button(ccText("Clear search", "清除搜索")) { query = "" }
+                    Text(L10n.text("No matching widgets."))
+                    Button(L10n.text("Clear search", id: "centerBrowse.clearSearch")) { query = "" }
                 } else if catalog.problem == nil {
                     if let message = catalog.emptyText {
                         Text(verbatim: message)
                         if catalog.canJoin {
-                            Button(ccText("Add components", "添加组件")) { present(.members) }
+                            Button(L10n.text("Add components")) { present(.members) }
                                 .accessibilityIdentifier("widget-gallery-members")
                         } else {
-                            Button(ccText("Browse Component Center", "浏览组件中心")) { present(.center) }
+                            Button(L10n.text("Browse Component Center")) { present(.center) }
                                 .accessibilityIdentifier("widget-gallery-center")
                         }
                     }
@@ -401,8 +400,7 @@ struct WidgetGallery: View {
                let card = client.widgetLayout.grid?[choice.id], !card.hidden, card.size == placement.size {
                 return
             }
-            notice = ccText("This widget changed. Check its current status and try again.",
-                            "小组件已变化，请核对当前状态后重试。")
+            notice = L10n.text("This widget changed. Check its current status and try again.")
         }
     }
 
@@ -424,8 +422,7 @@ struct WidgetGallery: View {
         case .join(let item):
             AreaJoinReview(workspace: workspace, area: area, client: client, item: item) {
                 guard valid, child?.id == layer.id else { return }
-                notice = ccText("\(item.componentName) joined \(area.name). Select a sample to place a widget.",
-                                "「\(item.componentName)」已加入「\(area.name)」。请选择示例来放置小组件。")
+                notice = L10n.text("\(item.componentName) joined \(area.name). Select a sample to place a widget.")
                 child = nil
             } close: {
                 if child?.id == layer.id { child = nil }
@@ -445,7 +442,7 @@ struct WidgetGallery: View {
         let current = valid && placement.choices == choices
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text(ccText("Choose source", "选择来源")).desktopUIFont(.headline)
+                Text(L10n.text("Choose source")).desktopUIFont(.headline)
                 Spacer()
                 Button(L10n.text("Cancel")) {
                     if child?.id == layer { child = nil }
@@ -475,8 +472,7 @@ struct WidgetGallery: View {
                     }
                 }
             } else {
-                Text(ccText("Sources changed. Return to the gallery to review them.",
-                            "来源已变化，请返回小组件列表重新核对。"))
+                Text(L10n.text("Sources changed. Return to the gallery to review them."))
             }
         }
         .padding(20)

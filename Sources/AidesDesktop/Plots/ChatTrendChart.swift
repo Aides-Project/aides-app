@@ -18,26 +18,25 @@ struct ChatTrendChart: View {
         result = Result { try ChatTrendPlot(chart: context.chart, visibleIndices: context.visibleIndices) }
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var chart: ChatChart { context.chart }
     private var selection: Int? { hover ?? context.selection.wrappedValue }
 
     private var hint: String {
-        chinese ? "点按或用左右键查看数值。放大后拖动或按 Shift 加左右键平移。"
-            : "Click or use the arrow keys to inspect values. When zoomed, drag or use Shift and arrows to pan."
+        L10n.text("Click or use the arrow keys to inspect values. When zoomed, drag or use Shift and arrows to pan.", language: language)
     }
 
     private func readout(_ plot: ChatTrendPlot) -> String {
         let unit = chart.unit.map { " " + $0 } ?? ""
         if let index = selection, context.visibleIndices.contains(index), chart.points.indices.contains(index) {
             let row = chart.points[index]
-            let y = row.y.map { String($0) + unit } ?? (chinese ? "缺失" : "Missing")
-            let x = row.x.map { (chart.xLabel ?? "x") + " = " + String($0) }
+            let y = row.y.map { context.number($0) + unit } ?? (L10n.text("Missing", id: "plot.missing", language: language))
+            let x = row.x.map { (chart.xLabel ?? "x") + " = " + context.number($0) }
             let value = x.map { $0 + "   " + (chart.yLabel ?? "y") + " = " + y } ?? y
             return [value, context.pointName(row.label, series: row.series)].compactMap { $0 }.joined(separator: "\n")
         }
-        let range = String(plot.values.lowerBound) + " – " + String(plot.values.upperBound) + unit
-        let gaps = plot.hasGaps ? (chinese ? "断开处为缺失数据" : "Gaps indicate missing data") : nil
+        let range = context.number(plot.values.lowerBound) + " – " + context.number(plot.values.upperBound) + unit
+        let gaps = plot.hasGaps ? (L10n.text("Gaps indicate missing data", language: language)) : nil
         return [range, gaps, context.axes].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -58,11 +57,10 @@ struct ChatTrendChart: View {
             .environment(\.layoutDirection, .leftToRight)
         case .failure(let error):
             if case ChatTrendPlot.Failure.noValues = error {
-                Text(chinese ? "所选系列没有数值，请查看数据。" : "No values in the selected series. View the data below.")
+                Text(L10n.text("No values in the selected series. View the data below.", language: language))
                     .desktopUIFont(.callout)
             } else {
-                Text(chinese ? "横轴坐标重复或类型不一致，请查看数据。" :
-                        "Duplicate or mixed horizontal coordinates. View the data below.")
+                Text(L10n.text("Duplicate or mixed horizontal coordinates. View the data below.", language: language))
                     .desktopUIFont(.callout)
             }
         }

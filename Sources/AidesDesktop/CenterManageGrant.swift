@@ -31,14 +31,14 @@ struct CenterGrant: View {
                 }
                 let operations = Self.operations(grant, package: package, client: client)
                 if !operations.isEmpty {
-                    DisclosureGroup(ccText("Configured actions", "已配置的操作")) {
+                    DisclosureGroup(L10n.text("Configured actions")) {
                         Text(verbatim: operations).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
                     }.desktopUIFont(.callout)
                 }
             }
             if !grant.items("projects").isEmpty {
-                Text(ccText("Restricted to selected projects", "仅限所选项目"))
+                Text(L10n.text("Restricted to selected projects"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if grant.flag("eligible") {
@@ -59,7 +59,7 @@ struct CenterGrant: View {
         return grant.strings("operations").map { key in
             guard let op = connector?.items("operations").first(where: { $0.fieldID == key }) else { return key }
             let effects = ComponentImpact.labels(op.strings("effects"))
-            return [op.fieldName, effects.joined(separator: ccText(", ", "、"))]
+            return [op.fieldName, effects.joined(separator: L10n.text(", ", id: "list.separator"))]
                 .filter { !$0.isEmpty }.joined(separator: "  ")
         }.joined(separator: "\n")
     }
@@ -74,7 +74,7 @@ struct CenterGrant: View {
                 $0.fieldID == id && $0["installation"] == grant["installation"] && $0["entry"] == grant["entry"]
             }
             let label = account.map { client.accountLabel($0) } ?? L10n.text("Unavailable")
-            lines.append(ccText("Account  ", "账户  ") + label)
+            lines.append(L10n.text("Account  ") + label)
             if let issue = client.accountIssue(for: grant) { lines.append(issue.reason) }
         }
         let connector = package["connectors"]?[grant.text("entry")]
@@ -84,10 +84,10 @@ struct CenterGrant: View {
         let effects = ComponentImpact.labels(definitions.flatMap { $0.strings("effects") })
             .filter { seen.insert($0).inserted }
         if !effects.isEmpty {
-            lines.append(ccText("Configured access  ", "已配置权限  ") + effects.joined(separator: ccText(", ", "、")))
+            lines.append(L10n.text("Configured access  ") + effects.joined(separator: L10n.text(", ", id: "list.separator")))
         }
         if definitions.count != selectedActions.count {
-            lines.append(ccText("Some configured actions could not be verified.", "部分已配置操作无法核实。"))
+            lines.append(L10n.text("Some configured actions could not be verified."))
         }
         if includeOperations {
             let detail = operations(grant, package: package, client: client)
@@ -96,38 +96,39 @@ struct CenterGrant: View {
         let ids = CenterAreaStatus.datasets(grant)
         let datasets = client.datasets.filter { ids.contains($0.fieldID) }.map(\.fieldName)
         if !datasets.isEmpty {
-            lines.append(ccText("Datasets  ", "数据集  ") + datasets.joined(separator: ccText(", ", "、")))
+            lines.append(L10n.text("Datasets  ") + datasets.joined(separator: L10n.text(", ", id: "list.separator")))
         }
         let selected = grant.strings("resources").count
         if selected > 0 {
-            lines.append(ccText("Selected resources  ", "已选资源  ") + String(selected))
+            lines.append(L10n.text("Selected resources  ") + String(selected))
         }
-        let unknown = ccText("Not reported by the host", "主机未提供信息")
+        let unknown = L10n.text("Not reported by the host")
         let device = grant["apple"]?["device"] ?? grant["directoryTarget"]
         if let target = device?.stringValue.flatMap(UUID.init(uuidString:)) ?? client.systemTarget(for: grant)?.device {
-            lines.append(ccText("Target device  ", "目标设备  ") + workspace.deviceLabel(target))
+            lines.append(L10n.text("Target device  ") + workspace.deviceLabel(target))
         } else if grant["directoryName"] != nil {
-            lines.append(ccText("Target device  ", "目标设备  ") + unknown)
+            lines.append(L10n.text("Target device  ") + unknown)
         }
         for role in ["source", "output"] {
             guard let selected = grant["fileSelections"]?[role] else { continue }
             let target = client.catalog?["fileTargets"]?[grant.fieldID]?[role]?.stringValue.flatMap(UUID.init(uuidString:))
-            let label = role == "source" ? ccText("Source device", "来源设备") : ccText("Output device", "保存设备")
+            let label = role == "source" ? L10n.text("Source device") : L10n.text("Output device")
             let actions = selected.strings("actions").map { action in
                 switch action {
-                case "list": ccText("List", "列出")
-                case "move": ccText("Move", "移动")
-                case "metric": ccText("Read a metric", "读取指标")
-                case "transfer": ccText("Transfer", "传输")
+                case "list": L10n.text("List")
+                case "move": L10n.text("Move")
+                case "metric": L10n.text("Read a metric")
+                case "transfer": L10n.text("Transfer")
                 default: ComponentImpact.labels([action]).joined()
                 }
             }
             lines.append(label + "  " + (target.map { workspace.deviceLabel($0) } ?? unknown))
-            if !actions.isEmpty { lines.append(actions.joined(separator: ccText(", ", "、"))) }
+            if !actions.isEmpty { lines.append(actions.joined(separator: L10n.text(", ", id: "list.separator"))) }
         }
         if let seconds = grant["expires"]?.intValue {
             let date = Date(timeIntervalSince1970: Double(seconds))
-            lines.append(ccText("Expires  ", "到期时间  ") + date.formatted(date: .abbreviated, time: .shortened))
+            let expiry = date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
+            lines.append(L10n.text("Expires  \(expiry)", id: "centerManageGrant.expires"))
         }
         return lines.joined(separator: "\n")
     }

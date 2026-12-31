@@ -40,6 +40,47 @@ struct OAuthLoopbackReceiverTests {
         #expect(browser.get(target)?.contains("200 OK") != true)
     }
 
+    #if DEBUG
+    @Test func browserReceivesOnlyTheLocalizedStatusFromTheInitiatingSession() async throws {
+        let domain = "aides.tests.callback." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let localization = DesktopLocalization(preferences: defaults)
+        let cases: [(AppLanguage, String, String)] = [
+            (.english, "Return to Aides to continue.", "Invalid callback."),
+            (.simplifiedChinese, "请返回 Aides 继续。", "回调无效。")
+        ]
+        for language in AppLanguage.allCases {
+            let success = L10n.text("Return to Aides to continue.", id: "oauth.loopback.continue", language: language)
+            let invalid = L10n.text("Invalid callback.", id: "oauth.loopback.invalid", language: language)
+            if let known = cases.first(where: { $0.0 == language }) {
+                #expect(success == known.1 && invalid == known.2)
+            }
+            #expect(!invalid.isEmpty && !success.isEmpty && invalid != success)
+            localization.language = language
+            let listener = try await DesktopLocalization.$shared.withValue(localization) {
+                try await Listener(.component, timeout: .seconds(10))
+            }
+            defer { listener.close() }
+            localization.language = language == .english ? .simplifiedChinese : .english
+            let browser = Browser(port: listener.port)
+            let target = path + "?state=" + state + "&iss=" + issuer + "&code=fixture"
+            let denied = try #require(browser.get(target))
+            #expect(denied.contains("400 Bad Request"))
+            #expect(denied.hasSuffix("\r\n\r\n" + invalid))
+            #expect(!denied.contains(state) && !denied.contains("fixture"))
+            try listener.arm(authorizationURL: authorization(listener), callbackPath: path, issuer: issuer)
+            let accepted = try #require(browser.get(target))
+            #expect(accepted.contains("200 OK"))
+            #expect(accepted.hasSuffix("\r\n\r\n" + success))
+            #expect(accepted.lowercased().contains("content-length: \(success.utf8.count)\r\n"))
+            #expect(!accepted.contains(state) && !accepted.contains("fixture"))
+            let reply = try await listener.receive()
+            #expect(reply.rawTarget == target && reply.code == "fixture")
+        }
+    }
+    #endif
+
     @Test func chatGPTRequiresItsOwnOriginAndReturnsIssuedClient() async throws {
         let listener = try await Listener(.chatGPT, timeout: .seconds(10))
         defer { listener.close() }

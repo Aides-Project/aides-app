@@ -4,7 +4,7 @@ import SwiftUI
 /// window visibility consumes a pending attempt and purges the decoded scope.
 struct MetPreviewPanel: View {
     let preview: MetPreview
-    let chinese: Bool
+    let language: AppLanguage
     @Environment(\.scenePhase) private var phase
     @ViewState private var visible = false
     @ViewState private var inWindow = false
@@ -12,7 +12,6 @@ struct MetPreviewPanel: View {
     @ViewState private var closedByUser = false
 
     private var available: Bool { visible && inWindow && phase == .active && preview.active() }
-    private func label(_ english: String, _ chineseText: String) -> String { chinese ? chineseText : english }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -20,28 +19,26 @@ struct MetPreviewPanel: View {
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             if preview.phase == .ready {
                 Button { if available { requested = true } } label: {
-                    Label(label("Preview open image from The Met", "预览大都会艺术博物馆的开放图像"), systemImage: "photo")
+                    Label(L10n.text("Preview open image from The Met", language: language), systemImage: "photo")
                 }
                 .buttonStyle(.desktopFlat).disabled(!available || requested)
                 .accessibilityIdentifier("met-preview-open")
-                Text(label("Rechecks image rights online. Visible for up to one minute.",
-                           "将联网复核图像权利，最多显示一分钟。"))
+                Text(L10n.text("Rechecks image rights online. Visible for up to one minute.", language: language))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if available, preview.phase == .loading {
-                ProgressView(label("Checking image rights…", "正在核验图像权利…")).controlSize(.small)
+                ProgressView(L10n.text("Checking image rights…", language: language)).controlSize(.small)
             } else if available, let image = preview.image {
                 Image(decorative: image, scale: 1).resizable().scaledToFit()
                     .frame(maxWidth: 640, maxHeight: 360, alignment: .leading)
                     .accessibilityHidden(true)
                 Text(verbatim: preview.detail.citation)
                     .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
-                Button(label("Close preview", "关闭预览")) { closedByUser = true; preview.end() }.buttonStyle(.desktopFlat)
+                Button(L10n.text("Close preview", language: language)) { closedByUser = true; preview.end() }.buttonStyle(.desktopFlat)
             } else if closedByUser {
-                Text(label("Preview closed. Open the object details again to request a new preview.",
-                           "预览已关闭。再次打开作品详情可申请新的预览。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Preview closed. Open the object details again to request a new preview.", language: language))
+                    .foregroundStyle(DesktopSecondary())
             } else {
-                Text(label("Preview unavailable or expired. Request the object details again to check its current rights.",
-                           "预览不可用或已过期。请再次查看作品详情，核对当前图像权利。"))
+                Text(L10n.text("Preview unavailable or expired. Request the object details again to check its current rights.", language: language))
                     .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             }
         }

@@ -60,7 +60,7 @@ struct WidgetFace<Controls: View>: View {
                     Button(action: open) {
                         HStack(spacing: 3) {
                             heading
-                            Image(systemName: "chevron.right").desktopUIFont(.caption).accessibilityHidden(true)
+                            Image(systemName: "chevron.forward").desktopUIFont(.caption).accessibilityHidden(true)
                         }
                         .foregroundStyle(palette.link)
                         .contentShape(.rect)

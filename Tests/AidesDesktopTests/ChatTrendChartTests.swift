@@ -97,7 +97,7 @@ struct ChatTrendChartTests {
             let chart = try ChatChart(kind: kind, title: "Daily", sample: true, points: points)
             let context = ChatChartContext(chart: chart, visibleIndices: Array(points.indices),
                                            selection: .constant(nil), zoom: .constant(1), resetID: 0,
-                                           isExpanded: false, chinese: dark)
+                                           isExpanded: false, language: dark ? .simplifiedChinese : .english)
             let graphic = ChatTrendChart(context: context).frame(width: dark ? 250 : 600)
                 .environment(\.colorScheme, dark ? .dark : .light)
                 .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
@@ -130,7 +130,7 @@ extension ChatTrendChartTests {
         var body: some View {
             let context = ChatChartContext(chart: chart, visibleIndices: [1, 3, 5],
                                            selection: $selection.value,
-                                           zoom: .constant(1), resetID: 0, isExpanded: false, chinese: false)
+                                           zoom: .constant(1), resetID: 0, isExpanded: false, language: .english)
             ChatTrendChart(context: context).frame(width: 600)
         }
     }

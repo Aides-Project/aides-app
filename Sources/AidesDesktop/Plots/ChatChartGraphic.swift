@@ -25,7 +25,7 @@ struct ChatChartGraphic: View {
     @Environment(\.desktopTypography) private var typography
 
     private var chart: ChatChart { context.chart }
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var metrics: ChatReadingMetrics { ChatReadingMetrics(typography) }
     private var showZone: Bool {
         [.timeline, .gantt, .calendarHeatmap].contains(chart.kind) || chart.timeZone != nil
@@ -44,7 +44,7 @@ struct ChatChartGraphic: View {
                 .font(.system(size: max(typography.uiSize, metrics.bodySize * 0.8)))
                 .foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(Text(verbatim: (chinese ? "单位 " : "Unit ") + unit))
+                .accessibilityLabel(Text(verbatim: L10n.text("Unit \(unit)", id: "plot.unit", language: language)))
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     title.fixedSize()
@@ -62,14 +62,16 @@ struct ChatChartGraphic: View {
         let count = context.visibleIndices.count
         let total = chart.points.count
         if chart.sample {
-            Label(chinese ? "示例数据" : "Example data", systemImage: "info.circle")
+            Label(L10n.text("Example data", language: language), systemImage: "info.circle")
                 .foregroundStyle(palette.link)
         }
         if count != total {
-            Text(verbatim: chinese ? "显示 \(count) / \(total) 行" : "\(count) of \(total) rows")
+            let visible = count.formatted(.number.locale(language.locale))
+            Text(verbatim: L10n.plural("plot.rowsShown", count: total, values: [visible], language: language))
         }
         if showZone {
-            Text(verbatim: (chinese ? "时区 " : "Time zone ") + (chart.timeZone ?? "UTC"))
+            let zone = chart.timeZone ?? "UTC"
+            Text(verbatim: L10n.text("Time zone \(zone)", id: "plot.timeZone", language: language))
         }
     }
 
@@ -108,7 +110,7 @@ struct ChatChartGraphic: View {
     @ViewBuilder private var legend: some View {
         ForEach(data.names.indices, id: \.self) { index in
             let shown = !hidden.contains(index)
-            let name = data.names[index] ?? (chinese ? "系列 \(index + 1)" : "Series \(index + 1)")
+            let name = data.names[index] ?? L10n.text("Series \(index + 1)", language: language)
             if let toggle, data.names.count > 1 {
                 let last = shown && hidden.count + 1 == data.names.count
                 Button {
@@ -124,18 +126,20 @@ struct ChatChartGraphic: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(last)
-                .help(last ? (chinese ? "至少保留一个可见系列" : "Keep at least one series visible") :
-                        (shown ? (chinese ? "隐藏系列" : "Hide series") : (chinese ? "显示系列" : "Show series")))
+                .help(last ? L10n.text("Keep at least one series visible", language: language) :
+                        (shown ? L10n.text("Hide series", language: language) : L10n.text("Show series", language: language)))
                 .accessibilityLabel(Text(verbatim: name))
-                .accessibilityValue(shown ? (chinese ? "可见" : "Visible") : (chinese ? "已隐藏" : "Hidden"))
-                .accessibilityHint(last ? (chinese ? "至少保留一个可见系列" : "Keep at least one series visible") : "")
+                .accessibilityValue(shown
+                    ? L10n.text("Visible", id: "plot.series.visible", language: language)
+                    : L10n.text("Hidden", id: "plot.series.hidden", language: language))
+                .accessibilityHint(last ? L10n.text("Keep at least one series visible", language: language) : "")
                 .accessibilityIdentifier("chat-chart-series-\(index)")
             } else if shown {
                 key(index, name: name, shown: true)
             }
         }
         if let toggle, !hidden.isEmpty {
-            Button(chinese ? "显示全部系列" : "Show all series") { hidden.sorted().forEach(toggle) }
+            Button(L10n.text("Show all series", language: language)) { hidden.sorted().forEach(toggle) }
                 .desktopLink()
                 .accessibilityIdentifier("chat-chart-show-all")
         }
@@ -181,13 +185,13 @@ struct ChatChartGraphic: View {
         }
     }
 
-    static func png(data: ChatChartData, hidden: Set<Int>, chinese: Bool, typography: DesktopTypography,
+    static func png(data: ChatChartData, hidden: Set<Int>, language: AppLanguage, typography: DesktopTypography,
                     scheme: ColorScheme, accent: DesktopAccent) -> Data? {
         let indices = data.indices(hiding: hidden)
         guard canDraw(data.chart, indices: indices) else { return nil }
         let context = ChatChartContext(chart: data.chart, visibleIndices: indices,
                                        selection: .constant(nil), zoom: .constant(1),
-                                       resetID: 0, isExpanded: true, chinese: chinese)
+                                       resetID: 0, isExpanded: true, language: language)
         var environment = EnvironmentValues()
         environment.colorScheme = scheme
         environment.desktopAccent = accent
@@ -195,6 +199,8 @@ struct ChatChartGraphic: View {
         let graphic = ChatChartGraphic(data: data, context: context, hidden: hidden)
             .padding(32).frame(width: 960).background(palette.surface.color)
             .foregroundStyle(palette.text.color)
+            .environment(\.locale, language.locale)
+            .environment(\.layoutDirection, language.layoutDirection)
             .environment(\.colorScheme, scheme)
             .environment(\.desktopTypography, typography)
             .environment(\.desktopAccent, accent)

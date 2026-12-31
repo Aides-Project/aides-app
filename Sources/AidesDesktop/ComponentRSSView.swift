@@ -53,7 +53,7 @@ struct RSSContent: View {
                                          favorites: snapshot.marks != nil && favoritesOnly)
             if rows.isEmpty && !snapshot.rows.isEmpty {
                 Text(text("label.noMatch")).foregroundStyle(DesktopSecondary())
-                Button(ccText("Clear filters", "清除筛选条件")) {
+                Button(L10n.text("Clear filters", id: "componentRSSView.clearFilters")) {
                     query = ""
                     unreadOnly = false
                     favoritesOnly = false
@@ -122,7 +122,7 @@ struct RSSContent: View {
                         Toggle(text("label.retained"),isOn:$retain).toggleStyle(.switch)
                         let invalid = group.count > 80 || !ComponentContentText.safe(group,multiline:false)
                         if invalid {
-                            Text(ccText("Use a single line of up to 80 characters.", "请在一行内输入不超过 80 个字符。"))
+                            Text(L10n.text("Use a single line of up to 80 characters.", id: "componentRSSView.useASingleLineOfUpTo"))
                                 .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
                         }
                         Button(text("action.saveFeed")) {
@@ -176,7 +176,7 @@ struct RSSContent: View {
                     .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
             }
             if !row.text("link").isEmpty {
-                DisclosureGroup(ccText("Article URL", "文章地址")) {
+                DisclosureGroup(L10n.text("Article URL")) {
                     Text(verbatim:row.text("link")).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                 }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
@@ -221,12 +221,12 @@ enum RSSWidgetFace {
     static func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
                       copy: ComponentCopy, snapshot: RSSSnapshot, result: ComponentJSON?) -> WidgetFaceModel {
         let reader = snapshot.reader
-        let chinese = copy.controlLanguage == .simplifiedChinese
+        let language = copy.controlLanguage
         func label(_ key: String, _ fallback: String) -> String {
             copy.message("ui." + key) ?? fallback
         }
         guard reader.widget, reader.allowed.contains("cached") else {
-            return .init(title: title, size: size, state: .denied, message: WidgetFaceState.denied.caption(chinese: chinese))
+            return .init(title: title, size: size, state: .denied, language: language)
         }
 
         let cache = snapshot.cache
@@ -247,29 +247,30 @@ enum RSSWidgetFace {
             let state: WidgetFaceState = status == "empty" || status == "ok" ? .empty : .error
             let reason: String
             switch status {
-            case "ok", "empty": reason = chinese ? "暂无文章" : "No articles"
-            case "rateLimited": reason = chinese ? "订阅源已限流" : "Feed rate limited"
-            default: reason = chinese ? "订阅源不可用" : "Feed unavailable"
+            case "ok", "empty": reason = L10n.text("No articles", id: "widget.rss.empty", language: language)
+            case "rateLimited": reason = L10n.text("Feed rate limited", id: "widget.rss.limited", language: language)
+            default: reason = L10n.text("Feed unavailable", id: "widget.rss.unavailable", language: language)
             }
             let caption = small || status == "ok" ? reason : label("status." + status, reason)
-            return .init(title: title, size: size, state: state, message: ([caption] + source).joined(separator: "\n"))
+            return .init(title: title, size: size, state: state, message: ([caption] + source).joined(separator: "\n"),
+                         language: language)
         }
 
         var notices: [String] = []
         if cache.flag("stale") {
-            let warning = chinese ? "可能已过期" : "May be stale"
+            let warning = L10n.text("May be stale", id: "widget.rss.stale", language: language)
             notices.append(small ? warning : label("status.stale", warning))
         }
-        if status == "partial" { notices.append(label("status.partial", chinese ? "部分内容" : "Partial feed")) }
+        if status == "partial" { notices.append(label("status.partial", L10n.text("Partial feed", id: "widget.rss.partial", language: language))) }
         if let result, result.text("source") == reader.source,
            ["rateLimited", "unavailable"].contains(result.text("status")) {
-            notices.append(label("status." + result.text("status"), chinese ? "刷新失败" : "Refresh failed"))
+            notices.append(label("status." + result.text("status"), L10n.text("Refresh failed", id: "widget.rss.failed", language: language)))
         }
 
         let marks = reader.allowed.contains("marks") ? snapshot.marks : nil
-        let unread = label("label.unread", chinese ? "未读" : "Unread")
+        let unread = label("label.unread", L10n.text("Unread", id: "widget.rss.unread", language: language))
         let known = marks != nil ? snapshot.unread : nil
-        let heading = known != nil ? unread : label("label.unknownRead", chinese ? "暂无阅读状态" : "Reading status unavailable")
+        let heading = known != nil ? unread : label("label.unknownRead", L10n.text("Reading status unavailable", id: "widget.rss.unknown", language: language))
         let value = known.map { "\($0)/\(snapshot.rows.count)" } ?? "—"
         let summary = small ? heading + "\n" + host
             : [heading + "  " + host, timestamp].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -277,11 +278,11 @@ enum RSSWidgetFace {
         for article in snapshot.rows {
             let published = article.text("date")
             let read = marks?[article.fieldID]?.flag("read") == true
-            let status = marks == nil ? "—" : read ? (chinese ? "已读" : "Read") : unread
+            let status = marks == nil ? "—" : read ? (L10n.text("Read", id: "widget.rss.read", language: language)) : unread
             rows.append(WidgetFaceRow(title: article.text("title"), value: status,
                                       detail: published.isEmpty ? nil : stamp(published)))
         }
         return .init(title: title, size: size, rows: rows, message: notices.joined(separator: " "),
-                     presentation: presentation)
+                     presentation: presentation, language: language)
     }
 }

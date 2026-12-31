@@ -21,7 +21,7 @@ extension ChatCodeSyntax {
         case .mermaid: "mmd"
         case .plain: "txt"
         }
-        return ReadingExport(basename:"Code", suffix:ext, scope:ccText("UTF-8 code example (.\(ext))", "UTF-8 代码示例（.\(ext)）"))
+        return ReadingExport(basename:"Code", suffix:ext, scope:L10n.text("UTF-8 code example (.\(ext))"))
     }
 }
 
@@ -128,7 +128,7 @@ struct ChatCodeView: View {
                 }
                 .buttonStyle(DesktopIconButtonStyle())
                 .disabled(panel != nil)
-                .accessibilityLabel(saved ? ccText("Saved", "已保存") : L10n.text("Save code as…"))
+                .accessibilityLabel(saved ? L10n.text("Saved") : L10n.text("Save code as…"))
                 .accessibilityIdentifier("chat-code-save")
                 .background { WorkspaceWindowAnchor(owner: owner) }
                 .help(L10n.text("Save code as…"))

@@ -20,8 +20,8 @@ extension ComponentCapabilitySummary {
         guard option.flag("selected"), option.flag("available"), row.strings("operations").contains(option.fieldID)
         else { return L10n.text("Unknown") }
         guard shared != nil else { return nil }
-        if active.contains(row) { return ccText("Enabled in this Area", "已在此领域启用") }
-        if ready.contains(row) { return ccText("Selected for review", "已选，待确认") }
+        if active.contains(row) { return L10n.text("Enabled in this Area", id: "componentFeatureRow.enabledInThisArea") }
+        if ready.contains(row) { return L10n.text("Selected for review") }
         return L10n.text("Unknown")
     }
 }
@@ -119,7 +119,7 @@ private struct ComponentFeatureLine: View {
                 }
             }
         } else {
-            SettingsDetail(title, value: ccText("Not verified", "无法核实"))
+            SettingsDetail(title, value: L10n.text("Not verified"))
                 .accessibilityIdentifier(identifier)
         }
     }
@@ -174,7 +174,7 @@ struct ComponentFeatureExpansion: View {
         DisclosureGroup(isExpanded: $draft.expanded) {
             settings
         } label: {
-            let unsaved = ccText("Unsaved changes", "待保存")
+            let unsaved = L10n.text("Unsaved changes")
             HStack(spacing: 8) {
                 Text(verbatim: title)
                 if draft.dirty { ComponentSettingText(unsaved, .detail) }
@@ -209,15 +209,15 @@ struct ComponentSavedFeature {
     var note: String? {
         guard selected() == true else { return nil }
         return binding?["enabled"] == .bool(false)
-            ? ccText("Selected, currently unavailable", "已选，暂不可用")
-            : ccText("Saved selection", "已保存的选择")
+            ? L10n.text("Selected, currently unavailable")
+            : L10n.text("Saved selection")
     }
 
     func operationNote(_ id: String) -> String? {
         guard selected(operation: id) == true, let binding, binding["enabled"] != .bool(false),
               let available = binding["availableOperations"]?.arrayValue, !available.contains(.string(id))
         else { return nil }
-        return ccText("Selected, currently unavailable", "已选，暂不可用")
+        return L10n.text("Selected, currently unavailable")
     }
 }
 

@@ -46,7 +46,7 @@ struct ReplaceComponentHTTPToken: View {
                         if let installation = client.installations.first(where: { $0["id"] == review.account["installation"] }) {
                             Text(verbatim: installation.componentName).desktopUIFont(.callout)
                         }
-                        SettingsDetail(ccText("Service", "服务"), value: review.account.text("origin"))
+                        SettingsDetail(L10n.text("Service"), value: review.account.text("origin"))
                         Text(verbatim: workspace.accountDevices).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 } header: { DesktopSectionHeader(L10n.text("Replace credential")) }
@@ -74,7 +74,7 @@ struct ReplaceComponentHTTPToken: View {
                 Button(failed ? L10n.text("Done") : L10n.text("Cancel"), action: requestClose)
                     .keyboardShortcut(.cancelAction)
                 if submitting {
-                    ProgressView(ccText("Replacing credential…", "正在更换凭据…")).controlSize(.small)
+                    ProgressView(L10n.text("Replacing credential…")).controlSize(.small)
                 } else if !failed && current {
                     Button(L10n.text("Replace credential"), role: .destructive) { submitting = true }
                         .disabled(!canSubmit)
@@ -95,8 +95,7 @@ struct ReplaceComponentHTTPToken: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { token = ""; dismiss() }
         } message: {
-            Text(verbatim: ccText("Discard the new token for “\(accountTitle)”? The current connection will stay unchanged.",
-                                  "要放弃为「\(accountTitle)」填写的新令牌吗？现有连接不会改变。"))
+            Text(verbatim: L10n.text("Discard the new token for “\(accountTitle)”? The current connection will stay unchanged."))
         }
         .task(id: submitting) {
             guard submitting else { return }
@@ -117,9 +116,8 @@ extension ComponentAccountReview {
     static func httpTokenIssue(_ token: String) -> String? {
         guard !token.isEmpty, !validHTTPToken(token) else { return nil }
         if token.utf8.count > 8192 {
-            return ccText("The token exceeds 8,192 bytes.", "令牌长度超过 8,192 字节。")
+            return L10n.text("The token exceeds 8,192 bytes.")
         }
-        return ccText("Remove leading or trailing spaces, line breaks and control characters.",
-                      "请去掉首尾空格、换行和控制字符。")
+        return L10n.text("Remove leading or trailing spaces, line breaks and control characters.")
     }
 }

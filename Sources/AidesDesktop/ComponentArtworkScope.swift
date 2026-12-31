@@ -37,7 +37,7 @@ struct ComponentArtworkRequest: Equatable {
     @MainActor func load(client: ComponentClient, media: CenterMedia, scale: Int,
                          current: @MainActor () -> ComponentUpdateHost?) async {
         guard !Task.isCancelled, self == Self(client: client, host: current()) else { return }
-        let locale = ccText("en", "zh")
+        let locale = DesktopLocalization.shared.language.legacyCatalogTag
         async let prepared: Void = media.prepare(locale: locale, scale: scale)
         let index = try? await client.request("index")
         await prepared

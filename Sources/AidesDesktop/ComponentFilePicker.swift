@@ -135,7 +135,7 @@ struct ComponentFilePicker: View {
             Text(L10n.text("One cell is authorized.")).desktopUIFont(.callout)
         }
         if !choices.removed.contains("source"), choices.roles.contains("source") || current["source"] != nil {
-            Button(current["source"] == nil ? ccText("Clear selection", "清除选择") : L10n.text("Revoke access"), role: .destructive) {
+            Button(current["source"] == nil ? L10n.text("Clear selection") : L10n.text("Revoke access"), role: .destructive) {
                 choices.pins["source"] = nil
                 choices.remote["source"] = nil
                 if current["source"] != nil { choices.removed.insert("source") }
@@ -143,7 +143,7 @@ struct ComponentFilePicker: View {
                 choices.metricCell = ""
             }
         } else if choices.removed.contains("source"), current["source"] != nil {
-            Text(ccText("Cell access will be revoked on save.", "保存后将撤销单元格访问权限。"))
+            Text(L10n.text("Cell access will be revoked on save."))
                 .desktopUIFont(.callout)
         }
     }
@@ -212,16 +212,16 @@ struct ComponentFilePicker: View {
                 Text(granted.map(ResourceNotice.action).joined(separator: "\n")).desktopUIFont(.caption)
             }
             if choices.roles.contains(role) {
-                Text(ccText("Save to apply this selection.", "保存后此选择才会生效。")).desktopUIFont(.caption)
+                Text(L10n.text("Save to apply this selection.")).desktopUIFont(.caption)
             }
-            Button(current[role] == nil ? ccText("Clear selection", "清除选择") : L10n.text("Revoke access"), role: .destructive) {
+            Button(current[role] == nil ? L10n.text("Clear selection") : L10n.text("Revoke access"), role: .destructive) {
                 choices.pins[role] = nil
                 choices.remote[role] = nil
                 if current[role] != nil { choices.removed.insert(role) }
             }
         } else if choices.removed.contains(role), current[role] != nil {
-            Text(role == "source" ? ccText("Source access will be revoked on save.", "保存后将撤销来源访问权限。")
-                 : ccText("Output folder access will be revoked on save.", "保存后将撤销输出文件夹访问权限。"))
+            Text(role == "source" ? L10n.text("Source access will be revoked on save.")
+                 : L10n.text("Output folder access will be revoked on save."))
                 .desktopUIFont(.callout)
         }
     }

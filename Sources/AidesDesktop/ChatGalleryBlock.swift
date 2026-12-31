@@ -68,7 +68,7 @@ struct ChatGalleryBlock: View {
                             detail.toggle()
                             focused = true
                         } label: {
-                            Label(detail ? ccText("Show thumbnails", "显示缩略图") : ccText("View image", "查看图片"),
+                            Label(detail ? L10n.text("Show thumbnails") : L10n.text("View image"),
                                   systemImage: detail ? "rectangle.grid.1x2" : "magnifyingglass")
                         }
                         .buttonStyle(.desktopFlat)
@@ -210,12 +210,12 @@ private struct ChatGalleryCover: View {
                     draft.selectCover(context: context, reference: ref, expiresAt: context.lifetime.expiresAt)
                 }
             } label: {
-                Text(selected ? ccText("Remove preview cover", "移除预览封面") :
-                         ccText("Use as preview cover", "用作预览封面"))
+                Text(selected ? L10n.text("Remove preview cover") :
+                         L10n.text("Use as preview cover"))
                     .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.desktopFlat)
-            .help(ccText("Only changes the unsaved report preview.", "仅更改尚未保存的周报预览。"))
+            .help(L10n.text("Only changes the unsaved report preview."))
             .accessibilityIdentifier("chat-gallery-cover")
         }
     }
@@ -280,7 +280,7 @@ private struct ChatGalleryThumbnail: View {
             .help(context.block.fallback)
             .accessibilityIdentifier("chat-gallery-thumbnail")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityValue(cover ? ccText("Preview cover", "预览封面") : "")
+            .accessibilityValue(cover ? L10n.text("Preview cover") : "")
             if selected, image != nil { ChatGalleryCover(context: context) }
         }
         .task(id: request) {

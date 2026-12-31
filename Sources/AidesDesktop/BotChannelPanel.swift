@@ -12,18 +12,17 @@ struct BotChannelRecovery: View {
     var guidance: String? {
         let entry = binding.text("entry")
         guard ["discord","telegram"].contains(entry), client.botPackage(for: binding) != nil else { return nil }
-        let languages = ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
-        let chinese = languages.first(where: { $0 == "en" || $0 == "zh-Hans" }) == "zh-Hans"
+        let language = AppLanguage.match(client.componentPreferences ?? ComponentCopy.preferred)
         let platform = entry == "discord" ? "Discord" : "Telegram"
         guard online else {
-            return chinese ?
-                "请在「设置 → 服务器」中重新连接到同一工作区，再打开 \(platform) 收件箱。" :
-                "Reconnect to the same workspace in Settings → Server, then reopen the \(platform) inbox."
+            return L10n.text("Reconnect to the same workspace in Settings → Server, then reopen the \(platform) inbox.",
+                             id: "component.botChannel.recovery.offline", language: language)
         }
-        let operation = entry == "discord" ? "Review command deliveries" : "Review private deliveries"
-        let area = chinese ?
-            "在「领域设置 → 组件」中打开机器人频道，选择并启用 \(platform) 来源，在「允许的操作」中勾选“\(operation)”以读取收件箱，然后保存。" :
-            "In Area Settings → Components, open Bot Channels. Choose and enable the \(platform) source, select “\(operation)” under Allowed operations, then save."
+        let operation = entry == "discord"
+            ? L10n.text("Review command deliveries", id: "component.operation.Review command deliveries", language: language)
+            : L10n.text("Review private deliveries", id: "component.operation.Review private deliveries", language: language)
+        let area = L10n.text("In Area Settings → Components, open Bot Channels. Choose and enable the \(platform) source, select “\(operation)” under Allowed operations, then save.",
+                             id: "component.botChannel.recovery.area", language: language)
         let connector = client.bindings.first { $0["id"] == binding["connector"] && $0.text("entry") == entry }
         let account = client.connections.first {
             $0["id"] == connector?["connection"] && $0["entry"] == connector?["entry"] &&
@@ -31,22 +30,18 @@ struct BotChannelRecovery: View {
         }
         let accountStep: String
         if unavailableAccount {
-            accountStep = chinese ?
-                "请在「设置 → 账户」中恢复现有的 \(platform) 机器人连接，确认已授权「接收已绑定会话的指令」（bot.receive）。" :
-                "Restore the existing \(platform) bot connection in Settings → Accounts and check “Receive commands from linked chats” (bot.receive)."
+            accountStep = L10n.text("Restore the existing \(platform) bot connection in Settings → Accounts and check “Receive commands from linked chats” (bot.receive).",
+                                    id: "component.botChannel.recovery.restore", language: language)
         } else if account == nil || account?.strings("scopes").contains("bot.receive") != true {
-            accountStep = chinese ?
-                "请在「设置 → 账户」中连接专用的 \(platform) 机器人，勾选「接收已绑定会话的指令」（bot.receive）。首次连接请选择「添加账户…」。" :
-                "In Settings → Accounts, connect a dedicated \(platform) bot and select “Receive commands from linked chats” (bot.receive). Choose Add account… for a new connection."
+            accountStep = L10n.text("In Settings → Accounts, connect a dedicated \(platform) bot and select “Receive commands from linked chats” (bot.receive). Choose Add account… for a new connection.",
+                                    id: "component.botChannel.recovery.connect", language: language)
         } else if connector?.strings("operations").contains("inbox") == true &&
                     account?.strings("serviceOperations").contains("inbox") == true {
-            return chinese ?
-                "请先重新加载。若仍无法读取收件箱，请在「设置 → 账户」中核对 \(platform) 机器人的 bot.receive 权限，再到「领域设置 → 组件」检查机器人频道的来源和显示权限。" :
-                "Reload first. If the inbox still won’t open, check bot.receive for the \(platform) bot in Settings → Accounts. In Area Settings → Components, check the Bot Channels source and display permission."
+            return L10n.text("Reload first. If the inbox still won’t open, check bot.receive for the \(platform) bot in Settings → Accounts. In Area Settings → Components, check the Bot Channels source and display permission.",
+                             id: "component.botChannel.recovery.reload", language: language)
         } else {
-            accountStep = chinese ?
-                "请在「设置 → 账户」中核对专用的 \(platform) 机器人连接和 bot.receive 权限。" :
-                "Check the dedicated \(platform) bot connection and bot.receive permission in Settings → Accounts."
+            accountStep = L10n.text("Check the dedicated \(platform) bot connection and bot.receive permission in Settings → Accounts.",
+                                    id: "component.botChannel.recovery.checkAccess", language: language)
         }
         return accountStep + "\n\n" + area
     }
@@ -134,24 +129,30 @@ struct BotChannelForm: View {
     var data: BotChannelData { session.data }
     var discord: Bool { data.platform == "discord" }
     var platform: String { discord ? "Discord" : "Telegram" }
-    func label(_ en: String, _ zh: String) -> String { session.copy(en, zh) }
+
+    private var botTitle: String? {
+        (data.inbox ?? data.code).map {
+            L10n.text("Bot \($0.text("bot"))", id: "component.botChannel.bot", language: session.language)
+        }
+    }
 
     private var origin: [String] {
         let area = workspace.state.areas.first { $0.id == session.client.area }?.name ?? data.area
-        return [platform, session.client.accountLabel(session.account), label("Area", "领域") + " " + area,
-                (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") } ?? ""]
+        let areaTitle = L10n.text("Area \(area)", id: "component.botChannel.area", language: session.language)
+        return [platform, session.client.accountLabel(session.account), areaTitle, botTitle ?? ""]
     }
 
     private var approvalSource: String {
         let operation = session.pending?["review"]?.text("operation") ?? ""
-        let bot = (data.inbox ?? data.code).map { label("Bot", "机器人") + " " + $0.text("bot") }
-        let caption = [session.client.accountLabel(session.account), bot].compactMap { $0 }.joined(separator: "\n")
+        let caption = [session.client.accountLabel(session.account), botTitle].compactMap { $0 }.joined(separator: "\n")
         return session.client.botReviewSource(caption, binding: session.binding, operation: operation)
     }
 
     var audience: String {
-        discord ? label("Visible to everyone who can read this server channel.", "所有能访问该服务器频道的成员都能看到。") :
-            label("Visible in this private chat.", "仅此私聊可见。")
+        discord ? L10n.text("Visible to everyone who can read this server channel.",
+                            id: "component.botChannel.channelAudience", language: session.language) :
+            L10n.text("Visible in this private chat.",
+                      id: "component.botChannel.privateAudience", language: session.language)
     }
 
     private var sources: some View {
@@ -163,22 +164,38 @@ struct BotChannelForm: View {
         return VStack(alignment: .leading, spacing: 8) {
             ServiceFacts(origin)
             if !others.isEmpty {
-                DesktopPicker(label("Switch source", "切换来源"), selection: Binding(
+                let title = L10n.text("Switch source", id: "component.botChannel.switchSource", language: session.language)
+                DesktopPicker(title, selection: Binding(
                     get: { session.binding.fieldID }, set: { show(.component($0)) }),
                     options: others.map { DesktopOption($0.fieldID, client.pagePresentation($0).label) },
                     showsLabel: false)
             }
             if session.permits(.inbox), data.inbox == nil {
-                Label(label("Receive commands", "接收指令"), systemImage: "tray.and.arrow.down")
+                Label(L10n.text("Receive commands",
+                                id: "component.botChannel.receiveCommands", language: session.language),
+                      systemImage: "tray.and.arrow.down")
             }
             if session.permits(.outbox) {
-                Label(label("Sending requires chat consent and individual approval.", "外发须会话同意并逐次审批。"),
+                Label(L10n.text("Sending requires chat consent and individual approval.",
+                                id: "component.botChannel.sendAuthorization", language: session.language),
                       systemImage: "checkmark.shield")
             } else {
-                Text(label("Receive only. To send, grant bot.send in Settings → Accounts and enable the corresponding operations in this area.",
-                           "仅收件。如需外发，请在「设置 → 账户」中授权 bot.send，并在此领域启用对应操作。"))
+                Text(L10n.text("Receive only. To send, grant bot.send in Settings → Accounts and enable the corresponding operations in this area.",
+                               id: "component.botChannel.receiveOnly", language: session.language))
             }
         }
+    }
+
+    private var sections: [DesktopOption<Int>] {
+        var choices = [
+            DesktopOption(0, session.inboxTitle),
+            DesktopOption(1, L10n.text("Bindings", id: "component.botChannel.bindings", language: session.language))
+        ]
+        if session.permits(.outbox) {
+            choices.append(DesktopOption(2, L10n.text("Notifications",
+                                                      id: "component.botChannel.notifications", language: session.language)))
+        }
+        return choices
     }
 
     var body: some View {
@@ -193,10 +210,8 @@ struct BotChannelForm: View {
             if let inbox = data.inbox {
                 diagnostics(inbox)
                 if let last = data.lastDelivery { receipt(last) }
-                DesktopPicker(label("Section", "分区"), selection: $tab, options: [
-                    DesktopOption(0, label("Inbox", "收件箱")),
-                    DesktopOption(1, label("Bindings", "绑定"))
-                ] + (session.permits(.outbox) ? [DesktopOption(2, label("Notifications", "通知"))] : []))
+                DesktopPicker(L10n.text("Section", id: "component.botChannel.section", language: session.language),
+                              selection: $tab, options: sections)
                 VStack(alignment: .leading, spacing: 12) {
                     switch tab {
                     case 1: bindings
@@ -205,9 +220,10 @@ struct BotChannelForm: View {
                     }
                 }.id(data.refreshID)
             }
-            DisclosureGroup(label("Privacy and revocation", "隐私与撤销")) {
-                Text(label("Only explicit commands are accepted. Incoming text stays out of AI and search. The host encrypts messages and receipts for up to 24 hours. Remove a message or unlink a chat to clear it sooner. Disconnect this account in Settings → Accounts to revoke access.",
-                           "仅接收明确指令，来信不交给 AI 或搜索。主机加密保管来信与回执，最多 24 小时。删除来信或解除绑定可提前清退。在「设置 → 账户」中断开此账户可撤权。"))
+            DisclosureGroup(L10n.text("Privacy and revocation",
+                                      id: "component.botChannel.privacy", language: session.language)) {
+                Text(L10n.text("Only explicit commands are accepted. Incoming text stays out of AI and search. The host encrypts messages and receipts for up to 24 hours. Remove a message or unlink a chat to clear it sooner. Disconnect this account in Settings → Accounts to revoke access.",
+                               id: "component.botChannel.privacyInfo", language: session.language))
             }.desktopUIFont(.callout)
         }
         .buttonStyle(.desktopFlat)
@@ -243,15 +259,22 @@ struct BotChannelForm: View {
 
     @ViewBuilder private var readControls: some View {
         if session.permits(.bindcode) {
-            Button(label("Create a one-time code", "生成一次性绑定码")) { session.request(.bindcode) }
-                .accessibilityIdentifier("bot-bindcode")
+            Button(L10n.text("Create a one-time code", id: "component.botChannel.createCode", language: session.language)) {
+                session.request(.bindcode)
+            }
+            .accessibilityIdentifier("bot-bindcode")
         }
         if session.permits(.inbox) {
-            Button(label("Read inbox", "读取收件箱")) { session.request(.inbox) }
-                .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("bot-inbox")
+            Button(L10n.text("Read inbox", id: "component.botChannel.readInbox", language: session.language)) {
+                session.request(.inbox)
+            }
+            .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("bot-inbox")
             if session.permits(.outbox), data.inbox != nil {
-                Button(label("Read subscriptions and receipts", "读取订阅与回执")) { session.request(.outbox) }
-                    .accessibilityIdentifier("bot-outbox")
+                Button(L10n.text("Read subscriptions and receipts",
+                                 id: "component.botChannel.readOutbox", language: session.language)) {
+                    session.request(.outbox)
+                }
+                .accessibilityIdentifier("bot-outbox")
             }
         } else {
             BotChannelRecovery(client: session.client, binding: session.binding, online: true)
@@ -261,7 +284,7 @@ struct BotChannelForm: View {
     func date(_ row: JSON, _ key: String) -> String {
         guard let stamp = row[key]?.intValue, stamp > 0 else { return "—" }
         let format = Date.FormatStyle(date: .abbreviated, time: .standard)
-            .locale(Locale(identifier: label("en", "zh-Hans")))
+            .locale(session.language.resolved.locale)
         return Date(timeIntervalSince1970: Double(stamp)).formatted(format)
     }
 
@@ -269,31 +292,37 @@ struct BotChannelForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: (discord ? "/bind code:" : "/bind ") + row.text("code")).desktopCodeFont()
                 .accessibilityIdentifier("bot-code")
-            ServiceFacts([label("Expires", "有效期至"), date(row, "expires")])
+            ServiceFacts([L10n.text("Expires",
+                                    id: "component.botChannel.expires", language: session.language), date(row, "expires")])
             Text(discord ?
-                label("Run this slash command in the intended chat. Only add notify:true to consent to posts in a server channel.",
-                      "请在目标会话中执行此斜杠指令。仅同意向服务器频道发帖时添加 notify:true。") :
-                label("Start a private chat first. Only append notify to consent to replies and notifications.",
-                      "请先启动私聊，仅在同意接收回复和通知时追加 notify。"))
-            Text(label("Then read the inbox to confirm. Reading hides this code. A new code replaces the old request.",
-                       "随后读取收件箱确认。读取后将隐藏此码，新码会替换旧请求。"))
+                L10n.text("Run this slash command in the intended chat. Only add notify:true to consent to posts in a server channel.",
+                          id: "component.botChannel.discordCode", language: session.language) :
+                L10n.text("Start a private chat first. Only append notify to consent to replies and notifications.",
+                          id: "component.botChannel.telegramCode", language: session.language))
+            Text(L10n.text("Then read the inbox to confirm. Reading hides this code. A new code replaces the old request.",
+                           id: "component.botChannel.confirmCode", language: session.language))
         }.desktopUIFont(.callout)
     }
 
     @ViewBuilder private func diagnostics(_ row: JSON) -> some View {
         let status: String = switch row.text("status") {
-        case "ready": label("Listening", "接收中")
-        case "offline": label("Offline. Check the host or create a code to link a chat.", "离线。请检查主机或生成绑定码连接会话。")
-        case "conflict": label("Receiving paused. Check the webhook or other consumer, then reconnect this account.",
-                               "接收暂停。请检查 webhook 或其他接收端，处理冲突后重新连接账户。")
-        case "paused": label("Paused. Verify the bot ID and token, then reconnect in Accounts.", "已暂停。请核对机器人 ID 和令牌，然后在账户中重连。")
-        default: label("Connecting. Read the inbox again shortly.", "连接中，请稍后重新读取收件箱。")
+        case "ready": L10n.text("Listening", id: "component.botChannel.listening", language: session.language)
+        case "offline": L10n.text("Offline. Check the host or create a code to link a chat.",
+                                  id: "component.botChannel.offline", language: session.language)
+        case "conflict": L10n.text("Receiving paused. Check the webhook or other consumer, then reconnect this account.",
+                                   id: "component.botChannel.conflict", language: session.language)
+        case "paused": L10n.text("Paused. Verify the bot ID and token, then reconnect in Accounts.",
+                                 id: "component.botChannel.paused", language: session.language)
+        default: L10n.text("Connecting. Read the inbox again shortly.",
+                           id: "component.botChannel.connecting", language: session.language)
         }
         Label(status, systemImage: data.ready ? "antenna.radiowaves.left.and.right" : "pause.circle")
             .desktopUIFont(.callout)
-        ServiceFacts([label("Updated", "更新于"), date(row, "updated")])
+        ServiceFacts([L10n.text("Updated",
+                                id: "component.botChannel.updated", language: session.language), date(row, "updated")])
         if row.flag("gap") {
-            Text(label("Messages may be missing after a disconnect.", "断线后可能有消息漏收。")).foregroundStyle(DesktopWarning())
+            Text(L10n.text("Messages may be missing after a disconnect.",
+                           id: "component.botChannel.missingMessages", language: session.language)).foregroundStyle(DesktopWarning())
         }
     }
 }

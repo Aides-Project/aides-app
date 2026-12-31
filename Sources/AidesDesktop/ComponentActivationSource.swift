@@ -148,8 +148,8 @@ final class ComponentActivationSource: Identifiable {
                 else { throw ComponentActivationError.selection }
                 let summary = ComponentActivationCopy.confirmation(rows, item: item, workspace: workspace, client: client,
                                                                    source: selected, pending: pending)
-                return ComponentConfirmation(title: ccText("Enable selected access?", "启用所选权限？"),
-                    summary: summary, button: ccText("Enable", "启用")) { [self] in
+                return ComponentConfirmation(title: L10n.text("Enable selected access?"),
+                    summary: summary, button: L10n.text("Enable")) { [self] in
                     guard nonce == serial, current(client), target.valid(in: workspace), review.supported(by: client) else { throw ComponentActivationError.changed }
                     try await confirm(review)
                 }

@@ -26,20 +26,15 @@ struct ComponentFeatureChoices {
                   $0.fieldID == option.fieldID && $0["name"] == .string(title)
               }) == true else { return title }
         let key = "op." + option.fieldID
-        let display: String
-        if copy.tables["en"]?[key] == .string(title), let translated = copy.message(key) {
-            display = translated
-        } else {
-            let legacy = "component.operation." + title
-            let translated = L10n.lookup(legacy)
-            display = translated == legacy ? title : translated
+        // The v1 metered operation has a host-owned warning. Preserve it even
+        // in a package with legacy punctuation or without its own translation.
+        let legacy = "component.operation." + title
+        if title != "Generate candidates · may use credits",
+           copy.tables["en"]?[key] == .string(title), let translated = copy.message(key) {
+            return translated
         }
-        // Retain the cost warning in both versions of this legacy title.
-        switch display {
-        case "Generate candidates · may use credits": return "Generate candidates (may use credits)"
-        case "生成候选方案 · 可能消耗额度": return "生成候选方案（可能消耗额度）"
-        default: return display
-        }
+        let translated = L10n.lookup(legacy)
+        return translated == legacy ? title : translated
     }
 
     func matches(_ query: String) -> Bool {
@@ -128,10 +123,10 @@ struct ComponentFeatureChoices {
         // A ready, unchanged entry can still have an unverified binding.
         // Only promise activation when the preview actually proposes it.
         if rows.contains(where: { $0.text("status") == "ready" && !$0.flag("unchanged") && !$0.flag("shouldDisable") }) {
-            return ccText("Add and enable", "加入并启用")
+            return L10n.text("Add and enable")
         }
         if rows.contains(where: { $0.text("status") == "needsChoice" }) {
-            return ccText("Add and continue setup", "加入并继续设置")
+            return L10n.text("Add and continue setup")
         }
         return L10n.text("Add to Area")
     }

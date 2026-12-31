@@ -6,18 +6,7 @@ struct ComponentCopy {
     var preferences: [String]?
 
     static func order(_ preferred: [String]) -> [String] {
-        var result = [String]()
-        for raw in preferred {
-            let tag = raw.replacingOccurrences(of: "_", with: "-")
-            let language = Locale.Language(identifier: tag)
-            guard let base = language.languageCode?.identifier else { continue }
-            var candidates = [tag]
-            if let script = language.script?.identifier { candidates.append(base + "-" + script) }
-            if base != "zh" || language.script?.identifier != "Hant" { candidates.append(base) }
-            for name in candidates where !result.contains(name) { result.append(name) }
-        }
-        if !result.contains("en") { result.append("en") }
-        return result
+        ComponentLanguage.order(preferred)
     }
 
     // Live components use the host's actual display language. Explicit tags
@@ -38,15 +27,14 @@ struct ComponentCopy {
     /// Built-in form and value labels follow the matched component locale.
     /// Keep their wording independent of user data and package translations.
     var controlLanguage: AppLanguage {
-        let language = Locale.Language(identifier: languages.first ?? "en")
-        return language.languageCode?.identifier == "zh" && language.script?.identifier == "Hans"
-            ? .simplifiedChinese : .english
+        guard !tables.isEmpty else { return AppLanguage.match(preferences ?? Self.preferred) }
+        return AppLanguage.match([languages.first ?? "en"])
     }
 
     var emptySelectionLabel: String { L10n.lookup("None", language: controlLanguage) }
 
     var direction: LayoutDirection {
-        Locale.Language(identifier: languages.first ?? "en").characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        Locale.Language(identifier: languages.first ?? controlLanguage.rawValue).characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
     }
 
     func message(_ key: String, values: [String:String] = [:], count: Double? = nil) -> String? {
@@ -78,4 +66,12 @@ extension ComponentJSON {
 
 extension EnvironmentValues {
     @Entry var componentMessages: ComponentCopy? = nil
+}
+
+extension AppLanguage {
+    /// The signed artwork catalog and Home v1 requests only define "en" and
+    /// "zh" (Simplified). Neither identifiers nor signed input are UI copy.
+    var legacyCatalogTag: String {
+        resolved == .simplifiedChinese ? "zh" : "en"
+    }
 }

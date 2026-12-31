@@ -139,7 +139,7 @@ struct VercelResourcePicker: View {
             })
             if target.invalid(key) {
                 let example = key == \.domain ? "app.example.com" : key == \.team ? "team_123" : "prj_123"
-                Text(ccText("Check the format, for example \(example).", "请检查格式，例如 \(example)。"))
+                Text(L10n.text("Check the format, for example \(example)."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
             }
         }
@@ -158,7 +158,7 @@ struct VercelResourcePicker: View {
         Text(L10n.text("Changing the account or target clears your operation choices. The host checks access on every read."))
             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
         if let resource = target.resource {
-            DisclosureGroup(ccText("Full resource ID","完整资源 ID")) {
+            DisclosureGroup(L10n.text("Full resource ID")) {
                 Text(verbatim:resource).desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             }
         }

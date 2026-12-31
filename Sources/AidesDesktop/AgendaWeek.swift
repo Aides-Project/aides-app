@@ -23,11 +23,51 @@ struct AgendaWeek {
             let record: Data
             let day: Date?
         }
+        enum Content {
+            case task(scheduled: String, deadline: String, overdue: Bool)
+            case allDay
+            case time(Date)
+            case range(Date?, Date?)
+        }
+
         let id: ID
-        let title: String
-        let detail: String
+        let originalTitle: String
+        let content: Content
         let sort: Date?
         let completed: Bool
+
+        // Keep only the fields admitted for display, not a provider row or a
+        // rendered string that would need another read to change language.
+        var title: String { originalTitle.isEmpty ? L10n.text("Untitled") : originalTitle }
+
+        var detail: String {
+            switch content {
+            case let .task(scheduled, deadline, overdue):
+                var lines = [String]()
+                if completed { lines.append(L10n.text("Completed")) }
+                if overdue { lines.append(L10n.text("Overdue")) }
+                if !scheduled.isEmpty { lines.append(L10n.text("Planned for \(day(scheduled))")) }
+                lines.append(deadline.isEmpty ? L10n.text("No deadline") : L10n.text("Deadline \(day(deadline))"))
+                return lines.joined(separator: "\n")
+            case .allDay: return L10n.text("All day")
+            case let .time(instant): return time(instant)
+            case let .range(start, end):
+                let from = start.map(time) ?? "…"
+                let until = end.map(time) ?? "…"
+                return L10n.text("\(from) – \(until)", id: "agenda.range")
+            }
+        }
+
+        private func day(_ text: String) -> String {
+            // Only format a civil day. Preserve provider timestamps including
+            // their exact time and zone rather than interpreting their prefix.
+            guard let day = CivilDate.parse(text) else { return text }
+            return day.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
+        }
+
+        private func time(_ date: Date) -> String {
+            date.formatted(.dateTime.hour().minute().timeZone(.specificName(.short)).locale(L10n.locale))
+        }
     }
 
     let days: [Date]
@@ -45,11 +85,11 @@ struct AgendaWeek {
 
     func entries(_ row: ComponentJSON, from source: AgendaSource, now: Date = .now) throws -> [Entry] {
         let calendar = CivilDate.calendar
-        let title = row.text("title").isEmpty ? L10n.text("Untitled") : row.text("title")
+        let title = row.text("title")
         let record = Data(row.fieldID.utf8)
-        func entry(_ day: Date?, sort: Date?, detail: String, completed: Bool = false) -> Entry {
-            Entry(id: .init(page: source.id, record: record, day: day), title: title,
-                  detail: detail, sort: sort, completed: completed)
+        func entry(_ day: Date?, sort: Date?, content: Entry.Content, completed: Bool = false) -> Entry {
+            Entry(id: .init(page: source.id, record: record, day: day), originalTitle: title,
+                  content: content, sort: sort, completed: completed)
         }
         func date(_ text: String) throws -> Date {
             guard let parsed = CivilDate.parse(text) else { throw ServerError.invalidResponse }
@@ -73,19 +113,15 @@ struct AgendaWeek {
                 return []
             default: break
             }
-            var detail = [String]()
-            if completed { detail.append(L10n.text("Completed")) }
-            if overdue { detail.append(L10n.text("Overdue")) }
-            if plan != nil { detail.append(L10n.text("Planned for \(scheduled)")) }
-            detail.append(due != nil ? L10n.text("Deadline \(deadline)") : L10n.text("No deadline"))
-            return [entry(day, sort: day, detail: detail.joined(separator: "\n"), completed: completed)]
+            let content = Entry.Content.task(scheduled: scheduled, deadline: deadline, overdue: overdue)
+            return [entry(day, sort: day, content: content, completed: completed)]
         }
 
         if source.provider == .calendar {
             let day = try date(row.text("date"))
             let clock = row.text("time")
             if clock.isEmpty {
-                return days.contains(day) ? [entry(day, sort: nil, detail: L10n.text("All day"))] : []
+                return days.contains(day) ? [entry(day, sort: nil, content: .allDay)] : []
             }
             let parts = clock.split(separator: ":").compactMap { Int($0) }
             var zone = calendar
@@ -101,7 +137,7 @@ struct AgendaWeek {
                 throw ServerError.invalidResponse
             }
             let key = calendar.startOfDay(for: instant)
-            return days.contains(key) ? [entry(key, sort: instant, detail: time(instant))] : []
+            return days.contains(key) ? [entry(key, sort: instant, content: .time(instant))] : []
         }
 
         let allDay = row.flag("allDay")
@@ -127,10 +163,8 @@ struct AgendaWeek {
         guard first < end else { throw ServerError.invalidResponse }
         return zip(days, days.dropFirst() + [through]).compactMap { day, next in
             guard first < next && end > day else { return nil }
-            if allDay { return entry(day, sort: nil, detail: L10n.text("All day")) }
-            let from = first < day ? "…" : time(first)
-            let until = end > next ? "…" : time(end)
-            return entry(day, sort: first, detail: from + " – " + until)
+            if allDay { return entry(day, sort: nil, content: .allDay) }
+            return entry(day, sort: first, content: .range(first < day ? nil : first, end > next ? nil : end))
         }
     }
 
@@ -141,9 +175,5 @@ struct AgendaWeek {
         var whole = text
         whole.removeSubrange(fraction.range)
         return try EventSchedule.instant(whole).addingTimeInterval(interval)
-    }
-
-    private func time(_ date: Date) -> String {
-        date.formatted(.dateTime.hour().minute().timeZone(.specificName(.short)).locale(L10n.locale))
     }
 }

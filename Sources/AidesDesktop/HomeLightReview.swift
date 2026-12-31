@@ -99,9 +99,7 @@ struct HomeLightReview: Equatable {
 
 struct HomeLightResourceHelp: View {
     var body: some View {
-        Text(verbatim: ccText(
-            "Enter one room per line. Use the exact entity IDs and labels, and keep any existing provider mappings.",
-            "每行填写一个房间。请按原样填写实体 ID 和名称，保留已有厂商标记。"))
+        Text(verbatim: L10n.text("Enter one room per line. Use the exact entity IDs and labels, and keep any existing provider mappings."))
             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
@@ -125,21 +123,15 @@ private struct HomeLightDeclarations: View {
 private struct HomeLightSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: ccText(
-                "For status only, keep your existing entries. Single-light control is for one independent light, never a group or a strip segment.",
-                "只查看状态，无需改动。单灯控制仅适用于独立的一盏灯，不能用于灯组或灯带分段。"))
-            Text(verbatim: ccText(
-                "Append @single.v1 to each light you want to control. Keep the exact entity ID, label and any provider mapping.",
-                "在需要控制的每盏灯的原声明末尾追加 @single.v1，保留原实体 ID、名称和厂商标记。"))
-            Text(ccText("Examples", "填写示例")).desktopUIFont(.caption, weight: .medium)
+            Text(verbatim: L10n.text("For status only, keep your existing entries. Single-light control is for one independent light, never a group or a strip segment."))
+            Text(verbatim: L10n.text("Append @single.v1 to each light you want to control. Keep the exact entity ID, label and any provider mapping."))
+            Text(L10n.text("Examples")).desktopUIFont(.caption, weight: .medium)
             HomeLightDeclarations(entries: [
-                ccText("Study|light.desk=Desk@single.v1", "书房|light.desk=台灯@single.v1"),
-                ccText("Library|light.nook=Reading@hue.dim@single.v1", "客厅|light.nook=阅读灯@hue.dim@single.v1"),
-                ccText("Hall|light.wall=Wall@smartthings.power@single.v1", "走廊|light.wall=壁灯@smartthings.power@single.v1")
+                L10n.text("Study|light.desk=Desk@single.v1"),
+                L10n.text("Library|light.nook=Reading@hue.dim@single.v1"),
+                L10n.text("Hall|light.wall=Wall@smartthings.power@single.v1")
             ])
-            Text(verbatim: ccText(
-                "In Home Assistant, add the Assist alias aides.single.v1 to the same entity. Keep its existing ID and provider aliases.",
-                "在 Home Assistant 中，为同一实体添加 Assist 别名 aides.single.v1，保留原 ID 和厂商别名。"))
+            Text(verbatim: L10n.text("In Home Assistant, add the Assist alias aides.single.v1 to the same entity. Keep its existing ID and provider aliases."))
         }
         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -157,37 +149,30 @@ struct HomeLightConfirmation: View {
             }
             switch review.state {
             case .ready:
-                Text(ccText("Marked lights", "已标记的灯")).desktopUIFont(.callout, weight: .medium)
+                Text(L10n.text("Marked lights")).desktopUIFont(.callout, weight: .medium)
                 HomeLightDeclarations(entries: review.targets)
                 Toggle(isOn: Binding(get: { confirmed == review }, set: { confirmed = $0 ? review : nil })) {
-                    Text(ccText("I checked each target above and confirmed it controls just one light.",
-                                "我已逐一确认，上列每个目标实际只控制一盏灯。"))
+                    Text(L10n.text("I checked each target above and confirmed it controls just one light."))
                 }
                 .toggleStyle(.checkbox)
                 .accessibilityIdentifier("home-light-single-confirm")
-                Text(ccText("The host can’t verify physical wiring. Leaving this unchecked saves status access only. Control still requires an enabled device service and the usual operation approval.",
-                            "主机无法核实实际接线。未勾选时，这些目标仅可查看状态。控制仍需启用设备服务，并通过原有操作审批。"))
+                Text(L10n.text("The host can’t verify physical wiring. Leaving this unchecked saves status access only. Control still requires an enabled device service and the usual operation approval."))
                     .foregroundStyle(DesktopSecondary())
             case .updateHost:
-                Text(ccText("Update the host to confirm single lights. For read-only access on the older host, turn off light and preset controls and use only entries without single-light markers.",
-                            "核对单灯需要更新主机。若要在旧主机上只读启用，请关闭灯光和预设控制，仅使用未加单灯标记的声明。"))
+                Text(L10n.text("Update the host to confirm single lights. For read-only access on the older host, turn off light and preset controls and use only entries without single-light markers."))
                     .foregroundStyle(DesktopWarning())
             case .readOnlyActivation:
-                Text(ccText("Turn off light and preset controls to set up read-only access. Then edit this source in the Area to confirm individual lights.",
-                            "请先关闭灯光和预设控制，按只读方式启用。之后可在领域中编辑此来源，逐一核对单灯。"))
+                Text(L10n.text("Turn off light and preset controls to set up read-only access. Then edit this source in the Area to confirm individual lights."))
                     .foregroundStyle(DesktopWarning())
             case .invalidTargets:
-                Text(ccText("Check the resource format and selected actions. Use @single.v1 only at the end of an individual light’s entry.",
-                            "请核对资源格式和所选操作。@single.v1 只能放在单灯声明末尾。"))
+                Text(L10n.text("Check the resource format and selected actions. Use @single.v1 only at the end of an individual light’s entry."))
                     .foregroundStyle(DesktopWarning())
             case .unavailable:
-                Text(ccText("Light control is unavailable for this connection.", "此连接当前无法控制灯光。"))
+                Text(L10n.text("Light control is unavailable for this connection."))
             case .selectDevices:
-                Text(ccText("Light control requires both device status and light operations.",
-                            "控制灯光需要同时启用设备状态和灯光操作。"))
+                Text(L10n.text("Light control requires both device status and light operations."))
             case .unmarked:
-                Text(ccText("No individual lights are marked. Lighting remains read-only until you mark and confirm targets.",
-                            "未标记单灯。标记并确认目标前，只能查看灯光状态。"))
+                Text(L10n.text("No individual lights are marked. Lighting remains read-only until you mark and confirm targets."))
             }
         }
         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)

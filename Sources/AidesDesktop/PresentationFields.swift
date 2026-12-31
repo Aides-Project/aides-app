@@ -3,10 +3,14 @@ import Foundation
 import SwiftUI
 
 enum PageField {
-    static func canonical(_ text: String, node: ComponentJSON, locale: Locale = .current) -> ComponentJSON? {
-        // Never parse money through Double or round an out-of-scale draft.
-        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+    static func canonical(_ text: String, node: ComponentJSON, locale: Locale = L10n.locale) -> ComponentJSON? {
+        let raw = ComponentNumberFormat(locale: locale).canonical(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        return protocolNumber(raw, node: node)
+    }
+
+    // Never parse money through Double, round out-of-scale drafts or
+    // interpret a previously stored value using the current UI locale.
+    static func protocolNumber(_ raw: String, node: ComponentJSON) -> ComponentJSON? {
         guard raw.wholeMatch(of: /-?(0|[1-9][0-9]{0,23})(\.[0-9]+)?/) != nil else { return nil }
         if node.text("type") == "decimal" {
             guard (raw.split(separator: ".").dropFirst().first?.count ?? 0) <= (node["scale"]?.intValue ?? 8) else { return nil }
@@ -40,7 +44,7 @@ enum PageField {
             return f.date(from: value.printable).map { f.string(from: $0) == value.printable } == true
         case "file": return (!node.flag("required") && value == .object([:])) || (choices.contains(value.fieldID) && value["version"]?.intValue != nil)
         case "decimal","number":
-            return canonical(value.printable,node:node,locale:Locale(identifier:"en_US_POSIX")) == value
+            return protocolNumber(value.printable, node: node) == value
         case "picker" where !node.flag("required") && value == .string(""): return true
         case "segmented","picker": return choices.contains(value.printable)
         case "multiselect":
@@ -56,19 +60,18 @@ enum PageField {
 
         var message: String {
             switch self {
-            case .required: ccText("Complete this field.", "请填写此项。")
-            case .dateOrder: ccText("Choose an end date on or after the start date.", "结束日期不能早于开始日期。")
-            case .date: ccText("Choose a valid date.", "请选择有效日期。")
-            case .time: ccText("Choose a valid time.", "请选择有效时间。")
-            case .number: ccText("Enter a valid number.", "请输入有效数字。")
-            case .integer: ccText("Enter a whole number.", "请输入整数。")
+            case .required: L10n.text("Complete this field.")
+            case .dateOrder: L10n.text("Choose an end date on or after the start date.")
+            case .date: L10n.text("Choose a valid date.")
+            case .time: L10n.text("Choose a valid time.")
+            case .number: L10n.text("Enter a valid number.")
+            case .integer: L10n.text("Enter a whole number.")
             case .decimal(let places):
-                ccText("Enter a number with up to \(places) decimal places.", "请输入最多含 \(places) 位小数的数字。")
+                L10n.text("Enter a number with up to \(places) decimal places.")
             case .file:
-                ccText("Choose an available file again. The previous version is no longer available.",
-                       "原文件版本已不可用，请重新选择文件。")
-            case .selection: ccText("Choose an available option.", "请选择可用的选项。")
-            case .noChoices: ccText("No options are available. Check the source and reload.", "暂无可选项，请检查来源后重新载入。")
+                L10n.text("Choose an available file again. The previous version is no longer available.")
+            case .selection: L10n.text("Choose an available option.")
+            case .noChoices: L10n.text("No options are available. Check the source and reload.")
             }
         }
     }
@@ -218,7 +221,7 @@ struct PresentationField: View {
     @Binding var state: ComponentJSON
     var continuation: PresentationContinuation? = nil
     @ViewState private var previous = [String]()
-    @ViewState private var draft: String?
+    @ViewState private var draft: ComponentNumberDraft?
     @ViewState private var edited = false
     @ViewState private var lastEdit: ComponentJSON?
     @FocusState private var focused: Bool
@@ -300,7 +303,7 @@ struct PresentationField: View {
                 }.disabled(page.next == nil)
             }.buttonStyle(.desktopFlat)
         }
-        DisclosureGroup(ccText("Page cursor", "分页游标")) {
+        DisclosureGroup(L10n.text("Page cursor")) {
             field
             Button(L10n.text("Reload")) { previous = []; page.refresh() }.buttonStyle(.desktopFlat)
         }.onChange(of:state) { old, new in
@@ -328,8 +331,7 @@ struct PresentationField: View {
         case "slider":
             if let scale = PlotSlider(node) {
                 let index = scale.index(value) ?? 0
-                let formatted = String(format:"%.12g",scale.rawValue(index)).replacingOccurrences(
-                    of:".",with:locale.decimalSeparator ?? ".")
+                let formatted = ComponentNumberFormat(locale: locale).display(String(format:"%.12g",scale.rawValue(index)))
                 HStack {
                     Text(title)
                     Spacer()
@@ -342,10 +344,11 @@ struct PresentationField: View {
             }
         case "number","decimal":
             TextField("",text:Binding(get:{
-                draft ?? (value?.printable ?? "").replacingOccurrences(of:".",with:locale.decimalSeparator ?? ".")
+                draft?.visible(for: value, in: locale) ?? ComponentNumberFormat(locale: locale).display(value?.printable ?? "")
             },set:{ raw in
-                draft = raw
-                change(raw.isEmpty ? nil : PageField.canonical(raw,node:node,locale:locale) ?? .null)
+                let parsed: ComponentJSON? = raw.isEmpty ? nil : PageField.canonical(raw,node:node,locale:locale) ?? .null
+                draft = ComponentNumberDraft(text: raw, locale: locale, value: parsed)
+                change(parsed)
             })).desktopInput(label:title)
         case "multiselect":
             Text(title).desktopUIFont(.callout)

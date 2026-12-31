@@ -151,13 +151,13 @@ struct MailWidgetContent: View {
             WidgetFaceRow(title: stat?["title"]?.stringValue.map(page.localize) ?? counter.label,
                           value: String(count), detail: details.isEmpty ? nil : details.joined(separator: "  ")),
             WidgetFaceRow(title: column.label, value: date),
-            WidgetFaceRow(title: binding?["title"]?.stringValue.map(page.localize) ?? ccText("Account", "账户"),
+            WidgetFaceRow(title: binding?["title"]?.stringValue.map(page.localize) ?? L10n.text("Account"),
                           value: source)
         ]
         let warning: String? = switch (response.flag("stale"), result == "partial") {
-        case (true, true): ccText("Stale, partial", "过时且不完整")
-        case (true, false): size == .small ? ccText("May be stale", "可能已过时") : L10n.text("Snapshot may be outdated")
-        case (false, true): ccText("Partial count", "计数不完整")
+        case (true, true): L10n.text("Stale, partial")
+        case (true, false): size == .small ? L10n.text("May be stale") : L10n.text("Snapshot may be outdated")
+        case (false, true): L10n.text("Partial count")
         case (false, false): nil
         }
         return WidgetFaceModel(title: title, size: size, rows: rows, message: warning, presentation: presentation)

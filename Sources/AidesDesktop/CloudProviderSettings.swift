@@ -110,12 +110,10 @@ struct CloudEnableReview: Equatable {
     var message: String {
         let provider = selected.method.provider.displayLabel
         let method = selected.method.displayLabel
-        var lines = [ccText("Enable \(method) for \(provider) on all workspace devices?",
-                            "在工作区的所有设备上启用 \(provider) 的\(method)？")]
+        var lines = [L10n.text("Enable \(method) for \(provider) on all workspace devices?")]
         if let previous {
             let before = previous.method.displayLabel
-            lines.append(ccText("This turns off \(before). Chats using it will need another model.",
-                                "这会停用\(before)。使用它的聊天需要重新选择模型。"))
+            lines.append(L10n.text("This turns off \(before). Chats using it will need another model."))
         }
         lines.append(selected.method.connectionNote)
         return lines.joined(separator: "\n")
@@ -182,7 +180,7 @@ struct CloudProviderSettings: View {
         .preference(key: SettingsBusyKey.self, value: changing)
         .onChange(of: workspace.cloudSession) { removal = nil; activation = nil }
         .confirmationDialog(
-            ccText("Enable this connection?", "启用此连接？"),
+            L10n.text("Enable this connection?"),
             isPresented: Binding(get: { activation != nil }, set: { if !$0 { activation = nil } }),
             titleVisibility: .visible,
             presenting: activation
@@ -268,12 +266,12 @@ struct CloudProviderSettings: View {
             }
             switch state {
             case .saved:
-                Text(ccText("Saved, not enabled", "已保存，尚未启用"))
+                Text(L10n.text("Saved, not enabled"))
             case .unavailable:
-                Text(ccText("Enabled, but no chat models are available.", "已启用，暂无可用聊天模型。"))
+                Text(L10n.text("Enabled, but no chat models are available."))
                     .foregroundStyle(DesktopWarning())
             case .ready(let count):
-                Label(count == 1 ? L10n.text("1 available model") : L10n.text("\(count) available models"),
+                Label(L10n.plural("cloudProvider.availableModels", count: count),
                       systemImage: "checkmark.circle")
                     .accessibilityIdentifier("cloud-enabled-\(connection.method.rawValue)")
             }
@@ -296,7 +294,7 @@ struct CloudProviderSettings: View {
                     openReplacement(for: connection)
                 }
             }
-            DesktopActionMenu(ccText("Manage", "管理")) {
+            DesktopActionMenu(L10n.text("Manage")) {
                 if state != .unavailable {
                     Button(method == .chatGPTSubscription ? L10n.text("Sign in again") : L10n.text("Replace key")) {
                         openReplacement(for: connection)
@@ -390,8 +388,7 @@ struct CloudProviderModal: View {
                     if let error = workspace.cloudError {
                         ModelSettingsError(message: error)
                         if let method, method != .chatGPTSubscription, key.isEmpty {
-                            Text(ccText("The key field was cleared for privacy. Check the connection before entering a key again.",
-                                        "为保护隐私，密钥输入框已清空。请先核对连接状态，再重新输入密钥。"))
+                            Text(L10n.text("The key field was cleared for privacy. Check the connection before entering a key again."))
                                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -479,7 +476,7 @@ struct CloudProviderModal: View {
             let options = CloudConnectionMethod.allCases.filter { $0.provider == provider }.map { option in
                 let added = isAdded(option)
                 return DesktopOption<CloudConnectionMethod?>(
-                    option, option.displayLabel, detail: added ? ccText("Added", "已添加") : nil,
+                    option, option.displayLabel, detail: added ? L10n.text("Added", id: "areaComponentCard.added") : nil,
                     disabled: added, accessibilityIdentifier: "cloud-method-\(option.rawValue)")
             }
             VStack(alignment: .leading, spacing: 7) {
@@ -514,12 +511,10 @@ struct CloudProviderModal: View {
                 .foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             if dialog.replacing {
-                Text(ccText("This replaces the credentials for all workspace devices.",
-                            "这会替换工作区所有设备使用的凭据。"))
+                Text(L10n.text("This replaces the credentials for all workspace devices."))
                     .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             } else if method != .chatGPTSubscription {
-                Text(ccText("After saving, enable this connection to use its models.",
-                            "保存后，启用此连接即可使用它的模型。"))
+                Text(L10n.text("After saving, enable this connection to use its models."))
                     .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if method == .chatGPTSubscription {

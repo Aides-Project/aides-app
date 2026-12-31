@@ -27,13 +27,13 @@ struct AutomationPresentation {
         } else if let issue {
             problem = issue.reason
         } else if rule.text("status") == "revoked" {
-            problem = ccText("Review access in Components, then authorize a new rule.", "请在“组件”中检查授权，再创建并授权新规则。")
+            problem = L10n.text("Review access in Components, then authorize a new rule.")
         } else if let binding, let package, client.isMember(package), package.canJoinArea,
                   binding.flag("enabled"), binding.strings("operations").contains(rule.text("operation")),
                   binding["connection"]?.stringValue == nil || client.accountStatus(binding.text("connection")) == .active {
             problem = nil
         } else {
-            problem = ccText("Check the source and permissions in Components.", "请在“组件”中检查来源和权限。")
+            problem = L10n.text("Check the source and permissions in Components.")
         }
         blockage = problem
         let limited = !AreaRulePolicy.availableBudget(rule)
@@ -48,7 +48,7 @@ struct AutomationPresentation {
         } else if problem != nil {
             status = L10n.text("Unavailable")
         } else if state == "ready", RuleDisclosure.notificationIssue(rule) != nil {
-            status = ccText("Notifications need attention", "需要设置通知")
+            status = L10n.text("Notifications need attention")
         } else if limited && !["failed", "queued", "running"].contains(state) {
             status = L10n.text("Exhausted")
         } else {
@@ -82,7 +82,7 @@ struct AutomationPresentation {
                                             locale: locale, timeZone: timeZone)) + " (" + timeZone.identifier + ")"
         }
         guard let source = TimeZone(identifier: zone), source.identifier != local.identifier else { return display(local) }
-        return display(source) + "\n" + ccText("This Mac: ", "这台 Mac：") + display(local)
+        return display(source) + "\n" + L10n.text("This Mac: ") + display(local)
     }
 }
 

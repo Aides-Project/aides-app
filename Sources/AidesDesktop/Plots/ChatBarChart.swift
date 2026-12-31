@@ -19,17 +19,16 @@ struct ChatBarChart: View {
         plot = ChatBarPlot(chart: context.chart, visibleIndices: context.visibleIndices)
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var selected: Int? { hover ?? context.selection.wrappedValue }
     private var labelSize: CGFloat { max(typography.pointSize(for: .callout), typography.contentSize * 0.75) }
     private var hint: String {
-        chinese ? "单击或用方向键逐项查看。放大后拖动平移。"
-            : "Click or use arrow keys to inspect bars. Drag to pan after zooming."
+        L10n.text("Click or use arrow keys to inspect bars. Drag to pan after zooming.", language: language)
     }
 
     private func number(_ value: Double) -> String {
-        if abs(value) >= 1e9 || (value != 0 && abs(value) < 0.0001) { return String(value) }
-        return value.formatted(.number.precision(.significantDigits(1...15)))
+        if abs(value) >= 1e9 || (value != 0 && abs(value) < 0.0001) { return context.number(value) }
+        return value.formatted(.number.locale(language.locale).precision(.significantDigits(1...15)))
     }
 
     private func readout(_ plot: ChatBarPlot) -> String {
@@ -37,15 +36,15 @@ struct ChatBarChart: View {
         let unit = chart.unit.map { " " + $0 } ?? ""
         if let selected, let group = plot.category[selected], let value = chart.points[selected].y {
             let point = chart.points[selected]
-            let net = plot.stacked ? (chinese ? "净合计 " : "Net ") + number(plot.groups[group].total) + unit : nil
+            let net = plot.stacked ? L10n.text("Net \(number(plot.groups[group].total))\(unit)", id: "plot.bar.netTotal", language: language) : nil
             return [number(value) + unit, context.pointName(point.label, series: point.series), net]
                 .compactMap { $0 }.joined(separator: "\n")
         }
         if plot.stacked, let top = plot.groups.max(by: { $0.total < $1.total }) {
-            return (chinese ? "最高净合计 " : "Highest net total ") + number(top.total) + unit + "\n" + top.label
+            return L10n.text("Highest net total \(number(top.total))\(unit)\n\(top.label)", id: "plot.bar.highest", language: language)
         }
         let low = plot.observations.lowerBound, high = plot.observations.upperBound
-        let range = (chinese ? "范围 " : "Range ") + number(low) + " – " + number(high) + unit
+        let range = L10n.text("Range \(number(low)) – \(number(high))\(unit)", id: "plot.bar.range", language: language)
         return [range, context.axes].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -71,7 +70,7 @@ struct ChatBarChart: View {
             }
             .environment(\.layoutDirection, .leftToRight)
         } else {
-            Text(chinese ? "没有可显示的柱形，请查看数据。" : "No bars to display. View the data below.")
+            Text(L10n.text("No bars to display. View the data below.", language: language))
                 .desktopUIFont(.callout)
         }
     }
@@ -265,7 +264,7 @@ struct ChatBarChart: View {
             } else {
                 graphics.draw(label, at: CGPoint(x: center, y: size.height - font * 2 + 5), anchor: .top)
                 if view.plot.stacked {
-                    let total = graphics.resolve(text((chinese ? "净 " : "Net ") + number(bucket.total)))
+                    let total = graphics.resolve(text(L10n.text("Net \(number(bucket.total))", id: "plot.bar.netLabel", language: language)))
                     if total.measure(in: CGSize(width: 8192, height: 100)).width <= width {
                         graphics.draw(total, at: CGPoint(x: center, y: view.coordinate(bucket.positive) - 4), anchor: .bottom)
                     }

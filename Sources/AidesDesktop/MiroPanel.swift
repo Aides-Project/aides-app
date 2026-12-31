@@ -2,32 +2,29 @@ import AidesCore
 import SwiftUI
 
 struct MiroWords {
-    let chinese: Bool
+    let language: AppLanguage
 
     init(_ preferences: [String]?) {
-        chinese = ComponentCopy.order(preferences ?? ComponentCopy.preferred)
-            .first { ["zh-Hans","en"].contains($0) } == "zh-Hans"
+        language = AppLanguage.match(preferences ?? ComponentCopy.preferred)
     }
-
-    func callAsFunction(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
     func state(_ key: String) -> String {
         switch key {
-        case "frameMissing": self("Frame unavailable. Showing the entire board.", "画框不可用，已显示整个白板。")
-        case "rateLimited": self("Too many requests. Try again later.", "请求过多，请稍后再试。")
-        case "offline": self("Miro is offline. Reconnect and refresh.", "Miro 离线，请重新连接并刷新。")
-        case "completed": self("Verified in Miro. Refresh to continue.", "已在 Miro 回读核对。请刷新后继续。")
-        case "partialWrite": self("Stopped at the first problem. Refresh and review the remaining items.", "遇到问题已停止，请刷新并核对剩余项目。")
-        case "denied": self("Request denied. Reopen the board to continue.", "请求被拒绝，请重新打开白板。")
-        case "check": self("Could not confirm all changes. Check Activity and refresh before retrying.", "未能确认全部更改。重试前请先查看活动并刷新。")
-        case "create": self("Created", "已新增")
-        case "edit": self("Edited", "已编辑")
-        case "moved": self("Moved", "已移动")
-        case "conflict": self("Changed elsewhere", "已被更改")
-        case "failed": self("Failed", "失败")
-        case "skipped": self("Skipped", "已跳过")
-        case "unknown": self("Unconfirmed", "未确认")
-        default: self("Check your Miro account, board access and enabled operations in Area settings.", "请在领域设置中检查 Miro 账号、白板权限及已启用的操作。")
+        case "frameMissing": L10n.text("Frame unavailable. Showing the entire board.", language: language)
+        case "rateLimited": L10n.text("Too many requests. Try again later.", language: language)
+        case "offline": L10n.text("Miro is offline. Reconnect and refresh.", language: language)
+        case "completed": L10n.text("Verified in Miro. Refresh to continue.", language: language)
+        case "partialWrite": L10n.text("Stopped at the first problem. Refresh and review the remaining items.", language: language)
+        case "denied": L10n.text("Request denied. Reopen the board to continue.", language: language)
+        case "check": L10n.text("Could not confirm all changes. Check Activity and refresh before retrying.", language: language)
+        case "create": L10n.text("Created", id: "component.miro.created", language: language)
+        case "edit": L10n.text("Edited", id: "component.miro.edited", language: language)
+        case "moved": L10n.text("Moved", id: "component.miro.moved", language: language)
+        case "conflict": L10n.text("Changed elsewhere", language: language)
+        case "failed": L10n.text("Failed", language: language)
+        case "skipped": L10n.text("Skipped", id: "component.miro.skipped", language: language)
+        case "unknown": L10n.text("Unconfirmed", id: "component.miro.unconfirmed", language: language)
+        default: L10n.text("Check your Miro account, board access and enabled operations in Area settings.", language: language)
         }
     }
 }
@@ -47,9 +44,9 @@ struct MiroPanel: View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
             let source = client.pagePresentation(binding).sourceSummary
-            NativePanelFact(words("Source", "来源"), source)
+            NativePanelFact(L10n.text("Source", language: words.language), source)
             if ChatSession(workspace) == nil {
-                Text(L10n.text("Offline"))
+                Text(L10n.text("Offline", language: words.language))
             } else if let session, session.binding == binding, session.current {
                 panel(session)
                     .id(ObjectIdentifier(session))
@@ -59,7 +56,7 @@ struct MiroPanel: View {
                     }
             } else if session != nil || failed {
                 Text(words.state("unavailable"))
-                Button(L10n.text("Reload")) { reload = UUID() }
+                Button(L10n.text("Reload", language: words.language)) { reload = UUID() }
             } else { ProgressView().controlSize(.small) }
         }
         .frame(maxWidth:.infinity,alignment:.leading)
@@ -104,14 +101,15 @@ struct MiroPanel: View {
 
     private func panel(_ session: MiroSession) -> some View {
         VStack(alignment:.leading,spacing:12) {
-            DesktopPicker(words("Team and board","团队与白板"), selection: Binding(
+            DesktopPicker(L10n.text("Team and board", id: "component.miro.teamAndBoard", language: words.language), selection: Binding(
                 get: { session.resource }, set: { session.choose(resource: $0) }),
                 options: session.resources.map { root in
                     DesktopOption(root, root.dropFirst(5).replacingOccurrences(of: ".", with: "  /  "))
                 })
             NativePanelActions {
                 Button(session.board == nil && session.receipts.isEmpty ?
-                       words("Open board","打开白板") : words("Refresh board","刷新白板"),action:session.read)
+                       L10n.text("Open board", id: "component.miro.openBoard", language: words.language)
+                           : L10n.text("Refresh board", language: words.language),action:session.read)
                     .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("miro-read")
                 if session.busy { ProgressView().controlSize(.small) }
                 if let context = session.links, let url = session.original, let target = context.destination(url) {
@@ -120,7 +118,7 @@ struct MiroPanel: View {
             }
             if let notice = session.notice { Text(words.state(notice)) }
             if let seconds = session.retryAfter {
-                Text(words("Retry after \(seconds) seconds.","请在 \(seconds) 秒后重试。"))
+                Text(L10n.plural("component.miro.retryAfter", count: seconds, language: words.language))
             }
             ForEach(session.receipts,id:\.fieldID) { receipt in
                 NativePanelFact("#" + receipt.fieldID, words.state(receipt.text("state")))

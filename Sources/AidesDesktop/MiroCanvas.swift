@@ -33,9 +33,11 @@ struct MiroCanvas: View {
             }
             if preview?.operation == "move" {
                 HStack {
-                    Text(before ? words("Original positions","原始位置") : words("Proposed positions","目标位置"))
+                    Text(before ? L10n.text("Original positions", language: words.language)
+                        : L10n.text("Proposed positions", language: words.language))
                         .desktopUIFont(.callout,weight:.semibold)
-                    Button(before ? words("Show preview","查看预览") : words("Show original","查看原位")) {
+                    Button(before ? L10n.text("Show preview", language: words.language)
+                        : L10n.text("Show original", language: words.language)) {
                         before.toggle()
                     }
                 }
@@ -67,8 +69,7 @@ struct MiroCanvas: View {
                 }
             }
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel(words("Board. Use the object list below for individual selection.",
-                                      "白板。可在下方对象列表中逐个选择。"))
+            .accessibilityLabel(L10n.text("Board. Use the object list below for individual selection.", language: words.language))
             .accessibilityIdentifier("miro-canvas")
             .accessibilityAdjustableAction { adjust($0 == .increment ? 1.4 : 1/1.4) }
         }
@@ -78,9 +79,10 @@ struct MiroCanvas: View {
 
     private var tools: some View {
         HStack(spacing:4) {
-            tool("select",words("Select","框选"),"rectangle.dashed")
-            tool("pan",words("Pan","平移"),"hand.raised")
-            if move != nil { tool("move",words("Move","移动"),"arrow.up.and.down.and.arrow.left.and.right") }
+            tool("select",L10n.text("Select", id: "component.miro.selectArea", language: words.language),"rectangle.dashed")
+            tool("pan",L10n.text("Pan", id: "component.miro.pan", language: words.language),"hand.raised")
+            if move != nil { tool("move",L10n.text("Move",
+                id: "component.miro.move", language: words.language),"arrow.up.and.down.and.arrow.left.and.right") }
         }
     }
 
@@ -108,10 +110,10 @@ struct MiroCanvas: View {
 
     private var zoom: some View {
         HStack {
-            Button(words("Zoom out","缩小"),systemImage:"minus.magnifyingglass") { adjust(1/1.4) }
-            Text(Double(viewport.zoom).formatted(.percent.precision(.fractionLength(0...2)))).monospacedDigit()
-            Button(words("Zoom in","放大"),systemImage:"plus.magnifyingglass") { adjust(1.4) }
-            Button(words("Fit board","适应白板"),systemImage:"arrow.up.left.and.arrow.down.right") {
+            Button(L10n.text("Zoom out", language: words.language),systemImage:"minus.magnifyingglass") { adjust(1/1.4) }
+            Text(Double(viewport.zoom).formatted(.percent.locale(words.language.resolved.locale).precision(.fractionLength(0...2)))).monospacedDigit()
+            Button(L10n.text("Zoom in", language: words.language),systemImage:"plus.magnifyingglass") { adjust(1.4) }
+            Button(L10n.text("Fit board", language: words.language),systemImage:"arrow.up.left.and.arrow.down.right") {
                 viewport.fit(visible,in:size)
             }
         }.labelStyle(.iconOnly).buttonStyle(.desktopFlat)

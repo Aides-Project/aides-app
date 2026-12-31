@@ -101,8 +101,7 @@ struct ChatWeeklyReportPreview: View {
                 Text(title(selection))
                     .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
                 if exportFailed {
-                    Text(fileLabel("Couldn’t confirm the exported version. Check access to the selected inputs.",
-                                   "无法确认导出版本，请检查所选内容的访问权限。"))
+                    Text(L10n.text("Couldn’t confirm the exported version. Check access to the selected inputs."))
                         .foregroundStyle(.secondary)
                 }
                 if let checked, checked.inputs.matches(selection) {
@@ -128,12 +127,11 @@ struct ChatWeeklyReportPreview: View {
                         exported = Receipt(selection: selection, version: version)
                     })
                 } else if failed || checked?.inputs.lifetime.visible == false {
-                    Text(fileLabel("Couldn’t verify the preview. Check the connection, permissions and expiry.",
-                                   "无法核验预览，请检查连接、权限和有效期。"))
+                    Text(L10n.text("Couldn’t verify the preview. Check the connection, permissions and expiry."))
                         .foregroundStyle(.secondary)
                     Button(L10n.text("Retry")) { attempt += 1 }.buttonStyle(.desktopFlat)
                 } else {
-                    ProgressView(fileLabel("Checking preview…", "正在核验预览…")).controlSize(.small)
+                    ProgressView(L10n.text("Checking preview…")).controlSize(.small)
                 }
             }
             .textSelection(.disabled)
@@ -148,19 +146,21 @@ struct ChatWeeklyReportPreview: View {
 
     private func title(_ selection: ChatReportDraft.Selection) -> String {
         if let exported, exported.selection == selection {
-            return fileLabel("Version \(exported.version) saved on this Mac", "版本 \(exported.version) 已保存到本机")
+            return L10n.text("Version \(exported.version) saved on this Mac")
         }
-        return fileLabel("Unsaved preview", "未保存预览")
+        return L10n.text("Unsaved preview")
     }
 
     private func content(_ preview: Preview, selection: ChatReportDraft.Selection) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let image = preview.image {
-                Image(image.bitmap, scale: 1, label: Text(fileLabel("Selected cover", "已选择的封面")))
+                Image(image.bitmap, scale: 1, label: Text(L10n.text("Selected cover")))
                     .resizable().scaledToFit().frame(maxHeight: 160)
                     .accessibilityIdentifier("chat-weekly-preview-cover")
             }
             if let plan = selection.plan {
+                // This text must match the report version that will be exported.
+                // Its language belongs to that report, not the surrounding UI.
                 Text(verbatim: WeeklyReportRevision.forecast(plan, chinese: report.title == "阅读周报"))
                     .desktopContentFont().monospacedDigit().fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat-weekly-preview-forecast")

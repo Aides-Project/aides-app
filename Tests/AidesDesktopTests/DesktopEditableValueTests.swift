@@ -9,13 +9,13 @@ import Testing
 struct DesktopEditableValueTests {
     @Test
     func placeholdersAndSecretsNeverExposeCredentials() {
-        #expect(DesktopEditSession.display(" \n", secure: false, chinese: true) == "未设置")
-        #expect(DesktopEditSession.display("", secure: true, chinese: false) == "Not set")
-        let mask = DesktopEditSession.display("synthetic", secure: true, chinese: false)
+        #expect(DesktopEditSession.display(" \n", secure: false, language: .simplifiedChinese) == "未设置")
+        #expect(DesktopEditSession.display("", secure: true, language: .english) == "Not set")
+        let mask = DesktopEditSession.display("synthetic", secure: true, language: .english)
         #expect(mask == "••••••••")
-        #expect(mask == DesktopEditSession.display("a", secure: true, chinese: true))
+        #expect(mask == DesktopEditSession.display("a", secure: true, language: .simplifiedChinese))
         let original = "  示例\nEmail <test@example.org>"
-        #expect(DesktopEditSession.display(original, secure: false, chinese: true) == original)
+        #expect(DesktopEditSession.display(original, secure: false, language: .simplifiedChinese) == original)
     }
 
     @MainActor @Observable fileprivate final class Draft {
@@ -91,6 +91,22 @@ struct DesktopEditableValueTests {
             try await settle()
         }
 
+        func button(labeled label: String) -> AnyObject? {
+            guard let host = contentView else { return nil }
+            var windows: CFTypeRef?
+            let app = AXUIElementCreateApplication(getpid())
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+            _ = host.accessibilityHitTest(convertPoint(toScreen: .init(x: 340, y: 316)))
+            var pending = [host as AnyObject]
+            var seen = Set<ObjectIdentifier>()
+            while let node = pending.popLast(), seen.count < 500 {
+                guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                if node.accessibilityLabel?() == label, node.accessibilityRole?() == .button { return node }
+                pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+            }
+            return nil
+        }
+
         func hasEditor(_ view: NSView? = nil) -> Bool {
             guard let view = view ?? contentView else { return false }
             if let field = view as? NSTextField, field.isEditable { return true }
@@ -121,13 +137,17 @@ struct DesktopEditableValueTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
-    func keyboardAndAccessibilityCanActivateThePencil() async throws {
+    private func prepareAccessibility() {
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
             NSApplication.shared.finishLaunching()
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func keyboardAndAccessibilityCanActivateThePencil() async throws {
+        prepareAccessibility()
         let draft = Draft()
         try await withPanel(draft) { panel in
             panel.selectNextKeyView(nil)
@@ -142,21 +162,8 @@ struct DesktopEditableValueTests {
             try await panel.click(x: 6, y: 6)
             try #require(!panel.hasEditor())
 
-            let host = try #require(panel.contentView)
-            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
-            _ = host.accessibilityHitTest(panel.convertPoint(toScreen: .init(x: 340, y: 316)))
-            var pending = [host as AnyObject]
-            var seen = Set<ObjectIdentifier>()
-            var pressed = false
-            while let node = pending.popLast(), seen.count < 500 {
-                guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
-                if node.accessibilityLabel?() == "编辑名称", node.accessibilityRole?() == .button {
-                    pressed = node.accessibilityPerformPress?() == true
-                    break
-                }
-                pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
-            }
-            try #require(pressed)
+            let button = try #require(panel.button(labeled: "编辑名称"))
+            try #require(button.accessibilityPerformPress?() == true)
             try await panel.settle()
             let editor = try #require(panel.firstResponder as? NSTextView)
             #expect(editor.string == draft.name && draft.saves == 0)
@@ -179,6 +186,34 @@ struct DesktopEditableValueTests {
             #expect(editor.selectedRange() == range && draft.name == "中文草稿")
             try await panel.click(x: 6, y: 6)
             #expect(!panel.hasEditor() && draft.name == "中文草稿" && draft.saves == 0)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func languageChangesUpdateThePencilWithoutCommittingADraft() async throws {
+        prepareAccessibility()
+        let draft = Draft()
+        try await withPanel(draft) { panel in
+            let original = draft.name
+            #expect(panel.button(labeled: "编辑名称") != nil)
+            try await panel.click(y: 316)
+            let editor = try #require(panel.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            let typed = "[[1]] 20% 中文"
+            editor.insertText(typed, replacementRange: editor.selectedRange())
+            let selection = NSRange(location: 1, length: 3)
+            editor.setSelectedRange(selection)
+            let localization = DesktopLocalization.shared
+            localization.language = .english
+            try await panel.settle()
+            #expect(panel.firstResponder === editor)
+            #expect(editor.selectedRange() == selection && draft.name == typed)
+            #expect(panel.button(labeled: "Finish editing 名称") != nil)
+            #expect(draft.saves == 0 && draft.cancels == 0)
+            try await panel.sendKey()
+            #expect(!panel.hasEditor() && draft.name == original)
+            #expect(panel.button(labeled: "Edit 名称") != nil)
+            #expect(draft.saves == 0 && draft.cancels == 0)
         }
     }
 

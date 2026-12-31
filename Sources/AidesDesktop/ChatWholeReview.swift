@@ -49,15 +49,11 @@ struct ComparisonDraftGuard: Equatable {
 /// sheet owns the plaintext. The approval contains equality checks only.
 struct ChatWholeReview: Identifiable {
     static var wholeDraftNotice: String {
-        ccText(
-            "Sending the full draft will also send any text still in it that you previously kept on this Mac. Review the full text and confirm before sending.",
-            "发送整稿时，草稿中原先仅留本机的内容也会一并发送。请先核对全文并确认发送。")
+        L10n.text("Sending the full draft will also send any text still in it that you previously kept on this Mac. Review the full text and confirm before sending.")
     }
 
     static var blockedNotice: String {
-        ccText(
-            "Not sent. Your draft is saved. Remove any selections and attachments you no longer need. Clearing selections won’t send the message.",
-            "未发送，草稿已保留。请移除不需要的选择和附件。清除选择不会发送消息。") + "\n\n" + wholeDraftNotice
+        L10n.text("Not sent. Your draft is saved. Remove any selections and attachments you no longer need. Clearing selections won’t send the message.") + "\n\n" + wholeDraftNotice
     }
 
     let id = UUID()
@@ -182,17 +178,13 @@ struct ChatWholeReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(ccText("Review the full draft", "核对整份原稿")).desktopUIFont(.headline)
+            Text(L10n.text("Review the full draft")).desktopUIFont(.headline)
             Text(verbatim: review.recipient).textSelection(.enabled)
-            Text(verbatim: ccText(
-                "This model will receive all text below, including anything previously left out. Only this message will be used, without subtasks.",
-                "该模型将收到下方全部文字，包括先前未发送的内容。仅使用本条消息，不分配子任务。"))
+            Text(verbatim: L10n.text("This model will receive all text below, including anything previously left out. Only this message will be used, without subtasks."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if !review.withheldRanges.isEmpty {
                 let count = review.withheldRanges.count
-                Text(verbatim: ccText(
-                    count == 1 ? "The underlined part previously stayed on this Mac." : "\(count) underlined parts previously stayed on this Mac.",
-                    "全文包含先前仅留本机的 \(count) 段，已加下划线。"))
+                Text(verbatim: L10n.plural("chatWholeReview.underlinedPartsPreviouslyStayedOnThisMac", count: count))
                     .desktopUIFont(.callout, weight: .medium).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("comparison-whole-withheld")
             }
@@ -207,10 +199,10 @@ struct ChatWholeReviewSheet: View {
                     .foregroundStyle(DesktopWarning())
             }
             SettingsActions {
-                Button(ccText("Back to edit", "返回修改")) { decide(nil) }
+                Button(L10n.text("Back to edit", id: "chatWholeReview.backToEdit")) { decide(nil) }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("comparison-whole-keep")
-                Button(ccText("Confirm and send full text", "确认并发送全文")) {
+                Button(L10n.text("Confirm and send full text")) {
                     if current, let grant { decide(grant) }
                 }
                 .disabled(!current || grant == nil)

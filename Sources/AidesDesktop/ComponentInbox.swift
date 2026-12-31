@@ -150,10 +150,10 @@ struct InboxGroup<Panel: View>: View {
         let visible = accounts.filter { selected.contains($0.id) }
         VStack(alignment:.leading,spacing:16) {
             if accounts.isEmpty {
-                Text(ccText("No inbox is available. Check mail access in Area Settings.", "当前没有可访问的收件箱，请在领域设置中检查邮件权限。"))
+                Text(L10n.text("No inbox is available. Check mail access in Area Settings."))
             } else if accounts.count > 1 || visible.isEmpty {
                 if visible.isEmpty {
-                    Text(ccText("Select an available inbox to continue.", "请选择仍可访问的收件箱。"))
+                    Text(L10n.text("Select an available inbox to continue."))
                         .foregroundStyle(DesktopSecondary())
                 }
                 ViewThatFits(in: .horizontal) {

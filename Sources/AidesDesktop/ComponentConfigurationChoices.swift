@@ -18,8 +18,7 @@ struct ComponentConfigurationChoices: View {
     private var missing: String? {
         guard let format, choices.isEmpty else { return nil }
         if format == "dataset", let value, value.arrayValue?.isEmpty != true {
-            return ccText("Check the source and reload, or clear the unavailable selection.",
-                          "请检查来源并重新载入，或清除失效选择。")
+            return L10n.text("Check the source and reload, or clear the unavailable selection.")
         }
         return ComponentConfiguration.missingReference(format: format, choices: choices) ?? PageField.Issue.noChoices.message
     }
@@ -39,8 +38,7 @@ struct ComponentConfigurationChoices: View {
             .disabled(choices.isEmpty && value == nil)
             if let value, !options.contains(value) {
                 if !choices.isEmpty {
-                    warning(ccText("This selection is unavailable. Choose again or clear it.",
-                                   "原选项已失效，请重新选择或清除。"))
+                    warning(L10n.text("This selection is unavailable. Choose again or clear it."))
                 }
                 if current.isEmpty { clear }
             }
@@ -52,13 +50,13 @@ struct ComponentConfigurationChoices: View {
 
     private var clear: some View {
         Button(L10n.text("Clear")) { value = nil }
-            .accessibilityLabel(ccText("Clear \(title)", "清除\(title)"))
+            .accessibilityLabel(L10n.text("Clear \(title)"))
             .accessibilityIdentifier(identifier + "-clear")
     }
 
     @ViewBuilder private var singleEnum: some View {
         let invalid = value.map { !choices.contains($0) } ?? false
-        let empty = ccText("Not set", "未设置")
+        let empty = L10n.text("Not set")
         let items = [DesktopOption(String?.none, empty)] + choices.map {
             DesktopOption(Optional($0.prettyJSON), ComponentConfigurationField.optionName($0))
         }
@@ -83,7 +81,7 @@ struct ComponentConfigurationChoices: View {
                 clear
             } else {
                 if invalid > 0 {
-                    Button(format == nil ? ccText("Remove unavailable options", "移除失效选项")
+                    Button(format == nil ? L10n.text("Remove unavailable options")
                                          : L10n.text("Remove unavailable references")) {
                         value = .array(items.filter(offered.contains))
                     }
@@ -113,15 +111,15 @@ struct ComponentConfigurationChoices: View {
         .componentDisclosure(identifier: identifier)
         .disabled(choices.isEmpty && value == nil)
         if full && offered.contains(where: { !items.contains($0) }) {
-            ComponentSettingText(ccText("Deselect an option to choose another.", "取消一项后可改选其他项。"), .detail)
+            ComponentSettingText(L10n.text("Deselect an option to choose another."), .detail)
         }
     }
 
     private func summary(count: Int, invalid: Int, malformed: Bool) -> String {
-        if malformed { return ccText("Invalid value", "值无效") }
-        if invalid > 0 { return ccText("\(invalid) unavailable", "\(invalid) 项已失效") }
-        if value == nil { return ccText("Not set", "未设置") }
-        return ccText("\(count) selected", "已选 \(count) 项")
+        if malformed { return L10n.text("Invalid value") }
+        if invalid > 0 { return L10n.text("\(invalid) unavailable") }
+        if value == nil { return L10n.text("Not set") }
+        return L10n.text("\(count) selected")
     }
 
     /// Do not discard an expired item just because a different option changed.

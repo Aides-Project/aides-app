@@ -25,7 +25,6 @@ struct ChatMermaidView: View {
     var canExport: @MainActor () -> Bool = { true }
 
     @Environment(\.desktopTypography) private var typography
-    @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var scheme
     @Environment(\.desktopPalette) private var palette
     @Environment(\.desktopAccent) private var accent
@@ -39,10 +38,6 @@ struct ChatMermaidView: View {
     @ViewState private var saved = false
     @GestureState private var drag = CGSize.zero
     @GestureState private var magnification: CGFloat = 1
-
-    private func label(_ english: String, _ chinese: String) -> String {
-        locale.language.languageCode?.identifier == "zh" ? chinese : english
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -65,14 +60,13 @@ struct ChatMermaidView: View {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 80)
             }
             if copyFailed {
-                Text(verbatim: label("Couldn’t copy the source. Check access.", "无法复制源码，请检查访问权限。"))
+                Text(verbatim: L10n.text("Couldn’t copy the source. Check access.", id: "mermaid.copyFailed"))
                     .desktopUIFont(.caption).foregroundStyle(DesktopWarning()).padding([.horizontal, .bottom], 10)
             } else if failed {
-                Text(verbatim: label("Could not export. Check access and choose a new filename.",
-                                     "导出失败，请检查访问权限并选择新文件名。"))
+                Text(verbatim: L10n.text("Could not export. Check access and choose a new filename.", id: "mermaid.exportFailed"))
                     .desktopUIFont(.caption).foregroundStyle(.secondary).padding([.horizontal, .bottom], 10)
             } else if saved, !expanded, case .success(let layout) = result, layout.simplePath != nil {
-                Text(verbatim: label("PNG saved", "已保存 PNG")).desktopUIFont(.caption).padding([.horizontal, .bottom], 10)
+                Text(verbatim: L10n.text("PNG saved", id: "mermaid.saved")).desktopUIFont(.caption).padding([.horizontal, .bottom], 10)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,10 +94,10 @@ struct ChatMermaidView: View {
         catch { return .failure(error) }
     }
 
-    private var fitTitle: String { label("Fit diagram", "适应窗口") }
-    private var zoomInTitle: String { label("Zoom in", "放大") }
-    private var zoomOutTitle: String { label("Zoom out", "缩小") }
-    private var exportTitle: String { label("Export PNG…", "导出 PNG…") }
+    private var fitTitle: String { L10n.text("Fit diagram", id: "mermaid.fit") }
+    private var zoomInTitle: String { L10n.text("Zoom in", id: "mermaid.zoomIn") }
+    private var zoomOutTitle: String { L10n.text("Zoom out", id: "mermaid.zoomOut") }
+    private var exportTitle: String { L10n.text("Export PNG…", id: "mermaid.export") }
 
     private func controls(_ layout: MermaidLayout) -> some View {
         SettingsActions(alignment: .trailing) {
@@ -112,7 +106,7 @@ struct ChatMermaidView: View {
                 action(fitTitle, "arrow.down.right.and.arrow.up.left") { camera = MermaidCamera() }
                 action(zoomInTitle, "plus.magnifyingglass") { camera.zoom(1.25) }
             }
-            Button(saved ? label("PNG saved", "已保存 PNG") : exportTitle) { export(layout) }
+            Button(saved ? L10n.text("PNG saved", id: "mermaid.saved") : exportTitle) { export(layout) }
                 .disabled(panel != nil)
                 .accessibilityLabel(Text(verbatim: exportTitle))
         }
@@ -122,7 +116,7 @@ struct ChatMermaidView: View {
     // of actions serves both the contextual menu and the VoiceOver rotor.
     @ViewBuilder private func actions(_ layout: MermaidLayout?) -> some View {
         if offersSourceCopy {
-            Button(label("Copy source", "复制源码"), action: copySource)
+            Button(L10n.text("Copy source", id: "mermaid.copy"), action: copySource)
         }
         if let layout, layout.simplePath != nil, !expanded {
             Button(zoomOutTitle) { camera.zoom(0.8) }
@@ -214,49 +208,60 @@ struct ChatMermaidView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: accessibleDiagram(layout.diagram)))
-        .accessibilityHint(Text(verbatim: label("Drag or use arrows to pan. Use + and − to zoom, 0 to fit.",
-                                               "拖动或按方向键平移，按加减键缩放，按 0 适应窗口。")))
+        .accessibilityLabel(Text(verbatim: Self.accessibleDiagram(layout.diagram)))
+        .accessibilityHint(Text(verbatim: L10n.text("Drag or use arrows to pan. Use + and − to zoom, 0 to fit.", id: "mermaid.hint")))
     }
 
-    private func accessibleDiagram(_ diagram: MermaidDiagram) -> String {
-        let order = diagram.simplePath ?? Array(diagram.nodes.indices)
+    static func accessibleDiagram(_ diagram: MermaidDiagram,
+                                  language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        let path = diagram.simplePath
+        let order = path ?? Array(diagram.nodes.indices)
         let nodes = order.map { index in
             let node = diagram.nodes[index]
-            if let group = node.group { return diagram.groups[group] + label(", ", "，") + node.label }
-            return node.label
+            guard let group = node.group else { return node.label }
+            return L10n.text("\(diagram.groups[group]), \(node.label)", id: "mermaid.group", language: language)
         }
         let kind = switch diagram.kind {
-        case .flow: label("Flowchart", "流程图")
-        case .sequence: label("Sequence diagram", "时序图")
-        case .architecture: label("Architecture diagram", "架构图")
+        case .flow: L10n.text("Flowchart", id: "mermaid.flow", language: language)
+        case .sequence: L10n.text("Sequence diagram", id: "mermaid.sequence", language: language)
+        case .architecture: L10n.text("Architecture diagram", id: "mermaid.architecture", language: language)
         }
-        if diagram.simplePath != nil {
-            return kind + "\n" + nodes.joined(separator: label(" then ", "，然后"))
+        if path != nil, let first = nodes.first {
+            let steps = nodes.dropFirst().reduce(first) { previous, next in
+                L10n.text("\(previous) then \(next)", id: "mermaid.path", language: language)
+            }
+            return kind + "\n" + steps
         }
         let edges = diagram.edges.enumerated().map { i, edge in
-            let connector = edge.startArrow
-                ? (edge.endArrow ? label(" connects both ways to ", " 双向连接 ") : label(" receives from ", " 接收自 "))
-                : (edge.endArrow ? label(" to ", " 指向 ") : label(" connects to ", " 连接 "))
             let section = diagram.sections.first(where: { $0.first == i }).map { $0.title + "\n" } ?? ""
             let from = diagram.nodes[edge.from].label
             let to = diagram.nodes[edge.to].label
-            return section + from + connector + to + " " + edge.label
+            let relation = switch (edge.startArrow, edge.endArrow) {
+            case (true, true):
+                L10n.text("\(from) connects both ways to \(to)", id: "mermaid.both", language: language)
+            case (true, false):
+                L10n.text("\(from) receives from \(to)", id: "mermaid.receives", language: language)
+            case (false, true):
+                L10n.text("\(from) to \(to)", id: "mermaid.sends", language: language)
+            case (false, false):
+                L10n.text("\(from) connects to \(to)", id: "mermaid.connects", language: language)
+            }
+            return section + relation + (edge.label.isEmpty ? "" : " " + edge.label)
         }
         return ([kind] + nodes + edges).joined(separator: "\n")
     }
 
     private func reason(_ error: MermaidDiagram.Failure) -> String {
-        let prefix = label("Line \(error.line)\n", "第 \(error.line) 行\n")
         let detail = switch error.reason {
-        case .header: label("Use flowchart, sequenceDiagram or architecture-beta.", "支持流程图、时序图和架构图。")
-        case .syntax: label("Unsupported Mermaid syntax.", "暂不支持这种 Mermaid 语法。")
-        case .unsafe: label("Links, markup and active content are disabled.", "已禁用外链、标记与活动内容。")
-        case .limit: label("Diagram or label exceeds the limit.", "图解或标签超出限制。")
-        case .unclosed: label("Check the closing bracket or end statement.", "请检查闭合括号或 end 语句。")
-        case .missing: label("Check the node and group declarations.", "请检查节点和分组声明。")
+        case .header: L10n.text("Use flowchart, sequenceDiagram or architecture-beta.", id: "mermaid.header")
+        case .syntax: L10n.text("Unsupported Mermaid syntax.", id: "mermaid.syntax")
+        case .unsafe: L10n.text("Links, markup and active content are disabled.", id: "mermaid.unsafe")
+        case .limit: L10n.text("Diagram or label exceeds the limit.", id: "mermaid.limit")
+        case .unclosed: L10n.text("Check the closing bracket or end statement.", id: "mermaid.unclosed")
+        case .missing: L10n.text("Check the node and group declarations.", id: "mermaid.missing")
         }
-        return prefix + detail
+        let line = error.line.formatted(.number.locale(L10n.locale))
+        return L10n.text("Line \(line)\n\(detail)", id: "mermaid.failure")
     }
 
     private func cancel() {
@@ -270,7 +275,7 @@ struct ChatMermaidView: View {
         saved = false
         guard panel == nil, canExport(), let parent = owner.window,
               parent.isVisible, parent.attachedSheet == nil else { failed = true; return }
-        let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: label("Full diagram as PNG", "完整图解（PNG）"))
+        let choice = ReadingExport(basename: "Diagram", suffix: "png", scope: L10n.text("Full diagram as PNG", id: "mermaid.scope"))
         let picker = choice.panel()
         panel = picker
         failed = false

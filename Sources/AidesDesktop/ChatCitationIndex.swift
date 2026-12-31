@@ -12,9 +12,10 @@ struct ChatCitationIndex {
         var id: String { source.id }
 
         @MainActor var title: String {
-            let caption = ChatCitation.caption(source, chinese: DesktopLocalization.shared.language.resolved == .simplifiedChinese)
+            let caption = ChatCitation.caption(source)
             guard let number else { return caption }
-            return "\(number)   " + caption
+            let display = ChatCitation.displayNumber(number)
+            return L10n.text("\(display)   \(caption)", id: "citation.numbered")
         }
     }
 

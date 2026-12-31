@@ -92,7 +92,7 @@ private struct ResourceSummary: View {
                 SettingsDetail(L10n.text("Project"), value: project?.name ?? row.text("project"))
                 Text(access.selectionSummary)
                 if !access.exclusions.isEmpty {
-                    SettingsDetail(ccText("Excluded paths", "排除路径"), value: access.exclusions.joined(separator: "\n"))
+                    SettingsDetail(L10n.text("Excluded paths"), value: access.exclusions.joined(separator: "\n"))
                 }
             } else if row.text("purpose") == "projectEdit" {
                 let project = workspace.state.projects.first { $0.id.uuidString == row.text("project") }
@@ -112,29 +112,29 @@ private struct ResourceSummary: View {
             } else {
                 SettingsDetail(L10n.text("Connector"), value: row.text("entry"))
                 if let id = row["connection"]?.stringValue {
-                    SettingsDetail(ccText("Account connection ID", "账户连接编号"), value: String(id.prefix(8)))
+                    SettingsDetail(L10n.text("Account connection ID"), value: String(id.prefix(8)))
                 }
                 if !row.items("projects").isEmpty {
                     let projects = row.strings("projects").map { id in
                         workspace.state.projects.first { $0.id.uuidString == id }?.name ?? id
                     }
-                    SettingsDetail(L10n.text("Limit to projects"), value: projects.joined(separator: ccText(", ", "、")))
+                    SettingsDetail(L10n.text("Limit to projects"), value: projects.joined(separator: L10n.text(", ", id: "list.separator")))
                 }
                 if let resource = row["resource"]?.stringValue { SettingsDetail(L10n.text("Source"), value: resource) }
                 if let sheet = row["sheet"]?.stringValue {
                     SettingsDetail(L10n.text("Worksheet name"), value: sheet)
-                    SettingsDetail(ccText("Cell", "单元格"), value: row.text("cell"))
+                    SettingsDetail(L10n.text("Cell"), value: row.text("cell"))
                 }
                 if !row.items("actions").isEmpty {
-                    DesktopSectionHeader(ccText("Requested access", "请求的访问范围"))
+                    DesktopSectionHeader(L10n.text("Requested access"))
                     ForEach(row.strings("actions"), id: \.self) { action in
                         Text(ResourceNotice.action(action))
                     }
                 }
-                DisclosureGroup(ccText("Connection details", "连接详情")) {
-                    SettingsDetail(ccText("Installation ID", "安装编号"), value: row.text("installation"))
+                DisclosureGroup(L10n.text("Connection details")) {
+                    SettingsDetail(L10n.text("Installation ID", id: "resourceChoiceViews.installationId"), value: row.text("installation"))
                     if let id = row["connection"]?.stringValue {
-                        SettingsDetail(ccText("Account connection ID", "账户连接编号"), value: id)
+                        SettingsDetail(L10n.text("Account connection ID"), value: id)
                     }
                 }
             }
@@ -269,7 +269,7 @@ private struct ResourceChoiceSheet: View {
                         Text(failure).foregroundStyle(DesktopWarning())
                         Button(L10n.text("Retry")) { retry = UUID() }
                     } else if pending != nil {
-                        ProgressView(ccText("Waiting for the resource Mac…", "正在等待资源所在的 Mac 选择…")).controlSize(.small)
+                        ProgressView(L10n.text("Waiting for the resource Mac…")).controlSize(.small)
                         Text(L10n.text("On the resource Mac, open Aides → Settings → Devices. Select the item in the system dialog and allow access if macOS asks. Return here to review and save."))
                     } else if listing || starting {
                         ProgressView().controlSize(.small)
@@ -398,8 +398,8 @@ private struct ResourceChoiceSheet: View {
         case "cancelled", "rejected":
             pending = nil
             failure = reply.text("status") == "rejected"
-                ? ccText("The resource Mac declined the request. Access is unchanged.", "资源所在的 Mac 已拒绝请求。访问权限未改变。")
-                : ccText("Selection cancelled. Access is unchanged.", "选择已取消。访问权限未改变。")
+                ? L10n.text("The resource Mac declined the request. Access is unchanged.")
+                : L10n.text("Selection cancelled. Access is unchanged.")
         default: throw ServerError.invalidResponse
         }
         return true
@@ -537,7 +537,7 @@ struct HostResourceRequests: View {
                     } else {
                         purpose = L10n.text("Select the requested item on this Mac. The requesting device will review and save the selection.")
                     }
-                    panel.message = ccText("Requested by \(requester)", "来自 \(requester) 的请求") + "\n" + purpose
+                    panel.message = L10n.text("Requested by \(requester)") + "\n" + purpose
                     panel.canChooseFiles = !prompt.folder
                     panel.canChooseDirectories = prompt.folder
                     if prompt.metric, let type = UTType(filenameExtension:"xlsx") { panel.allowedContentTypes = [type] }
@@ -606,26 +606,24 @@ extension Workspace {
 private extension ProjectEditAccess {
     @MainActor var selectionSummary: String {
         let modeLabel = switch mode {
-        case .readOnly: ccText("Read only", "只读")
-        case .ask: ccText("Ask before each edit", "每次询问")
-        case .direct: ccText("Allow direct edits to ordinary text", "允许直接编辑普通文本")
+        case .readOnly: L10n.text("Read only")
+        case .ask: L10n.text("Ask before each edit")
+        case .direct: L10n.text("Allow direct edits to ordinary text")
         }
-        let scope = recursive ? ccText("Include subfolders", "包含子文件夹") : ccText("This folder only", "仅此文件夹")
-        let note = ccText("After saving, all paired devices can request access for this project. This does not authorize running scripts.",
-                          "保存后，所有已配对设备都能在本项目中请求访问。此授权不允许运行脚本。")
+        let scope = recursive ? L10n.text("Include subfolders") : L10n.text("This folder only")
+        let note = L10n.text("After saving, all paired devices can request access for this project. This does not authorize running scripts.")
         var lines = [modeLabel, scope]
         if mode != .readOnly {
             lines.append(operations.map { operation in
                 switch operation {
-                case .create: ccText("Create", "新建")
-                case .modify: ccText("Edit", "修改")
-                case .move: ccText("Move", "移动")
-                case .delete: ccText("Delete", "删除")
+                case .create: L10n.text("Create", id: "chatProjectEditReading.create")
+                case .modify: L10n.text("Edit", id: "resourceChoiceViews.edit")
+                case .move: L10n.text("Move")
+                case .delete: L10n.text("Delete")
                 }
-            }.joined(separator: ccText(", ", "、")))
+            }.joined(separator: L10n.text(", ", id: "list.separator")))
             if mode == .direct {
-                lines.append(ccText("Moves, deletions and risky changes still require review or are blocked.",
-                                    "移动、删除和高风险改动仍需复核或会被阻止。"))
+                lines.append(L10n.text("Moves, deletions and risky changes still require review or are blocked."))
             }
         }
         lines.append(note)

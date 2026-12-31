@@ -46,39 +46,34 @@ struct EditReading {
     var title: String {
         var parts: [String] = []
         if active > 0 && undone > 0 {
-            parts.append(ccText(active == 1 ? "1 file still edited" : "\(active) files still edited",
-                                "\(active) 个文件保留修改"))
-            parts.append(ccText(undone == 1 ? "1 edit undone" : "\(undone) edits undone", "已撤销 \(undone) 个文件的修改"))
+            parts.append(L10n.plural("chatProjectEditReading.filesStillEdited", count: active))
+            parts.append(L10n.plural("chatProjectEditReading.editsUndone", count: undone))
         } else if active > 0 {
-            parts.append(ccText(active == 1 ? "Edited 1 file" : "Edited \(active) files", "已修改 \(active) 个文件"))
+            parts.append(L10n.plural("chatProjectEditReading.editedFiles", count: active))
         } else if undone > 0 {
-            parts.append(ccText(undone == 1 ? "Undid changes to 1 file" : "Undid changes to \(undone) files",
-                                "已撤销 \(undone) 个文件的修改"))
+            parts.append(L10n.plural("chatProjectEditReading.undidChangesToFiles", count: undone))
         }
         if createdFolders > 0 {
-            parts.append(ccText(createdFolders == 1 ? "Created 1 folder" : "Created \(createdFolders) folders",
-                                "已创建 \(createdFolders) 个文件夹"))
+            parts.append(L10n.plural("chatProjectEditReading.createdFolders", count: createdFolders))
         }
         if undoneFolders > 0 {
-            parts.append(ccText(undoneFolders == 1 ? "Undid creation of 1 folder" : "Undid creation of \(undoneFolders) folders",
-                                "已撤销创建 \(undoneFolders) 个文件夹"))
+            parts.append(L10n.plural("chatProjectEditReading.undidCreationOfFolders", count: undoneFolders))
         }
         if pending > 0 {
             if directoryOnly, pending == 1, let row = files.first(where: { $0.status == .pending }) {
-                parts.append(Self.kind(row) + ccText(", awaiting review", "，等待确认"))
+                parts.append(Self.kind(row) + L10n.text(", awaiting review"))
             } else {
-                parts.append(ccText("\(pending) awaiting review", "\(pending) 项等待确认"))
+                parts.append(L10n.text("\(pending) awaiting review"))
             }
         }
         if unknown > 0 {
-            parts.append(ccText(unknown == 1 ? "1 unverified result" : "\(unknown) unverified results",
-                                "\(unknown) 项结果待核实"))
+            parts.append(L10n.plural("chatProjectEditReading.unverifiedResults", count: unknown))
         }
         let other = incomplete - pending - unknown
         if other > 0 {
-            parts.append(ccText("\(other) incomplete", "\(other) 项未完成"))
+            parts.append(L10n.text("\(other) incomplete"))
         }
-        return parts.joined(separator: ccText(", ", "，"))
+        return parts.joined(separator: L10n.text(", ", id: "summary.separator"))
     }
 
     static func offersDiff(_ file: ProjectEditFile, now: Date = .now) -> Bool {
@@ -88,47 +83,46 @@ struct EditReading {
     }
 
     static func status(_ file: ProjectEditFile) -> String? {
-        if file.reason == "expired" { return ccText("Expired", "已到期") }
+        if file.reason == "expired" { return L10n.text("Expired", id: "chatProjectEditReading.expired") }
         switch file.status {
         case .verified:
-            if file.reason == "conflict" { return ccText("Changed since", "有后续修改") }
-            if file.reason == "unavailable" { return ccText("Recovery unavailable", "暂时无法恢复") }
-            if file.undone { return ccText("Undone", "已撤销") }
+            if file.reason == "conflict" { return L10n.text("Changed since") }
+            if file.reason == "unavailable" { return L10n.text("Recovery unavailable") }
+            if file.undone { return L10n.text("Undone") }
             if file.directoryPaths != nil { return nil }
             if file.added == nil || file.removed == nil {
-                return ccText("Exact line counts unavailable", "无法精确统计行数")
+                return L10n.text("Exact line counts unavailable")
             }
             return nil
-        case .pending: return ccText("Awaiting review", "等待确认")
-        case .denied: return ccText("Declined", "已拒绝")
-        case .dispatched: return ccText("Verifying", "核验中")
-        case .conflict: return ccText("Conflict", "冲突")
-        case .failed: return ccText("Failed", "失败")
-        case .unknown: return ccText("Result unknown", "结果待核实")
-        case .skipped: return ccText("Skipped", "已跳过")
-        case .unavailable: return ccText("Unavailable", "不可用")
+        case .pending: return L10n.text("Awaiting review")
+        case .denied: return L10n.text("Declined")
+        case .dispatched: return L10n.text("Verifying")
+        case .conflict: return L10n.text("Conflict", id: "chatProjectEditReading.conflict")
+        case .failed: return L10n.text("Failed")
+        case .unknown: return L10n.text("Result unknown", id: "chatProjectEditActionSheet.resultUnknown")
+        case .skipped: return L10n.text("Skipped")
+        case .unavailable: return L10n.text("Unavailable")
         }
     }
 
     static func kind(_ file: ProjectEditFile) -> String {
         if let paths = file.directoryPaths {
             switch file.action {
-            case .apply: return ccText(paths.count == 1 ? "Create 1 folder" : "Create \(paths.count) folders",
-                                       "创建 \(paths.count) 个文件夹")
-            case .undo: return ccText("Undo folder creation", "撤销创建文件夹")
-            case .redo: return ccText("Redo folder creation", "重做创建文件夹")
+            case .apply: return L10n.plural("chatProjectEditReading.createFolders", count: paths.count)
+            case .undo: return L10n.text("Undo folder creation")
+            case .redo: return L10n.text("Redo folder creation")
             }
         }
         let name = switch file.kind {
-        case .create: ccText("Create", "新建")
-        case .modify: ccText("Modify", "修改")
-        case .delete: ccText("Delete", "删除")
-        case .move: ccText("Move", "移动")
+        case .create: L10n.text("Create", id: "chatProjectEditReading.create")
+        case .modify: L10n.text("Modify")
+        case .delete: L10n.text("Delete")
+        case .move: L10n.text("Move")
         }
         return switch file.action {
         case .apply: name
-        case .undo: ccText("Undo (\(name.lowercased()))", "撤销时执行\(name)")
-        case .redo: ccText("Redo (\(name.lowercased()))", "重做时执行\(name)")
+        case .undo: L10n.text("Undo (\(name.lowercased()))")
+        case .redo: L10n.text("Redo (\(name.lowercased()))")
         }
     }
 }

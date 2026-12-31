@@ -19,8 +19,7 @@ struct ProjectTrelloBoard: View {
     }
     @ViewState private var pending: Request?
     @ViewState private var cancelled = false
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func text(_ english: String, _ zh: String) -> String { chinese ? zh : english }
+    private var language: AppLanguage { page.copy.controlLanguage }
     private var resource: String { form.fields.text("resource") }
 
     private func permits(_ name: String, _ keys: Set<String>) -> Bool {
@@ -61,7 +60,7 @@ struct ProjectTrelloBoard: View {
                     Button {
                         send(board,"sections",.object(["resource":.string(board.resource)]))
                     } label: {
-                        Label(text("Open board","打开看板"),systemImage:"rectangle.split.3x1")
+                        Label(L10n.text("Open board", id: "component.trello.openBoard", language: language),systemImage:"rectangle.split.3x1")
                     }
                     .accessibilityIdentifier("trello-open-board")
                 } else if let current {
@@ -98,7 +97,7 @@ struct ProjectTrelloBoard: View {
                let row = result.items("items").first, row.fieldID == request.input.fieldID,
                board.cards.contains(where: { $0.fieldID == row.fieldID && $0["version"] == row["version"] }) {
                 Text(verbatim:row.text("title")).desktopUIFont(.headline)
-                Text(verbatim:row.text("checklist").isEmpty ? text("No checklist items","没有检查项") : row.text("checklist"))
+                Text(verbatim:row.text("checklist").isEmpty ? L10n.text("No checklist items", language: language) : row.text("checklist"))
                 columns(board)
             } else { stale }
         case "placement":
@@ -108,12 +107,11 @@ struct ProjectTrelloBoard: View {
             } else { stale }
         case "move":
             if board.verified(request.input,result:result) {
-                Label(text("Trello verified the card and its position.","Trello 已回读卡片并核实位置。"),
+                Label(L10n.text("Trello verified the card and its position.", language: language),
                       systemImage:"checkmark.circle")
                 position(board,request.input)
             } else {
-                Text(text("Move unconfirmed. Check Activity and the board before trying again.",
-                          "移动结果未知。请先核对活动记录与看板，再决定是否重新操作。"))
+                Text(L10n.text("Move unconfirmed. Check Activity and the board before trying again.", language: language))
             }
             reloadButton
         default: EmptyView()
@@ -121,61 +119,64 @@ struct ProjectTrelloBoard: View {
     }
 
     private var reloadButton: some View {
-        Button(text("Read cards again","重新读取卡片"),action:reload)
+        Button(L10n.text("Read cards again", language: language),action:reload)
     }
 
     private var stale: some View {
         VStack(alignment:.leading) {
-            Text(text("The board, card or list is no longer current. Read the board again.",
-                      "看板、卡片或列表已失效，请重新读取。")).foregroundStyle(DesktopSecondary())
+            Text(L10n.text("The board, card or list is no longer current. Read the board again.", language: language))
+                .foregroundStyle(DesktopSecondary())
             reloadButton
         }
     }
 
     private func columns(_ board: ProjectTrelloSnapshot) -> some View {
-        ProjectTrelloColumns(board:board,chinese:chinese,writable:writable,details:permits("detail",["id"])) { card in
+        ProjectTrelloColumns(board:board,language:language,writable:writable,details:permits("detail",["id"])) { card in
             send(board,"detail",.object(["resource":.string(board.resource),"id":.string(card)]))
         } place: { input in send(board,"placement",input) }
     }
 
     private func position(_ board: ProjectTrelloSnapshot, _ input: ComponentJSON) -> some View {
         let visibility = switch board.page.text("visibility") {
-        case "public": text("Public","公开")
-        case "org": text("Workspace","工作区可见")
-        case "enterprise": text("Enterprise","企业可见")
-        default: text("Private","私密")
+        case "public": L10n.text("Public", id: "component.forms.publicVisibility", language: language)
+        case "org": L10n.text("Workspace", id: "component.trello.workspaceVisibility", language: language)
+        case "enterprise": L10n.text("Enterprise", id: "component.trello.enterpriseVisibility", language: language)
+        default: L10n.text("Private", id: "component.forms.privateVisibility", language: language)
         }
         let old = board.cards.first { $0.fieldID == input.fieldID }
-        let after = input.text("after") == "top" ? text("Top of list","列表顶部") : input.text("afterName")
-        let before = input.text("before") == "bottom" ? text("End of list","列表末尾") : input.text("beforeName")
+        let after = input.text("after") == "top" ? L10n.text("Top of list", language: language) : input.text("afterName")
+        let before = input.text("before") == "bottom" ? L10n.text("End of list", language: language) : input.text("beforeName")
         return VStack(alignment:.leading,spacing:6) {
-            NativePanelFact(text("Trello board","Trello 看板"), board.page.text("project"))
-            NativePanelFact(text("Visibility","可见范围"), visibility)
-            if let account { NativePanelFact(text("Account","账号"), client.accountLabel(account)) }
-            NativePanelFact(text("List","列表"), (old?.text("sectionName") ?? "") + " → " + input.text("sectionName"))
+            NativePanelFact(L10n.text("Trello board", language: language), board.page.text("project"))
+            NativePanelFact(L10n.text("Visibility", id: "component.forms.visibility", language: language), visibility)
+            if let account { NativePanelFact(L10n.text("Account",
+                id: "component.forms.account", language: language), client.accountLabel(account)) }
+            NativePanelFact(L10n.text("List",
+                id: "component.trello.list", language: language), (old?.text("sectionName") ?? "") + " → " + input.text("sectionName"))
             Label(after,systemImage:"arrow.up").foregroundStyle(DesktopSecondary())
             Text(verbatim:input.text("previous")).desktopUIFont(.body,weight:.semibold)
             Label(before,systemImage:"arrow.down").foregroundStyle(DesktopSecondary())
-            DisclosureGroup(text("Check board and card IDs","核对看板和卡片 ID")) {
-                NativePanelFact(text("Board","看板"), board.resource)
-                NativePanelFact(text("List","列表"), input.text("section"))
-                if input.text("after") != "top" { NativePanelFact(text("Above","上方卡片"), input.text("after")) }
-                NativePanelFact(text("Card","移动卡片"), input.fieldID)
-                if input.text("before") != "bottom" { NativePanelFact(text("Below","下方卡片"), input.text("before")) }
+            DisclosureGroup(L10n.text("Check board and card IDs", language: language)) {
+                NativePanelFact(L10n.text("Board", id: "component.trello.board", language: language), board.resource)
+                NativePanelFact(L10n.text("List", id: "component.trello.list", language: language), input.text("section"))
+                if input.text("after") != "top" { NativePanelFact(L10n.text("Above",
+                    id: "component.trello.cardAbove", language: language), input.text("after")) }
+                NativePanelFact(L10n.text("Card", id: "component.trello.movedCard", language: language), input.fieldID)
+                if input.text("before") != "bottom" { NativePanelFact(L10n.text("Below",
+                    id: "component.trello.cardBelow", language: language), input.text("before")) }
             }.textSelection(.enabled)
         }.fixedSize(horizontal:false,vertical:true)
     }
 
     private func preview(_ board: ProjectTrelloSnapshot, input: ComponentJSON) -> some View {
         VStack(alignment:.leading,spacing:10) {
-            Text(text("Review this move","预览移动位置")).desktopUIFont(.title3,weight:.semibold)
+            Text(L10n.text("Review this move", language: language)).desktopUIFont(.title3,weight:.semibold)
             position(board,input)
-            Text(text("Board members and watchers may be notified. Trello cannot lock this position against simultaneous edits. Check the result before retrying.",
-                      "看板成员及关注者可能收到通知。Trello 无法锁定位置来阻止并发修改，请先核对结果再重试。"))
+            Text(L10n.text("Board members and watchers may be notified. Trello cannot lock this position against simultaneous edits. Check the result before retrying.", language: language))
                 .fixedSize(horizontal:false,vertical:true)
             NativePanelActions {
-                Button(text("Cancel","取消")) { cancelled = true }
-                Button(text("Confirm and request move","确认并提交移动申请")) { send(board,"move",input) }
+                Button(L10n.text("Cancel", language: language)) { cancelled = true }
+                Button(L10n.text("Confirm and request move", language: language)) { send(board,"move",input) }
                     .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("trello-confirm-move")
             }
         }.padding(12).background(.quaternary,in:.rect(cornerRadius:10))

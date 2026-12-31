@@ -1,5 +1,7 @@
 import AidesCore
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import AidesDesktop
 
@@ -74,6 +76,7 @@ struct EcoAgendaTests {
     private final class Fixture {
         let area = UUID()
         var calls = [ComponentClient.Payload]()
+        var pages = 0
         var revision = 1
         var deny = false
         var corrupt = false
@@ -120,6 +123,7 @@ struct EcoAgendaTests {
                 switch payload["action"] {
                 case .string("catalog"): return self.catalog()
                 case .string("page"):
+                    self.pages += 1
                     let source = JSON.object(["id": .string("feed"), "operation": .string("tasks")])
                     let layout = JSON.object(["type": .string("list"), "source": .string("feed"),
                                               "fields": .array([.string("title")])])
@@ -190,4 +194,180 @@ struct EcoAgendaTests {
         #expect(!first.current(in: client))
         #expect(fixture.calls.count == 1)
     }
+
+    @Test func onlyTheTranslatedLabelIsExcludedFromAccessIdentity() async throws {
+        let fixture = Fixture()
+        let client = await fixture.client()
+        let source = try #require(AgendaSource.candidates(client, from: fixture.binding("first")).first)
+        func changed(epoch: UUID? = nil, binding: JSON? = nil, connector: JSON? = nil,
+                     provider: AgendaSource.Provider? = nil, readable: Bool? = nil) -> AgendaSource {
+            AgendaSource(epoch: epoch ?? source.epoch, binding: binding ?? source.binding,
+                         connector: connector ?? source.connector, provider: provider ?? source.provider,
+                         readable: readable ?? source.readable, label: "Another display label")
+        }
+        let translated = changed()
+        #expect(translated != source)
+        #expect(translated.access == source.access)
+        #expect(translated.current(in: client))
+        for invalid in [changed(epoch: UUID()), changed(binding: source.binding.updating("version", .number(9))),
+                        changed(connector: source.connector.updating("resources", .array([.string("other")]))),
+                        changed(connector: source.connector.updating("version", .number(4))),
+                        changed(provider: .mstodo), changed(readable: false)] {
+            #expect(invalid.access != source.access)
+            #expect(!invalid.current(in: client))
+            await #expect(throws: ExternalServiceState.insufficientPermissions) {
+                try await invalid.load(client, start: .now)
+            }
+        }
+        #expect(fixture.calls.isEmpty && fixture.pages == 0)
+    }
+
+    #if DEBUG
+    @Test func switchingLanguageDuringPaginationKeepsTheSameRead() async throws {
+        let fixture = Fixture()
+        let client = await fixture.client()
+        let binding = fixture.binding("first")
+        let first = try #require(AgendaSource.candidates(client, from: binding).first)
+        fixture.suspend = true
+        let pending = Task { try await first.load(client, start: .now) }
+        for _ in 0..<200 where fixture.delayed == nil { await Task.yield() }
+        let continuation = try #require(fixture.delayed)
+        fixture.suspend = false
+        client.componentPreferences = ["zh-Hans"]
+        continuation.resume()
+        let result = try await pending.value
+        let week = AgendaWeek(start: .now, filter: .all)
+        let entries = try result.items.flatMap { try week.entries($0, from: first) }
+        #expect(entries.count == 2 && !result.partial)
+        let suite = "aides-agenda-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: defaults)
+        DesktopLocalization.$shared.withValue(settings) {
+            settings.language = .english
+            #expect(entries.map(\.detail) == ["No deadline", "No deadline"])
+            settings.language = .simplifiedChinese
+            #expect(entries.map(\.detail) == ["无截止日", "无截止日"])
+            #expect(entries.map(\.title) == ["Same", "Same"])
+        }
+        #expect(first.current(in: client))
+        #expect(fixture.pages == 1)
+        #expect(fixture.calls.compactMap { $0["input"]?.text("offset") } == ["0", "1"])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WINDOW_STYLE"] == "1"))
+    func localeAndDirectionChangesKeepTheSheetUntilExplicitReload() async throws {
+        _ = NSApplication.shared
+        // A standalone Swift test process may not have started AppKit's AX
+        // bridge yet. Query only this process, then walk the synthetic host.
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        let fixture = Fixture()
+        let client = await fixture.client()
+        let sources = AgendaSource.candidates(client, from: fixture.binding("first"))
+        let first = try #require(sources.first)
+        let suite = "aides-agenda-window-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: defaults)
+        settings.language = .english
+        try await DesktopLocalization.$shared.withValue(settings) {
+            var dismissed = false
+            let sheet = AgendaSheet(client: client, current: first, sources: sources) { _ in dismissed = true }
+            @MainActor func root(_ direction: LayoutDirection) -> some View {
+                sheet.environment(\.locale, L10n.locale)
+                    .environment(\.layoutDirection, direction)
+                    .frame(width: 680, height: 570)
+                    .defaultAppStorage(defaults)
+            }
+            let host = NSHostingView(rootView: root(.leftToRight))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 680, height: 570),
+                                  styleMask: .titled, backing: .buffered, defer: false)
+            window.contentView = host
+            window.isReleasedWhenClosed = false
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0
+            defer { window.close() }
+            window.orderBack(nil)
+            @MainActor func settle() async throws {
+                for _ in 0..<5 {
+                    host.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(35))
+                }
+            }
+            try await settle()
+            try #require(fixture.pages == 2 && fixture.calls.count == 4)
+            settings.language = .simplifiedChinese
+            client.componentPreferences = [settings.language.rawValue]
+            host.rootView = root(.rightToLeft)
+            try await settle()
+            #expect(!dismissed && fixture.pages == 2 && fixture.calls.count == 4)
+
+            @MainActor func reloadButton() -> AnyObject? {
+                host.layoutSubtreeIfNeeded()
+                _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 20, y: 20)))
+                var pending: [AnyObject] = [host]
+                var seen = Set<ObjectIdentifier>()
+                while let item = pending.popLast(), seen.count < 500 {
+                    guard seen.insert(ObjectIdentifier(item)).inserted else { continue }
+                    if item.accessibilityIdentifier?() == "agenda-reload-all",
+                       item.accessibilityRole?() == .button, item.isAccessibilityEnabled?() == true {
+                        return item
+                    }
+                    pending += (item.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                }
+                return nil
+            }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while reloadButton() == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let button = try #require(reloadButton(), "Missing enabled agenda-reload-all in the sheet's AX tree")
+            try #require(!dismissed && fixture.pages == 2 && fixture.calls.count == 4)
+            try #require(button.accessibilityPerformPress?() == true)
+            try await settle()
+            #expect(fixture.pages == 4 && fixture.calls.count == 8)
+            #expect(fixture.calls.allSatisfy { $0["readOnly"] == .bool(true) && $0["binding"] != .string("revoked") })
+            fixture.revision += 1
+            await client.refresh(force: true)
+            try await settle()
+            #expect(!first.current(in: client))
+            #expect(fixture.pages == 4 && fixture.calls.count == 8)
+        }
+    }
+
+    @Test func sameEntriesRelocalizeWithoutReinterpretingProviderData() throws {
+        let suite = "aides-agenda-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = DesktopLocalization(preferences: defaults)
+        try DesktopLocalization.$shared.withValue(settings) {
+            settings.language = .english
+            let day = try #require(CivilDate.parse("2026-03-06"))
+            let week = AgendaWeek(start: day, filter: .week)
+            let raw = "2026-03-06T13:30:00 (Pacific Standard Time)"
+            let task = JSON.object(["id": .string("t"), "title": .string("Untitled"),
+                                    "scheduled": .string("2026-03-06"), "deadline": .string(raw),
+                                    "completed": .bool(true)])
+            let event = JSON.object(["id": .string("a"), "title": .string(""), "date": .string("2026-03-06")])
+            let item = try #require(try week.entries(task, from: source(.mstodo)).first)
+            let allDay = try #require(try week.entries(event, from: source(.calendar)).first)
+            let timed = try #require(try week.entries(event.updating("time", .string("12:30")), from: source(.calendar)).first)
+            let instant = try #require(timed.sort)
+            #expect(allDay.title == "Untitled" && allDay.detail == "All day")
+            #expect(item.detail.hasPrefix("Completed\nPlanned for ") && item.detail.hasSuffix("Deadline " + raw))
+            settings.language = .simplifiedChinese
+            #expect(allDay.title == "无标题" && allDay.detail == "全天")
+            #expect(item.title == "Untitled")
+            let date = day.formatted(.dateTime.year().month(.abbreviated).day().locale(L10n.locale))
+            #expect(item.detail == "已完成\n计划于 \(date)\n截止于 \(raw)")
+            #expect(timed.detail == instant.formatted(.dateTime.hour().minute().timeZone(.specificName(.short)).locale(L10n.locale)))
+            #expect(timed.id.day.map(CivilDate.key) == "2026-03-06")
+        }
+    }
+    #endif
 }

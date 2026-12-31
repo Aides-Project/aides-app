@@ -2,37 +2,60 @@ import AidesCore
 import SwiftUI
 
 struct MastoNativeWords {
-    let chinese: Bool
-    func callAsFunction(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    let language: AppLanguage
+
+    @MainActor
+    static func display(for client: ComponentClient) -> Self {
+        Self(language: .match(client.componentPreferences ?? ComponentCopy.preferred))
+    }
+
+    func number(_ value: Int) -> String {
+        value.formatted(.number.grouping(.never).locale(language.resolved.locale))
+    }
+
+    func retry(after seconds: Int) -> String {
+        L10n.plural("component.masto.panel.retry", count: seconds, language: language)
+    }
 
     func audience(_ key: String) -> String {
         switch key {
-        case "public": self("Public (including public feeds)", "公开（含公共时间线）")
-        case "unlisted": self("Unlisted (public on profile and by link)", "不列入公共时间线（主页和链接仍公开）")
-        case "private": self("Followers and mentioned accounts","关注者和被提及的账号")
-        case "direct": self("Mentioned accounts only (no end-to-end encryption)", "仅被提及的账号（无端到端加密）")
-        default: self("Choose an audience","请选择受众")
+        case "public": L10n.text("Public (including public feeds)", id: "component.masto.audience.public", language: language)
+        case "unlisted": L10n.text("Unlisted (public on profile and by link)",
+            id: "component.masto.audience.unlisted", language: language)
+        case "private": L10n.text("Followers and mentioned accounts", id: "component.masto.audience.private", language: language)
+        case "direct": L10n.text("Mentioned accounts only (no end-to-end encryption)",
+            id: "component.masto.audience.direct", language: language)
+        default: L10n.text("Choose an audience", id: "component.masto.audience.prompt", language: language)
         }
     }
 
     func notice(_ key: String) -> String {
         switch key {
-        case "denied": self("Request declined. Preview again before publishing.","操作已拒绝。发布前请重新预览。")
-        case "expired": self("Preview expired. Preview again before publishing.","预览已过期，请重新预览后再发布。")
-        case "invalid": self("Check the instance limit, language and mentions, then preview again.","请核对实例字数限制、语言和提及对象，再重新预览。")
-        case "offline": self("Instance unreachable. Check your connection.","无法连接到实例，请检查网络。")
-        case "removed": self("This post was removed or is no longer visible.","此帖已删除或不可见。")
-        case "rateLimited": self("Too many requests. Wait before trying again.","请求过多，请稍后再试。")
-        case "empty": self("No matches on this page.","本页没有匹配的帖文。")
-        case "partial": self("Partial results. The timeline may be incomplete.","仅返回部分结果，时间线可能不完整。")
-        case "bookmark": self("Bookmark verified.","已回读并确认收藏。")
-        case "unbookmark": self("Removal verified.","已回读并确认取消收藏。")
-        case "cleanup": self("Published. Check the saved draft on this device before using it again.","已发布。请先核对本机存留的草稿，避免重复使用。")
-        case "check": self("Activity shows completion, but the receipt is missing. Check your profile or bookmarks before trying again.",
-                           "活动显示已完成，但回执缺失。请先核对原站个人主页或收藏。")
-        case "unknown": self("Result unknown. Do not resend. Check Activity and your profile or bookmarks on the original instance.",
-                             "结果未知，请勿重发。请查看活动并在原实例核对个人主页或收藏。")
-        default: self("Reload the post and check this account’s access before continuing.","请重新读取原帖并核对当前账号权限。")
+        case "denied": L10n.text("Request declined. Preview again before publishing.",
+            id: "component.masto.notice.denied", language: language)
+        case "expired": L10n.text("Preview expired. Preview again before publishing.",
+            id: "component.masto.notice.expired", language: language)
+        case "invalid": L10n.text("Check the instance limit, language and mentions, then preview again.",
+            id: "component.masto.notice.invalid", language: language)
+        case "offline": L10n.text("Instance unreachable. Check your connection.",
+            id: "component.masto.notice.offline", language: language)
+        case "removed": L10n.text("This post was removed or is no longer visible.",
+            id: "component.masto.notice.removed", language: language)
+        case "rateLimited": L10n.text("Too many requests. Wait before trying again.",
+            id: "component.masto.notice.rateLimited", language: language)
+        case "empty": L10n.text("No matches on this page.", id: "component.masto.notice.empty", language: language)
+        case "partial": L10n.text("Partial results. The timeline may be incomplete.",
+            id: "component.masto.notice.partial", language: language)
+        case "bookmark": L10n.text("Bookmark verified.", id: "component.masto.notice.bookmarked", language: language)
+        case "unbookmark": L10n.text("Removal verified.", id: "component.masto.notice.removal", language: language)
+        case "cleanup": L10n.text("Published. Check the saved draft on this device before using it again.",
+            id: "component.masto.notice.cleanup", language: language)
+        case "check": L10n.text("Activity shows completion, but the receipt is missing. Check your profile or bookmarks before trying again.",
+            id: "component.masto.notice.noReceipt", language: language)
+        case "unknown": L10n.text("Result unknown. Do not resend. Check Activity and your profile or bookmarks on the original instance.",
+            id: "component.masto.notice.unknown", language: language)
+        default: L10n.text("Reload the post and check this account’s access before continuing.",
+            id: "component.masto.notice.reload", language: language)
         }
     }
 }
@@ -49,8 +72,7 @@ struct MastoNativePanel: View {
     @ViewState private var reload = UUID()
 
     private var words: MastoNativeWords {
-        let languages = ComponentCopy.order(client.componentPreferences ?? ComponentCopy.preferred)
-        return MastoNativeWords(chinese:languages.first { ["en","zh-Hans"].contains($0) } == "zh-Hans")
+        .display(for: client)
     }
 
     var body: some View {
@@ -61,7 +83,7 @@ struct MastoNativePanel: View {
                 ComponentSourceButton(workspace:workspace,client:client,binding:binding)
             }
             if ChatSession(workspace) == nil {
-                Text(L10n.text("Offline"))
+                Text(L10n.text("Offline", language: words.language))
             } else if let session, session.current {
                 content(session).id(ObjectIdentifier(session))
                     .task {
@@ -70,12 +92,13 @@ struct MastoNativePanel: View {
                     }
             } else if failed || session != nil {
                 if let session, session.deadline <= .now {
-                    Text(words("This session expired. Reload to check access again.", "本次会话已过期，请重新载入以核实访问权限。"))
+                    Text(L10n.text("This session expired. Reload to check access again.",
+                        id: "component.masto.panel.expired", language: words.language))
                 } else {
-                    Text(words("Couldn’t verify access. Reload or check this Mastodon account in Area Settings.",
-                               "无法核实访问权限。请重新载入，或在领域设置中检查此 Mastodon 账号。"))
+                    Text(L10n.text("Couldn’t verify access. Reload or check this Mastodon account in Area Settings.",
+                        id: "component.masto.panel.unverified", language: words.language))
                 }
-                Button(L10n.text("Reload")) { reload = UUID() }
+                Button(L10n.text("Reload", language: words.language)) { reload = UUID() }
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -135,26 +158,33 @@ struct MastoNativePanel: View {
             if session.busy { ProgressView().controlSize(.small) }
             if session.unknown {
                 Text(words.notice("unknown")).foregroundStyle(DesktopWarning())
-                Button(words("I checked the original instance","我已核对原实例"),action:session.checkedOriginal)
+                Button(L10n.text("I checked the original instance",
+                    id: "component.masto.panel.checkedInstance", language: words.language),action:session.checkedOriginal)
             }
             if let key = session.notice, key != "unknown" {
                 Text(words.notice(key))
                 if let seconds = session.result?["retryAfter"]?.intValue {
-                    Text(words("Retry after \(seconds) seconds.","请在 \(seconds) 秒后重试。"))
+                    Text(words.retry(after: seconds))
                 }
             }
             if session.operation == "post", let receipt = session.rows.first {
                 VStack(alignment:.leading,spacing:6) {
-                    Label(words("Published","已发布"),systemImage:"checkmark.circle").desktopUIFont(.headline)
+                    Label(L10n.text("Published", id: "component.masto.panel.published", language: words.language),
+                          systemImage: "checkmark.circle")
+                        .desktopUIFont(.headline)
                     Text(verbatim: receipt.text("title"))
-                    DisclosureGroup(words("Post link and ID","帖文链接和编号")) {
+                    DisclosureGroup(L10n.text("Post link and ID",
+                        id: "component.masto.panel.linkAndID", language: words.language)) {
                         ServiceFacts([receipt.text("link"), "#" + receipt.fieldID]).textSelection(.enabled)
                     }
                     Text(words.audience(receipt.text("visibility")))
                     switch receipt.text("readback") {
-                    case "verified": Text(words("Verified by reading back the post.","已回读并核对帖文。"))
-                    case "notAuthorized": Text(words("No read permission. Check the post on your profile.","无读取权限，请在个人主页核对帖文。"))
-                    default: Text(words("Readback unavailable. Check the original before posting again.","无法回读，请在原站核对后再发帖。"))
+                    case "verified": Text(L10n.text("Verified by reading back the post.",
+                        id: "component.masto.panel.readback.verified", language: words.language))
+                    case "notAuthorized": Text(L10n.text("No read permission. Check the post on your profile.",
+                        id: "component.masto.panel.readback.noAccess", language: words.language))
+                    default: Text(L10n.text("Readback unavailable. Check the original before posting again.",
+                        id: "component.masto.panel.readback.unavailable", language: words.language))
                     }
                 }
                 .fixedSize(horizontal:false,vertical:true)

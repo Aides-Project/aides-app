@@ -61,15 +61,15 @@ struct ScheduleZoneChoice: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField(ccText("Find time zone or enter region/city", "搜索时区或输入地区/城市"), text: $filter)
+            TextField(L10n.text("Find time zone or enter region/city"), text: $filter)
                 .desktopInput(.regular).accessibilityIdentifier("zone-search")
             let ids = identifiers
             if ids.isEmpty {
-                Text(ccText("Unknown time zone. Try Asia/Tokyo or UTC.", "没有该时区。可试用 Asia/Tokyo 或 UTC。"))
+                Text(L10n.text("Unknown time zone. Try Asia/Tokyo or UTC."))
                     .foregroundStyle(DesktopWarning())
             } else {
-                DesktopPicker(ccText("Time zone", "时区"), selection: Binding(get: { selected }, set: choose),
-                    options: ids.map { DesktopOption($0, $0) }, placeholder: ccText("Choose time zone", "选择时区"))
+                DesktopPicker(L10n.text("Time zone"), selection: Binding(get: { selected }, set: choose),
+                    options: ids.map { DesktopOption($0, $0) }, placeholder: L10n.text("Choose time zone"))
                     .accessibilityIdentifier("zone-select")
             }
         }
@@ -85,7 +85,7 @@ struct AboutMeSourceSheet: View {
     var body: some View {
         VStack {
             HStack {
-                DesktopSectionHeader(ccText("Current name setting", "称呼的当前状态"))
+                DesktopSectionHeader(L10n.text("Current name setting"))
                 Spacer()
                 Button(L10n.text("Done")) { exit.request(dismiss) }.buttonStyle(.desktopFlat)
             }.padding(16)
@@ -149,7 +149,7 @@ struct AboutMeSettings: View {
               revision: workspace.state.revision, attempt: retry)
     }
     private var needsHost: String {
-        ccText("Update the workspace host to manage these settings.", "请更新工作区主机以管理这些设置。")
+        L10n.text("Update the workspace host to manage these settings.")
     }
 
     var body: some View {
@@ -159,27 +159,24 @@ struct AboutMeSettings: View {
                 Text(notice).foregroundStyle(DesktopSecondary()).accessibilityIdentifier("about-notice")
             }
             if key.session == nil {
-                Text(ccText("Reconnect to the workspace host. This page will refresh automatically.", "请连接工作区主机。连接后此页会自动刷新。"))
+                Text(L10n.text("Reconnect to the workspace host. This page will refresh automatically."))
             } else if key.workspace == nil {
                 Text(needsHost)
             } else if let problem {
                 Section {
                     Text(problem).foregroundStyle(DesktopWarning())
-                    Button(problem == needsHost ? ccText("Check again after updating", "更新后重新检查") : ccText("Read again", "重新读取")) {
+                    Button(problem == needsHost ? L10n.text("Check again after updating") : L10n.text("Read again")) {
                         retry += 1
                     }.accessibilityIdentifier("about-read-retry")
                 }
             } else if let profile, profile.workspace == key.workspace {
                 if let usedRevision {
                     if profile.preferredName.value == nil {
-                        Text(ccText("Your preferred name has since been cleared. The original reply stays in the chat.",
-                                    "称呼已清除，原回复仍保留在聊天中。"))
+                        Text(L10n.text("Your preferred name has since been cleared. The original reply stays in the chat."))
                     } else if profile.preferredName.revision != usedRevision {
-                        Text(ccText("Changed since this reply. This page shows the current name.",
-                                    "称呼已更改。这里显示的是现在的称呼。"))
+                        Text(L10n.text("Changed since this reply. This page shows the current name."))
                     } else {
-                        Text(ccText("This name was provided to the host’s local model for that reply only.",
-                                    "此称呼仅在那次回复中提供给主机的本地模型。"))
+                        Text(L10n.text("This name was provided to the host’s local model for that reply only."))
                     }
                 }
                 if usedRevision == nil { scheduleField(profile.scheduleTimeZone) }
@@ -236,25 +233,21 @@ struct AboutMeSettings: View {
                 }
                 if draft != nil, draftOwner == nil || draftOwner != Owner(key) {
                     draft = nil
-                    notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
-                                    "工作区或设备已变更，未保存的修改已丢弃。")
+                    notice = L10n.text("The workspace or device changed. The unsaved edit was discarded.")
                 } else if var current = draft {
                     switch try current.reconcile(next, workspace: id) {
                     case .matching:
                         draft = nil
-                        notice = ccText("Your draft matches the value on the host. No need to save again.",
-                                        "当前值已一致，无需再次保存。")
+                        notice = L10n.text("Your draft matches the value on the host. No need to save again.")
                     case .cleared:
                         draft = nil
-                        notice = ccText("This value has been cleared. Choose Set to enter a new value.",
-                                        "此项已清除。如需重新设置，请输入新值。")
+                        notice = L10n.text("This value has been cleared. Choose Set to enter a new value.")
                     case .different:
                         draft = current
                         notice = nil
                     case .unchanged:
                         if awaitingRefresh {
-                            notice = ccText("Reconnected. Review your draft before saving.",
-                                            "已重新连接。请核对草稿后再保存。")
+                            notice = L10n.text("Reconnected. Review your draft before saving.")
                         }
                     }
                 }
@@ -267,14 +260,13 @@ struct AboutMeSettings: View {
                     notice = nil
                     if pending.field == .preferredName {
                         let message = present
-                            ? ccText("A name is still saved on the workspace host. Review it before clearing again.",
-                                     "工作区主机仍有已存称呼，请核对后再决定是否清除。")
-                            : ccText("The host has no saved name. No need to clear it again.", "主机上已无称呼，无需再次清除。")
+                            ? L10n.text("A name is still saved on the workspace host. Review it before clearing again.")
+                            : L10n.text("The host has no saved name. No need to clear it again.")
                         if hasName || oldHost { nameNotice = message } else { notice = message }
                     } else {
                         notice = present
-                            ? ccText("A default time zone is still set. Review it before trying again.", "仍设有默认时区，请核对后再试。")
-                            : ccText("New schedules now use the creating device’s time zone.", "新建任务已使用创建设备的时区。")
+                            ? L10n.text("A default time zone is still set. Review it before trying again.")
+                            : L10n.text("New schedules now use the creating device’s time zone.")
                     }
                     revealed = nil
                     pendingClear = nil
@@ -296,7 +288,7 @@ struct AboutMeSettings: View {
                 if pendingClear != nil { notice = unconfirmedClear }
                 else if draft == nil { notice = nil }
                 if case ServerError.response(let status, _) = error, [404,405].contains(status) { problem = needsHost }
-                else { problem = ccText("Couldn’t read these settings.", "暂时无法读取这些设置。") }
+                else { problem = L10n.text("Couldn’t read these settings.") }
             }
         }
         .onChange(of: key.session) { _, current in
@@ -309,12 +301,10 @@ struct AboutMeSettings: View {
             problem = nil
             if draft?.changed == true {
                 awaitingRefresh = true
-                notice = ccText("Reconnect to this workspace to check your draft. It won’t be sent automatically.",
-                                "重新连接此工作区后可核对草稿，草稿不会自动提交。")
+                notice = L10n.text("Reconnect to this workspace to check your draft. It won’t be sent automatically.")
                 if current != nil && draftOwner != Owner(key) {
                     draft = nil
-                    notice = ccText("The workspace or device changed. The unsaved edit was discarded.",
-                                    "工作区或设备已变更，未保存的修改已丢弃。")
+                    notice = L10n.text("The workspace or device changed. The unsaved edit was discarded.")
                 }
             } else {
                 draft = nil
@@ -328,41 +318,36 @@ struct AboutMeSettings: View {
                 Button(clearTitle(field), role: .destructive) { write(field, .clear) }
         } message: { field in
             Text(field == .preferredName
-                ? ccText("Clears this setting on all paired devices. Existing chats, separate memories and reply preferences remain.",
-                         "所有配对设备都会清除此设置。已有对话、单独保存的记忆和回复偏好仍会保留。")
-                : ccText("New schedules will use the creating device’s time zone. Existing rules won’t change.",
-                         "新建定时任务将使用创建设备的时区，已有规则不变。"))
+                ? L10n.text("Clears this setting on all paired devices. Existing chats, separate memories and reply preferences remain.")
+                : L10n.text("New schedules will use the creating device’s time zone. Existing rules won’t change."))
         }
     }
 
     private var unconfirmedClear: String {
-        ccText("Clear not confirmed. Check the host’s current value. Nothing will be resubmitted.",
-               "清除结果尚未确认，请核对主机当前值。不会自动重复提交。")
+        L10n.text("Clear not confirmed. Check the host’s current value. Nothing will be resubmitted.")
     }
 
     private func clearTitle(_ field: AboutMeField) -> String {
-        field == .preferredName ? ccText("Clear saved name", "清除称呼")
-            : ccText("Use the creating device’s time zone", "改用新建任务时的设备时区")
+        field == .preferredName ? L10n.text("Clear saved name")
+            : L10n.text("Use the creating device’s time zone")
     }
 
     private func savedName(_ current: AboutMeValue) -> some View {
         let visible = current.value ?? revealed?.value
         let checkLegacy = legacyHost && visible == nil
         let show = checkLegacy
-            ? (nameNotice == nil ? ccText("Check name setting", "检查称呼设置") : ccText("Check again", "重新检查"))
-            : ccText("View saved name", "查看已存称呼")
+            ? (nameNotice == nil ? L10n.text("Check name setting") : L10n.text("Check again", id: "aboutMeSettings.checkAgain"))
+            : L10n.text("View saved name")
         return Section {
             VStack(alignment: .leading, spacing: 9) {
                 if let nameNotice {
                     Text(nameNotice).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                         .accessibilityIdentifier("about-name-notice")
                 } else if checkLegacy {
-                    Text(ccText("This older host can’t report whether a name is saved without reading the setting.",
-                                "此主机版本需要读取称呼设置，才能确认是否有已存称呼。"))
+                    Text(L10n.text("This older host can’t report whether a name is saved without reading the setting."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
-                    Text(ccText("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged.",
-                                "此版本不会再将已存称呼交给模型。清除后，已有对话保持不变。"))
+                    Text(L10n.text("This version of Aides won’t send the saved name to a model. Clearing it leaves earlier chats unchanged."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if let visible {
@@ -370,7 +355,7 @@ struct AboutMeSettings: View {
                 }
                 SettingsActions(alignment: .leading) {
                     if usedRevision == nil {
-                        Button(visible == nil ? show : ccText("Hide", "隐藏")) {
+                        Button(visible == nil ? show : L10n.text("Hide")) {
                             if visible == nil { readName() } else { revealed = nil }
                         }.accessibilityIdentifier("about-view-name")
                     }
@@ -381,7 +366,7 @@ struct AboutMeSettings: View {
                 }.disabled(draft != nil || readingName)
             }
         } header: {
-            DesktopSectionHeader(checkLegacy ? ccText("Name setting", "称呼设置") : ccText("Saved name", "已存称呼"))
+            DesktopSectionHeader(checkLegacy ? L10n.text("Name setting") : L10n.text("Saved name"))
         }
     }
 
@@ -400,31 +385,30 @@ struct AboutMeSettings: View {
                 }
                 if legacyHost { profile?.preferredName = AboutMeValue(nil, revision: saved.revision) }
                 revealed = saved
-                nameNotice = saved.value == nil ? ccText("No saved name.", "没有已存称呼。") : nil
+                nameNotice = saved.value == nil ? L10n.text("No saved name.") : nil
             } catch {
                 guard scope == key else { return }
-                nameNotice = ccText("Couldn’t read the name setting.", "暂时无法读取称呼设置。")
+                nameNotice = L10n.text("Couldn’t read the name setting.")
             }
         }
     }
 
     private func scheduleField(_ current: AboutMeValue) -> some View {
         let field = AboutMeField.scheduleTimeZone
-        let title = ccText("Time zone for new schedules", "新建定时任务的默认时区")
+        let title = L10n.text("Time zone for new schedules")
         return Section {
             VStack(alignment: .leading, spacing: 9) {
-                Text(ccText("Applies across this workspace. You can choose a different time zone for each new schedule. Existing rules stay unchanged.",
-                            "此设置适用于整个工作区。新建任务时可单独更改时区，已有规则不受影响。"))
+                Text(L10n.text("Applies across this workspace. You can choose a different time zone for each new schedule. Existing rules stay unchanged."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if let active = draft, active.field == field {
                     ScheduleZoneChoice(selected: active.value) { draft?.value = $0 }
                     if current != active.base {
-                        Text(ccText("The saved value changed. Compare it with your draft.", "保存的值已变化，请与草稿核对。")).foregroundStyle(DesktopWarning())
+                        Text(L10n.text("The saved value changed. Compare it with your draft.")).foregroundStyle(DesktopWarning())
                         if let latest = current.value { Text(verbatim: latest) }
                         SettingsActions(alignment: .leading) {
-                            Button(ccText("Use latest", "使用最新值")) { draft = nil }
+                            Button(L10n.text("Use latest")) { draft = nil }
                             if current.value != nil {
-                                Button(ccText("Keep draft", "保留草稿")) { _ = draft?.retain(after: current) }
+                                Button(L10n.text("Keep draft")) { _ = draft?.retain(after: current) }
                                     .accessibilityIdentifier("about-keep-draft")
                             }
                         }
@@ -437,7 +421,7 @@ struct AboutMeSettings: View {
                         }
                     }
                 } else {
-                    Text(verbatim: current.value ?? ccText("Use the device’s time zone at creation", "使用创建时的设备时区"))
+                    Text(verbatim: current.value ?? L10n.text("Use the device’s time zone at creation"))
                         .textSelection(.enabled)
                     SettingsActions(alignment: .leading) {
                         Button {
@@ -445,7 +429,7 @@ struct AboutMeSettings: View {
                             draftOwner = Owner(scope)
                             draft = AboutMeDraft(field, record: current)
                         } label: {
-                            Label(current.value == nil ? ccText("Set", "设置") : ccText("Change", "更改"), systemImage: "pencil")
+                            Label(current.value == nil ? L10n.text("Set") : L10n.text("Change", id: "aboutMeSettings.change"), systemImage: "pencil")
                         }.accessibilityIdentifier("about-edit-" + field.rawValue)
                         if current.value != nil {
                             Button(clearTitle(field)) { clearing = field }.desktopLink()
@@ -489,9 +473,9 @@ struct AboutMeSettings: View {
                     revealed = nil
                     hasSavedName = false
                     nameNotice = nil
-                    notice = ccText("Saved name cleared.", "已清除称呼。")
+                    notice = L10n.text("Saved name cleared.")
                 } else {
-                    notice = saved.value == nil ? ccText("Default time zone cleared.", "已清除默认时区。") : ccText("Saved", "已保存")
+                    notice = saved.value == nil ? L10n.text("Default time zone cleared.") : L10n.text("Saved")
                 }
             } catch {
                 guard scope.session == session, scope.workspace == stored.workspace else { return }
@@ -500,11 +484,10 @@ struct AboutMeSettings: View {
                     notice = unconfirmedClear
                 } else if case ServerError.response(400, _) = error {
                     notice = field == .scheduleTimeZone
-                        ? ccText("Choose a valid time zone such as Asia/Tokyo or UTC.",
-                                 "请选择有效的时区，如 Asia/Tokyo 或 UTC。")
-                        : ccText("Check the saved name before clearing it.", "清除前请核对已存称呼。")
+                        ? L10n.text("Choose a valid time zone such as Asia/Tokyo or UTC.")
+                        : L10n.text("Check the saved name before clearing it.")
                 } else {
-                    notice = ccText("Save not confirmed. Check the latest value before retrying.", "尚未确认保存。请核对最新值后再试。")
+                    notice = L10n.text("Save not confirmed. Check the latest value before retrying.")
                 }
             }
         }

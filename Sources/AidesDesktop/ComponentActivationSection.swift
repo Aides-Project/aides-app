@@ -3,8 +3,7 @@ import SwiftUI
 
 struct LegacyActivationNotice: View {
     var body: some View {
-        Text(ccText("Update the App Server to add and enable in one step. Manual setup is still available.",
-                    "更新 App Server 后即可一次加入并启用。仍可使用手动设置。"))
+        Text(L10n.text("Update the App Server to add and enable in one step. Manual setup is still available."))
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 }
@@ -18,7 +17,7 @@ struct ComponentFeatureSearch: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
-            TextField(ccText("Find a feature", "搜索功能"), text: $text)
+            TextField(L10n.text("Find a feature"), text: $text)
                 .focused($focused)
                 .accessibilityIdentifier("activation-feature-search")
             DesktopClearSearch(text: $text) { focused = true }
@@ -29,6 +28,21 @@ struct ComponentFeatureSearch: View {
         .accessibilityIdentifier("area-features")
         .id("area-features")
         .preference(key: ComponentFeaturesReadyKey.self, value: true)
+    }
+}
+
+/// Callers are protocol identifiers. Only these display labels are translated.
+/// An unknown caller must not borrow the title of a known client or operation.
+enum ComponentCallerCaption {
+    static func label(_ id: String, language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        switch id {
+        case "view": L10n.text("Page", language: language)
+        case "widget": L10n.text("Widget", language: language)
+        case "agent": L10n.text("Agent", id: "component.caller.agent", language: language)
+        case "script": L10n.text("Script", id: "component.caller.script", language: language)
+        case "automation": L10n.text("Automation", id: "component.caller.automation", language: language)
+        default: id
+        }
     }
 }
 
@@ -102,9 +116,9 @@ struct ComponentActivationSection: View {
         if !joined { return ComponentFeatureChoices.joinAction(rows) }
         if dirty { return L10n.text("Save") }
         if rows.contains(where: { $0["binding"] != nil }) {
-            return ccText("Repair " + item.componentName, "修复" + item.componentName)
+            return L10n.text("Repair \(item.componentName)")
         }
-        return ccText("Finish setup", "完成设置")
+        return L10n.text("Finish setup")
     }
     private var needsSave: Bool {
         !joined || dirty || rows.contains { $0.text("status") == "ready" && !$0.flag("unchanged") }
@@ -126,13 +140,12 @@ struct ComponentActivationSection: View {
         VStack(alignment: .leading, spacing: 12) {
             if !client.supportsFeatureSwitches || incompatiblePreview {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(verbatim: ccText("Update Aides on the workspace host (\(workspace.componentHostName)) to change individual features safely.",
-                                          "请更新工作区主机（\(workspace.componentHostName)）上的 Aides，才能安全地单独修改功能。"))
+                    Text(verbatim: L10n.text("Update Aides on the workspace host (\(workspace.componentHostName)) to change individual features safely."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                    Link(ccText("Aides releases", "查看 Aides 版本"), destination: AidesSite.repository.appending(path: "releases/latest"))
+                    Link(L10n.text("Aides releases"), destination: AidesSite.repository.appending(path: "releases/latest"))
                         .desktopLink().accessibilityIdentifier("activation-update-host")
                     if !joined, let review, review.supported(by: client) {
-                        Text(ccText("You can still review and add the full setup below.", "仍可复核并加入下方整套配置。"))
+                        Text(L10n.text("You can still review and add the full setup below."))
                             .desktopUIFont(.callout)
                     } else {
                         Button(L10n.text("Reload")) {
@@ -141,29 +154,28 @@ struct ComponentActivationSection: View {
                     }
                 }
             }
-            if writing { ProgressView(ccText("Saving setup…", "正在保存设置…")).controlSize(.small) }
+            if writing { ProgressView(L10n.text("Saving setup…")).controlSize(.small) }
             if let failure = writeFailure ?? failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { writeFailure = nil; retry = UUID() }.disabled(writing || loading)
             }
             if changed {
-                Text(ccText("This Area changed on another device. Your choices are still here. Review them again.",
-                            "其他设备更改了此领域，已保留你的选择，请重新核对。"))
+                Text(L10n.text("This Area changed on another device. Your choices are still here. Review them again."))
                     .foregroundStyle(DesktopWarning())
-                Button(ccText("Review changes", "复核变更")) {
+                Button(L10n.text("Review changes", id: "componentActivationSection.reviewChanges")) {
                     changed = false
                     draftRevision = client.revision
                     retry = UUID()
                 }
             }
             if saved != nil && saved == client.revision {
-                Label(ccText("Choices saved in this Area", "已在此领域保存选择"), systemImage: "checkmark.circle")
+                Label(L10n.text("Choices saved in this Area"), systemImage: "checkmark.circle")
             }
-            if loading { ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small) }
+            if loading { ProgressView(L10n.text("Checking setup…")).controlSize(.small) }
             if dirty {
                 SettingsPairLayout {
-                    Text(ccText("Unsaved changes", "待保存")).foregroundStyle(DesktopSecondary())
-                    Button(ccText("Reset choices", "重置本次选择")) { reset() }.disabled(writing)
+                    Text(L10n.text("Unsaved changes")).foregroundStyle(DesktopSecondary())
+                    Button(L10n.text("Reset choices")) { reset() }.disabled(writing)
                 }
             }
             if let review, valid, client.epoch == review.epoch, review.supported(by: client) {
@@ -285,8 +297,7 @@ struct ComponentActivationSection: View {
         } catch ComponentActivationError.changed {
             guard !Task.isCancelled, key == stamp else { return }
             review = nil
-            failure = ccText("Setup changed or could not be verified. Reload or update Aides on both devices.",
-                             "设置已更改或无法核实。请重新载入或更新两端的 Aides。")
+            failure = L10n.text("Setup changed or could not be verified. Reload or update Aides on both devices.")
         } catch ComponentActivationError.upgrade {
             guard !Task.isCancelled, key == stamp else { return }
             review = nil
@@ -321,10 +332,9 @@ struct ComponentActivationSection: View {
 
     @ViewBuilder private func summary(_ review: ComponentActivationReview, projection: ComponentCapabilitySummary) -> some View {
         if !unresolved.isEmpty {
-            Text(ccText("Check access before saving. Existing permissions are unchanged.",
-                        "请先复核访问权限再保存。原有权限尚未改变。"))
+            Text(L10n.text("Check access before saving. Existing permissions are unchanged."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-            Text(verbatim: unresolved.map { ComponentActivationCopy.name($0, item: item) }.joined(separator: ccText(", ", "、")))
+            Text(verbatim: unresolved.map { ComponentActivationCopy.name($0, item: item) }.joined(separator: L10n.text(", ", id: "list.separator")))
         }
         if needsSave { reviewChanges }
         ComponentFeatureGroups(item: item, rows: rows, query: query, summary: projection) { row, sharedReason in
@@ -362,11 +372,9 @@ struct ComponentActivationSection: View {
                 changeImpact(row)
             }
             if changes.isEmpty {
-                Text(ccText("This saves your choices without granting new access.",
-                            "本次仅保存选择，不会新增授权。"))
+                Text(L10n.text("This saves your choices without granting new access."))
             } else {
-                Text(ccText("Only ready features are enabled. Actions still require approval. No automation or cloud sharing starts.",
-                            "仅启用已就绪的功能。操作仍需原有审批，不会启动自动化或开启云端共享。"))
+                Text(L10n.text("Only ready features are enabled. Actions still require approval. No automation or cloud sharing starts."))
             }
         }
         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -386,19 +394,19 @@ struct ComponentActivationSection: View {
             }
             if !added.isEmpty {
                 if joined || binding != nil {
-                    delta(added, model: choice, status: ccText("New access", "新增权限"))
+                    delta(added, model: choice, status: L10n.text("New access", id: "componentActivationSection.newAccess"))
                 }
                 let effects = Set(choice.options.filter { added.contains($0.fieldID) }.flatMap { $0.strings("effects") })
                 if !effects.isEmpty {
-                    SettingsDetail(ccText("Actions", "操作"), value: ComponentImpact.labels(effects.sorted()).joined(separator: ccText(", ", "、")))
+                    SettingsDetail(L10n.text("Actions"), value: ComponentImpact.labels(effects.sorted()).joined(separator: L10n.text(", ", id: "list.separator")))
                 }
                 ForEach(choice.targets(for: added), id: \.self) { target in
-                    SettingsDetail(ccText("Destination", "目标"), value: target)
+                    SettingsDetail(L10n.text("Destination", id: "componentActivationSection.destination"), value: target)
                 }
             }
             if !removed.isEmpty {
-                delta(removed, model: choice, status: ccText("Turn off", "将关闭"))
-                Text(ccText("Dependent features may stop in this Area.", "此领域中依赖这些权限的功能可能停止运行。"))
+                delta(removed, model: choice, status: L10n.text("Turn off", id: "componentActivationCopy.turnOff"))
+                Text(L10n.text("Dependent features may stop in this Area."))
             }
             if let notice = ComponentActivationRuleImpact.notice(row, item: item, client: client) {
                 Text(verbatim: notice).foregroundStyle(DesktopWarning())
@@ -457,7 +465,7 @@ struct ComponentActivationSection: View {
                 sourceActions(row, group: group)
             }
             if intent["enabled"]?[row.activationKey] == .bool(false) && model.isSource {
-                Button(ccText("Undo turning off this source", "撤销关闭此来源")) {
+                Button(L10n.text("Undo turning off this source")) {
                     edit("enabled", key: row.activationKey, value: nil)
                 }.accessibilityIdentifier("activation-restore-" + row.activationKey)
             } else if model.isSource {
@@ -465,8 +473,7 @@ struct ComponentActivationSection: View {
                                     allowsSwitching: allowsSwitching, update: edit)
             }
             if row["binding"] != nil, model.switchedOff, !model.editable {
-                Text(ccText("Check the source settings. Older hosts may need an App Server update to resume.",
-                            "请复核来源设置。旧版主机可能需要更新 App Server 后才能恢复。"))
+                Text(L10n.text("Check the source settings. Older hosts may need an App Server update to resume."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if model.isSource, !model.options.isEmpty {
@@ -476,7 +483,7 @@ struct ComponentActivationSection: View {
                 let source = rows.first { $0.text("kind") == "connector" && $0["entry"] == row["connector"] }
                 if let source {
                     delta(Set(row.strings("limited")), model: ComponentFeatureChoices(row: source, item: item),
-                          status: ccText("Unavailable actions", "不可用操作"))
+                          status: L10n.text("Unavailable actions"))
                 }
             }
             if allowsSwitching { configuration(row) }
@@ -493,12 +500,12 @@ struct ComponentActivationSection: View {
             !option.strings("effects").isEmpty || !option.strings("availability").isEmpty ||
                 !model.targets(for: [option.fieldID]).isEmpty
         }
-        let title = hasImpact ? ccText("Permissions and impact", "权限与影响") :
-                                ccText("Operation IDs", "操作标识")
+        let title = hasImpact ? L10n.text("Permissions and impact") :
+                                L10n.text("Operation IDs")
         return DisclosureGroup {
             ForEach(options, id: \.fieldID) { option in
                 let effects = ComponentImpact.labels(option.strings("effects"))
-                let callers = option.strings("availability").map { L10n.lookup($0 == "view" ? "Page" : $0.capitalized) }
+                let callers = option.strings("availability").map { ComponentCallerCaption.label($0) }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: model.label(option)).desktopUIFont(.body, weight: .medium)
                     if !option.fieldName.hasPrefix(ComponentMessages.marker), model.label(option) != option.fieldName {
@@ -506,16 +513,16 @@ struct ComponentActivationSection: View {
                     }
                     Text(verbatim: option.fieldID).desktopUIFont(.caption, design: .monospaced)
                         .foregroundStyle(DesktopSecondary()).textSelection(.enabled)
-                    if !effects.isEmpty { SettingsDetail(ccText("Actions", "操作"), value: effects.joined(separator: ccText(", ", "、"))) }
-                    if !callers.isEmpty { SettingsDetail(ccText("Used by", "用于"), value: callers.joined(separator: ccText(", ", "、"))) }
+                    if !effects.isEmpty { SettingsDetail(L10n.text("Actions"), value: effects.joined(separator: L10n.text(", ", id: "list.separator"))) }
+                    if !callers.isEmpty { SettingsDetail(L10n.text("Used by"), value: callers.joined(separator: L10n.text(", ", id: "list.separator"))) }
                     ForEach(model.targets(for: [option.fieldID]), id: \.self) { target in
-                        SettingsDetail(ccText("Destination", "目标"), value: target)
+                        SettingsDetail(L10n.text("Destination", id: "componentActivationSection.destination"), value: target)
                     }
                 }
             }
             if allowsSwitching, group?.serviceBlocked != true, GroupSourceChoice.canSkip(row, entries: item.serviceEntries) {
-                Button(row["binding"] == nil ? ccText("Skip this source", "跳过此来源") :
-                            ccText("Turn off in this Area", "在当前领域关闭")) {
+                Button(row["binding"] == nil ? L10n.text("Skip this source") :
+                            L10n.text("Turn off in this Area")) {
                     edit("enabled", key: row.activationKey, value: .bool(false))
                 }.accessibilityIdentifier("activation-skip-" + row.activationKey).accessibilityHint(sourceName)
             }
@@ -535,7 +542,7 @@ struct ComponentActivationSection: View {
                     .accessibilityIdentifier("activation-connect-" + entry)
             }
             if group.canChooseSource(row) {
-                Button(ccText("Choose source…", "选择来源…")) {
+                Button(L10n.text("Choose source…")) {
                     source = ComponentActivationSource(workspace: workspace, client: client, item: item, row: row)
                     if source == nil { failure = ComponentActivationError.access.localizedDescription }
                 }.accessibilityIdentifier("activation-source-" + entry)
@@ -558,7 +565,7 @@ struct ComponentActivationSection: View {
 
     @ViewBuilder private func bindingPicker(_ row: ComponentJSON) -> some View {
         let choices = client.bindings.filter { $0["installation"] == item["id"] && $0.activationKey == row.activationKey }
-        DesktopPicker(ccText("Source", "来源"), selection: Binding(get: { row.text("binding") }, set: { id in
+        DesktopPicker(L10n.text("Source"), selection: Binding(get: { row.text("binding") }, set: { id in
             let selected = choices.first { $0.fieldID == id }
             guard allowsSwitching, selected?["id"] != row["binding"] else { return }
             let model = ComponentFeatureChoices(row: row, item: item)
@@ -590,7 +597,7 @@ struct ComponentActivationSection: View {
                 draftRevision = client.revision
             }), references: references, copy: item.componentCopy,
                applyInitialDefaults: fields[key] == nil && intent["configurations"]?[key] == nil)
-            Button(ccText("Review these settings", "预览这些设置")) {
+            Button(L10n.text("Review these settings")) {
                 edit("configurations", key: key, value: value)
             }
             .accessibilityIdentifier("activation-review-configuration-" + key)
@@ -621,13 +628,12 @@ struct ComponentActivationSection: View {
         }
         let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
         let selected = intent["datasets"]?[entry]?[slot]
-        let change = resource.flag("create") ? ccText("New empty collection", "新建空集合") : ccText("Use", "使用")
-        let access = resource.strings("permissions").contains("manage") ? ccText("Read and manage", "读取和管理") : ccText("Read only", "只读")
+        let change = resource.flag("create") ? L10n.text("New empty collection") : L10n.text("Use")
+        let access = resource.strings("permissions").contains("manage") ? L10n.text("Read and manage") : L10n.text("Read only")
         SettingsDetail(change, value: resource.fieldName)
-        SettingsDetail(ccText("Access", "权限"), value: access)
+        SettingsDetail(L10n.text("Access", id: "componentActivationSection.access"), value: access)
         if resource.flag("ordinaryRecordLookup") {
-            Text(ccText("The host can search ordinary records. Use depends on the selected model and this turn’s permissions.",
-                        "主机可检索普通记录，使用范围取决于所选模型和本轮许可。"))
+            Text(L10n.text("The host can search ordinary records. Use depends on the selected model and this turn’s permissions."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         if let projection = resource["fields"]?.objectValue {
@@ -638,11 +644,11 @@ struct ComponentActivationSection: View {
             }
         }
         if allowsSwitching, (resource.flag("create") || selected != nil) && !choices.isEmpty {
-            DesktopPicker(ccText("Use existing data", "使用已有数据"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
+            DesktopPicker(L10n.text("Use existing data"), selection: Binding(get: { selected?.fieldID ?? "" }, set: { id in
                 let pick = choices.first { $0.id == id }?.request
                 let values = (intent["datasets"]?[entry] ?? .object([:])).updating(slot, pick)
                 edit("datasets", key: entry, value: values == .object([:]) ? nil : values)
-            }), options: [DesktopOption("", ccText("Create new", "新建"))] + choices.map { choice in
+            }), options: [DesktopOption("", L10n.text("Create new"))] + choices.map { choice in
                 DesktopOption(choice.id, choice.title(area: area, managers: client.installations, alternatives: choices))
             }, placeholder: L10n.text("Unavailable"))
         }

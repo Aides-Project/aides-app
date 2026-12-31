@@ -4,16 +4,16 @@ import Foundation
 enum WidgetFaceState: String, Sendable, CaseIterable {
     case normal, empty, error, denied, loading, offline, expired, setup
 
-    func caption(chinese: Bool) -> String? {
+    func caption(language: AppLanguage) -> String? {
         switch self {
         case .normal: nil
-        case .empty: chinese ? "暂无结果" : "No results"
-        case .error: chinese ? "无法载入数据" : "Could not load data"
-        case .denied: chinese ? "访问被拒绝" : "Access denied"
-        case .loading: chinese ? "正在载入…" : "Loading…"
-        case .offline: chinese ? "离线" : "Offline"
-        case .expired: chinese ? "访问权限已过期" : "Access expired"
-        case .setup: chinese ? "需要设置" : "Setup required"
+        case .empty: L10n.text("No results", id: "widget.status.empty", language: language)
+        case .error: L10n.text("Could not load data", id: "widget.status.error", language: language)
+        case .denied: L10n.text("Access denied", id: "widget.status.denied", language: language)
+        case .loading: L10n.text("Loading…", id: "widget.status.loading", language: language)
+        case .offline: L10n.text("Offline", id: "widget.status.offline", language: language)
+        case .expired: L10n.text("Access expired", id: "widget.status.expired", language: language)
+        case .setup: L10n.text("Setup required", id: "widget.status.setup", language: language)
         }
     }
 }
@@ -45,7 +45,7 @@ struct WidgetFaceModel: Equatable, Sendable {
 
     init(title: String, size: WidgetGridSize, state: WidgetFaceState = .normal,
          rows: [WidgetFaceRow] = [], trend: [Double] = [], message: String? = nil,
-         presentation: WidgetPresentation? = nil, chinese: Bool? = nil) {
+         presentation: WidgetPresentation? = nil, language: AppLanguage = DesktopLocalization.shared.language) {
         self.title = title
         self.size = size
         self.state = state == .normal && rows.isEmpty ? .empty : state
@@ -55,7 +55,7 @@ struct WidgetFaceModel: Equatable, Sendable {
         self.trend = self.state == .normal && (2...48).contains(trend.count) && trend.allSatisfy(\.isFinite)
             ? trend : []
         self.statusCaption = self.state == .normal ? nil :
-            self.state.caption(chinese: chinese ?? (DesktopLocalization.shared.language.resolved == .simplifiedChinese))
+            self.state.caption(language: language)
         if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.message = message
         } else {
@@ -86,7 +86,7 @@ struct WidgetFaceModel: Equatable, Sendable {
         }
         // A derived series is already spoken together with its times and units.
         if !trend.isEmpty, trend != Self.trendPoints(rows[...]) {
-            parts.append(trend.map { $0.formatted() }.joined(separator: ", "))
+            parts.append(trend.map { $0.formatted(.number.locale(L10n.locale)) }.joined(separator: ", "))
         }
         return parts.filter { !$0.isEmpty }.joined(separator: "\n")
     }

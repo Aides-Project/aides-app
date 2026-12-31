@@ -51,6 +51,50 @@ struct AreaIconCatalogTests {
         #expect(search("???").isEmpty)
     }
 
+    #if DEBUG
+    @Test func anAdditionalResourceCanNameAndFindIconsWithoutChangingTheirIdentity() throws {
+        let files = FileManager.default
+        let source = try #require(DesktopResources.root)
+        let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        for name in ["Language.en.json", "Language.zh-Hans.json"] {
+            try files.copyItem(at: source.appending(component: name), to: root.appending(component: name))
+        }
+        let fixture: [String: Any] = [
+            "name": "Deutsch",
+            "messages": ["areaIcon.name.folder": "Ordner", "areaIcon.keywords.folder": "Verzeichnis"],
+            "errors": [String: String]()
+        ]
+        try JSONSerialization.data(withJSONObject: fixture).write(to: root.appending(component: "Language.de.json"))
+        let suite = "aides.tests.icons." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: defaults)
+        let first = try #require(AreaIconCatalog.available.first { $0.id == .folder })
+        try AppLanguage.$catalog.withValue(DesktopLanguageCatalog(root: root)) {
+            DesktopLocalization.$shared.withValue(localization) {
+                localization.language = AppLanguage.match(["de"])
+                #expect(first.label == "Ordner")
+                localization.language = .simplifiedChinese
+                #expect(first.label == "文件夹")
+                localization.language = .english
+                #expect(first.label == "Folder")
+            }
+            for query in ["Ordner", "Verzeichnis", "documents", "文件夹", "目录"] {
+                let hits = AreaIconCatalog.results(category: .work, search: query, recent: "")
+                #expect(hits.contains { $0.id == .folder })
+            }
+            #expect(!AreaIconCatalog.hasMatch(in: .travel, search: "Verzeichnis"))
+            let book = try #require(AreaIconCatalog.available.first { $0.id == .book })
+            DesktopLocalization.$shared.withValue(localization) {
+                localization.language = AppLanguage.match(["de"])
+                #expect(book.label == "Book")
+            }
+        }
+    }
+    #endif
+
     @Test func browsingDoesNotMutateRecentsAndSavedChoicesAreUnique() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -20,7 +20,7 @@ struct ChatChartGraphicTests {
         let data = try fixture()
         for chinese in [true, false] {
             func export(_ hidden: Set<Int>) throws -> Data {
-                try #require(ChatChartGraphic.png(data: data, hidden: hidden, chinese: chinese,
+                try #require(ChatChartGraphic.png(data: data, hidden: hidden, language: chinese ? .simplifiedChinese : .english,
                                                  typography: DesktopTypography(ui: chinese ? 20 : 13),
                                                  scheme: chinese ? .dark : .light, accent: DesktopAccent(.blue)))
             }
@@ -54,7 +54,7 @@ struct ChatChartGraphicTests {
         let selection = Selection()
         let binding = Binding<Int?>(get: { selection.value }, set: { selection.value = $0 })
         let view = ChatChartTable(context: context, data: data, indices: data.indices(hiding: [0]),
-                                  selection: binding, chinese: true).frame(width: 360)
+                                  selection: binding, language: .simplifiedChinese).frame(width: 360)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 450),
                               styleMask: [.titled], backing: .buffered, defer: false)

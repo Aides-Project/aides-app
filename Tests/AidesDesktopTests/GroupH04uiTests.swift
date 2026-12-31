@@ -184,9 +184,12 @@ struct GroupH04uiTests {
         let session = try await f.open()
         #expect(f.log.isEmpty)
         f.client.componentPreferences = ["zh-Hans"]
-        #expect(session.copy("Inbox","收件箱") == "收件箱")
-        f.client.componentPreferences = ["fr"]
-        #expect(session.copy("Inbox","收件箱") == "Inbox")
+        #expect(session.inboxTitle == "收件箱")
+        f.client.componentPreferences = ["not a language tag"]
+        #expect(session.inboxTitle == "Inbox")
+        f.client.componentPreferences = ["en"]
+        #expect(session.inboxTitle == "Inbox")
+        #expect(f.log.isEmpty)
         try await f.read(session)
         let row = try #require(session.data.destinations(.project).first)
         #expect(session.data.destinations(.task).isEmpty)

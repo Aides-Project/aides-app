@@ -97,33 +97,30 @@ struct UsedContext: View {
         let index = sources.scope == scope ? sources.index : nil
         VStack(alignment: .leading, spacing: 0) {
             if failed, scope.session != nil {
-                Button(ccText("Retry loading sources", "重新读取来源")) { retryID += 1 }
+                Button(L10n.text("Retry loading sources")) { retryID += 1 }
                     .desktopLink().desktopUIFont(.callout)
             } else if hasContext, scope.session != nil {
                 // The disclosure includes instructions and memories, even
                 // though only references receive an inline citation number.
                 let count = index?.entries.count ?? sourceCount
-                let title = count > 0 ? ccText(count == 1 ? "1 source" : "\(count) sources", "\(count) 个来源")
+                let title = count > 0 ? L10n.plural("chatContextViews.sources", count: count)
                     : L10n.text("Context used")
                 if hasNameSource {
-                    Text(ccText("This local draft stays in the chat and won’t be used for follow-ups.",
-                                "这段本地草稿保留在对话中，不会自动带入后续消息。"))
+                    Text(L10n.text("This local draft stays in the chat and won’t be used for follow-ups."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).padding(.top, 8)
                 }
                 DisclosureGroup(title, isExpanded: $expanded) {
                     if let trace, let index {
                         VStack(alignment: .leading, spacing: 8) {
                             if let revision = trace.preferredNameRevision {
-                                Button(ccText("View current name setting", "查看称呼的当前状态")) {
+                                Button(L10n.text("View current name setting")) {
                                     aboutSource = AboutSource(revision: revision)
                                 }
                                     .desktopLink().accessibilityIdentifier("about-name-source")
-                                Text(ccText("Provided to the host’s local model for this reply only.",
-                                            "仅在这次回复中提供给主机的本地模型。"))
+                                Text(L10n.text("Provided to the host’s local model for this reply only."))
                             }
                             if trace.calls > 0 && !index.entries.isEmpty {
-                                Text(ccText("These sources were provided to the model. The list cannot tell which ones shaped the reply.",
-                                            "以下来源已提供给模型。清单无法说明模型实际采纳了哪些内容。"))
+                                Text(L10n.text("These sources were provided to the model. The list cannot tell which ones shaped the reply."))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             ForEach(Array(trace.omissions.enumerated()), id: \.offset) { Text(L10n.lookup($0.element)) }
@@ -140,16 +137,16 @@ struct UsedContext: View {
                                     WorkspaceSourceCaption(details: .init(source, in: workspace.state), readOnly: true)
                                 }
                                 if entry.source.kind == .memory || entry.source.kind == .instruction {
-                                    Button(ccText("Review or correct", "查看或更正")) {
+                                    Button(L10n.text("Review or correct")) {
                                         guard scope == ChatSourceScope(workspace, message.id),
                                               sources.contains(entry, in: scope) else { return }
                                         editing = entry.source
                                     }.desktopLink().accessibilityIdentifier("chat-source-edit-memory")
-                                    .accessibilityLabel(ccText("Review or correct ", "查看或更正") + entry.title)
+                                    .accessibilityLabel(L10n.text("Review or correct \(entry.title)"))
                                 }
                             }
                             if trace.calls > 1 {
-                                Text(verbatim: ccText("\(trace.calls) model requests", "调用模型 \(trace.calls) 次"))
+                                Text(verbatim: L10n.text("\(trace.calls) model requests"))
                             }
                             ForEach(Array((trace.attachmentLabels ?? []).enumerated()), id: \.offset) { Text(verbatim: $0.element) }
                         }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)

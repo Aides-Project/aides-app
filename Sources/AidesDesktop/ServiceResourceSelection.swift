@@ -257,32 +257,26 @@ struct ServiceResourceSelection {
     var help: String {
         switch profile {
         case "xero":
-            ccText("To add a company, enable Organisations and save. Open Xero in this Area, load organisations and review access for a demo company. Removing an ID here only affects this Area.",
-                   "要添加公司，请启用组织列表并保存。在此领域打开 Xero，载入组织列表并为演示公司复核权限。在此移除租户 ID 仅影响当前领域。")
+            L10n.text("To add a company, enable Organisations and save. Open Xero in this Area, load organisations and review access for a demo company. Removing an ID here only affects this Area.")
         case "ga4", "ga4agent":
-            ccText("Enter the account ID and GA4 property ID separated by a slash, such as 123/456. Use the property list to find them.",
-                   "请用斜杠分隔账户 ID 和 GA4 属性 ID，例如 123/456。可从属性列表中获取。")
+            L10n.text("Enter the account ID and GA4 property ID separated by a slash, such as 123/456. Use the property list to find them.")
         case "searchconsole", "searchconsoleagent":
-            ccText("Copy the exact site identifier from Search Console, such as sc-domain:example.org or https://example.org/News/. Keep the original prefix and trailing slash.",
-                   "请照原样复制 Search Console 站点标识，例如 sc-domain:example.org 或 https://example.org/News/。保留原前缀和末尾斜杠。")
+            L10n.text("Copy the exact site identifier from Search Console, such as sc-domain:example.org or https://example.org/News/. Keep the original prefix and trailing slash.")
         case "asana":
-            ccText("Enter the workspace and project IDs as asana.123.456.", "按 asana.123.456 格式输入工作区和项目 ID。")
+            L10n.text("Enter the workspace and project IDs as asana.123.456.")
         case "trello":
-            ccText("Use trello.WORKSPACE_ID.BOARD_ID with two lowercase 24-digit hexadecimal IDs.",
-                   "按 trello.工作区ID.看板ID 填写，两个 ID 都是 24 位小写十六进制数。")
-        case "jira": ccText("Use jira.CLOUD_UUID.PROJECT_ID.", "按 jira.云端UUID.项目数字ID 填写。")
-        case "confluence": ccText("Use confluence.CLOUD_UUID.SPACE_ID.ROOT_PAGE_ID.", "按 confluence.云端UUID.空间ID.根页面ID 填写。")
-        case "miro": ccText("Use miro.TEAM_ID.BOARD_ID and keep any final equals sign.", "按 miro.团队ID.看板ID 填写，保留末尾的等号。")
+            L10n.text("Use trello.WORKSPACE_ID.BOARD_ID with two lowercase 24-digit hexadecimal IDs.")
+        case "jira": L10n.text("Use jira.CLOUD_UUID.PROJECT_ID.")
+        case "confluence": L10n.text("Use confluence.CLOUD_UUID.SPACE_ID.ROOT_PAGE_ID.")
+        case "miro": L10n.text("Use miro.TEAM_ID.BOARD_ID and keep any final equals sign.")
         case "feishu","lark":
-            ccText("Use " + profile + ".TENANT_KEY.FOLDER_TOKEN for the selected region.",
-                   "按 " + profile + ".租户密钥.文件夹标识 填写，须与所选区域一致。")
-        case "blogger": ccText("Copy each numeric blog ID from the blog list.", "从博客列表复制每个博客的数字 ID。")
-        case "stripe": ccText("Enter the connected sandbox account ID, such as acct_Demo.", "输入已连接的沙箱账户 ID，例如 acct_Demo。")
-        case "shopify": ccText("Enter only the approved store domain ending in .myshopify.com.", "仅填写已获准的店铺域名，以 .myshopify.com 结尾。")
-        case "hubspot": ccText("Enter the numeric portal ID of the connected HubSpot account.", "填写已连接 HubSpot 账户的数字门户 ID。")
+            L10n.text("Use \(profile).TENANT_KEY.FOLDER_TOKEN for the selected region.")
+        case "blogger": L10n.text("Copy each numeric blog ID from the blog list.")
+        case "stripe": L10n.text("Enter the connected sandbox account ID, such as acct_Demo.")
+        case "shopify": L10n.text("Enter only the approved store domain ending in .myshopify.com.")
+        case "hubspot": L10n.text("Enter the numeric portal ID of the connected HubSpot account.")
         case "sentry":
-            ccText("Use ORG_ID/PROJECT_ID/ENVIRONMENT. For external links append /OWNER/REPO, then optionally /TEAM/PROJECT/DEPLOYMENT_ID/COMMIT_SHA.",
-                   "按 组织ID/项目ID/环境 填写。需要外链时追加 /所有者/仓库，还可追加 /团队/项目/部署ID/提交摘要。")
+            L10n.text("Use ORG_ID/PROJECT_ID/ENVIRONMENT. For external links append /OWNER/REPO, then optionally /TEAM/PROJECT/DEPLOYMENT_ID/COMMIT_SHA.")
         case "immich": L10n.text("Enter the Immich user ID and album ID separated by a slash. To add photos to a different album, append a slash and its ID. Use lowercase UUIDs. Changing IDs clears file access.")
         case "wordpress": L10n.text("Enter the numeric ID of the signed-in WordPress user. Changing the ID clears file access.")
         case "paperless": L10n.text("Enter one numeric tag ID from Paperless. Changing the tag clears file access for this connection.")
@@ -336,7 +330,7 @@ struct ServiceResourceEditor: View {
     @ViewBuilder private var control: some View {
         if let metrics = service.healthMetrics(Set(value.strings("operations"))) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(ccText("Allow these health metrics in this Area", "允许在此领域显示以下健康指标"))
+                Text(L10n.text("Allow these health metrics in this Area"))
                     .desktopUIFont(.callout, weight: .medium)
                 ForEach(metrics.union(selection).sorted(), id: \.self) { metric in
                     Toggle(GroupSourceConsent.label(metric, entry: service.entry) ?? metric, isOn: Binding(
@@ -350,8 +344,7 @@ struct ServiceResourceEditor: View {
                     .accessibilityIdentifier("health-resource-" + service.entry + "-" + metric)
                 }
                 if Set(selection) != metrics || metrics.isEmpty {
-                    Text(ccText("Choose health actions and allow only their matching metrics. Remove any metrics you no longer use.",
-                                "请选择健康操作并仅允许对应指标，取消不再使用的指标。"))
+                    Text(L10n.text("Choose health actions and allow only their matching metrics. Remove any metrics you no longer use."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
             }
@@ -360,7 +353,7 @@ struct ServiceResourceEditor: View {
                 HStack {
                     Text(verbatim:tenant).desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                     Spacer()
-                    Button(ccText("Remove","移除")) { update(selection.filter { $0 != tenant }) }
+                    Button(L10n.text("Remove")) { update(selection.filter { $0 != tenant }) }
                         .buttonStyle(.desktopFlat)
                         .accessibilityHint(Text(verbatim:tenant))
                 }
@@ -389,7 +382,7 @@ struct ServiceResourceEditor: View {
                 Text(verbatim:fixed).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }.toggleStyle(.switch)
         } else if service.singleResource && !service.isAirtable {
-            DesktopEditableField(ccText("Resource identifier", "资源标识"), text: Binding(
+            DesktopEditableField(L10n.text("Resource identifier"), text: Binding(
                 get: { selection.joined(separator: " ") }, set: { update($0.isEmpty ? [] : [$0]) }
             ), onRevert: revertResources)
             .accessibilityIdentifier("service-resource-" + service.entry)

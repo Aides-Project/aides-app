@@ -198,7 +198,7 @@ struct ChatTimelineScrolling: ViewModifier {
                         let animate = !reduceMotion && bottomTarget.map(visibleMessages.contains) == true
                         withAnimation(animate ? .easeOut(duration: 0.16) : nil) { jumpToLatest() }
                     } label: {
-                        Label(ccText("New content below", "下方有新内容"), systemImage: "arrow.down")
+                        Label(L10n.text("New content below"), systemImage: "arrow.down")
                             .desktopUIFont(.callout)
                     }
                     .buttonStyle(.bordered)

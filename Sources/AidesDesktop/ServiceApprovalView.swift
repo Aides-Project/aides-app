@@ -150,10 +150,10 @@ struct ServiceApprovalSheet: View {
                     Divider()
                     if let mail {
                         GmailReviewFields(mail: mail)
-                        DisclosureGroup(ccText("Original approval request", "审批请求原文")) {
+                        DisclosureGroup(L10n.text("Original approval request")) {
                             VStack(alignment: .leading, spacing: 8) {
                                 field(L10n.text("Email details"), prompt.message)
-                                field(ccText("Question", "问题"), prompt.question)
+                                field(L10n.text("Question"), prompt.question)
                                 ForEach(prompt.choices) { choice in
                                     field(L10n.text(effect(choice)), choice.label)
                                 }
@@ -163,7 +163,7 @@ struct ServiceApprovalSheet: View {
                         mailDecision(mail)
                     } else if prompt.gmailReview == nil {
                         field(L10n.text("Service message"), prompt.message)
-                        field(ccText("Service question", "服务方提问"), prompt.question)
+                        field(L10n.text("Service question"), prompt.question)
                         Divider()
                         providerChoices
                     } else {
@@ -213,7 +213,7 @@ struct ServiceApprovalSheet: View {
         if let index = prompt.choices.firstIndex(where: { $0.id == "ALLOW_ONCE" && !$0.denies && !$0.persistent }) {
             let choice = prompt.choices[index]
             if mail.operation != .draft {
-                Text(ccText("Confirm delivery addresses", "确认本次发送地址")).desktopUIFont(.headline)
+                Text(L10n.text("Confirm delivery addresses")).desktopUIFont(.headline)
                     .accessibilityAddTraits(.isHeader)
                 ReviewField(title: L10n.text("From"), value: mail.from)
                 GmailRecipients(mail: mail)
@@ -283,8 +283,8 @@ private struct GmailRecipients: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ReviewField(title: L10n.text("To"), value: mail.to)
-            ReviewField(title: ccText("Cc", "抄送"), value: mail.cc.isEmpty ? "—" : mail.cc)
-            ReviewField(title: ccText("Bcc", "密送"), value: mail.bcc.isEmpty ? "—" : mail.bcc)
+            ReviewField(title: L10n.text("Cc"), value: mail.cc.isEmpty ? "—" : mail.cc)
+            ReviewField(title: L10n.text("Bcc"), value: mail.bcc.isEmpty ? "—" : mail.bcc)
         }
     }
 }
@@ -294,10 +294,10 @@ private struct GmailReviewFields: View {
 
     private var title: String {
         switch mail.operation {
-        case .draft: ccText("Draft", "草稿")
-        case .send: ccText("Outgoing message", "待发送邮件")
-        case .reply: ccText("Reply", "回复邮件")
-        case .forward: ccText("Forward", "转发邮件")
+        case .draft: L10n.text("Draft")
+        case .send: L10n.text("Outgoing message")
+        case .reply: L10n.text("Reply")
+        case .forward: L10n.text("Forward", id: "serviceApprovalView.forward")
         }
     }
 
@@ -306,24 +306,24 @@ private struct GmailReviewFields: View {
             Text(title).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             ReviewField(title: L10n.text("From"), value: mail.from)
             GmailRecipients(mail: mail)
-            ReviewField(title: ccText("Reply-To", "回复地址"), value: mail.replyTo)
+            ReviewField(title: L10n.text("Reply-To"), value: mail.replyTo)
             ReviewField(title: L10n.text("Attachments"), value: mail.attachments)
             ReviewField(title: L10n.text("Subject"), value: mail.subject)
             if mail.operation == .forward {
-                Text(ccText("The complete original message below will be forwarded.", "将转发下方原信全文。"))
+                Text(L10n.text("The complete original message below will be forwarded."))
                     .foregroundStyle(DesktopWarning())
             }
-            Text(mail.includesLegacyOriginal ? ccText("Message and original", "正文及原信") : ccText("Message", "正文"))
+            Text(mail.includesLegacyOriginal ? L10n.text("Message and original") : L10n.text("Message"))
                 .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             Text(verbatim: mail.body).desktopContentFont().fixedSize(horizontal: false, vertical: true)
             if let source = mail.original {
                 Divider()
-                Text(ccText("Original message", "原信")).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
+                Text(L10n.text("Original message")).desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
                 ReviewField(title: L10n.text("From"), value: source.from)
-                ReviewField(title: ccText("Reply-To", "回复地址"), value: source.replyTo)
+                ReviewField(title: L10n.text("Reply-To"), value: source.replyTo)
                 ReviewField(title: L10n.text("To"), value: source.to)
-                ReviewField(title: ccText("Cc", "抄送"), value: source.cc.isEmpty ? "—" : source.cc)
-                ReviewField(title: ccText("Date", "日期"), value: source.date)
+                ReviewField(title: L10n.text("Cc"), value: source.cc.isEmpty ? "—" : source.cc)
+                ReviewField(title: L10n.text("Date"), value: source.date)
                 ReviewField(title: L10n.text("Subject"), value: source.subject)
                 Text(verbatim: source.body).desktopContentFont().fixedSize(horizontal: false, vertical: true)
             }

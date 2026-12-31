@@ -39,19 +39,55 @@ struct ChatCitationTests {
     }
 
     @Test func documentPositionsAreReadableAndDoNotLeakOpaqueLocations() {
-        func title(_ position: String, _ label: String = "Sample", chinese: Bool = false) -> String {
+        func title(_ position: String, _ label: String = "Sample", language: AppLanguage = .english) -> String {
             let row = ContextCitation(id: "R2", kind: .reference, location: .init(UUID(), position: position), label: label)
-            return ChatCitation.caption(row, chinese: chinese)
+            return ChatCitation.caption(row, language: language)
         }
         #expect(title("p. 9 L7–12 · 5", "Sample · p. 9 L7–12 · 5") == "Sample\np. 9, L7–12")
-        #expect(title("p. 9 L7–12 · 5", chinese: true) == "Sample\n第 9 页第 7–12 行")
+        #expect(title("p. 9 L7–12 · 5", language: .simplifiedChinese) == "Sample\n第 9 页第 7–12 行")
         #expect(title("L1–1 · 1") == "Sample\nL1")
         #expect(title("records:sum:2:7") == "Sample\nColumn 3")
-        #expect(title("records:count:2:all", chinese: true) == "Sample\n第 3 列")
+        #expect(title("records:count:2:all", language: .simplifiedChinese) == "Sample\n第 3 列")
         #expect(title("L1–1 · 1", "Sample · Original") == "Sample · Original\nL1")
         #expect(title("operation/path/1/internal") == "Sample")
         #expect(title("other", "spoof\u{202e}title") == "Source")
     }
+
+    @Test func sourceTextAndHostIdentifiersAreNeverTranslationKeys() {
+        let name = "Source details [[2]] 90%"
+        let position = "p. 12 L30–30 · OCR-1234567890abcdef · 4"
+        let page = ContextCitation(id: "R1", kind: .reference, location: .init(UUID(), position: position),
+                                   label: name + " · p. 12 L30–30 · OCR · 4")
+        #expect(ChatCitation.caption(page, language: .english) == name + "\np. 12, L30 · OCR")
+        #expect(ChatCitation.caption(page, language: .simplifiedChinese) == name + "\n第 12 页第 30 行 · 识别文字")
+        let note = ContextCitation(id: "R2", kind: .memory, location: .init(UUID(), version: 42), label: "Source")
+        #expect(ChatCitation.caption(note, language: .simplifiedChinese) == "已确认记忆 · 第 42 版\nSource")
+        let earlier = ContextCitation(id: "R3", kind: .history, location: .init(UUID()),
+                                      label: "Earlier user message · 2026-06-02 UTC")
+        #expect(ChatCitation.caption(earlier, language: .simplifiedChinese) == "你之前说的 · 2026-06-02 UTC")
+        #expect(ChatCitation.caption(earlier, language: .english) == "Your earlier message · 2026-06-02 UTC")
+        let other = ContextCitation(id: "R4", kind: .reference, location: .init(UUID()), label: "Source details")
+        #expect(ChatCitation.caption(other, language: .simplifiedChinese) == "Source details")
+    }
+
+    #if DEBUG
+    @MainActor @Test func changingLanguageRelabelsAnExistingSourceWithoutChangingItsLocator() throws {
+        let suite = "citation-localization-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: preferences)
+        let source = ContextCitation(id: "R7", kind: .reference, location: .init(UUID(), position: "L2–4 · 7"),
+                                     label: "Notes [[1]]")
+        let entry = ChatCitationIndex.Entry(source: source, number: 3)
+        DesktopLocalization.$shared.withValue(localization) {
+            localization.language = .english
+            #expect(entry.title == "3   Notes [[1]]\nL2–4")
+            localization.language = .simplifiedChinese
+            #expect(entry.title == "3   Notes [[1]]\n第 2–4 行")
+            #expect(entry.id == "R7" && entry.source.location == source.location)
+        }
+    }
+    #endif
 
     @Test func copyFollowsReadingOrderAndNeverMaterializesLiveResults() {
         let table: ComponentJSON = .object([

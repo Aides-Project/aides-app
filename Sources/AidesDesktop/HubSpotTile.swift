@@ -82,51 +82,51 @@ struct HubSpotTile: View {
                            copy: ComponentCopy, online: Bool, active: Bool, grant: HubSpotTileAccess?,
                            session: HubSpotTileSession, expired: Bool, unavailable: Bool,
                            now: Date = .now) -> WidgetFaceModel {
-        let chinese = copy.controlLanguage == .simplifiedChinese
-        func label(_ english: String, _ chineseText: String) -> String { chinese ? chineseText : english }
+        let language = copy.controlLanguage
         func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
-            WidgetFaceModel(title: title, size: size, state: state,
-                            message: message ?? state.caption(chinese: chinese), presentation: presentation)
+            WidgetFaceModel(title: title, size: size, state: state, message: message,
+                            presentation: presentation, language: language)
         }
         guard online else { return status(.offline, ExternalServiceState.offline.message) }
         guard active else { return status(.loading) }
         guard let grant else {
-            return status(.denied, label("Check sign-in, portal and task access in Area Settings.",
-                                         "请登录并在领域设置中检查门户、视图及任务权限。"))
+            return status(.denied, L10n.lookup("hubspot.tile.denied", language: language))
         }
-        if unavailable { return status(.setup, L10n.text("Choose a compatible view in Area Settings.")) }
+        if unavailable {
+            return status(.setup, L10n.text("Choose a compatible view in Area Settings.", language: language))
+        }
         guard let receipt = session.current(grant, now: now) else {
             if session.busy { return status(.loading) }
             if let failure = session.failure { return status(.error, failure) }
             if expired || session.deadline.map({ now >= $0 }) == true {
-                return status(.expired, label("Count expired. Refresh in HubSpot.", "数量已过期，请在 HubSpot 刷新。"))
+                return status(.expired, L10n.lookup("hubspot.tile.expired", language: language))
             }
-            return status(.empty, label("Refresh tasks due in HubSpot.", "请在 HubSpot 刷新到期任务数。"))
+            return status(.empty, L10n.lookup("hubspot.tile.empty", language: language))
         }
         switch receipt.value {
         case let .count(count, partial):
-            let value = partial ? label("At least \(count) due", "至少 \(count) 项到期") :
-                                  label("\(count) due", "\(count) 项到期")
-            let portal = label("Portal #", "门户 #") + grant.portal
+            let value = partial
+                ? L10n.plural("hubspot.tile.partialDue", count: count, language: language)
+                : L10n.plural("hubspot.tile.due", count: count, language: language)
+            let portal = L10n.text("Portal #\(grant.portal)", id: "hubspot.tile.portal", language: language)
             let clock = Date.FormatStyle.dateTime.locale(L10n.locale).hour().minute().second()
             let until = receipt.deadline.formatted(clock)
             let updated = receipt.asOf.formatted(size == .large ? clock.month().day() : clock)
             let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
-            let detail = limit < 3 ? label("Hides at \(until)", "\(until) 隐藏") : nil
+            let detail = limit < 3
+                ? L10n.text("Hides at \(until)", id: "hubspot.tile.hidesAt", language: language) : nil
             let rows = [
                 WidgetFaceRow(title: portal, value: value, detail: detail),
-                WidgetFaceRow(title: label("Updated", "更新于"), value: updated),
-                WidgetFaceRow(title: label("Hidden at", "隐藏于"), value: until)
+                WidgetFaceRow(title: L10n.lookup("hubspot.tile.updated", language: language), value: updated),
+                WidgetFaceRow(title: L10n.lookup("hubspot.tile.hiddenAt", language: language), value: until)
             ]
             return WidgetFaceModel(title: title, size: size, rows: rows,
                                    message: partial && size != .small ? ExternalServiceState.partial.message : nil,
-                                   presentation: presentation)
+                                   presentation: presentation, language: language)
         case .unknown:
-            return status(.error, label("Count unknown. Check task access and refresh in HubSpot.",
-                                        "数量未知。请检查任务读取权限并在 HubSpot 刷新。"))
+            return status(.error, L10n.lookup("hubspot.tile.unknown", language: language))
         case .login:
-            return status(.setup, copy.message("tile.empty") ?? label("Sign in and refresh tasks due in HubSpot.",
-                                                                      "请登录并在 HubSpot 刷新到期任务数。"))
+            return status(.setup, copy.message("tile.empty") ?? L10n.lookup("hubspot.tile.login", language: language))
         }
     }
 }

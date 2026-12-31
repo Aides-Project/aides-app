@@ -16,22 +16,20 @@ struct StripeNativeControls {
 struct StripeNativeSummary: View {
     let result: StripeNativeResult
     let allowed: Set<String>
-    let chinese: Bool
+    let language: AppLanguage
     let select: (StripeNativeControls.Intent) -> Void
-
-    private func copy(_ english: String, _ simplified: String) -> String { chinese ? simplified : english }
 
     var status: String {
         switch result.status {
-        case "ok": copy("Read complete", "已读取")
-        case "empty": copy("No matching records on this page", "本页没有匹配记录")
+        case "ok": L10n.text("Read complete", id: "stripe.read", language: language)
+        case "empty": L10n.text("No matching records on this page", id: "stripe.empty", language: language)
         case "partial":
-            copy("Incomplete scan. Some records may be missing.", "扫描不完整，可能缺少记录。")
-        case "offline": copy("Offline. Reconnect and try again.", "当前离线。请联网后重试。")
-        case "rateLimited": copy("Stripe temporarily limited requests.", "Stripe 已暂时限制请求。")
+            L10n.text("Incomplete scan. Some records may be missing.", id: "stripe.partial", language: language)
+        case "offline": L10n.text("Offline. Reconnect and try again.", id: "stripe.offline", language: language)
+        case "rateLimited": L10n.text("Stripe temporarily limited requests.", id: "stripe.rateLimited", language: language)
         case "forbidden":
-            copy("Access denied. Check the sandbox key’s read permissions.", "访问被拒。请检查沙箱密钥的读取权限。")
-        default: copy("Stripe is unavailable. Try again later.", "Stripe 暂时不可用，请稍后重试。")
+            L10n.text("Access denied. Check the sandbox key’s read permissions.", id: "stripe.denied", language: language)
+        default: L10n.text("Stripe is unavailable. Try again later.", id: "stripe.unavailable", language: language)
         }
     }
 
@@ -51,21 +49,21 @@ struct StripeNativeSummary: View {
         if result.operation == "allocations", let code = value["currency"]?.stringValue {
             Divider()
             NativeReportLine {
-                Text(copy("Invoice reconciliation", "发票核对")).desktopUIFont(.headline)
-                Text(verbatim:copy(code + " minor units", code + " 最小货币单位"))
+                Text(L10n.text("Invoice reconciliation", id: "stripe.reconciliation", language: language)).desktopUIFont(.headline)
+                Text(verbatim:L10n.text("\(code) minor units", id: "stripe.minorUnits", language: language))
             }
-            amount(copy("Paid on invoice","发票已付"),"invoicePaid")
-            amount(copy("Outstanding","未付余额"),"remaining")
-            amount(copy("Paid allocations across all pages","全部页面的已付分摊合计"),"allocated")
+            amount(L10n.text("Paid on invoice", id: "stripe.paid", language: language),"invoicePaid")
+            amount(L10n.text("Outstanding", id: "stripe.outstanding", language: language),"remaining")
+            amount(L10n.text("Paid allocations across all pages", id: "stripe.allocated", language: language),"allocated")
             if let matched = value["matched"]?.boolValue {
                 if matched {
-                    Label(copy("Allocations match the paid amount","分摊合计与发票已付金额一致"),systemImage:"checkmark.circle")
+                    Label(L10n.text("Allocations match the paid amount", id: "stripe.matched", language: language),systemImage:"checkmark.circle")
                 } else {
-                    Label(copy("Paid amounts differ. Check the original invoice.","金额不一致，请核对发票原件。"),
+                    Label(L10n.text("Paid amounts differ. Check the original invoice.", id: "stripe.mismatch", language: language),
                           systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
                 }
             } else {
-                Text(verbatim:copy("Allocation total and match are unknown.","分摊合计与核对结果未知。"))
+                Text(verbatim:L10n.text("Allocation total and match are unknown.", id: "stripe.unknown", language: language))
                     .foregroundStyle(DesktopSecondary())
             }
         }
@@ -75,12 +73,12 @@ struct StripeNativeSummary: View {
         if let page = result.page, result.completeScan || result.status == "partial" {
             NativeReportLine {
                 if page > 1 {
-                    Button(copy("Previous","上一页")) { select(.turn(page - 1)) }
+                    Button(L10n.text("Previous", id: "stripe.previous", language: language)) { select(.turn(page - 1)) }
                         .accessibilityIdentifier("stripe-previous")
                 }
-                Text(verbatim:copy("Page \(page)", "第 \(page) 页")).monospacedDigit()
+                Text(verbatim:L10n.text("Page \(page.formatted(.number.locale(L10n.locale)))", id: "stripe.page", language: language)).monospacedDigit()
                 if let next = result.next {
-                    Button(copy("Next page", "下一页")) { select(.turn(next)) }
+                    Button(L10n.text("Next page", id: "stripe.next", language: language)) { select(.turn(next)) }
                         .accessibilityIdentifier("stripe-next")
                 }
             }
@@ -88,12 +86,12 @@ struct StripeNativeSummary: View {
         }
         if let first = result.rows.first, result.selecting(first.fieldID,allowed:allowed) != nil {
             let invoice = result.operation == "invoices"
-            let label = invoice ? copy("Fill invoice ID for allocations","为分摊核对填入发票 ID")
-                                : copy("Fill payment ID for charge attempts","为扣款尝试填入支付 ID")
+            let label = invoice ? L10n.text("Fill invoice ID for allocations", id: "stripe.fillInvoice", language: language)
+                                : L10n.text("Fill payment ID for charge attempts", id: "stripe.fillPayment", language: language)
             DesktopPicker(label, selection: Binding(
                 get: { "" }, set: { select(.prefill($0)) }),
                 options: result.rows.map { DesktopOption($0.fieldID, $0.fieldID) },
-                placeholder: copy("Choose an ID", "选择 ID"))
+                placeholder: L10n.text("Choose an ID", id: "stripe.chooseId", language: language))
             .accessibilityIdentifier("stripe-prefill")
         }
     }
@@ -106,14 +104,14 @@ struct StripeNativeSummary: View {
                 Label(status,systemImage:"exclamationmark.triangle").foregroundStyle(DesktopWarning())
             }
             if let seconds = value["retryAfter"]?.intValue {
-                Text(verbatim:copy("Retry after \(seconds) seconds.", "请在 \(seconds) 秒后重试。"))
+                Text(verbatim:L10n.plural("stripe.retry", count: seconds, language: language))
             }
             if let start = value["from"]?.stringValue, let end = value["to"]?.stringValue {
-                Text(verbatim:copy("Created ", "创建时间 ") + start + " – " + end + " UTC")
+                Text(verbatim:L10n.text("Created \(start) – \(end) UTC", id: "stripe.created", language: language))
             }
             NativeReportLine {
-                Text(copy("Stripe sandbox", "Stripe 沙箱"))
-                Text(verbatim:copy("Checked ", "查询时间 ") + value.text("fetched"))
+                Text(L10n.text("Stripe sandbox", id: "stripe.sandbox", language: language))
+                Text(verbatim:L10n.text("Checked \(value.text("fetched"))", id: "stripe.checked", language: language))
             }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             reconciliation
             controls

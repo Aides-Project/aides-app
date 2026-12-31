@@ -11,15 +11,60 @@ import Testing
 struct ComponentConfigurationWindowTests {
     private typealias JSON = ComponentJSON
 
+    // Separate synthetic imports. Never modify the checked-in package or
+    // change a locale table under an existing installation/generation.
+    private enum Variant: String {
+        case original, traditional, missingCollection, arabic
+
+        var tag: String? {
+            switch self {
+            case .original: nil
+            case .traditional, .missingCollection: "zh-Hant"
+            case .arabic: "ar"
+            }
+        }
+
+        func addingLocale(to files: inout [String: Data]) throws {
+            guard let tag else { return }
+            var messages = self == .arabic ? [
+                "guide.title": "سجل القراءة", "guide.body": "افتح مصدر سجل القراءة لتعديل إعداداته.",
+                "field.library": "رمز المكتبة", "hint.library": "احتفظ بالأصفار في البداية، مثل 007.",
+                "field.notes": "تضمين الملاحظات", "field.threshold": "إزاحة التذكير بالأيام",
+                "field.ratio": "هدف القراءة", "field.price": "حد السعر", "field.style": "حجم الورق",
+                "field.labels": "الوسوم", "field.columns": "المعرّفات", "field.day": "تاريخ البدء",
+                "field.instant": "وقت الإغلاق", "field.collection": "قائمة القراءة", "field.related": "المجموعات ذات الصلة"
+            ] : [
+                "guide.title": "閱讀紀錄", "guide.body": "打開閱讀紀錄的來源即可編輯設定。",
+                "field.library": "圖書館編號", "hint.library": "請保留開頭的零，例如 007。",
+                "field.notes": "包含筆記", "field.threshold": "提醒偏移天數",
+                "field.ratio": "閱讀目標比例", "field.price": "價格上限", "field.style": "紙張大小",
+                "field.labels": "標籤", "field.columns": "識別碼", "field.day": "開始日期",
+                "field.instant": "截止時間", "field.collection": "閱讀清單", "field.related": "相關集合"
+            ]
+            let english = try #require(files["locales/en.json"])
+            let keys = try JSONDecoder().decode([String: String].self, from: english).keys
+            try #require(Set(messages.keys) == Set(keys))
+            if self == .missingCollection { messages["field.collection"] = nil }
+            files["locales/" + tag + ".json"] = try JSONEncoder().encode(messages)
+        }
+    }
+
     @MainActor private struct Example {
         let area = Area(name: "Atlas", icon: .book, sortOrder: 0)
         let item, entry, schema, binding: JSON
 
-        init() throws {
+        init(_ variant: Variant = .original) throws {
             let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .deletingLastPathComponent().appending(path: "Fixtures/ComponentSettings")
+            let paths = ["component.json", "connectors/reading.json", "views/guide.json",
+                         "locales/en.json", "locales/zh-Hans.json"]
+            var files = try Dictionary(uniqueKeysWithValues: paths.map {
+                ($0, try Data(contentsOf: root.appending(path: $0)))
+            })
+            try variant.addingLocale(to: &files)
+            let locales = try ComponentMessages.preflight(files).tables
             func read(_ path: String) throws -> JSON {
-                try ComponentJSONDocument.decode(Data(contentsOf: root.appending(path: path)), path: path)
+                try ComponentJSONDocument.decode(#require(files[path]), path: path)
             }
             let manifest = try read("component.json")
             let source = try #require(manifest.items("connectors").first)
@@ -28,7 +73,7 @@ struct ComponentConfigurationWindowTests {
                 "id": .string(UUID().uuidString), "generation": .string(UUID().uuidString),
                 "memberAreas": .array([.string(area.id.uuidString)]), "source": .string("local"),
                 "manifest": manifest, "connectors": .object([source.fieldID: definition]),
-                "locales": .object(["en": try read("locales/en.json"), "zh-Hans": try read("locales/zh-Hans.json")])
+                "locales": .object(locales)
             ])
             entry = source
             item = package
@@ -94,7 +139,7 @@ struct ComponentConfigurationWindowTests {
         let defaults = UserDefaults.standard, key = UserDefaults.argumentDomain
         let prior = defaults.volatileDomain(forName: key)
         defer { defaults.setVolatileDomain(prior, forName: key) }
-        for language in [AppLanguage.english, .simplifiedChinese] {
+        for language in AppLanguage.allCases {
             var domain = prior
             domain["aides.language"] = language.rawValue
             defaults.setVolatileDomain(domain, forName: key)
@@ -105,22 +150,27 @@ struct ComponentConfigurationWindowTests {
             localization.language = language
             try await DesktopLocalization.$shared.withValue(localization) {
                 for narrow in [false, true] {
-                    try await edit(in: directory, preferences: preferences, chinese: language == .simplifiedChinese,
+                    try await edit(in: directory, preferences: preferences, language: language,
                                    narrow: narrow)
+                }
+                for variant in [Variant.traditional, .missingCollection, .arabic] where variant.tag == language.rawValue {
+                    try await edit(in: directory, preferences: preferences, language: language,
+                                   narrow: true, variant: variant)
                 }
             }
         }
     }
 
-    private func edit(in directory: URL, preferences: UserDefaults, chinese: Bool, narrow: Bool) async throws {
-        let example = try Example()
+    private func edit(in directory: URL, preferences: UserDefaults, language: AppLanguage, narrow: Bool,
+                      variant: Variant = .original) async throws {
+        let example = try Example(variant)
         let workspace = Workspace(preview: true)
         try #require(workspace.isPreview)
         workspace.state.areas = [example.area]
         workspace.state.projects = []
         workspace.deviceID = UUID()
         let workspaceID = UUID()
-        let collections = example.collections(chinese: chinese)
+        let collections = example.collections(chinese: language.legacyCatalogTag == "zh")
         @MainActor final class Catalog {
             var available: [JSON] = []
         }
@@ -149,11 +199,24 @@ struct ComponentConfigurationWindowTests {
             return .object([:])
         }
         await client.refresh(force: true)
-        let dark = narrow != chinese
+        let dark = narrow != (language.legacyCatalogTag == "zh")
         let mode = dark ? ColorScheme.dark : .light
         let size = CGSize(width: narrow ? 390 : 720, height: narrow ? 736 : 850)
         let type = DesktopTypography(ui: narrow ? 20 : 13)
-        let prefix = (chinese ? "zh" : "en") + (dark ? "-dark-" : "-light-") + String(Int(size.width))
+        let suffix = variant == .original ? "" : "-" + variant.rawValue
+        let prefix = language.rawValue + suffix + (dark ? "-dark-" : "-light-") + String(Int(size.width))
+        // The host keeps its own language even when one field or the entire
+        // component falls back to English. No locale enters the saved binding.
+        let tag = variant.tag ?? (language == .simplifiedChinese ? "zh-Hans" : "en")
+        let table = try #require(example.item["locales"]?[tag])
+        let day = try #require(table["field.day"]?.stringValue)
+        if variant == .missingCollection { #expect(table["field.collection"] == nil) }
+        let collectionTag = variant == .missingCollection ? "en" : tag
+        let collection = try #require(example.item["locales"]?[collectionTag]?["field.collection"]?.stringValue)
+        let direction: LayoutDirection = variant == .arabic ? .rightToLeft : .leftToRight
+        #expect(example.item.componentCopy.languages.first == tag)
+        #expect(example.item.componentCopy.direction == direction)
+        if variant == .arabic { #expect(language.layoutDirection == .rightToLeft) }
         var closed = 0
         let field = "component-configuration-"
         for step in ["edit", "reopened", "expired"] {
@@ -170,6 +233,7 @@ struct ComponentConfigurationWindowTests {
                 .frame(width: size.width, height: size.height)
                 .background(DesktopSurface.content(in: mode)).desktopColors().defaultAppStorage(preferences)
                 .environment(\.desktopTypography, type).environment(\.colorScheme, mode).environment(\.locale, L10n.locale)
+                .environment(\.layoutDirection, language.layoutDirection)
                 .font(type.uiFont(.body))
             let host = NSHostingView(rootView: editor)
             let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .nonactivatingPanel],
@@ -231,6 +295,7 @@ struct ComponentConfigurationWindowTests {
             }
             try await settle { (find(host)?.enclosingScrollView?.documentView?.bounds.height ?? 0) > 0 }
             let picker = try #require(find(host))
+            #expect(picker.accessibilityLabel() == collection)
             let scroll = try #require(picker.enclosingScrollView)
             let document = try #require(scroll.documentView)
             @MainActor func pages(_ state: String) async throws {
@@ -264,6 +329,7 @@ struct ComponentConfigurationWindowTests {
                 try await settle { closed == 2 }
             } else {
                 try await pages("initial")
+                #expect(picker.accessibilityValue() as? String == L10n.text("None", language: language))
                 picker.scrollToVisible(picker.bounds)
                 try await settle()
                 let before = picker.accessibilityValue() as? String
@@ -283,6 +349,10 @@ struct ComponentConfigurationWindowTests {
                     }
                 }
                 try await settle { (picker.accessibilityValue() as? String)?.contains("22222222") == true }
+                let dateButton = try #require(node(field + "onDay-set"))
+                let expectedDateLabel = day + ", " + L10n.text("Use today", language: language)
+                #expect(dateButton.accessibilityLabel?() == expectedDateLabel ||
+                        dateButton.accessibilityTitle?() == expectedDateLabel)
                 try await press(field + "onDay-set")
                 try await press(field + "onDay-clear")
                 try await press(field + "columns")

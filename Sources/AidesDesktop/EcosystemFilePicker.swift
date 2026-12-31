@@ -161,7 +161,7 @@ struct EcosystemFilePicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if let selected = draft.value.strings("resources").first {
-                SettingsDetail(ccText("File ID", "文件编号"), value: selected)
+                SettingsDetail(L10n.text("File ID"), value: selected)
                 if let pick = draft.ecosystemFile, pick.scope == scope, pick.id == selected {
                     Text(pick.editable ? L10n.text("Google allows edits to this file.") :
                         L10n.text("This file is read-only. Select a read operation or choose another file."))
@@ -175,7 +175,7 @@ struct EcosystemFilePicker: View {
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if scope == nil {
-                Text(ccText("Check the Google connection before choosing a file.", "选择文件前，请检查 Google 连接。"))
+                Text(L10n.text("Check the Google connection before choosing a file."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             SettingsActions {

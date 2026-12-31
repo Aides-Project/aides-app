@@ -189,8 +189,8 @@ struct ContactDeliverySheet: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}
             Button(L10n.text("Discard changes"), role: .destructive) { if !delivery.busy { dismiss() } }
         } message: {
-            Text(calendar ? ccText("Discard this invitation preview and its times?", "放弃本次邀请预览及时间设置？")
-                          : ccText("Discard this unsaved subject and message?", "放弃未保存的主题和正文？"))
+            Text(calendar ? L10n.text("Discard this invitation preview and its times?")
+                          : L10n.text("Discard this unsaved subject and message?"))
         }
         .onDisappear {
             task?.cancel()

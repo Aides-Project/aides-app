@@ -29,7 +29,7 @@ struct ContextScopeSettingsTests {
         let raw = "token=synthetic-only"
         let choice = TurnOption(UUID(), .reference, raw, "", eligible: false)
         let source = ContextCitation(id: "R1", kind: .reference, location: .init(choice.id), label: raw)
-        #expect(!ChatCitation.caption(source, chinese: true).contains("synthetic"))
+        #expect(!ChatCitation.caption(source, language: .simplifiedChinese).contains("synthetic"))
         #expect(!choice.displayTitle.localizedStandardContains("synthetic"))
         #expect(!ChatTurnSources.mayReference(Message(raw, role: .user)))
         let area = Area(name: raw, icon: .book, sortOrder: 0)

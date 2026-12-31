@@ -137,20 +137,20 @@ struct ServiceAccountForm: View {
 
     private var consent: ReviewedAccountConsent? { profile.flatMap(ReviewedAccountConsent.init) }
     private var accountLabel: String {
-        if source?.isBot == true { return ccText("Numeric bot user ID", "机器人的数字用户 ID") }
+        if source?.isBot == true { return L10n.text("Numeric bot user ID") }
         return switch source?.id {
         case "wordpress": L10n.text("WordPress username")
-        case "trello": ccText("Trello member ID", "Trello 成员 ID")
-        case "sentry": ccText("Numeric Sentry organization ID", "Sentry 组织数字 ID")
-        case "stripe": ccText("Stripe sandbox account ID", "Stripe 沙箱账户 ID")
+        case "trello": L10n.text("Trello member ID")
+        case "sentry": L10n.text("Numeric Sentry organization ID")
+        case "stripe": L10n.text("Stripe sandbox account ID")
         default: L10n.text("Numeric user ID")
         }
     }
     private var credentialLabel: String {
-        if source?.isBot == true { return ccText("Bot token", "机器人令牌") }
-        if source?.id == "trello" { return ccText("API key and token", "API 密钥和令牌") }
-        if source?.id == "stripe" { return ccText("Restricted sandbox key", "沙箱受限密钥") }
-        if source?.id == "sentry" { return ccText("Internal integration token", "内部集成令牌") }
+        if source?.isBot == true { return L10n.text("Bot token") }
+        if source?.id == "trello" { return L10n.text("API key and token") }
+        if source?.id == "stripe" { return L10n.text("Restricted sandbox key") }
+        if source?.id == "sentry" { return L10n.text("Internal integration token") }
         if source?.method == "appPassword" { return L10n.text("App-specific password") }
         if ["zotero","openalex","pubmed","usda","aeroapi","googlebooks","youtubepublic","immich"].contains(source?.id ?? "") {
             return L10n.text("Service API key")
@@ -161,35 +161,35 @@ struct ServiceAccountForm: View {
     static func serviceAction(_ scope: String, entry: String) -> String? {
         if let label = GroupSourceConsent.label(scope, entry:entry) { return label }
         return switch (entry, scope) {
-        case ("wordpress", "posts.read"): ccText("Read posts, drafts, tags and categories", "读取文章、草稿、标签和分类")
-        case ("wordpress", "posts.write"): ccText("Create, edit and submit drafts for review", "新建、编辑和提交草稿供审核")
-        case ("wordpress", "posts.publish"): ccText("Publish or schedule posts", "发布文章或安排定时发布")
-        case ("wordpress", "media.upload"): ccText("Upload images to this site", "上传图片到此站点")
-        case ("airtable", "read"), ("airtableagent", "read"): ccText("Read table records", "读取表格记录")
-        case ("airtable", "write"): ccText("Create and update table records", "新增和修改表格记录")
-        case ("googlecalendar", "read"), ("outlookcalendar", "read"): ccText("Read calendar events", "读取日历事件")
-        case ("googlecalendar", "write"), ("outlookcalendar", "write"): ccText("Change calendar events", "修改日历事件")
-        case ("googletasks", "read"), ("mstodo", "read"), ("todoist", "read"): ccText("Read tasks and lists", "读取任务和清单")
-        case ("googletasks", "write"), ("mstodo", "write"), ("todoist", "write"): ccText("Change tasks and lists", "修改任务和清单")
-        case ("youtube", "read"): ccText("Read your YouTube account and playlists", "读取你的 YouTube 账户和播放列表")
-        case ("youtube", "write"): ccText("Manage YouTube content, including deleting items", "管理 YouTube 内容，包括删除内容")
-        case ("googlebookslibrary", "library"): ccText("Manage your Google Books library", "管理你的 Google 图书馆藏")
-        case ("zoom", "list"): ccText("List meetings", "列出会议")
-        case ("zoom", "read"): ccText("Read meeting details and join links", "读取会议详情和加入链接")
-        case ("zoom", "summary"): ccText("Read meeting summaries", "读取会议摘要")
-        case ("zoom", "recordings"): ccText("Read meeting recordings", "读取会议录制内容")
-        case ("zoom", "transcript"): ccText("Read meeting transcripts", "读取会议转录")
-        case ("zoom", "create"): ccText("Create meetings", "创建会议")
-        case ("zoom", "update"), ("zoomagent", "update"): ccText("Reschedule meetings", "更改会议时间")
-        case ("zoom", "cancel"): ccText("Cancel meetings", "取消会议")
-        case ("zoomagent", "search"): ccText("Search meetings", "搜索会议")
-        case ("zotero", "library.read"): ccText("Read library records", "读取文献库记录")
-        case ("zotero", "library.write"): ccText("Edit library records", "编辑文献库记录")
-        case ("raindrop", "bookmarks.read"): ccText("Read bookmarks and highlights", "读取书签和标注")
-        case ("raindrop", "bookmarks.write"): ccText("Change bookmarks", "修改书签")
-        case ("readwise", "highlights.read"): ccText("Read highlights", "读取标注")
-        case ("readwise", "highlights.write"): ccText("Create highlights", "创建标注")
-        case ("reader", "documents.read"): ccText("Read saved documents", "读取已保存的文档")
+        case ("wordpress", "posts.read"): L10n.text("Read posts, drafts, tags and categories")
+        case ("wordpress", "posts.write"): L10n.text("Create, edit and submit drafts for review")
+        case ("wordpress", "posts.publish"): L10n.text("Publish or schedule posts")
+        case ("wordpress", "media.upload"): L10n.text("Upload images to this site")
+        case ("airtable", "read"), ("airtableagent", "read"): L10n.text("Read table records")
+        case ("airtable", "write"): L10n.text("Create and update table records")
+        case ("googlecalendar", "read"), ("outlookcalendar", "read"): L10n.text("Read calendar events")
+        case ("googlecalendar", "write"), ("outlookcalendar", "write"): L10n.text("Change calendar events")
+        case ("googletasks", "read"), ("mstodo", "read"), ("todoist", "read"): L10n.text("Read tasks and lists")
+        case ("googletasks", "write"), ("mstodo", "write"), ("todoist", "write"): L10n.text("Change tasks and lists")
+        case ("youtube", "read"): L10n.text("Read your YouTube account and playlists")
+        case ("youtube", "write"): L10n.text("Manage YouTube content, including deleting items")
+        case ("googlebookslibrary", "library"): L10n.text("Manage your Google Books library")
+        case ("zoom", "list"): L10n.text("List meetings")
+        case ("zoom", "read"): L10n.text("Read meeting details and join links")
+        case ("zoom", "summary"): L10n.text("Read meeting summaries")
+        case ("zoom", "recordings"): L10n.text("Read meeting recordings")
+        case ("zoom", "transcript"): L10n.text("Read meeting transcripts")
+        case ("zoom", "create"): L10n.text("Create meetings")
+        case ("zoom", "update"), ("zoomagent", "update"): L10n.text("Reschedule meetings")
+        case ("zoom", "cancel"): L10n.text("Cancel meetings")
+        case ("zoomagent", "search"): L10n.text("Search meetings")
+        case ("zotero", "library.read"): L10n.text("Read library records")
+        case ("zotero", "library.write"): L10n.text("Edit library records")
+        case ("raindrop", "bookmarks.read"): L10n.text("Read bookmarks and highlights")
+        case ("raindrop", "bookmarks.write"): L10n.text("Change bookmarks")
+        case ("readwise", "highlights.read"): L10n.text("Read highlights")
+        case ("readwise", "highlights.write"): L10n.text("Create highlights")
+        case ("reader", "documents.read"): L10n.text("Read saved documents")
         default: nil
         }
     }
@@ -248,15 +248,14 @@ struct ServiceAccountForm: View {
                 }
             }
             if profile?.fieldID == "shopify", let endpoint = profile?["endpoint"]?.stringValue {
-                LabeledContent(ccText("Approved store", "获准店铺")) { Text(verbatim:endpoint) }
+                LabeledContent(L10n.text("Approved store")) { Text(verbatim:endpoint) }
                     .desktopUIFont(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else if source?.id == "mastodon" {
                 VStack(alignment: .leading, spacing: 6) {
-                    DesktopEditableField(ccText("Mastodon instance", "Mastodon 实例地址"), text: $draft.endpoint,
+                    DesktopEditableField(L10n.text("Mastodon instance"), text: $draft.endpoint,
                                          placeholder: "https://social.example.org")
                         .onChange(of:draft.endpoint) { _,_ in draft.privateNetwork = false }
-                    Text(ccText("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in.",
-                                "输入实例的公共 HTTPS 地址，使用小写，不含端口、路径和末尾斜线。每次登录时，Aides 都会在该实例注册新的客户端。"))
+                    Text(L10n.text("Enter the public HTTPS address of your instance in lowercase, without a port, path or trailing slash. Aides registers a new client there for each sign-in."))
                         .desktopUIFont(.caption).fixedSize(horizontal:false,vertical:true)
                     if !draft.endpoint.isEmpty && !MastodonSignIn.accepts(draft.endpoint) {
                         Text(MastodonSignIn.Failure.instance.message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
@@ -279,7 +278,7 @@ struct ServiceAccountForm: View {
                         .desktopUIFont(.callout).fixedSize(horizontal:false,vertical:true)
                 }
                 if let resource = consent?.resource {
-                    LabeledContent(ccText("MCP resource", "MCP 资源")) { Text(verbatim:resource) }
+                    LabeledContent(L10n.text("MCP resource")) { Text(verbatim:resource) }
                         .textSelection(.enabled).desktopUIFont(.callout)
                 }
                 if let required = consent?.required, !required.isEmpty {
@@ -308,23 +307,19 @@ struct ServiceAccountForm: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
                 if source?.isBot == true {
-                    Text(ccText("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged.",
-                                "请使用专用机器人，填写机器人的用户 ID 和令牌，切勿输入个人账户令牌。每个会话均需单独绑定并确认后方可收发消息。"))
+                    Text(L10n.text("Use a dedicated bot. Enter its user ID and bot token, never a personal account token. Each chat must be linked and confirmed separately before messages can be exchanged."))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if source?.id == "trello" {
-                    Text(ccText("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN.",
-                                "使用 24 位小写成员 ID。将 API 密钥与令牌按 APIKEY:TOKEN 格式一并输入。"))
+                    Text(L10n.text("Use the 24-character lowercase member ID. Enter the API key and token together as APIKEY:TOKEN."))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if source?.id == "stripe" {
-                    Text(ccText("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key.",
-                                "请使用同一沙箱中的 acct_ 账户 ID 和只读的 rk_test_ 密钥。切勿输入生产密钥或全权限密钥。"))
+                    Text(L10n.text("Use an acct_ ID and a read-only rk_test_ key from the same sandbox. Never enter a live or unrestricted key."))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if source?.id == "sentry" {
-                    Text(ccText("Use the organization’s numeric ID and its read-only internal integration token.",
-                                "请使用组织的数字 ID 和该组织内部集成的只读令牌。"))
+                    Text(L10n.text("Use the organization’s numeric ID and its read-only internal integration token."))
                         .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                 }
                 if source?.id == "wordpress" {
@@ -341,7 +336,7 @@ struct ServiceAccountForm: View {
                 }.toggleStyle(.switch)
                     .accessibilityIdentifier("service-permission-" + draft.declaration + "-" + scope)
             }
-            DisclosureGroup(ccText("Permission codes", "权限代码")) {
+            DisclosureGroup(L10n.text("Permission codes")) {
                 VStack(alignment:.leading,spacing:8) {
                     ForEach(scopes,id:\.self) { scope in
                         VStack(alignment:.leading,spacing:2) {
@@ -362,15 +357,13 @@ struct ServiceAccountForm: View {
                 let removed = replacing.strings("scopes").filter { !draft.scopes.contains($0) }
                 if !removed.isEmpty {
                     VStack(alignment:.leading, spacing:4) {
-                        Text(ccText("Replacing the credential removes these permissions from this connection in every Area.",
-                                    "替换凭据后，此连接在所有领域都将失去以下权限。"))
+                        Text(L10n.text("Replacing the credential removes these permissions from this connection in every Area."))
                         ForEach(removed,id:\.self) { scope in Text(verbatim:label(scope) ?? scope) }
                     }.desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
             }
             if draft.declaration == "shopify" {
-                Text(ccText("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission.",
-                            "低库存报表需要同时勾选商品和库存。库存权限已包含库位名称，订单需要单独授权。"))
+                Text(L10n.text("For the low-stock report, select both products and inventory. Inventory includes location names. Orders require separate permission."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             }
             let missing = draft.missingServiceScopes(draft.declaration)
@@ -411,9 +404,9 @@ struct ServiceAccountForm: View {
 
     static func signInPurpose(_ permission: String) -> String {
         switch permission {
-        case "openid": ccText("Verify account identity", "验证账户身份")
-        case "User.Read": ccText("Read your Microsoft profile", "读取你的 Microsoft 个人资料")
-        case "offline_access": ccText("Keep access when you are away", "离开后仍可保持访问")
+        case "openid": L10n.text("Verify account identity")
+        case "User.Read": L10n.text("Read your Microsoft profile")
+        case "offline_access": L10n.text("Keep access when you are away")
         default: permission
         }
     }

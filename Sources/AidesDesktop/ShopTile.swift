@@ -43,9 +43,7 @@ struct ShopTile: View {
         return ComponentCopy(tables:item?["locales"]?.objectValue ?? [:],preferences:client.componentPreferences)
     }
 
-    private func label(_ english: String, _ chinese: String) -> String {
-        copy.controlLanguage == .simplifiedChinese ? chinese : english
-    }
+    private var language: AppLanguage { copy.controlLanguage }
 
     private func clear() {
         request = nil
@@ -79,7 +77,7 @@ struct ShopTile: View {
         let grant = access
         let deadline = session.deadline
         let face = ShopWidgetFace(title:widgetTitle ?? title, size:widgetSize, presentation:presentation,
-                                  chinese:copy.controlLanguage == .simplifiedChinese)
+                                  language: language)
         let model = face.model(online:online, foreground:visible && active && phase == .active,
                                configured:ShopTileFilter(binding["configuration"]) != nil,
                                grant:grant, session:session, checking:request != nil)
@@ -114,11 +112,11 @@ struct ShopTile: View {
     }
 
     private var checkLabel: String {
-        copy.message("tile.check") ?? label("Check first page", "检查第一页")
+        copy.message("tile.check") ?? L10n.lookup("shop.checkFirstPage", language: language)
     }
 
     @ViewBuilder private func controls(_ grant: ShopTileAccess) -> some View {
-        let info = label("Stock filter and source details", "库存筛选与来源详情")
+        let info = L10n.lookup("shop.details", language: language)
         Button { showingDetails = access == grant } label: {
             Label(info,systemImage:"info.circle").frame(width:20,height:24).contentShape(.rect)
         }
@@ -129,7 +127,8 @@ struct ShopTile: View {
         }
         let checking = request != nil || session.busy
         if checking || (session.current(grant.lease) && session.snapshot != nil) {
-            let hide = checking ? L10n.text("Cancel") : label("Hide", "隐藏")
+            let hide = checking ? L10n.text("Cancel", language: language)
+                                : L10n.lookup("shop.hide", language: language)
             Button { clear() } label: {
                 Label(hide,systemImage:checking ? "xmark.circle" : "eye.slash")
                     .frame(width:20,height:24).contentShape(.rect)
@@ -138,11 +137,13 @@ struct ShopTile: View {
             .accessibilityIdentifier("shopify-tile-clear")
         } else {
             let filter = grant.filter
+            let threshold = filter.threshold.formatted(.number.locale(L10n.locale))
             let scope = [grant.accountLabel, filter.shop,
-                         label("Location #\(filter.location)", "地点 #\(filter.location)"),
-                         label("Available < \(filter.threshold)", "可售少于 \(filter.threshold) 件")].joined(separator:"\n")
+                         L10n.text("Location #\(filter.location)", id: "shop.locationNumber", language: language),
+                         L10n.text("Available < \(threshold)", id: "shop.availability", language: language)]
+                .joined(separator: "\n")
             Button { check(grant) } label: {
-                Text(verbatim:label("Check", "检查")).desktopUIFont(.callout,weight:.medium)
+                Text(verbatim:L10n.lookup("shop.check", language: language)).desktopUIFont(.callout,weight:.medium)
                     .frame(minHeight:24).contentShape(.rect)
             }
             .help(Text(verbatim:checkLabel + "\n" + scope))
@@ -154,6 +155,7 @@ struct ShopTile: View {
 
     private func details(_ grant: ShopTileAccess) -> some View {
         let filter = grant.filter
+        let threshold = filter.threshold.formatted(.number.locale(L10n.locale))
         return VStack(alignment:.leading,spacing:8) {
             HStack {
                 Text(verbatim:filter.shop).desktopUIFont(.headline)
@@ -161,18 +163,19 @@ struct ShopTile: View {
             }
             Text(verbatim:grant.accountLabel)
             NativeReportLine {
-                Text(label("Location #\(filter.location)","地点 #\(filter.location)"))
-                Text(label("Available < \(filter.threshold)","可售少于 \(filter.threshold) 件"))
+                Text(L10n.text("Location #\(filter.location)", id: "shop.locationNumber", language: language))
+                Text(L10n.text("Available < \(threshold)", id: "shop.availability", language: language))
             }.desktopUIFont(.callout).monospacedDigit()
             NativeReportLine {
                 Button(checkLabel) { check(grant) }.disabled(request != nil || session.busy)
                 if let action = openAction(grant) {
-                    Button(label("Open this stock filter","打开此库存筛选"),action:action)
+                    Button(L10n.lookup("shop.openFilter", language: language),action:action)
                         .accessibilityIdentifier("shopify-tile-open")
                 }
             }
             if unavailable || client.pageDestination("shopify",from:binding) == nil {
-                Text(L10n.text("Choose a compatible view in Area Settings.")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Choose a compatible view in Area Settings.", language: language))
+                    .foregroundStyle(DesktopSecondary())
             }
             if session.current(grant.lease), let snapshot = session.snapshot, snapshot.failures.isEmpty,
                let data = snapshot.data["low"], let stock = ShopTileStock(data,filter:filter) {
@@ -185,30 +188,30 @@ struct ShopTile: View {
         let time = stock.asOf.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute())
         Text(verbatim:stock.warehouse).desktopUIFont(.headline)
         NativeReportLine {
-            Text(label("Updated \(time)", "更新于 \(time)"))
-            Text(label("Checked \(stock.checked)", "已检查 \(stock.checked) 项"))
+            Text(L10n.text("Updated \(time)", id: "shop.updated", language: language))
+            Text(L10n.plural("shop.checked", count: stock.checked, language: language))
         }.desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         if stock.unknown > 0 || stock.untracked > 0 {
             NativeReportLine {
-                if stock.unknown > 0 { Text(label("Missing quantities \(stock.unknown)", "数量缺失 \(stock.unknown) 项")) }
-                if stock.untracked > 0 { Text(label("Untracked \(stock.untracked)", "未追踪 \(stock.untracked) 项")) }
+                if stock.unknown > 0 { Text(L10n.plural("shop.missing", count: stock.unknown, language: language)) }
+                if stock.untracked > 0 { Text(L10n.plural("shop.untracked", count: stock.untracked, language: language)) }
             }.desktopUIFont(.caption).foregroundStyle(DesktopWarning())
         }
         if stock.variants.isEmpty {
-            Text(label("No measured matches on this page.", "本页没有可确认的低库存项。")).foregroundStyle(DesktopSecondary())
+            Text(L10n.lookup("shop.noMeasuredMatches", language: language)).foregroundStyle(DesktopSecondary())
         }
         ForEach(stock.variants) { row in
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:row.title).lineLimit(2)
                 NativeReportLine {
-                    Text(label("Available \(row.available)", "可售 \(row.available) 件"))
+                    Text(L10n.plural("shop.availableUnits", count: row.available, language: language))
                     Text(verbatim:"#\(row.id)")
                 }.monospacedDigit().foregroundStyle(DesktopSecondary()).desktopUIFont(.caption)
             }
             .accessibilityElement(children:.combine)
         }
         if stock.hasMore {
-            Text(label("Partial results. Open the view to check each page.", "仅显示部分结果，请打开详情逐页核对。"))
+            Text(L10n.lookup("shop.partialResults", language: language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
         }
     }
@@ -221,11 +224,11 @@ struct ShopWidgetFace {
     let title: String
     let size: WidgetGridSize
     let presentation: WidgetPresentation?
-    let chinese: Bool
+    let language: AppLanguage
 
     private func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
         .init(title:title, size:size, state:state,
-              message:message ?? state.caption(chinese:chinese), presentation:presentation)
+              message:message, presentation:presentation, language: language)
     }
 
     func model(online: Bool, foreground: Bool, configured: Bool, grant: ShopTileAccess?,
@@ -233,12 +236,10 @@ struct ShopWidgetFace {
         guard online else { return status(.offline, ExternalServiceState.offline.message) }
         guard foreground else { return status(.loading) }
         guard configured else {
-            return status(.setup, chinese ? "请在领域设置中检查店铺、地点编号与阈值。" :
-                "Check shop, location ID and threshold in Area Settings.")
+            return status(.setup, L10n.lookup("shop.setup", language: language))
         }
         guard let grant else {
-            return status(.denied, chinese ? "请在领域设置中检查店铺与库存权限。" :
-                "Review shop and inventory access in Area Settings.")
+            return status(.denied, L10n.lookup("shop.access", language: language))
         }
         guard !checking, !session.busy else { return status(.loading) }
         if let failure = session.failure {
@@ -246,7 +247,8 @@ struct ShopWidgetFace {
         }
         let filter = grant.filter
         guard let snapshot = session.snapshot else {
-            let scope = chinese ? "第 1 页，可售少于 \(filter.threshold) 件" : "Page 1, available < \(filter.threshold)"
+            let threshold = filter.threshold.formatted(.number.locale(L10n.locale))
+            let scope = L10n.text("Page 1, available < \(threshold)", id: "shop.firstPageFilter", language: language)
             return status(.empty, "\(scope)\n\(filter.shop)\n#\(filter.location)")
         }
         guard session.current(grant.lease) else { return status(.expired) }
@@ -264,22 +266,24 @@ struct ShopWidgetFace {
             return status(.error, ExternalServiceState.unavailable.message)
         }
         let partial = stock.hasMore || stock.unknown > 0 || stock.untracked > 0
-        let warning = chinese ? "结果不完整" : "Partial results"
+        let warning = L10n.lookup("shop.partial", language: language)
         guard !stock.variants.isEmpty else {
-            let empty = chinese ? "第一页未查到可确认的低库存项。" : "No measured matches on page 1."
+            let empty = L10n.lookup("shop.noMeasuredMatchesFirstPage", language: language)
             return status(.empty, partial ? warning + "\n" + empty : empty)
         }
-        let scope = chinese ? "第 1 页，可售 < \(filter.threshold)" : "Page 1, available < \(filter.threshold)"
+        let threshold = filter.threshold.formatted(.number.locale(L10n.locale))
+        let scope = L10n.text("Page 1, available < \(threshold)", id: "shop.firstPageFiltered", language: language)
         let count = stock.variants.count
-        let total = chinese ? "低库存 \(count) 项" : "\(count) low"
-        let time = stock.asOf.formatted(.dateTime.locale(Locale(identifier:chinese ? "zh-Hans" : "en"))
-            .month().day().hour().minute())
-        var rows = [WidgetFaceRow(title:scope,value:total,detail:"\(stock.warehouse), \(time)")]
+        let total = L10n.plural("shop.lowCount", count: count, language: language)
+        let time = stock.asOf.formatted(.dateTime.locale(L10n.locale).month().day().hour().minute())
+        let detail = L10n.text("\(stock.warehouse), \(time)", id: "shop.asOf", language: language)
+        var rows = [WidgetFaceRow(title: scope, value: total, detail: detail)]
         let limit = presentation?.maxRows(for:size) ?? WidgetPresentation.rowLimit(for:size)
         for row in stock.variants.prefix(limit - 1) {
-            rows.append(WidgetFaceRow(title:row.title,value:chinese ? "\(row.available) 件" : "\(row.available) units",
+            rows.append(WidgetFaceRow(title:row.title,value:L10n.plural("shop.units", count: row.available, language: language),
                                       detail:"#\(row.id)"))
         }
-        return .init(title:title, size:size, rows:rows, message:partial ? warning : nil, presentation:presentation)
+        return .init(title: title, size: size, rows: rows, message: partial ? warning : nil,
+                     presentation: presentation, language: language)
     }
 }

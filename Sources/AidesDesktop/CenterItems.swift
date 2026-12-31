@@ -1,16 +1,12 @@
 import AidesCore
 import Foundation
 
-func ccText(_ english: String, _ chinese: String) -> String {
-    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
-}
-
 func ccCategory(_ key: String) -> String {
     switch key {
-    case "productivity": ccText("Productivity", "效率工具")
-    case "knowledge": ccText("Knowledge & Learning", "知识与学习")
-    case "developer": ccText("Developer Tools", "开发工具")
-    case "finance": ccText("Finance", "财务管理")
+    case "productivity": L10n.text("Productivity")
+    case "knowledge": L10n.text("Knowledge & Learning")
+    case "developer": L10n.text("Developer Tools")
+    case "finance": L10n.text("Finance", id: "centerItems.finance")
     default: key
     }
 }
@@ -49,14 +45,14 @@ struct CenterItem: Identifiable {
     var managementTitle: String {
         guard let installation, installation.acceptsNewBindings, installation["manifest"] != nil,
               UUID(uuidString: installation.text("generation")) != nil,
-              installation["memberAreas"]?.arrayValue?.isEmpty == true else { return ccText("Manage", "管理") }
-        return ccText("Enable in Area", "在领域中启用")
+              installation["memberAreas"]?.arrayValue?.isEmpty == true else { return L10n.text("Manage") }
+        return L10n.text("Enable in Area")
     }
 
     var actionTitle: String {
-        if needsUpdate { return ccText("Review update", "复核更新") }
+        if needsUpdate { return L10n.text("Review update") }
         if installation != nil { return managementTitle }
-        return actionable ? ccText("Download and Install", "下载并安装") : ccText("Details", "详情")
+        return actionable ? L10n.text("Download and Install") : L10n.text("Details")
     }
 
     func matches(_ query: String) -> Bool {

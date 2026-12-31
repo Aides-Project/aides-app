@@ -46,10 +46,6 @@ struct ChatTerminalProgress: View {
     }
 }
 
-private func commandText(_ english: String, _ chinese: String) -> String {
-    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
-}
-
 extension CommandDisplay {
     func isSummary(for step: OperationPlan.Step?, now: Date) -> Bool {
         guard captureID != nil, expiresAt > now, milliseconds >= 0,
@@ -106,17 +102,16 @@ private struct CommandResults: View {
         VStack(alignment: .leading, spacing: 8) {
             if let scope {
                 if let code = step?.exitCode, loaded != scope || displays.isEmpty {
-                    Label(commandText("Project check, exit code \(code)", "项目检查，退出码 \(code)"),
+                    Label(L10n.text("Project check, exit code \(code)"),
                           systemImage: "terminal")
                 }
                 if loaded == scope {
                     if unavailable {
-                        Text(commandText("Couldn’t verify the output. It may have expired. Check access and the connection.",
-                                         "无法核验输出，可能已过期。请检查权限与连接。"))
-                        Button(commandText("Check output again", "重新核验输出")) { retry += 1 }
+                        Text(L10n.text("Couldn’t verify the output. It may have expired. Check access and the connection."))
+                        Button(L10n.text("Check output again")) { retry += 1 }
                             .desktopLink()
                     } else if step != nil && displays.isEmpty {
-                        Text(commandText("Output unavailable or expired.", "输出不可用或已过期。"))
+                        Text(L10n.text("Output unavailable or expired."))
                             .foregroundStyle(.secondary)
                     }
                     ForEach(displays) { summary in
@@ -212,28 +207,28 @@ struct CommandTranscript: View {
 
     var purpose: String {
         switch result.program {
-        case .macCheck, .linuxCheck: commandText("Isolated project check", "隔离项目检查")
-        case .entries: commandText("List visible entries", "列出可见项目")
-        case .location, .physicalLocation: commandText("Check working folder", "检查工作目录")
+        case .macCheck, .linuxCheck: L10n.text("Isolated project check")
+        case .entries: L10n.text("List visible entries")
+        case .location, .physicalLocation: L10n.text("Check working folder")
         }
     }
 
     private var environment: String {
-        result.program == .linuxCheck ? commandText("Linux VM", "Linux 虚拟机") :
-            commandText("macOS sandbox", "macOS 沙盒")
+        result.program == .linuxCheck ? L10n.text("Linux VM") :
+            L10n.text("macOS sandbox")
     }
 
     var status: String {
         switch result.outcome {
         case .exited:
             if let code = result.exitCode {
-                return commandText("Exit code \(code)", "退出码 \(code)")
+                return L10n.text("Exit code \(code)")
             }
-            return commandText("No exit code", "无退出码")
-        case .cancelled: return commandText("Cancelled", "已取消")
-        case .timedOut: return commandText("Timed out", "已超时")
-        case .limit: return commandText("Resource limit reached", "已达到资源上限")
-        case .unavailable: return commandText("Command unavailable", "命令不可用")
+            return L10n.text("No exit code")
+        case .cancelled: return L10n.text("Cancelled")
+        case .timedOut: return L10n.text("Timed out")
+        case .limit: return L10n.text("Resource limit reached")
+        case .unavailable: return L10n.text("Command unavailable")
         }
     }
 
@@ -255,21 +250,22 @@ struct CommandTranscript: View {
             .accessibilityIdentifier("command-disclosure")
             .accessibilityLabel(purpose)
             .accessibilityValue(status)
-            .accessibilityHint(expanded ? commandText("Hide command details", "收起命令详情") :
-                                        commandText("Show command details", "展开命令详情"))
+            .accessibilityHint(expanded ? L10n.text("Hide command details") :
+                                        L10n.text("Show command details"))
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: program).desktopCodeFont()
                     HStack {
                         Text(verbatim: environment)
-                        Text(verbatim: "\(result.milliseconds) ms").monospacedDigit()
+                        let duration = result.milliseconds.formatted(.number.locale(L10n.locale))
+                        Text(verbatim: L10n.text("\(duration) ms", id: "command.milliseconds")).monospacedDigit()
                     }
                     if result.redacted {
-                        Label(commandText("Sensitive or unsafe lines hidden.", "敏感或不安全的行已隐藏。"),
+                        Label(L10n.text("Sensitive or unsafe lines hidden."),
                               systemImage: "eye.slash")
                     }
                     if result.truncated {
-                        Label(commandText("Output truncated.", "输出已截断。"), systemImage: "exclamationmark.triangle")
+                        Label(L10n.text("Output truncated."), systemImage: "exclamationmark.triangle")
                     }
                     if result.outcome == .exited {
                         CommandOutput(fetch: fetch)
@@ -301,23 +297,23 @@ private struct CommandOutput: View {
         VStack(alignment: .leading, spacing: 6) {
             if let result {
                 if result.output.isEmpty && (result.standardError ?? "").isEmpty {
-                    Text(commandText("No visible output", "无可见输出")).foregroundStyle(.secondary)
+                    Text(L10n.text("No visible output")).foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                        TextField(commandText("Filter lines", "筛选输出行"), text: $query)
+                        TextField(L10n.text("Filter lines"), text: $query)
                             .focused($filtering)
                         DesktopClearSearch(text: $query) { filtering = true }
                     }
                     .desktopInput(.search)
                     if let errors = result.standardError {
-                        stream(result.output, label: commandText("Standard output", "标准输出"), error: false)
-                        stream(errors, label: commandText("Standard error", "标准错误"), error: true)
+                        stream(result.output, label: L10n.text("Standard output"), error: false)
+                        stream(errors, label: L10n.text("Standard error"), error: true)
                     } else {
-                        stream(result.output, label: commandText("Combined stdout and stderr", "标准输出和错误已合并"), error: false)
+                        stream(result.output, label: L10n.text("Combined stdout and stderr"), error: false)
                     }
                     if copyFailed {
-                        Text(commandText("Couldn’t copy this output.", "无法复制这段输出。"))
+                        Text(L10n.text("Couldn’t copy this output."))
                     }
                 }
             } else {
@@ -367,11 +363,11 @@ private struct CommandOutput: View {
                 }
                 .buttonStyle(DesktopIconButtonStyle())
                 .disabled(body.isEmpty)
-                .help(commandText("Copy full visible excerpt", "复制完整可见片段"))
-                .accessibilityLabel(commandText("Copy \(label)", "复制\(label)"))
+                .help(L10n.text("Copy full visible excerpt"))
+                .accessibilityLabel(L10n.text("Copy \(label)"))
             }
             if filtered.isEmpty {
-                Text(query.isEmpty ? commandText("No visible output", "无可见输出") : commandText("No matches", "无匹配项"))
+                Text(query.isEmpty ? L10n.text("No visible output") : L10n.text("No matches"))
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView([.horizontal, .vertical]) {

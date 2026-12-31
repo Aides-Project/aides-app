@@ -108,8 +108,8 @@ struct ComponentRenderer: View {
 
         func notice(on page: ComponentPage) -> String {
             let next = action == nil
-                ? ccText("Start a new entry", "新建记录")
-                : ccText("Open the selected entry", "打开选中的记录")
+                ? L10n.text("Start a new entry")
+                : L10n.text("Open the selected entry")
             return [page.title, next, L10n.text("Only the unsaved changes in this form will be discarded.")]
                 .joined(separator: "\n")
         }
@@ -433,7 +433,7 @@ struct ComponentRenderer: View {
                 Text(L10n.text("Apple Maps requires a connected workspace."))
                 let actions = page.content.items("actions")
                 if !actions.isEmpty {
-                    DisclosureGroup(ccText("Declared actions", "已声明的操作")) {
+                    DisclosureGroup(L10n.text("Declared actions")) {
                         Text(verbatim: actions.map(\.fieldID).joined(separator: "\n"))
                             .desktopCodeFont().textSelection(.enabled)
                     }
@@ -500,7 +500,7 @@ struct ComponentRenderer: View {
         case "text":
             if !preview, row == .null, inbox == nil, drive == nil, driveActions == nil, refresh != nil,
                binding?.text("kind") == "view", PresentationContinuation.showsCursor(node, page: page) {
-                return AnyView(DisclosureGroup(ccText("Next page cursor", "下一页游标")) {
+                return AnyView(DisclosureGroup(L10n.text("Next page cursor")) {
                     Text(verbatim: text).desktopCodeFont().textSelection(.enabled)
                 })
             }
@@ -571,7 +571,7 @@ struct ComponentRenderer: View {
                                          placeholder: page.copy.emptySelectionLabel))
         case "button":
             if buttonLocked(action, row: row) {
-                let reason = ccText("Check this feature and its source in Area settings.", "请在领域设置中检查此功能和来源。")
+                let reason = L10n.text("Check this feature and its source in Area settings.")
                 return AnyView(Label(title,systemImage:"lock").foregroundStyle(DesktopSecondary())
                     .accessibilityHint(reason).help(reason))
             }
@@ -615,12 +615,12 @@ struct ComponentRenderer: View {
             if !preview, row == .null, node.text("itemsKey") == "items", let metSelection,
                metSelection.active(binding: binding, page: page.content) {
                 let choices = metSelection.choices
-                let chinese = page.copy.languages.first == "zh-Hans"
+                let language = page.copy.controlLanguage
                 let department = action == "departments" && fields == ["displayName", "departmentId"]
                 if department && !choices.departments.isEmpty ||
                     action == choices.searchAction && fields == ["objectID"] && !choices.hits.isEmpty {
                     return AnyView(MetOptions(selection: metSelection, title: title, department: department,
-                                              chinese: chinese, state: $state))
+                                              language: language, state: $state))
                 }
                 if action == "object", fields.contains("objectID"), fields.contains("citation") {
                     let detail = resultAction == action ? result : nil
@@ -630,7 +630,7 @@ struct ComponentRenderer: View {
                     }
                     if candidate != nil || !choices.works.isEmpty {
                         return AnyView(VStack(alignment: .leading, spacing: 12) {
-                            MetComparisonPanel(selection: metSelection, candidate: candidate, chinese: chinese)
+                            MetComparisonPanel(selection: metSelection, candidate: candidate, language: language)
                             if let detail {
                                 PresentationResult(node: node, title: title, result: detail, columns: columns,
                                     query: "", reference: nil, serviceLinks: serviceLinks)
@@ -646,7 +646,7 @@ struct ComponentRenderer: View {
                 else { return AnyView(EmptyView()) }
                 return AnyView(VStack(alignment:.leading,spacing:10) {
                     if !title.isEmpty { Text(title).desktopUIFont(.headline) }
-                    StripeNativeSummary(result:read,allowed:stripe.allowed,chinese:page.copy.languages.first == "zh-Hans",
+                    StripeNativeSummary(result:read,allowed:stripe.allowed,language:page.copy.controlLanguage,
                                         select:stripe.select)
                     if !read.rows.isEmpty {
                         PresentationResult(node:node,title:"",result:result,columns:columns,query:"",
@@ -659,7 +659,7 @@ struct ComponentRenderer: View {
                 if node.text("itemsKey") == source.key {
                     let heading = title.isEmpty ? page.action(action).map { page.localize($0.fieldName) } ?? page.title : title
                     return AnyView(ComparisonPanel(context: comparison, serviceLinks: serviceLinks, columns: columns, title: heading,
-                                                   chinese: page.copy.languages.first == "zh-Hans")
+                                                   language: page.copy.controlLanguage)
                         .id(comparison.approval))
                 }
                 if node["itemsKey"] == nil, Set(fields).isSubset(of: source.metadata),

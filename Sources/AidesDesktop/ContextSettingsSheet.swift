@@ -69,7 +69,7 @@ enum ContextPage: Hashable {
         case .data: L10n.text("Area data")
         case .rules: L10n.text("Automations")
         case .memory, .projectMemory: L10n.text("Memory & Instructions")
-        case .checks: ccText("Files & checks", "文件与检查")
+        case .checks: L10n.text("Files & checks")
         case .accounts: L10n.text("Accounts")
         case .dashboard: L10n.text("Dashboard")
         case .activity: L10n.text("Activity")
@@ -654,7 +654,7 @@ private struct ProjectComponents: View {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingsDetail(L10n.text("Uses this Area’s access"), value: area.name)
-                    Button(ccText("Go to Area", "前往所属领域"), action: showArea)
+                    Button(L10n.text("Go to Area"), action: showArea)
                         .accessibilityIdentifier("project-area-settings")
                 }
             }

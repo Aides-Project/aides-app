@@ -6,14 +6,12 @@ struct ShopNativePanel: View {
     let access: ShopNativeAccess
     let selection: ShopNativeSelection?
     let fields: ComponentJSON
-    let chinese: Bool
+    let language: AppLanguage
     let perform: (ShopNativeRead) -> Void
 
     @ViewState private var days = "60"
     @ViewState private var proposedLimit: String?
     @ViewState private var selected = ""
-
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
     private var widget: Bool {
         fields.text("resource") == access.shop && ShopNativeRead.validID(fields.text("location"))
@@ -31,23 +29,22 @@ struct ShopNativePanel: View {
                 VStack(alignment:.leading) { catalog }
             }
             if access.allowed.contains("orders") {
-                DisclosureGroup(label("Recent orders","近期订单")) {
+                DisclosureGroup(L10n.lookup("shop.recentOrders", language: language)) {
                     VStack(alignment:.leading) {
-                        Text(label("Days to include (1–60, UTC)","查询天数（1–60 天，UTC）"))
-                        TextField(label("Days","天数"),text:$days)
+                        Text(L10n.lookup("shop.daysHint", language: language))
+                        TextField(L10n.lookup("shop.days", language: language),text:$days)
                             .desktopInput().accessibilityIdentifier("shop-days")
                         if let read = ShopNativeRead.first("orders",shop:access.shop,days:days) {
-                            send(read,label("Read orders","读取订单"))
-                        } else { Text(label("Enter 1 to 60 whole days.","请输入 1 到 60 的整数天数。")) }
+                            send(read,L10n.lookup("shop.readOrders", language: language))
+                        } else { Text(L10n.lookup("shop.invalidDays", language: language)) }
                     }
                 }
             } else {
-                Text(label("Orders need separate access. Check approval and account permissions.",
-                           "订单需单独授权。请核实审核状态和账号权限。"))
+                Text(L10n.lookup("shop.orderAccess", language: language))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if widget && selection == nil && access.allowed.contains("low") {
-                Text(verbatim:label("Widget location #","小组件地点 #") + fields.text("location"))
+                Text(verbatim: L10n.text("Widget location #\(fields.text("location"))", id: "shop.widgetLocation", language: language))
                 threshold(fields.text("location"))
             }
             if let selection {
@@ -58,7 +55,7 @@ struct ShopNativePanel: View {
                     if selection.read.name == "low" { threshold(selection.read.input.text("location")) }
                     if selection.read.name != "orders" && !selection.rows.isEmpty { navigate(selection) }
                 } else {
-                    send(selection.read,label("Retry this page","重试本页"))
+                    send(selection.read,L10n.lookup("shop.retryPage", language: language))
                 }
             }
         }
@@ -79,13 +76,13 @@ struct ShopNativePanel: View {
 
     private func title(_ key: String) -> String {
         switch key {
-        case "products": label("Products","商品")
-        case "variants": label("Variants","变体")
-        case "inventory": label("Inventory items","库存项")
-        case "locations": label("Locations","地点")
-        case "levels": label("Stock by location","各地点库存")
-        case "low": label("Low stock","低库存")
-        default: label("Orders","订单")
+        case "products": L10n.lookup("shop.products", language: language)
+        case "variants": L10n.lookup("shop.variants", language: language)
+        case "inventory": L10n.lookup("shop.inventory", language: language)
+        case "locations": L10n.lookup("shop.locations", language: language)
+        case "levels": L10n.lookup("shop.stockByLocation", language: language)
+        case "low": L10n.lookup("shop.lowStock", language: language)
+        default: L10n.lookup("shop.orders", language: language)
         }
     }
 
@@ -95,20 +92,25 @@ struct ShopNativePanel: View {
     }
 
     @ViewBuilder private func threshold(_ location: String) -> some View {
-        Text(label("Available units below","可售件数低于"))
-        TextField(label("Threshold","阈值"),text:Binding(get:{ limit },set:{ proposedLimit = $0 }))
+        Text(L10n.lookup("shop.unitsBelow", language: language))
+        TextField(L10n.lookup("shop.threshold", language: language),text:Binding(get:{ limit },set:{ proposedLimit = $0 }))
             .desktopInput().accessibilityIdentifier("shop-threshold")
         if let read = ShopNativeRead.low(shop:access.shop,location:location,threshold:limit) {
-            send(read,label("Check low stock here","查询此处低库存"))
+            send(read,L10n.lookup("shop.checkLowStock", language: language))
         } else {
-            Text(label("Enter a whole number from −999999 to 999999.","请输入 −999999 至 999999 的整数。"))
+            Text(L10n.lookup("shop.invalidThreshold", language: language))
         }
+    }
+
+    // Format numeric quantities only. Product, item and location IDs stay opaque.
+    private func quantity(_ value: ComponentJSON?, fallback: String = "—") -> String {
+        value?.intValue?.formatted(.number.locale(L10n.locale)) ?? value?.printable ?? fallback
     }
 
     private func utc(_ value: String) -> String {
         guard let date = try? Date(value,strategy:.iso8601) else { return value }
         var style = Date.FormatStyle.dateTime.year().month().day().hour().minute().second()
-        style.locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        style.locale = L10n.locale
         style.timeZone = .gmt
         return date.formatted(style)
     }
@@ -118,38 +120,42 @@ struct ShopNativePanel: View {
         Text(verbatim:title(key)).desktopUIFont(.headline)
         if key == "orders" {
             if result["from"] != nil, result["to"] != nil {
-                Text(verbatim:utc(result.text("from")) + " – " + utc(result.text("to")) + " UTC")
+                let intervalStart = utc(result.text("from")), intervalEnd = utc(result.text("to"))
+                Text(verbatim: L10n.text("\(intervalStart) – \(intervalEnd) UTC", id: "shop.utcRange", language: language))
             }
             if selection.rows.contains(where:{ $0["payment"] == nil }) {
-                Text(label("A missing payment status is unknown.","缺失的付款状态为未知。"))
+                Text(L10n.lookup("shop.unknownPayment", language: language))
             }
         } else {
-            if key == "variants" { Text(verbatim:label("Product #","商品 #") + input.text("product")) }
+            if key == "variants" {
+                Text(verbatim: L10n.text("Product #\(input.text("product"))", id: "shop.productNumber", language: language))
+            }
             if key == "levels" {
-                Text(verbatim:label("Inventory item #","库存项 #") + input.text("item"))
-                if result["tracked"] == .bool(false) { Text(label("Not tracked","未追踪")) }
+                Text(verbatim: L10n.text("Inventory item #\(input.text("item"))", id: "shop.itemNumber", language: language))
+                if result["tracked"] == .bool(false) { Text(L10n.lookup("shop.notTracked", language: language)) }
             }
             if key == "low" {
                 NativeReportLine {
                     if let warehouse = result["warehouse"]?.stringValue { Text(verbatim: warehouse) }
-                    Text(verbatim:label("Location #","地点 #") + input.text("location"))
-                    Text(verbatim:label("Available < ","可售 < ") + (input["threshold"]?.printable ?? "—"))
+                    Text(verbatim: L10n.text("Location #\(input.text("location"))", id: "shop.locationNumber", language: language))
+                    let threshold = quantity(input["threshold"])
+                    Text(verbatim: L10n.text("Available < \(threshold)", id: "shop.unitsBelowValue", language: language))
                 }
             }
             if !result.text("asOf").isEmpty {
-                Text(verbatim:label("Checked at ","查询时间 ") + utc(result.text("asOf")) + " UTC")
+                Text(verbatim: L10n.text("Checked at \(utc(result.text("asOf"))) UTC", id: "shop.checkedAt", language: language))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
         if selection.ready {
             if result.text("status") == "partial" || selection.read.page == 10 {
-                Text(label("Partial coverage. Up to 10 pages of 25 records.","结果不完整。最多 10 页，每页最多 25 项。"))
+                Text(L10n.lookup("shop.partialCoverage", language: language))
                     .foregroundStyle(DesktopWarning())
             }
             if key != "orders" {
-                let checked = label("Checked ","已查 ") + (result["checked"]?.printable ?? "—")
-                let unknown = label("Unknown ","未知 ") + (result["unknown"]?.printable ?? "—")
-                let untracked = label("Untracked ","未追踪 ") + (result["untracked"]?.printable ?? "—")
+                let checked = L10n.text("Checked \(quantity(result["checked"]))", id: "shop.checkedCount", language: language)
+                let unknown = L10n.text("Unknown \(quantity(result["unknown"]))", id: "shop.unknownCount", language: language)
+                let untracked = L10n.text("Untracked \(quantity(result["untracked"]))", id: "shop.untrackedCount", language: language)
                 NativeReportLine {
                     if result["checked"] != nil { Text(verbatim:checked) }
                     if result["unknown"] != nil { Text(verbatim:unknown) }
@@ -157,57 +163,58 @@ struct ShopNativePanel: View {
                 }.desktopUIFont(.callout)
             }
             if selection.rows.isEmpty && result.text("status") != "partial" {
-                Text(label("No matches on this page. Missing counts are unknown.","本页无匹配项。缺失数量为未知。"))
+                Text(L10n.lookup("shop.noMatches", language: language))
             }
         } else if result.text("status") == "rateLimited" {
             if let wait = result["retryAfter"]?.intValue {
-                Text(label("Rate limited. Try again after \(wait) seconds.", "已限流，请在 \(wait) 秒后重试。"))
+                Text(L10n.plural("shop.rateLimit.wait", count: wait, language: language))
             } else {
-                Text(label("Rate limited. Try again later.", "已限流，请稍后重试。"))
+                Text(L10n.lookup("shop.rateLimit.later", language: language))
             }
         } else {
-            Text(label("Offline. Reconnect before retrying.","离线。请重新连接后再试。"))
+            Text(L10n.lookup("shop.offline", language: language))
         }
     }
 
     private func pagination(_ selection: ShopNativeSelection) -> some View {
         NativeReportLine {
             let page = selection.read.page
-            if let read = selection.turn(to:page-1) { send(read,label("Previous","上一页")) }
-            Text(verbatim:label("Page ","第 ") + String(page) + label(""," 页"))
-            if let read = selection.turn(to:page+1) { send(read,label("Next","下一页")) }
-            send(selection.read,label("Refresh","刷新"))
+            if let read = selection.turn(to:page-1) { send(read,L10n.lookup("shop.page.previous", language: language)) }
+            let pageNumber = page.formatted(.number.locale(L10n.locale))
+            Text(verbatim: L10n.text("Page \(pageNumber)", id: "shop.page.number", language: language))
+            if let read = selection.turn(to:page+1) { send(read,L10n.lookup("shop.page.next", language: language)) }
+            send(selection.read,L10n.lookup("shop.refresh", language: language))
         }
     }
 
     @ViewBuilder private func navigate(_ selection: ShopNativeSelection) -> some View {
         let key = selection.read.name
         DesktopPicker(title(key == "low" ? "variants" : key), selection: $selected, options: [
-            DesktopOption("", label("Choose…","请选择…"))
+            DesktopOption("", L10n.lookup("shop.choose", language: language))
         ] + NativeReportLabel.options(selection.rows))
         .accessibilityIdentifier("shop-select-" + key)
         if let row = selection.rows.first(where:{ $0.fieldID == selected }) {
             if ["variants","inventory","low"].contains(key) {
-                Text(verbatim:label("Inventory item #","库存项 #") + row.text("item"))
-                if !row.flag("tracked") { Text(label("Not tracked","未追踪")) }
+                Text(verbatim: L10n.text("Inventory item #\(row.text("item"))", id: "shop.itemNumber", language: language))
+                if !row.flag("tracked") { Text(L10n.lookup("shop.notTracked", language: language)) }
             }
             if key == "levels" {
-                let unknown = label("Unknown","未知")
-                let available = label("Available ","可售 ") + (row["available"]?.printable ?? unknown)
-                let onHand = label("On hand ","在手 ") + (row["onHand"]?.printable ?? unknown)
+                let unknown = L10n.lookup("shop.unknown", language: language)
+                let available = quantity(row["available"], fallback: unknown)
+                let onHand = quantity(row["onHand"], fallback: unknown)
                 NativeReportLine {
-                    Text(verbatim: available)
-                    Text(verbatim: onHand)
+                    Text(verbatim: L10n.text("Available \(available)", id: "shop.available", language: language))
+                    Text(verbatim: L10n.text("On hand \(onHand)", id: "shop.onHand", language: language))
                 }
             }
             if row["active"] == .bool(false) {
-                Text(label("Inactive location or stock level","地点或库存记录已停用"))
+                Text(L10n.lookup("shop.inactive", language: language))
             } else if let read = selection.open(row), access.allowed.contains(read.name) {
                 if read.name == "low" { threshold(row.fieldID) }
-                else { send(read,read.name == "variants" ? label("Show variants","查看变体") :
-                              label("Show stock by location","查看各地点库存")) }
+                else { send(read,read.name == "variants" ? L10n.lookup("shop.variants.show", language: language) :
+                              L10n.lookup("shop.stockByLocation.show", language: language)) }
             } else {
-                Text(label("Enable the next read for this account and area.","请在当前账号和领域中开启下一步所需的读取权限。"))
+                Text(L10n.lookup("shop.enableRead", language: language))
             }
         }
     }

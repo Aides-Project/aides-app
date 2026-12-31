@@ -29,8 +29,8 @@ struct ChatSidebarArea {
                     Image(systemName: "clock")
                         .desktopUIFont(.caption)
                         .foregroundStyle(palette.secondary.color)
-                        .accessibilityLabel(ccText("In progress", "进行中"))
-                        .help(ccText("In progress", "进行中"))
+                        .accessibilityLabel(L10n.text("In progress"))
+                        .help(L10n.text("In progress"))
                 }
                 if activity.pending > 0 {
                     Text(activity.pending, format: .number)
@@ -38,8 +38,8 @@ struct ChatSidebarArea {
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .foregroundStyle(palette.warning)
                         .background(palette.surface.color, in: .capsule)
-                        .accessibilityLabel(ccText("\(activity.pending) pending", "\(activity.pending) 项待处理"))
-                        .help(ccText("Needs attention", "待处理"))
+                        .accessibilityLabel(L10n.text("\(activity.pending) pending"))
+                        .help(L10n.text("Needs attention"))
                 }
             }
         }.accessibilityIdentifier("area-activity")
@@ -132,10 +132,9 @@ struct AreaSidebar: View {
         } message: { request in
             if request.current(in: area.workspace) {
                 Text(L10n.text("Assign \(request.projectName) and its chats to \(request.areaName)?") + "\n\n" +
-                     ccText("The Area’s instructions and component permissions will apply. You can’t move this project to another Area.",
-                            "该领域的指令和组件权限将适用。分配后无法将项目改到其他领域。"))
+                     L10n.text("The Area’s instructions and component permissions will apply. You can’t move this project to another Area."))
             } else {
-                Text(ccText("The project or workspace changed. Cancel and check again.", "项目或工作区已变化，请取消并重新核对。"))
+                Text(L10n.text("The project or workspace changed. Cancel and check again."))
             }
         }
     }

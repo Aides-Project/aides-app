@@ -6,7 +6,8 @@ import SwiftUI
 struct MetOptions: View {
     let selection: MetSelection
     let title: String
-    let department, chinese: Bool
+    let department: Bool
+    let language: AppLanguage
     @Binding var state: ComponentJSON
     @ViewState private var offset = 0
 
@@ -16,14 +17,13 @@ struct MetOptions: View {
     private var pageSize: Int { department ? 8 : 20 }
     private var start: Int { offset < rows.count ? offset : 0 }
     private var end: Int { min(rows.count, start + pageSize) }
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title).desktopUIFont(.headline)
             Text(verbatim: department ?
-                label("Choose a department, then search.", "选择部门后再搜索。") :
-                label("Choose an ID, then request the object details.", "选择编号后再查看作品详情。"))
+                L10n.text("Choose a department, then search.", language: language) :
+                L10n.text("Choose an ID, then request the object details.", language: language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             LazyVGrid(columns: [GridItem(.adaptive(minimum: department ? 220 : 126), alignment: .leading)],
                       alignment: .leading, spacing: 6) {
@@ -54,11 +54,13 @@ struct MetOptions: View {
             }
             if rows.count > pageSize {
                 HStack {
-                    Button(label("Previous IDs", "上组编号"), systemImage: "chevron.left") {
+                    Button(L10n.text("Previous IDs", language: language), systemImage: "chevron.backward") {
                         offset = max(0, start - pageSize)
                     }.disabled(start == 0)
-                    Text(verbatim: "\(start + 1)–\(end) / \(rows.count)").monospacedDigit()
-                    Button(label("More IDs", "下组编号"), systemImage: "chevron.right") {
+                    let format = IntegerFormatStyle<Int>(locale: language.resolved.locale)
+                    let range = (start + 1).formatted(format) + "–" + end.formatted(format)
+                    Text(verbatim: range + " / " + rows.count.formatted(format)).monospacedDigit()
+                    Button(L10n.text("More IDs", language: language), systemImage: "chevron.forward") {
                         offset = end
                     }.disabled(end == rows.count)
                 }.labelStyle(.iconOnly).buttonStyle(.desktopFlat)
@@ -72,19 +74,19 @@ struct MetOptions: View {
 struct MetComparisonPanel: View {
     let selection: MetSelection
     let candidate: MetChoices.Work?
-    let chinese: Bool
+    let language: AppLanguage
     private var works: [MetChoices.Work] { selection.choices.works }
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let candidate {
                 let included = works.contains { $0.id == candidate.id }
                 let full = works.count >= MetChoices.capacity
-                let title = included ? label("In comparison", "已加入比较") :
-                    (full ? label("Remove a work to add another", "移除一件作品后可继续添加") :
-                        label("Add to comparison", "加入比较"))
-                NativePanelFact(label("Object","作品"), candidate.title.isEmpty ? "#" + candidate.id : candidate.title)
+                let title = included ? L10n.text("In comparison", id: "component.met.inComparison", language: language) :
+                    (full ? L10n.text("Remove a work to add another", language: language) :
+                        L10n.text("Add to comparison", id: "component.met.add", language: language))
+                NativePanelFact(L10n.text("Object",
+                    id: "component.met.work", language: language), candidate.title.isEmpty ? "#" + candidate.id : candidate.title)
                 Button { selection.include(candidate) } label: {
                     Label(title, systemImage: included ? "checkmark" : "plus.circle")
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -96,18 +98,19 @@ struct MetComparisonPanel: View {
             }
             if !works.isEmpty {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: label("Compare works", "作品比较")).desktopUIFont(.headline)
-                    Text(verbatim: "\(works.count)/\(MetChoices.capacity)").monospacedDigit()
+                    Text(verbatim: L10n.text("Compare works", language: language)).desktopUIFont(.headline)
+                    let format = IntegerFormatStyle<Int>(locale: language.resolved.locale)
+                    Text(verbatim: works.count.formatted(format) + "/" + MetChoices.capacity.formatted(format))
+                        .monospacedDigit()
                 }
-                Text(verbatim: label("Temporary metadata from The Met. Rights are as recorded at retrieval. Check the work again before using an image.",
-                    "仅在此页临时比较大都会艺术博物馆的元数据。权利状态以抓取时为准，使用图像前请重新查看原作。"))
+                Text(verbatim: L10n.text("Temporary metadata from The Met. Rights are as recorded at retrieval. Check the work again before using an image.", language: language))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 234), alignment: .topLeading)],
                           alignment: .leading, spacing: 12) {
                     ForEach(works) { work in card(work) }
                 }
-                Button(label("Clear comparison", "清空比较")) { selection.remove(nil) }
+                Button(L10n.text("Clear comparison", id: "component.met.clear", language: language)) { selection.remove(nil) }
                     .buttonStyle(.desktopFlat).accessibilityIdentifier("met-compare-clear")
             }
         }
@@ -118,21 +121,22 @@ struct MetComparisonPanel: View {
         VStack(alignment: .leading, spacing: 7) {
             Text(verbatim: work.title.isEmpty ? "#" + work.id : work.title)
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
-            if !work.title.isEmpty { NativePanelFact(label("Object ID","作品编号"), work.id) }
-            NativePanelFact(label("Accession","藏品编号"), work.accession)
-            Button(label("Remove from comparison", "从比较中移除")) { selection.remove(work.id) }
+            if !work.title.isEmpty { NativePanelFact(L10n.text("Object ID", id: "component.met.objectID", language: language), work.id) }
+            NativePanelFact(L10n.text("Accession", id: "component.met.accession", language: language), work.accession)
+            Button(L10n.text("Remove from comparison", id: "component.met.remove", language: language)) { selection.remove(work.id) }
                 .buttonStyle(.desktopFlat).accessibilityValue("#" + work.id)
                 .accessibilityIdentifier("met-remove-" + work.id)
-            field(label("Artist", "作者"), work.artist)
-            field(label("Date", "年代"), work.date)
-            field(label("Medium", "材质与技法"), work.medium)
-            field(label("Dimensions", "尺寸"), work.size)
-            field(label("Image at retrieval", "抓取时图像状态"),
-                  work.wasOpen ? label("Open access (CC0)", "开放图像（CC0）") : label("Metadata only", "仅元数据"))
-            if !work.notice.isEmpty { field(label("Rights", "权利说明"), work.notice) }
-            DisclosureGroup(label("Source and dates", "来源与时间")) {
-                field(label("Retrieved", "抓取时间"), work.fetched)
-                field(label("Revision", "修订时间"), work.revision)
+            field(L10n.text("Artist", id: "component.met.artist", language: language), work.artist)
+            field(L10n.text("Date", id: "component.met.date", language: language), work.date)
+            field(L10n.text("Medium", id: "component.met.medium", language: language), work.medium)
+            field(L10n.text("Dimensions", id: "component.met.dimensions", language: language), work.size)
+            field(L10n.text("Image at retrieval", language: language),
+                  work.wasOpen ? L10n.text("Open access (CC0)", id: "component.met.openAccess", language: language)
+                      : L10n.text("Metadata only", language: language))
+            if !work.notice.isEmpty { field(L10n.text("Rights", id: "component.met.rights", language: language), work.notice) }
+            DisclosureGroup(L10n.text("Source and dates", language: language)) {
+                field(L10n.text("Retrieved", id: "component.met.retrieved", language: language), work.fetched)
+                field(L10n.text("Revision", id: "component.met.revisionDate", language: language), work.revision)
                 Text(verbatim: work.citation).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }

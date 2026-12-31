@@ -40,20 +40,20 @@ struct AreaDataScope: Equatable {
 enum AreaDataReview {
     static func field(_ label: String, _ value: String) -> String {
         let singleLine = value.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return label + ccText(": ", "：") + singleLine
+        return label + L10n.text(": ") + singleLine
     }
 
     static func target(area: String, dataset: ComponentJSON, host: String) -> [String] {
         [field(L10n.text("Workspace host"), host),
          field(L10n.text("Area"), area),
          field(L10n.text("Dataset"), dataset.fieldName),
-         field(ccText("Dataset ID", "数据集 ID"), dataset.fieldID)]
+         field(L10n.text("Dataset ID"), dataset.fieldID)]
     }
 
     static func manager(_ item: ComponentJSON) -> [String] {
         let origin = item.isOfficial ? L10n.text("Official") :
             (item.text("source") == "local" ? L10n.text("Local") : L10n.text("Community"))
-        var lines = [field(ccText("New manager", "新管理组件"), item["manifest"]?.fieldName ?? item.componentName)]
+        var lines = [field(L10n.text("New manager"), item["manifest"]?.fieldName ?? item.componentName)]
         if let version = item["manifest"]?["version"]?.stringValue {
             lines.append(field(L10n.text("Version"), version))
         }

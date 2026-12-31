@@ -9,8 +9,8 @@ extension WorkspaceSourceKind {
         case .record: L10n.text("Record")
         case .rule: L10n.text("Rule")
         case .run: L10n.text("Run")
-        case .document: ccText("Imported copy", "导入副本")
-        case .file: ccText("Original file", "原始文件")
+        case .document: L10n.text("Imported copy")
+        case .file: L10n.text("Original file", id: "workspaceLookupPreview.originalFile")
         case .external: L10n.text("Connected service")
         }
     }
@@ -41,8 +41,8 @@ extension WorkspaceSource {
         var title = kind.lookupTitle
         if kind == .message {
             switch messageAuthor {
-            case .user: title = ccText("User message", "用户消息")
-            case .assistant: title = ccText("Assistant reply", "助手回复")
+            case .user: title = L10n.text("User message")
+            case .assistant: title = L10n.text("Assistant reply")
             default: break
             }
             if let chronological, let index = chronological.firstIndex(of: self) {
@@ -139,7 +139,7 @@ extension WorkspaceLookup {
         let code = others.contains { $0.id.uuidString.hasPrefix(prefix) } ? item.id.uuidString : String(prefix)
         if let last = item.messages.last?.createdAt {
             let stamp = last.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale))
-            return ccText("\(title), last message \(stamp) (\(code))", "\(title)，最后一条消息 \(stamp)（\(code)）")
+            return L10n.text("\(title), last message \(stamp) (\(code))")
         }
         return "\(title) (\(code))"
     }
@@ -205,8 +205,7 @@ struct WorkspaceLookupActions: View {
                 } else if choice == nil {
                     if source.kind == .message, let prior = workspace.turnSelections[draft.id]?.workspaceSources,
                        prior.count >= WorkspaceLookup.maximumSources {
-                        Text(ccText("You’ve selected 8 messages. Remove one in the chat to choose another.",
-                                    "已选 8 条消息。请在对话中移除一条后再选。"))
+                        Text(L10n.text("You’ve selected 8 messages. Remove one in the chat to choose another."))
                     } else {
                         Text(L10n.text("Clear this workspace reference and search again."))
                     }
@@ -217,18 +216,16 @@ struct WorkspaceLookupActions: View {
                         Label(model.localPickerName, systemImage: target.route.kind.isLocal ? workspace.serverDeviceSymbol : "cloud")
                         if !target.route.kind.isLocal {
                             Text(verbatim: workspace.state.billingLabel(for: model))
-                            Text(ccText("Sending may share this reference with the cloud model.",
-                                        "发送消息时，云端模型可能收到此引用的内容。"))
+                            Text(L10n.text("Sending may share this reference with the cloud model."))
                         }
                     }.desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if workspace.offersChange(hit: hit, target: target, options: options) {
-                        Button(ccText("Request change…", "请求更改…")) {
+                        Button(L10n.text("Request change…")) {
                             guard current(), workspace.offersChange(hit: hit, target: target, options: options) else { return }
                             editing = true
                         }.accessibilityIdentifier("area-change-start")
                     } else if WorkspaceLookup.isCrossAreaResource(source, from: target.area) {
-                        Text(ccText("You can only reference this item here. To make changes, go to its Area.",
-                                    "这里只能引用。要更改内容，请前往来源所在的领域。"))
+                        Text(L10n.text("You can only reference this item here. To make changes, go to its Area."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("workspace-reference-only")
@@ -239,22 +236,21 @@ struct WorkspaceLookupActions: View {
                         Text(verbatim: source.lookupLabel(in: workspace.state, chronological: ordered))
                             .desktopUIFont(.callout)
                         if ordered != nil {
-                            Text(ccText("Numbered in original chat order.", "按原对话中的先后顺序编号。"))
+                            Text(L10n.text("Numbered in original chat order."))
                                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                         }
                         if selected {
-                            Text(ccText("Already selected for this turn.", "本次已选用这条消息。"))
+                            Text(L10n.text("Already selected for this turn."))
                             Button(L10n.text("Done"), action: close)
                         } else {
                             referenceButton
                             if picks.count < WorkspaceLookup.maximumSources {
-                                Button(ccText("Add and keep selecting", "加入并继续选择")) {
+                                Button(L10n.text("Add and keep selecting")) {
                                     addReference(keepingOpen: true)
                                 }.accessibilityIdentifier("workspace-reference-next")
                             }
                         }
-                        Text(ccText("Choose up to 8 messages from one chat for this turn. Long messages may be excerpted.",
-                                    "本次可从同一对话选用最多 8 条消息。较长的消息可能只使用节选。"))
+                        Text(L10n.text("Choose up to 8 messages from one chat for this turn. Long messages may be excerpted."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     } else {
                         referenceButton

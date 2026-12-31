@@ -74,14 +74,31 @@ struct ChatLaTeXTests {
 
     @Test func semanticSpeech() throws {
         let expression = try #require(ChatLaTeX(#"\bar x=\frac{\sum\limits_1^n\|\vec{v}\|}{|x|}"#))
-        let en = expression.spoken(chinese: false)
-        let zh = expression.spoken(chinese: true)
+        let en = expression.spoken(language: .english)
+        let zh = expression.spoken(language: .simplifiedChinese)
         for word in ["mean", "numerator", "lower limit", "upper limit", "norm", "vector", "denominator", "absolute value"] {
             #expect(en.contains(word))
         }
         for word in ["均值", "分子", "下限", "上限", "范数", "向量", "分母", "绝对值"] {
             #expect(zh.contains(word))
         }
+    }
+
+    @Test func spokenTemplatesPreserveLiteralsAndFormulaStructure() throws {
+        let fraction = try #require(ChatLaTeX(#"\frac{\text{[[2]] 50%}}{\text{math.plus}}"#))
+        #expect(fraction.spoken(language: .english) == "fraction, numerator [[2]] 50%, denominator math.plus, end fraction")
+        #expect(fraction.spoken(language: .simplifiedChinese) == "分式，分子 [[2]] 50%，分母 math.plus，分式结束")
+        #expect(fraction.alternative == "([[2]] 50%) / (math.plus)")
+
+        let matrix = try #require(ChatLaTeX(#"\begin{matrix}a&b\\c&d\end{matrix}"#))
+        #expect(matrix.spoken(language: .english) == "matrix a, b, next row c, d")
+        #expect(matrix.spoken(language: .simplifiedChinese) == "矩阵 a, b；下一行 c, d")
+        let signs = try #require(ChatLaTeX("-a-b"))
+        #expect(signs.spoken(language: .english) == "negative a minus b")
+        #expect(signs.spoken(language: .simplifiedChinese) == "负 a 减 b")
+        let indices = try #require(ChatLaTeX("x_i^2"))
+        #expect(indices.spoken(language: .english) == "x subscript i, superscript 2,")
+        #expect(indices.spoken(language: .simplifiedChinese) == "x 下标 i, 上标 2,")
     }
 
     @Test func rejectsMalformedAndOverBudgetExpressions() {

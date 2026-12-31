@@ -27,10 +27,10 @@ struct ComponentFeatureGrouping {
 
         fileprivate static func title(for kind: String) -> String? {
             switch kind {
-            case "connector": ccText("Connectors", "连接器")
-            case "skill": ccText("Skills", "技能")
-            case "view": ccText("Views", "视图")
-            case "widget": ccText("Widgets", "小组件")
+            case "connector": L10n.text("Connectors")
+            case "skill": L10n.text("Skills")
+            case "view": L10n.text("Views", id: "componentFeatureGroups.views")
+            case "widget": L10n.text("Widgets")
             default: nil
             }
         }
@@ -91,9 +91,9 @@ struct ComponentFeatureGrouping {
         if !groups.isEmpty || unsupported {
             emptyMessage = nil
         } else if entries.isEmpty {
-            emptyMessage = ccText("No features to configure.", "没有需要配置的功能。")
+            emptyMessage = L10n.text("No features to configure.")
         } else {
-            emptyMessage = ccText("No matching features", "没有匹配的功能")
+            emptyMessage = L10n.text("No matching features")
         }
     }
 }
@@ -123,8 +123,7 @@ struct ComponentFeatureGroups<Content: View>: View {
         let projection = ComponentFeatureGrouping(item: item, rows: rows, query: query)
         VStack(alignment: .leading, spacing: 0) {
             if projection.hasUnsupportedRows {
-                Text(verbatim: ccText("Some features could not be verified. Reload or update Aides on both devices.",
-                                      "部分功能无法核实。请重新载入或更新两端的 Aides。"))
+                Text(verbatim: L10n.text("Some features could not be verified. Reload or update Aides on both devices."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .padding(.bottom, projection.groups.isEmpty ? 0 : 12)
             }

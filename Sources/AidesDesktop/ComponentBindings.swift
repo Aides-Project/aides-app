@@ -49,12 +49,12 @@ struct ComponentEntrySettings: View {
     private var connector: ComponentJSON? { kind == "connector" ? item["connectors"]?[entry.fieldID] : nil }
     var disclosureTitle: String? {
         let manages = client.canUseComponents(for: item) && client.project == nil && !item.isRetiredInstallation
-        if kind == "connector" && (manages || !bound.isEmpty) { return ccText("Sources", "来源") }
+        if kind == "connector" && (manages || !bound.isEmpty) { return L10n.text("Sources") }
         let previewOnly = VercelBinding.previewOnly(item, kind: kind)
         if !bound.isEmpty || draft.dirty || draft.creating || (manages && !previewOnly && hasDependency) {
-            return ccText("Setup", "配置")
+            return L10n.text("Setup")
         }
-        if !entry.text("description").isEmpty || previewOnly || manages { return ccText("Details", "详情") }
+        if !entry.text("description").isEmpty || previewOnly || manages { return L10n.text("Details") }
         return nil
     }
 
@@ -92,7 +92,7 @@ struct ComponentEntrySettings: View {
                 } else if !VercelBinding.previewOnly(item, kind: kind) && (bound.isEmpty || kind != "skill") {
                     if hasDependency { advanced }
                     else if bound.isEmpty {
-                        Text(ccText("Set up the required source first.", "请先设置所需来源。"))
+                        Text(L10n.text("Set up the required source first."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                 }
@@ -141,8 +141,7 @@ struct ComponentEntrySettings: View {
             }
             .accessibilityIdentifier("component-connect-" + item.fieldID + "-" + id)
         } else if actions.needsVerification {
-            Text(ccText("Could not verify account access. Reload before choosing a source.",
-                        "无法核实账户权限，请重新载入后再选择来源。"))
+            Text(L10n.text("Could not verify account access. Reload before choosing a source."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
         } else if connector == nil {
             Text(L10n.text("Unavailable")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -162,8 +161,8 @@ struct ComponentEntrySettings: View {
         let selectable = actions.selectable.contains(row.fieldID)
         let label: String
         if status != .active { label = status.label(issue: client.credentialIssue(row.fieldID)) }
-        else if !selectable { label = ccText("This account lacks the required access.", "此账户缺少所需权限。") }
-        else { label = ccText("Connected, not yet in use in this Area", "账户已连接，此领域尚未使用") }
+        else if !selectable { label = L10n.text("This account lacks the required access.") }
+        else { label = L10n.text("Connected, not yet in use in this Area") }
         return VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: client.sourceAccountTitle(row, in: actions.connections))
                 .fixedSize(horizontal: false, vertical: true)
@@ -181,7 +180,7 @@ struct ComponentEntrySettings: View {
                 .disabled(!workspace.isConnected || workspace.hasPendingTransition)
                 .accessibilityIdentifier("component-connected-" + connection.uuidString)
             } else if !selectable {
-                Text(ccText("Review this connection in Settings → Accounts.", "请在「设置」的「账户」中检查此连接。"))
+                Text(L10n.text("Review this connection in Settings → Accounts."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
@@ -231,16 +230,15 @@ struct ComponentEntrySettings: View {
                         Button(L10n.text("Edit…")) { edit(binding) }
                             .accessibilityIdentifier("edit-binding-" + binding.fieldID)
                     } else if let shutdown = RetiredBindingShutdown(client: client, item: item, binding: binding, revision: revision) {
-                        Button(ccText("Turn off…", "关闭…"), role: .destructive) {
+                        Button(L10n.text("Turn off…"), role: .destructive) {
                             let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
                             let warning = ComponentActivationReceiptImpact.notice(binding: binding, item: item, client: client, pending: pending)
                             let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
                                            binding.fieldID, warning ?? "", L10n.text("Your data stays in the workspace."),
-                                           ccText("If you turn off this configuration, you can’t turn it back on.",
-                                                  "关闭后，无法重新启用此配置。")]
-                            confirmation = ComponentConfirmation(title: ccText("Turn off this configuration?", "关闭此配置？"),
+                                           L10n.text("If you turn off this configuration, you can’t turn it back on.")]
+                            confirmation = ComponentConfirmation(title: L10n.text("Turn off this configuration?"),
                                 summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
-                                button: ccText("Turn off", "关闭"), destructive: true) {
+                                button: L10n.text("Turn off", id: "componentBindings.turnOff"), destructive: true) {
                                 try await shutdown.perform()
                             }
                         }
@@ -249,16 +247,14 @@ struct ComponentEntrySettings: View {
                     if RSSBinding.matches(connector), RSSBinding.source(binding) != nil {
                         RSSUnsubscribe(client: client, connector: binding, error: $error)
                     } else {
-                        Button(ccText("Remove setup…", "移除此配置…"), role: .destructive) {
+                        Button(L10n.text("Remove setup…"), role: .destructive) {
                             let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
                             let warning = ComponentActivationReceiptImpact.notice(binding: binding, item: item, client: client, pending: pending)
                             let summary = [area, item.trustedPackageLabel, client.entryTitle(binding, localized: false), source,
-                                           binding.fieldID, ccText("Only this setup will be removed. Features that depend on it may stop working.",
-                                                                   "只移除此配置。依赖它的功能可能停止工作。"),
+                                           binding.fieldID, L10n.text("Only this setup will be removed. Features that depend on it may stop working."),
                                            warning ?? "", L10n.text("Your data stays in the workspace."),
-                                           item.isRetiredInstallation ? ccText("If you remove this configuration, you can’t link it again.",
-                                                                               "移除后，无法重新绑定此配置。") : ""]
-                            confirmation = ComponentConfirmation(title: ccText("Remove this setup?", "移除此配置？"),
+                                           item.isRetiredInstallation ? L10n.text("If you remove this configuration, you can’t link it again.") : ""]
+                            confirmation = ComponentConfirmation(title: L10n.text("Remove this setup?"),
                                 summary: summary.filter { !$0.isEmpty }.joined(separator: "\n"),
                                 button: L10n.text("Remove"), destructive: true) {
                                 try await client.change("remove", ["binding": .string(binding.fieldID)], at: revision)
@@ -271,7 +267,7 @@ struct ComponentEntrySettings: View {
     }
 
     @ViewBuilder private var advanced: some View {
-        let label = kind == "connector" ? (bound.isEmpty ? ccText("Choose source…", "选择来源…") :
+        let label = kind == "connector" ? (bound.isEmpty ? L10n.text("Choose source…") :
             L10n.text("Add another source…")) : L10n.text("Add…")
         Button(label) { edit(nil) }
             .accessibilityIdentifier("add-binding-" + item.fieldID + "-" + kind + "-" + entry.fieldID)
@@ -280,10 +276,10 @@ struct ComponentEntrySettings: View {
                 newCollection(schemas).disabled(draft.creating)
             } else {
                 if let newDatasetID = draft.dataset, let saved = client.datasets.first(where: { $0.fieldID == newDatasetID }) {
-                    Text(verbatim: ccText("Created “\(saved.fieldName)” in Area data.", "已在领域数据中新建“\(saved.fieldName)”。"))
+                    Text(verbatim: L10n.text("Created “\(saved.fieldName)” in Area data."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                 }
-                Button(ccText("New collection", "新建集合")) {
+                Button(L10n.text("New collection", id: "componentBindings.newCollection")) {
                     draft.dataset = nil
                     draft.collection.begin()
                     editingCollection = true
@@ -329,8 +325,7 @@ struct ComponentEntrySettings: View {
             Button(L10n.text("Remove copy"), role: .destructive) {
                 guard let id = UUID(uuidString: doc.fieldID) else { return }
                 confirmation = ComponentConfirmation(title: L10n.text("Remove copy?"),
-                    summary: [doc.fieldName, ccText("This removes the workspace copy. The original file stays in place.",
-                                                  "只移除工作区内的副本，原文件不受影响。")].joined(separator: "\n"), button: L10n.text("Remove"), destructive: true) {
+                    summary: [doc.fieldName, L10n.text("This removes the workspace copy. The original file stays in place.")].joined(separator: "\n"), button: L10n.text("Remove"), destructive: true) {
                     try await libraryEdit(.deleteDocument(id))
                 }
             }
@@ -949,14 +944,14 @@ struct ComponentBindingEditor: View {
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
                         if hostRestricted {
-                            Text(verbatim: ccText("Your draft has not been saved. ", "草稿尚未保存。") + ComponentClient.hostUpdateHint)
+                            Text(verbatim: L10n.text("Your draft has not been saved. ") + ComponentClient.hostUpdateHint)
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         } else if scopeChanged {
                             Text(L10n.text("The configuration changed on another device. Your draft is still here. Review the current settings before making a new edit."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                         }
                         if invalidConfiguration {
-                            Text(ccText("Check required fields and values in Configuration.", "请检查「配置」中的必填项和输入值。"))
+                            Text(L10n.text("Check required fields and values in Configuration."))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -1003,7 +998,7 @@ struct ComponentBindingEditor: View {
             SettingsActions(alignment: .trailing) {
                 Button(L10n.text("Cancel"), action: cancel)
                     .accessibilityIdentifier("component-binding-cancel")
-                Button(activation == nil ? L10n.text("Save") : ccText("Review access", "复核访问权限")) { reviewOrSave() }
+                Button(activation == nil ? L10n.text("Save") : L10n.text("Review access", id: "componentBindings.reviewAccess")) { reviewOrSave() }
                     .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("component-binding-save")
                     .disabled(scopeChanged || draft.value.text("name").trimmed.isEmpty ||
@@ -1058,7 +1053,7 @@ struct ComponentBindingEditor: View {
             guard let activation, selected, gitAccess else { return }
             put("operations", .array(activation.requested.subtracting(switchedOff).sorted().map(ComponentJSON.string)))
         }
-        .alert(ccText("Check results before saving", "保存前请核对操作结果"), isPresented: Binding(
+        .alert(L10n.text("Check results before saving"), isPresented: Binding(
             get: { impactReview != nil }, set: { if !$0 { impactReview = nil } }), presenting: impactReview) { review in
             Button(L10n.text("Save")) {
                 guard review.value == draft.value, review.epoch == client.epoch,
@@ -1115,8 +1110,7 @@ struct ComponentBindingEditor: View {
             Button(L10n.text("Keep editing"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role: .destructive) { if !savingOrChecking { leave() } }
         } message: {
-            Text(ccText("Your unsaved setup and access choices will be discarded.",
-                        "将放弃尚未保存的配置和授权选择。"))
+            Text(L10n.text("Your unsaved setup and access choices will be discarded."))
         }
     }
 
@@ -1163,8 +1157,7 @@ struct ComponentBindingEditor: View {
                 VStack(alignment: .leading, spacing: 8) {
                     link("connector", L10n.text("Connector"), dependencies)
                     if let values = draft.value["configuration"]?.objectValue, !values.isEmpty {
-                        ComponentSettingText(ccText("Changing the connector clears these settings.",
-                                                    "更换连接器会清空当前配置。"), .detail)
+                        ComponentSettingText(L10n.text("Changing the connector clears these settings."), .detail)
                     }
                     if missing {
                         if kind == "widget", MailWidget(entry:entry,package:item) != nil {
@@ -1275,8 +1268,7 @@ struct ComponentBindingEditor: View {
             if offersFilePicker {
                 VStack(alignment: .leading, spacing: 6) {
                     if officeOutput, storageRoles == ["output"] {
-                        Text(ccText("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use.",
-                                    "如需导出副本，请选择输出文件夹并启用导出。设置完成后，在来源数据用途里允许保存副本。"))
+                        Text(L10n.text("To export a copy, choose an output folder and enable export. After setup, allow storage under Source data use."))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
                     }
                     if serviceResources?.profile == "immich", storageRoles?.isEmpty == false {
@@ -1330,10 +1322,10 @@ struct ComponentBindingEditor: View {
                     (selectedAccount != nil || !serviceResources.resourceOperations.isDisjoint(with:serviceResources.permitted(nil))) {
                     if let list = serviceResources.discoveryOnly(draft.value, account: selectedAccount) {
                         let title = switch list {
-                        case "organisations": ccText("Enable only the organisation list", "仅启用组织列表")
-                        case "blogs": ccText("Enable only the blog list", "仅启用博客列表")
-                        case "sites": ccText("Enable only the site list", "仅启用站点列表")
-                        default: ccText("Enable only the property list", "仅启用属性列表")
+                        case "organisations": L10n.text("Enable only the organisation list")
+                        case "blogs": L10n.text("Enable only the blog list")
+                        case "sites": L10n.text("Enable only the site list")
+                        default: L10n.text("Enable only the property list")
                         }
                         VStack(alignment: .leading, spacing: 6) {
                             Button(title) {
@@ -1345,14 +1337,11 @@ struct ComponentBindingEditor: View {
                             .accessibilityIdentifier("service-list-only-" + entry.fieldID)
                             let guidance = switch list {
                             case "organisations":
-                                ccText("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.",
-                                       "保存后打开组织列表，再回到这里为选定租户授权发票或报表。")
+                                L10n.text("Save, open Organisations, then return here to allow invoices or reports for the selected tenant.")
                             case "blogs":
-                                ccText("Save and open the blog list to find the ID. Return here to choose a blog and its permitted actions.",
-                                       "保存后打开博客列表查找 ID，再回到这里选择博客和允许的操作。")
+                                L10n.text("Save and open the blog list to find the ID. Return here to choose a blog and its permitted actions.")
                             default:
-                                ccText("Save and open the list to find the identifier. Return here to allow reports for that resource.",
-                                       "保存后打开列表查找标识，再回到这里授权该资源的报表。")
+                                L10n.text("Save and open the list to find the identifier. Return here to allow reports for that resource.")
                             }
                             Text(guidance)
                                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -1428,8 +1417,7 @@ struct ComponentBindingEditor: View {
         Section {
             let allowed = additionalScope?.allowed ?? permitted
             if missingSource {
-                Text(ccText("Pending access. Choose a source and check the required permissions and actions.",
-                            "待授权。请选择来源，核对所需权限和前置操作。"))
+                Text(L10n.text("Pending access. Choose a source and check the required permissions and actions."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
             }
             if vercel && selectedAccount != nil && VercelTarget.selection(draft.value) != nil && invalidAccountSelection {
@@ -1555,7 +1543,7 @@ struct ComponentBindingEditor: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if key == "connection", let selected {
-                DisclosureGroup(ccText("Account permissions", "账户权限")) {
+                DisclosureGroup(L10n.text("Account permissions")) {
                     Text(verbatim: selected.accountDetail).desktopUIFont(.callout).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }

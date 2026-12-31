@@ -74,23 +74,23 @@ struct ScheduleEditorClock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if draft.failed {
-                Text(ccText("Check the time zone before authorizing this schedule.", "授权前请重新核对这条任务的时区。"))
+                Text(L10n.text("Check the time zone before authorizing this schedule."))
                     .foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { draft = reset(); generation += 1 }
             } else if let id = draft.zoneID {
-                SettingsDetail(ccText("Schedule time zone", "规则时区"), value: id)
+                SettingsDetail(L10n.text("Schedule time zone"), value: id)
                 if draft.fromProfile {
-                    Text(ccText("Workspace default", "工作区默认时区")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Workspace default")).foregroundStyle(DesktopSecondary())
                 }
-                SettingsField(ccText("Time", "时间")) {
+                SettingsField(L10n.text("Time")) {
                     DatePicker(id, selection: $draft.time, displayedComponents: .hourAndMinute)
                         .environment(\.timeZone, .gmt).labelsHidden()
                         .accessibilityIdentifier("schedule-civil-time")
                 }
             } else { ProgressView().controlSize(.small) }
             SettingsActions(alignment: .leading) {
-                Button(ccText("Change time zone", "更改时区")) { changing.toggle() }
-                Button(ccText("Use this Mac’s time zone", "仅这条使用本机时区")) {
+                Button(L10n.text("Change time zone")) { changing.toggle() }
+                Button(L10n.text("Use this Mac’s time zone")) {
                     draft.select(device.identifier)
                     changing = false
                 }.accessibilityIdentifier("schedule-device-zone")
@@ -98,8 +98,7 @@ struct ScheduleEditorClock: View {
             if changing {
                 ScheduleZoneChoice(selected: draft.zoneID ?? "") { id in draft.select(id); changing = false }
             }
-            Text(ccText("Only this schedule will use this choice. Its component may also use it to determine dates.",
-                        "此选择只用于这条任务。组件也可能按此时区判断日期。"))
+            Text(L10n.text("Only this schedule will use this choice. Its component may also use it to determine dates."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
         .task(id: generation) {

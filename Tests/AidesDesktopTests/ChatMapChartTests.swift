@@ -83,7 +83,7 @@ struct ChatMapChartTests {
                 let chart = try trip(kind)
                 let context = ChatChartContext(chart: chart, visibleIndices: [1, 3, 4],
                                                selection: .constant(nil), zoom: .constant(1), resetID: 0,
-                                               isExpanded: false, chinese: dark)
+                                               isExpanded: false, language: dark ? .simplifiedChinese : .english)
                 let graphic = ChatMapChart(context: context).frame(width: dark ? 250 : 600)
                     .environment(\.colorScheme, dark ? .dark : .light)
                     .environment(\.desktopTypography, DesktopTypography(ui: dark ? 20 : 13))
@@ -105,7 +105,7 @@ struct ChatMapChartTests {
         let chart = try ChatChart(kind: .route, title: "Many points", sample: true, points: points)
         let context = ChatChartContext(chart: chart, visibleIndices: Array(points.indices),
                                        selection: .constant(2590), zoom: .constant(1), resetID: 0,
-                                       isExpanded: false, chinese: false)
+                                       isExpanded: false, language: .english)
         let image = ImageRenderer(content: ChatMapChart(context: context).frame(width: 480)).cgImage
         #expect(image?.width == 480)
     }
@@ -120,7 +120,7 @@ struct ChatMapChartTests {
 
         var body: some View {
             let context = ChatChartContext(chart: chart, visibleIndices: [1, 3, 4], selection: $selection.value,
-                                           zoom: .constant(1), resetID: 0, isExpanded: false, chinese: false)
+                                           zoom: .constant(1), resetID: 0, isExpanded: false, language: .english)
             ChatMapChart(context: context).frame(width: 600)
         }
     }

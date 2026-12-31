@@ -16,15 +16,14 @@ struct ChatAgentProgress: View {
 
     static func choice(_ count: Int) -> String {
         switch count {
-        case 1: ccText("Analyze with one agent", "使用一位助手分析")
+        case 1: L10n.text("Analyze with one agent")
         case 2: L10n.text("Analyze with two agents")
-        default: ccText("Analyze with \(count) agents", "使用 \(count) 位助手分别分析")
+        default: L10n.text("Analyze with \(count) agents")
         }
     }
 
     static func summary(_ succeeded: Int, total: Int = 2) -> String {
-        let unit = total == 1 ? "document analysis" : "document analyses"
-        return ccText("\(succeeded) of \(total) \(unit) completed", "已完成 \(succeeded) / \(total) 项文档分析")
+        return L10n.plural("chatAgentProgress.completed", count: total, values: [succeeded.formatted(.number.locale(L10n.locale))])
     }
 
     static func summary(of workers: [AnalysisWorkerProgress]) -> String {
@@ -34,21 +33,21 @@ struct ChatAgentProgress: View {
             let affected = workers.filter { $0.stage == stage }.count
             guard affected > 0 else { continue }
             switch stage {
-            case .failed: status.append(ccText("\(affected) failed", "\(affected) 项失败"))
-            case .timedOut: status.append(ccText("\(affected) timed out", "\(affected) 项超时"))
-            case .cancelled: status.append(ccText("\(affected) cancelled", "\(affected) 项已取消"))
+            case .failed: status.append(L10n.text("\(affected) failed"))
+            case .timedOut: status.append(L10n.text("\(affected) timed out"))
+            case .cancelled: status.append(L10n.text("\(affected) cancelled"))
             default: break
             }
         }
-        return status.joined(separator: ccText(", ", "，"))
+        return status.joined(separator: L10n.text(", ", id: "summary.separator"))
     }
 
     static func title(_ worker: AnalysisWorkerProgress) -> String {
         let n = worker.ordinal
         switch worker.assignment {
-        case .tableReview: return ccText("Document \(n) — Data review", "文档 \(n)　数据复核")
-        case .textReview: return ccText("Document \(n) — Passage review", "文档 \(n)　段落核对")
-        case .documentReview, nil: return ccText("Document \(n) — Evidence review", "文档 \(n)　资料核对")
+        case .tableReview: return L10n.text("Document \(n) — Data review")
+        case .textReview: return L10n.text("Document \(n) — Passage review")
+        case .documentReview, nil: return L10n.text("Document \(n) — Evidence review")
         }
     }
 
@@ -86,9 +85,9 @@ private struct AgentAnalysisRow: View {
         case .queued: L10n.text("Queued")
         case .analyzing: L10n.text("Analyzing one document")
         case .completed: L10n.text("Analysis ready")
-        case .failed: ccText("Analysis failed", "分析失败")
+        case .failed: L10n.text("Analysis failed")
         case .timedOut: L10n.text("Analysis timed out")
-        case .cancelled: ccText("Analysis cancelled", "分析已取消")
+        case .cancelled: L10n.text("Analysis cancelled")
         }
     }
 

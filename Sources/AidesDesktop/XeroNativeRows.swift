@@ -3,57 +3,61 @@ import SwiftUI
 
 struct XeroNativeRows: View {
     let result: XeroNativeResult
-    let chinese: Bool
+    let language: AppLanguage
     let allowed: Set<String>
     let perform: (XeroNativeRequest) -> Void
     let useWeek: () -> Void
 
-    private func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
-
     private var status: String {
         switch result.status {
         case "ok":
-            return result.next == nil ? text("Complete","完整") : text("More pages available","还有下一页")
-        case "empty": return text("No matching records","没有符合条件的记录")
+            return result.next == nil
+                ? L10n.text("Complete", id: "xero.result.complete", language: language)
+                : L10n.text("More pages available", language: language)
+        case "empty": return L10n.text("No matching records", language: language)
         case "partial" where result.operation == "organisations":
-            return text("Incomplete list. Reload organisations before reviewing access.","组织列表不完整，请重新载入后再复核访问权限。")
+            return L10n.text("Incomplete list. Reload organisations before reviewing access.", language: language)
         case "partial" where result.operation == "week":
-            return text("Incomplete results. The bill count is unknown.", "结果不完整，应付笔数未知。")
-        case "partial": return text("Incomplete. Narrow the period before relying on totals.","结果不完整。请缩短查询期间后再核对汇总。")
+            return L10n.text("Incomplete results. The bill count is unknown.", language: language)
+        case "partial": return L10n.text("Incomplete. Narrow the period before relying on totals.", language: language)
         case "forbidden":
             if result.operation == "profit" {
-                return text("Report access denied. Check your Xero role and report permission. Approved invoices remain available.",
-                            "报表访问被拒绝。请核对 Xero 角色和报表权限。仍可查看已授权的发票。")
+                return L10n.text("Report access denied. Check your Xero role and report permission. Approved invoices remain available.", language: language)
             }
-            return text("Access denied. Check the organisation and permitted actions.","访问被拒绝。请核对组织和获准操作。")
+            return L10n.text("Access denied. Check the organisation and permitted actions.", language: language)
         case "rateLimited":
-            guard let delay = result.value["retryAfter"]?.intValue else { return text("Rate limited. Retry later.","已限流。请稍后重试。") }
-            return text("Rate limited. Retry in \(delay) seconds.","已限流。请在 \(delay) 秒后重试。")
-        case "offline": return text("Offline. Reconnect and retry.","已离线。请恢复连接后重试。")
+            guard let delay = result.value["retryAfter"]?.intValue else { return L10n.text("Rate limited. Retry later.", language: language) }
+            return L10n.plural("xero.rateLimit.retry", count: delay, language: language)
+        case "offline": return L10n.text("Offline. Reconnect and retry.", language: language)
         case "disconnected":
-            return text("Organisation disconnected. Reconnect under Settings → Accounts, then reload organisations.",
-                        "组织已断开。请在设置 → 账户中重新连接，再载入组织列表。")
-        default: return text("Unavailable. Retry the read or check the organisation.","暂不可用。请重试或核对组织。")
+            return L10n.text("Organisation disconnected. Reconnect under Settings → Accounts, then reload organisations.", language: language)
+        default: return L10n.text("Unavailable. Retry the read or check the organisation.", language: language)
         }
     }
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Text(verbatim:status).desktopUIFont(.callout,weight:.medium)
-            Text(verbatim:text("Checked ", "查询时间 ") + result.value.text("fetched"))
+            let fetched = result.value.text("fetched")
+            Text(verbatim: L10n.text("Checked \(fetched)", language: language))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             if ["ok","empty","partial"].contains(result.status) {
                 if !result.value.text("from").isEmpty {
-                    Text(verbatim:result.value.text("from") + " – " + result.value.text("to") + " UTC")
+                    let from = result.value.text("from"), to = result.value.text("to")
+                    Text(verbatim: L10n.text("\(from) – \(to) UTC", language: language))
                         .desktopUIFont(.callout).monospacedDigit()
                 }
                 content
                 if ["invoices","profit"].contains(result.operation) {
                     NativeReportLine {
-                        Button(text("Previous","上一页")) { perform(.turn(result.page - 1)) }.disabled(result.page < 2)
-                        Text(verbatim:text("Page \(result.page)","第 \(result.page) 页"))
-                        Button(text("Next","下一页")) { if let next = result.next { perform(.turn(next)) } }
-                            .disabled(result.next == nil)
+                        Button(L10n.text("Previous", id: "xero.page.previous", language: language)) {
+                            perform(.turn(result.page - 1))
+                        }.disabled(result.page < 2)
+                        let page = result.page.formatted(.number.locale(L10n.locale))
+                        Text(verbatim: L10n.text("Page \(page)", language: language))
+                        Button(L10n.text("Next", id: "xero.page.next", language: language)) {
+                            if let next = result.next { perform(.turn(next)) }
+                        }.disabled(result.next == nil)
                     }
                 }
             }
@@ -64,11 +68,11 @@ struct XeroNativeRows: View {
         switch result.operation {
         case "invoices","invoice":
             if result.operation == "invoice" {
-                Text(text("Original invoice retrieved from Xero","已从 Xero 重新读取发票原件")).desktopUIFont(.headline)
+                Text(L10n.text("Original invoice retrieved from Xero", language: language)).desktopUIFont(.headline)
             }
             ForEach(result.rows,id:\.fieldID) { row in invoice(row) }
         case "profit":
-            Text(result.value.text("basis") == "cash" ? text("Cash basis","收付实现制") : text("Accrual basis","权责发生制"))
+            Text(result.value.text("basis") == "cash" ? L10n.text("Cash basis", language: language) : L10n.text("Accrual basis", language: language))
                 .desktopUIFont(.headline)
             let titles = result.value.strings("titles")
             ForEach(titles.indices,id:\.self) { index in Text(verbatim:titles[index]) }
@@ -77,21 +81,23 @@ struct XeroNativeRows: View {
             ForEach(result.rows.indices,id:\.self) { index in
                 let group = result.rows[index]
                 let currency = group.text("currency")
-                let count = group["count"]?.intValue.map(String.init) ?? "—"
+                let count = group["count"]?.intValue.map {
+                    L10n.plural("xero.outstanding.count", count: $0, language: language)
+                }
                 NativeReportLine {
                     Text(verbatim:currency + " " + group.text("balance")).desktopUIFont(.headline)
-                    Text(text("\(count) outstanding","\(count) 笔未清"))
+                    Text(verbatim: count ?? "—")
                 }.monospacedDigit()
-                Text(text("Largest balances","余额最高的账单")).desktopUIFont(.callout)
+                Text(L10n.text("Largest balances", language: language)).desktopUIFont(.callout)
                 ForEach(group.items("top"),id:\.fieldID) { row in invoice(row) }
             }
         case "week":
             if let count = result.value["count"]?.intValue {
-                Text(verbatim:text("\(count) outstanding bills due","到期未清应付 \(count) 笔")).desktopUIFont(.headline)
+                Text(verbatim: L10n.plural("xero.outstanding.due", count: count, language: language)).desktopUIFont(.headline)
             }
             if allowed.contains("invoices") {
-                Button(text("Use these dates for payable invoices","将此区间用于应付发票")) { useWeek() }
-                Text(text("Invoice lists also include paid and voided bills.","发票列表也包含已付和已作废的账单。"))
+                Button(L10n.text("Use these dates for payable invoices", language: language)) { useWeek() }
+                Text(L10n.text("Invoice lists also include paid and voided bills.", language: language))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         default: EmptyView()
@@ -99,11 +105,11 @@ struct XeroNativeRows: View {
     }
 
     private func invoice(_ row: ComponentJSON) -> some View {
-        let side = row.text("side") == "payable" ? text("Payable","应付") : text("Receivable","应收")
+        let side = row.text("side") == "payable" ? L10n.text("Payable", language: language) : L10n.text("Receivable", language: language)
         let state = switch row.text("state") {
-        case "AUTHORISED": text("Authorised","已批准")
-        case "PAID": text("Paid","已付清")
-        case "VOIDED": text("Voided","已作废")
+        case "AUTHORISED": L10n.text("Authorised", language: language)
+        case "PAID": L10n.text("Paid", id: "xero.invoice.status.paid", language: language)
+        case "VOIDED": L10n.text("Voided", language: language)
         default: "—"
         }
         return VStack(alignment:.leading,spacing:4) {
@@ -113,19 +119,19 @@ struct XeroNativeRows: View {
                 Text(side)
                 Text(state)
             }
-            LabeledContent(text("Due","到期日")) { Text(verbatim:row.text("due")) }
-            amount(row,"balance",text("Balance","未清余额"))
-            DisclosureGroup(text("Amounts in original currency","原币明细")) {
+            LabeledContent(L10n.text("Due", id: "xero.invoice.due", language: language)) { Text(verbatim:row.text("due")) }
+            amount(row,"balance",L10n.text("Balance", id: "xero.invoice.balance", language: language))
+            DisclosureGroup(L10n.text("Amounts in original currency", language: language)) {
                 if !row.text("number").isEmpty {
                     Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
-                amount(row,"total",text("Total","总额"))
-                amount(row,"tax",text("Tax","税额"))
-                amount(row,"paid",text("Paid","已付"))
-                amount(row,"credited",text("Credited","已抵扣"))
+                amount(row,"total",L10n.text("Total", id: "xero.invoice.total", language: language))
+                amount(row,"tax",L10n.text("Tax", language: language))
+                amount(row,"paid",L10n.text("Paid", id: "xero.invoice.amount.paid", language: language))
+                amount(row,"credited",L10n.text("Credited", language: language))
             }
             if result.operation != "invoice", allowed.contains("invoice") {
-                Button(text("Read original in Xero","重读 Xero 原件")) { perform(.original(row.fieldID)) }
+                Button(L10n.text("Read original in Xero", language: language)) { perform(.original(row.fieldID)) }
                     .accessibilityHint(Text(verbatim:row.fieldID))
             }
         }.monospacedDigit()
@@ -141,6 +147,7 @@ struct XeroNativeRows: View {
         let kind = row.text("kind")
         let depth = min(8,max(0,row["depth"]?.intValue ?? 0))
         let summary = kind == "SummaryRow"
+        let level = (depth + 1).formatted(.number.locale(L10n.locale))
         return VStack(alignment:.leading) {
             if summary { Divider() }
             HStack(alignment:.firstTextBaseline) {
@@ -152,7 +159,7 @@ struct XeroNativeRows: View {
             }
             .desktopUIFont(.body,weight:kind == "Row" ? .regular : .semibold)
             .accessibilityElement(children:.combine)
-            .accessibilityHint(summary ? text("Subtotal","小计") : text("Level \(depth + 1)","第 \(depth + 1) 层"))
+            .accessibilityHint(summary ? L10n.text("Subtotal", language: language) : L10n.text("Level \(level)", language: language))
         }.padding(.leading,CGFloat(depth) * 12)
     }
 }

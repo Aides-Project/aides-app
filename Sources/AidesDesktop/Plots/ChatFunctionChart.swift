@@ -20,18 +20,17 @@ struct ChatFunctionChart: View {
         plot = ChatFunctionPlot(chart: context.chart, visibleIndices: context.visibleIndices)
     }
 
+    private var language: AppLanguage { context.language }
     private var hint: String {
-        context.chinese
-            ? "拖动平移，单击选点。左右键查看样本，按住 Shift 和方向键平移。"
-            : "Drag to pan or click a sample. Use ← and → to inspect samples, Shift and arrows to pan."
+        L10n.text("Drag to pan or click a sample. Use ← and → to inspect samples, Shift and arrows to pan.", language: language)
     }
 
     private var summary: String {
         let count = context.visibleIndices.count
         let breaks = plot?.breakCount ?? 0
-        let samples = context.chinese ? "\(count) 个样本" : "\(count) sample" + (count == 1 ? "" : "s")
-        let gaps = context.chinese ? "\(breaks) 处断点" : "\(breaks) break" + (breaks == 1 ? "" : "s")
-        let statistics = breaks == 0 ? samples : samples + (context.chinese ? "，" : ", ") + gaps
+        let samples = L10n.plural("plot.samples", count: count, language: language)
+        let gaps = L10n.plural("plot.breaks", count: breaks, language: language)
+        let statistics = breaks == 0 ? samples : context.joined([samples, gaps])
         return [context.axes, statistics].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -40,8 +39,8 @@ struct ChatFunctionChart: View {
             let labels = PlotViewport.labels([Double(range.lowerBound), Double(range.upperBound)], minimum: 8)
             return "[\(labels[0]), \(labels[1])]"
         }
-        let x = (context.chinese ? "样本范围 " : "Sample range ") + "x " + bounds(plot.sampledX)
-        return plot.equalScale ? x + (context.chinese ? "，" : ", ") + "y " + bounds(plot.sampledY) : x
+        let x = L10n.text("Sample range x \(bounds(plot.sampledX))", id: "plot.sampleRange", language: language)
+        return plot.equalScale ? context.joined([x, "y " + bounds(plot.sampledY)]) : x
     }
 
     private var readout: String {
@@ -50,8 +49,8 @@ struct ChatFunctionChart: View {
         let point = context.chart.points[index]
         guard let x = point.x, let y = point.y else { return summary }
         let prefix = context.pointName(point.label, series: point.series)
-        let coordinates = (context.chart.xLabel ?? "x") + " = " + String(x)
-            + "   " + (context.chart.yLabel ?? "y") + " = " + String(y)
+        let coordinates = (context.chart.xLabel ?? "x") + " = " + context.number(x)
+            + "   " + (context.chart.yLabel ?? "y") + " = " + context.number(y)
         return [coordinates, prefix].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -75,7 +74,7 @@ struct ChatFunctionChart: View {
             }
             .environment(\.layoutDirection, .leftToRight)
         } else {
-            Text(verbatim: context.chinese ? "没有可显示的样本。" : "No samples to display.")
+            Text(verbatim: L10n.text("No samples to display.", language: language))
                 .desktopUIFont(.callout)
         }
     }

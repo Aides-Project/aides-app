@@ -73,7 +73,7 @@ struct HealthTile: View {
         switch face {
         case .hidden:
             if let first = available.first {
-                DesktopActionMenu(ccText("Metric", "指标")) {
+                DesktopActionMenu(L10n.text("Metric")) {
                     Section {
                         ForEach(available) { option in
                             if let metric = HealthTileSession.Metric(rawValue: option.metric) {
@@ -90,12 +90,12 @@ struct HealthTile: View {
                 }
                 .controlSize(.small)
                 .disabled(!foreground)
-                .accessibilityLabel(ccText("Show one metric", "显示单项指标"))
+                .accessibilityLabel(L10n.text("Show one metric"))
                 .accessibilityIdentifier("health-tile-select")
             }
         case let .reading(option, metric, result, _):
             if result == .timedOut {
-                let retry = ccText("Try again", "重试")
+                let retry = L10n.text("Try again")
                 Button(retry, systemImage: "arrow.clockwise") { show(option, metric: metric) }
                     .help(retry)
                     .accessibilityIdentifier("health-tile-retry")
@@ -127,8 +127,8 @@ struct HealthTile: View {
     private func actionTitle(_ result: HealthTileSession.Result) -> String {
         switch result {
         case .loading: L10n.text("Cancel")
-        case .average: ccText("Hide reading", "隐藏读数")
-        default: ccText("Back to metrics", "返回指标选择")
+        case .average: L10n.text("Hide reading")
+        default: L10n.text("Back to metrics")
         }
     }
 
@@ -165,7 +165,7 @@ enum HealthTileFace {
     }
 
     static var disclosure: String {
-        ccText("Show a 7-day average for up to 1 min.", "临时显示近 7 天均值，最多 1 分钟。")
+        L10n.text("Show a 7-day average for up to 1 min.")
     }
 
     func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?) -> WidgetFaceModel {
@@ -175,36 +175,35 @@ enum HealthTileFace {
         switch self {
         case .offline: return status(.offline)
         case .setup:
-            return status(.setup, ccText("Enable a view and metric in Area Settings.",
-                                         "请在领域设置中启用健康页面并允许查看指标。"))
+            return status(.setup, L10n.text("Enable a view and metric in Area Settings."))
         case .hidden:
             return status(.setup, Self.disclosure)
         case let .reading(option, metric, result, deadline):
             switch result {
-            case .loading: return status(.loading, ccText("Reading \(metric.name)…", "正在读取\(metric.name)…"))
-            case .empty: return status(.empty, ccText("No measured days in the last 7 days.", "近 7 天没有测量数据。"))
+            case .loading: return status(.loading, L10n.text("Reading \(metric.name)…"))
+            case .empty: return status(.empty, L10n.text("No measured days in the last 7 days."))
             case .offline: return status(.offline)
             case .denied:
-                return status(.denied, ccText("Check metric access in Area Settings.", "请在领域设置中检查指标权限。"))
-            case .timedOut: return status(.error, ccText("Reading timed out.", "读取超时。"))
+                return status(.denied, L10n.text("Check metric access in Area Settings."))
+            case .timedOut: return status(.error, L10n.text("Reading timed out."))
             case .rateLimited:
-                return status(.error, ccText("Request limit reached. Try later.", "已达到请求上限，请稍后再试。"))
+                return status(.error, L10n.text("Request limit reached. Try later."))
             case .unavailable:
-                return status(.error, ccText("Unavailable. Check access in the view.", "读数不可用，请打开页面检查访问权限。"))
+                return status(.error, L10n.text("Unavailable. Check access in the view."))
             case let .average(value, days, partial, fetched):
                 let until = deadline.formatted(.dateTime.locale(L10n.locale).hour().minute().second())
                 let updated = fetched.formatted(.dateTime.locale(L10n.locale).hour().minute())
-                let summary = ccText("\(metric.name) avg. \(days)/7", "\(metric.name)日均值 \(days)/7 天")
+                let summary = L10n.text("\(metric.name) avg. \(days)/7")
                 let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
-                let hide = limit == 1 ? ccText("Hides at \(until)", "将于 \(until) 隐藏") : nil
+                let hide = limit == 1 ? L10n.text("Hides at \(until)") : nil
                 let rows: [WidgetFaceRow] = [
                     .init(title: summary, value: formatted(value, metric: metric), detail: hide),
-                    .init(title: ccText("Hidden at", "隐藏时间"), value: until),
-                    .init(title: ccText("Updated", "更新于"), value: updated),
-                    .init(title: ccText("Source", "来源"), value: option.label)
+                    .init(title: L10n.text("Hidden at"), value: until),
+                    .init(title: L10n.text("Updated", id: "healthTile.updated"), value: updated),
+                    .init(title: L10n.text("Source"), value: option.label)
                 ]
                 return WidgetFaceModel(title: title, size: size, rows: rows,
-                                       message: partial ? ccText("Partial data", "部分数据") : nil,
+                                       message: partial ? L10n.text("Partial data") : nil,
                                        presentation: presentation)
             }
         }
@@ -212,7 +211,7 @@ enum HealthTileFace {
 
     private func formatted(_ value: Double, metric: HealthTileSession.Metric) -> String {
         if metric == .weight {
-            return value.formatted(.number.locale(L10n.locale).precision(.fractionLength(0...2))) + ccText(" kg"," 千克")
+            return value.formatted(.number.locale(L10n.locale).precision(.fractionLength(0...2))) + L10n.text(" kg")
         }
         return Duration.seconds(value).formatted(.units(allowed:[.hours,.minutes,.seconds],
                                                          width:.abbreviated, maximumUnitCount:2).locale(L10n.locale))

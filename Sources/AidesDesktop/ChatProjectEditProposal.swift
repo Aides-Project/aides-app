@@ -100,8 +100,7 @@ struct ChatProjectEditProposal: View {
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(ccText("Assign all \(drafts.count) drafts in order or enter your own text.",
-                            "按顺序分配全部 \(drafts.count) 份草稿，也可以自行填写内容。"))
+                Text(L10n.text("Assign all \(drafts.count) drafts in order or enter your own text."))
             }
             if nativePicker {
                 Button(L10n.text("Choose project folder…")) { Task { await choose(directory: true) } }
@@ -136,7 +135,7 @@ struct ChatProjectEditProposal: View {
             }
             if !files.isEmpty {
                 if files.contains(where: { $0.name.isEmpty || ($0.kind == .move && $0.destination.isEmpty) }) {
-                    Text(ccText("Enter a name for each file to preview the changes.", "填写每个文件的名称后即可预览变更。"))
+                    Text(L10n.text("Enter a name for each file to preview the changes."))
                         .foregroundStyle(DesktopSecondary())
                 } else if !validInputs {
                     Text(L10n.text("Check names, sizes and draft assignments. Use unique names, keep the extension when renaming and exclude check.sh."))
@@ -154,17 +153,16 @@ struct ChatProjectEditProposal: View {
         .fixedSize(horizontal: false, vertical: true)
         .background { WorkspaceWindowAnchor(owner: panelOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .disabled(choosing)
-        .alert(ccText("Change project folder?", "更换项目文件夹？"), isPresented: Binding(
+        .alert(L10n.text("Change project folder?"), isPresented: Binding(
             get: { replacementFolder != nil }, set: { if !$0 { replacementFolder = nil } }
         ), presenting: replacementFolder) { target in
             Button(L10n.text("Cancel"), role: .cancel) {}
-            Button(ccText("Change folder", "更换文件夹"), role: .destructive) {
+            Button(L10n.text("Change folder"), role: .destructive) {
                 files.removeAll { $0.kind != .create }
                 folder = target
             }
         } message: { target in
-            Text(verbatim: ccText("This removes existing files and their edits from this proposal only. Files on disk stay unchanged.",
-                                  "这会从本次提案中移除已选的现有文件及其编辑内容，磁盘文件保持不变。") + "\n" + target.path)
+            Text(verbatim: L10n.text("This removes existing files and their edits from this proposal only. Files on disk stay unchanged.") + "\n" + target.path)
         }
         .preference(key: SettingsDraftKey.self, value: !files.isEmpty || creation != nil || folder != nil)
         .background { Color.clear.preference(key: SettingsBusyKey.self, value: choosing || replacementFolder != nil) }
@@ -239,8 +237,8 @@ struct ChatProjectEditProposal: View {
                 Text(L10n.text("Complete proposed text"))
                 if value.text.isEmpty {
                     Text(value.kind == .modify
-                        ? ccText("Applying blank text will empty this file.", "应用空白内容将清空该文件。")
-                        : ccText("Leaving this blank creates an empty file.", "留空会创建空文件。"))
+                        ? L10n.text("Applying blank text will empty this file.")
+                        : L10n.text("Leaving this blank creates an empty file."))
                     .foregroundStyle(DesktopWarning())
                 }
                 TextEditor(text: file.text).desktopCodeFont().scrollContentBackground(.hidden)

@@ -35,7 +35,7 @@ struct WidgetGalleryPlacement {
               let rows = client.catalog?["bindings"]?.arrayValue else { return [] }
         guard client.isMember(item) else {
             guard AreaComponentActivation.canAdd(client: client, item: item) else { return [] }
-            return [choice(.join, ccText("Add \(item.componentName) to \(area.name)", "将\(item.componentName)加入\(area.name)"))]
+            return [choice(.join, L10n.text("Add \(item.componentName) to \(area.name)"))]
         }
 
         let bindings = client.bindings.filter {
@@ -43,7 +43,7 @@ struct WidgetGalleryPlacement {
             $0.text("kind") == "widget" && $0["projects"]?.arrayValue?.isEmpty == true
         }.sorted { $0.fieldID < $1.fieldID }
         guard !bindings.isEmpty else {
-            return [choice(.configure, ccText("Set up to add", "设置后添加"))]
+            return [choice(.configure, L10n.text("Set up to add"))]
         }
         let ids = Set(bindings.map(\.fieldID))
         guard ids.count == bindings.count,
@@ -93,33 +93,33 @@ struct WidgetGalleryPlacement {
     private func status(_ binding: ComponentJSON, item: ComponentJSON) -> (Action, String) {
         let layout = client.widgetLayout
         let id = binding.fieldID
-        if layout.pending.contains(id) { return (.pending, ccText("Saving…", "正在保存…")) }
+        if layout.pending.contains(id) { return (.pending, L10n.text("Saving…")) }
         if binding["configuredEnabled"] == .bool(false) {
-            return (.configure, ccText("Enable to add", "启用后添加"))
+            return (.configure, L10n.text("Enable to add"))
         }
         guard binding.flag("enabled"), !expired(binding), !layout.isPlaceholder(id),
               client.accountIssue(for: binding) == nil, !DashboardWidgetAccess.needsRepair(binding, in: client),
               let card = layout.grid?[id] else {
-            return (.configure, ccText("Check setup", "检查设置"))
+            return (.configure, L10n.text("Check setup"))
         }
         if let sourceID = binding["connector"]?.stringValue {
             let candidates = client.bindings.filter { $0.fieldID == sourceID }
             guard candidates.count == 1, let connector = candidates.first,
                   connector["configuredEnabled"] != .bool(false), !expired(connector) else {
-                return (.configure, ccText("Check connection", "检查连接"))
+                return (.configure, L10n.text("Check connection"))
             }
         }
         guard let row = client.catalog?["widgetGrid"]?.items("items").first(where: { $0.fieldID == id }),
               row["version"] == binding["version"], row["generation"] == item["generation"] else {
-            return (.unavailable, ccText("Reload widgets", "重新载入小组件"))
+            return (.unavailable, L10n.text("Reload widgets"))
         }
-        if !card.hidden && card.size == size { return (.added, ccText("Added", "已添加")) }
-        guard layout.canEdit else { return (.unavailable, ccText("Please wait", "请稍候")) }
-        if card.hidden { return (.add, ccText("Add", "添加")) }
+        if !card.hidden && card.size == size { return (.added, L10n.text("Added", id: "areaComponentCard.added")) }
+        guard layout.canEdit else { return (.unavailable, L10n.text("Please wait")) }
+        if card.hidden { return (.add, L10n.text("Add")) }
         switch size {
-        case .small: return (.resize, ccText("Resize to small", "调整为小号"))
-        case .medium: return (.resize, ccText("Resize to medium", "调整为中号"))
-        case .large: return (.resize, ccText("Resize to large", "调整为大号"))
+        case .small: return (.resize, L10n.text("Resize to small"))
+        case .medium: return (.resize, L10n.text("Resize to medium"))
+        case .large: return (.resize, L10n.text("Resize to large"))
         }
     }
 

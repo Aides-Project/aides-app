@@ -25,54 +25,84 @@ struct ChatCitation: Equatable {
         return expected.id == source.id && expected.location == source.location && expected.kind == source.kind
     }
 
+    // The badge, its spoken title and the source panel share a display
+    // number. Do not format host-issued handles or document locators.
+    static func displayNumber(_ number: Int) -> String {
+        number.formatted(.number.locale(L10n.locale).grouping(.never))
+    }
+
     /// Keep the human-readable locator without exposing passage handles,
     /// operation digests, skill paths, filter strings or record IDs.
-    static func caption(_ source: ContextCitation, chinese: Bool) -> String {
+    static func caption(_ source: ContextCitation, language: AppLanguage = DesktopLocalization.shared.language) -> String {
         let location = source.location.position
-        let label = ComponentContentText.safe(source.label, multiline: false) && !source.label.isEmpty &&
+        let safe = ComponentContentText.safe(source.label, multiline: false) && !source.label.isEmpty &&
             ModelContent.classify(source.label) != .credential
-            ? source.label : (chinese ? "来源" : "Source")
+        let label = safe ? source.label : L10n.text("Source", language: language)
         switch source.kind {
         case .memory, .instruction:
             let version = source.location.version
-            let title = source.kind == .instruction ? (chinese ? "常驻指令" : "Standing instructions") :
-                (chinese ? "已确认记忆" : "Confirmed memory")
-            return title + (chinese ? " · 第 \(version) 版" : " · Version \(version)") + "\n" + label
+            if source.kind == .instruction {
+                return L10n.text("Standing instructions · Version \(version)\n\(label)",
+                                 id: "citation.instruction", language: language)
+            }
+            return L10n.text("Confirmed memory · Version \(version)\n\(label)",
+                             id: "citation.memory", language: language)
         case .history:
+            // Match only the host's original markers. Keep its UTC day intact.
+            guard safe else { return label }
             let role: String
-            if label.hasPrefix("Earlier assistant") { role = chinese ? "助手之前的建议" : "Earlier assistant suggestion" }
-            else if label.hasPrefix("Earlier user") { role = chinese ? "你之前说的" : "Your earlier message" }
-            else { return label }
-            if let date = label.firstMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2} UTC$/) { return role + " · " + date.output }
+            if label.hasPrefix("Earlier assistant") {
+                role = L10n.text("Earlier assistant suggestion", id: "citation.history.assistant", language: language)
+            } else if label.hasPrefix("Earlier user") {
+                role = L10n.text("Your earlier message", id: "citation.history.user", language: language)
+            } else { return label }
+            if let date = label.firstMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2} UTC$/) {
+                return L10n.text("\(role) · \(date.output)", id: "citation.history.dated", language: language)
+            }
             return role
         case .reference:
-            if let pick = source.location.workspaceSource, let author = pick.messageAuthor,
+            if safe, let pick = source.location.workspaceSource, let author = pick.messageAuthor,
                let parts = label.wholeMatch(of: /(User message|Assistant reply)(?: · chat group ([1-8]))?(?: · original order ([1-8])\/([2-8]))? · (full text|excerpt) · read-only/),
                (parts.1 == "User message") == (author == .user) {
-                let who = author == .user ? (chinese ? "用户消息" : "User message") :
-                    (chinese ? "助手回复" : "Assistant reply")
-                let extent = parts.5 == "excerpt" ? (chinese ? "节选" : "Excerpt") : (chinese ? "全文" : "Full text")
-                let prefix = parts.2.map { chinese ? "对话组 \($0)，" : "Chat group \($0), " } ?? ""
+                let who = author == .user
+                    ? L10n.text("User message", id: "citation.chat.user", language: language)
+                    : L10n.text("Assistant reply", id: "citation.chat.assistant", language: language)
+                let extent = parts.5 == "excerpt"
+                    ? L10n.text("Excerpt", id: "citation.chat.excerpt", language: language)
+                    : L10n.text("Full text", id: "citation.chat.full", language: language)
                 if let rank = parts.3, let count = parts.4, rank <= count {
-                    return prefix + (chinese ? "\(who)（\(extent)），原对话顺序 \(rank)/\(count)" :
-                        "\(who) (\(extent)), original order \(rank)/\(count)")
+                    if let group = parts.2 {
+                        return L10n.text("Chat group \(group), \(who) (\(extent)), original order \(rank)/\(count)",
+                                         id: "citation.chat.groupOrdered", language: language)
+                    }
+                    return L10n.text("\(who) (\(extent)), original order \(rank)/\(count)",
+                                     id: "citation.chat.ordered", language: language)
                 }
-                return prefix + "\(who) (\(extent))"
+                if let group = parts.2 {
+                    return L10n.text("Chat group \(group), \(who) (\(extent))",
+                                     id: "citation.chat.group", language: language)
+                }
+                return L10n.text("\(who) (\(extent))", id: "citation.chat.single", language: language)
             }
         default: return label
         }
         if let match = location.wholeMatch(of: /(?:p\. ([1-9][0-9]{0,6}) )?L([1-9][0-9]{0,8})–([1-9][0-9]{0,8})(?: · OCR-[a-f0-9]{16})? · [1-9][0-9]{0,5}/) {
             let recognized = location.contains(" · OCR-")
             let suffix = " · " + location.replacingOccurrences(of: #" · OCR-[a-f0-9]{16} · "#, with:" · OCR · ", options:.regularExpression)
-            let name = label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
-            let page = match.1.map { chinese ? "第 \($0) 页" : "p. \($0), " } ?? ""
+            let name = safe && label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
             let range = match.2 == match.3 ? String(match.2) : "\(match.2)–\(match.3)"
-            let lines = chinese ? "第 \(range) 行" : "L\(range)"
-            return name + "\n" + page + lines + (recognized ? (chinese ? " · 识别文字" : " · OCR") : "")
+            if let page = match.1 {
+                return recognized
+                    ? L10n.text("\(name)\np. \(page), L\(range) · OCR", id: "citation.page.ocr", language: language)
+                    : L10n.text("\(name)\np. \(page), L\(range)", id: "citation.page.lines", language: language)
+            }
+            return recognized
+                ? L10n.text("\(name)\nL\(range) · OCR", id: "citation.lines.ocr", language: language)
+                : L10n.text("\(name)\nL\(range)", id: "citation.lines", language: language)
         }
         if let match = location.wholeMatch(of: /records:(?:rows|count|sum|group):([0-9]{1,8}):(?:[0-9]+|all|none)/),
            let column = Int(match.1) {
-            return label + (chinese ? "\n第 \(column + 1) 列" : "\nColumn \(column + 1)")
+            return L10n.text("\(label)\nColumn \(column + 1)", id: "citation.column", language: language)
         }
         return label
     }
@@ -115,7 +145,7 @@ struct ChatSourceButton<Label: View>: View {
             if inline, let number = entry.number {
                 label()
                     .environment(\.chatCitationMarker, ChatCitationMarker(
-                        number: number, title: L10n.text("Source") + " " + entry.title,
+                        number: number, title: L10n.text("Source \(entry.title)", id: "citation.marker"),
                         open: { show(scope) }))
             } else {
                 Button { show(scope) } label: { label() }
@@ -165,8 +195,12 @@ private struct ChatSourcePanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ReadingHeader(title: L10n.text("Source details") + (entry.number.map { " \($0)" } ?? ""),
-                          identifier: "chat-source-panel", back: { dismiss() }) { dismiss() }
+            let heading = entry.number.map { number in
+                let display = ChatCitation.displayNumber(number)
+                return L10n.text("Source details \(display)", id: "citation.details")
+            }
+            ReadingHeader(title: heading ?? L10n.text("Source details"), identifier: "chat-source-panel",
+                          back: { dismiss() }) { dismiss() }
             if current, let (source, evidence) = result, (evidence.feed?.expires ?? .distantFuture) > .now {
                 ScrollViewReader { reader in
                     ScrollView {
@@ -177,8 +211,7 @@ private struct ChatSourcePanel: View {
                     .onAppear { if entry.excerpt != nil { reader.scrollTo("excerpt", anchor: .center) } }
                 }
             } else if readFailed && current {
-                Text(ccText("Couldn’t verify this source. Check access and the connection.",
-                            "无法核验此来源，请检查权限与连接。")).foregroundStyle(.secondary)
+                Text(L10n.text("Couldn’t verify this source. Check access and the connection.")).foregroundStyle(.secondary)
                 Button(L10n.text("Retry")) { retry += 1 }.buttonStyle(.desktopFlat)
             } else if !current {
                 Text(L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
@@ -199,9 +232,8 @@ private struct ChatSourcePanel: View {
     }
 
     @ViewBuilder private func details(_ source: ContextCitation, _ evidence: ChatSourceEvidence) -> some View {
-        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
         VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: ChatCitation.caption(source, chinese: chinese))
+            Text(verbatim: ChatCitation.caption(source))
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             if let feed = evidence.feed, feed.expires > .now {
                 SettingsActions {
@@ -221,8 +253,8 @@ private struct ChatSourcePanel: View {
                     }
                 }
             } else if source.location.position.hasPrefix("operation/") {
-                Text(verbatim: chinese ? "仅提供本次操作来源，未重新执行操作。" :
-                     "Only the operation source is available. The operation was not repeated.")
+                Text(verbatim: L10n.text("Only the operation source is available. The operation was not repeated.",
+                                         id: "citation.operation"))
                     .foregroundStyle(.secondary)
             } else {
                 // Bring back native selection and local lookup, without

@@ -10,8 +10,7 @@ extension ComparisonDraft {
         guard let first = copies.first else { return countSummary }
         let notice = copies.count == 1 && first.originals.count + first.sent.count <= 3
             ? copyNotice(first)
-            : ccText("Other copies of local text will also be sent. Check each part.",
-                     "留在本机的文字另有副本会发送，请核对各段去向。")
+            : L10n.text("Other copies of local text will also be sent. Check each part.")
         return notice + "\n" + countSummary
     }
 
@@ -19,48 +18,32 @@ extension ComparisonDraft {
         let prefix = mode == .home ? "S" : "I"
         let originals = copy.originals.map { prefix + String($0) }
         let parts = copy.sent.map(String.init)
-        let locations = ccText(
-            (originals + parts.map { "part " + $0 }).joined(separator: ", "),
-            (originals + parts.map { "第 " + $0 + " 段" }).joined(separator: "、"))
+        let locations = (originals + parts.map { L10n.text("part \($0)") }).joined(separator: L10n.text(", ", id: "list.separator"))
         if originals.count == 1, parts.isEmpty {
-            return ccText(
-                "Part \(copy.local)’s text will be sent with \(locations). This copy stays on this Mac.",
-                "第 \(copy.local) 段的文字仍会随原文 \(locations) 发送。这份副本留在本机。")
+            return L10n.text("Part \(copy.local)’s text will be sent with \(locations). This copy stays on this Mac.")
         }
-        return ccText(
-            "Part \(copy.local)’s text also goes with \(locations). This copy stays on this Mac.",
-            "第 \(copy.local) 段的文字也在 \(locations) 中，会按各自范围发送。这份副本留在本机。")
+        return L10n.text("Part \(copy.local)’s text also goes with \(locations). This copy stays on this Mac.")
     }
 
     private var countSummary: String {
         if allPartsShared {
             if choices.count == 1 {
-                return separateChecks ? ccText(
-                    "The main model and both assistants get this part. Change recipients to limit access.",
-                    "主答和两位助手都会收到这段补充。要限制谁能看到，请改选接收方。") : ccText(
-                    "The main model and any assigned assistant get this part. Change recipients to limit access.",
-                    "主答会收到这段补充。如有分工，每位助手也会收到。要限制谁能看到，请改选接收方。")
+                return separateChecks ? L10n.text("The main model and both assistants get this part. Change recipients to limit access.") : L10n.text("The main model and any assigned assistant get this part. Change recipients to limit access.")
             }
             let count = choices.count
-            let parts = count == 1 ? "the one extra part" : "all \(count) extra parts"
-            let who = separateChecks ? ccText(
-                "The main model and both assistants receive \(parts).",
-                "主答和两位助手都会收到全部 \(count) 段补充。") : ccText(
-                "The main model receives \(parts). If assigned, each assistant does too.",
-                "主答会收到全部 \(count) 段补充。如有分工，每位助手也会收到全部 \(count) 段。")
-            return who + ccText(" To limit who sees a part, change its recipients. Text alone can’t do this.",
-                                "要限制谁能看到，请逐段选择接收方，不能只写在正文里。")
+            let who = separateChecks ? L10n.text("The main model and both assistants receive all \(count) extra parts.") : L10n.text("The main model receives all \(count) extra parts. If assigned, each assistant does too.")
+            return who + L10n.text(" To limit who sees a part, change its recipients. Text alone can’t do this.")
         }
         let kept = choices.filter { $0 == .withheld }.count
         let sent = choices.count - kept
-        let local = kept == 1 ? "1 part stays on this Mac." : "\(kept) parts stay on this Mac."
         if sent == 0 {
-            if kept == 0 { return ccText("Both originals only.", "仅发送两条原文") }
-            return ccText("Both originals only. \(local)", "仅发送两条原文，\(kept) 段条件仅留本机")
+            if kept == 0 { return L10n.text("Both originals only.") }
+            return L10n.plural("comparison.onlyOriginals", count: kept)
         }
-        let amount = sent == 1 ? "1 part" : "\(sent) parts"
-        if kept == 0 { return ccText("Both originals and \(amount).", "发送两条原文和 \(sent) 段条件") }
-        return ccText("Both originals and \(amount). \(local)", "发送两条原文和 \(sent) 段条件，\(kept) 段仅留本机")
+        if kept == 0 { return L10n.plural("comparison.originalsWithParts", count: sent) }
+        let amount = L10n.plural("comparison.originalsAndParts", count: sent)
+        let local = L10n.plural("comparison.localParts", count: kept)
+        return L10n.text("\(amount) \(local)", id: "comparison.sharedAndKept")
     }
 }
 
@@ -78,15 +61,15 @@ struct ComparisonScopeEditor: View {
         let prefix = shown.mode == .home ? "S" : "I"
         VStack(alignment: .leading, spacing: 10) {
             if supportsSeparateChecks {
-                heading(ccText("Check method", "核对方式"))
-                DesktopPicker(ccText("Check method", "核对方式"), selection: Binding(
+                heading(L10n.text("Check method"))
+                DesktopPicker(L10n.text("Check method"), selection: Binding(
                     get: { shown.separateChecks },
                     set: { next in
                         guard current(shown), supportsSeparateChecks else { return }
                         draft.separateChecks = next
                     }), options: [
-                        .init(false, ccText("Let the model decide", "由模型决定是否分工")),
-                        .init(true, ccText("Check each message separately", "分别核对两份原文"))
+                        .init(false, L10n.text("Let the model decide")),
+                        .init(true, L10n.text("Check each message separately"))
                     ], showsLabel: false)
                     .accessibilityIdentifier("comparison-check-method")
             }
@@ -113,15 +96,13 @@ struct ComparisonScopeEditor: View {
                                 .padding(.top, 6)
                         }
                     } label: {
-                        Text(verbatim: ccText("Preview each step", "预览每一步收到的文字"))
+                        Text(verbatim: L10n.text("Preview each step"))
                             .desktopUIFont(.body, weight: .medium)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityIdentifier("comparison-scope-disclosure")
                 } else if shown.choices.contains(nil) {
-                    explanation(ccText(
-                        "Choose who gets each unassigned part or keep it in the local draft.",
-                        "请为尚未分配的段落选择接收方，或选择仅留本机草稿。"))
+                    explanation(L10n.text("Choose who gets each unassigned part or keep it in the local draft."))
                         .accessibilityIdentifier("comparison-scope-incomplete")
                 } else {
                     unavailable
@@ -141,29 +122,19 @@ struct ComparisonScopeEditor: View {
 
     private func scope(_ prefix: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            heading(ccText("Who gets the originals?", "原文的发送范围"))
+            heading(L10n.text("Who gets the originals?"))
             if draft.separateChecks {
-                explanation(ccText(
-                    "Planning is skipped. Each original gets one subtask. The main model compares both.",
-                    "跳过规划，每份原文各安排一项子任务，再由主答合并比较。"))
+                explanation(L10n.text("Planning is skipped. Each original gets one subtask. The main model compares both."))
             } else {
-                explanation(ccText(
-                    "The model decides whether to split the work using only the type of check and the source numbers. It cannot see your originals or criteria at that step.",
-                    "模型只根据核对类型和来源编号决定是否分工。判断时看不到原文或补充条件。"))
+                explanation(L10n.text("The model decides whether to split the work using only the type of check and the source numbers. It cannot see your originals or criteria at that step."))
             }
             regularScope(prefix)
         }
     }
 
     @ViewBuilder private func regularScope(_ prefix: String) -> some View {
-        explanation(draft.separateChecks ? ccText(
-            "The \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
-            "\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。") : ccText(
-            "If assigned, the \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.",
-            "如有分工，\(prefix)1 和 \(prefix)2 助手各看对应的原文和你分给它的条件，彼此不能互看。"))
-        explanation(ccText(
-            "The main model always gets both originals and every part you send, plus any reports with verified quotes.",
-            "主答会收到两条原文和你允许发送的所有段落。如有附核实引文的报告，也会交给主答。"))
+        explanation(draft.separateChecks ? L10n.text("The \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work.") : L10n.text("If assigned, the \(prefix)1 and \(prefix)2 assistants each get their own original and the parts you select for them. They can’t see each other’s work."))
+        explanation(L10n.text("The main model always gets both originals and every part you send, plus any reports with verified quotes."))
     }
 
     private func heading(_ text: String) -> some View {
@@ -175,28 +146,25 @@ struct ComparisonScopeEditor: View {
 
     private func assignments(_ shown: ComparisonDraft, prefix: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            heading(ccText("Choose recipients for each part", "每段条件发给谁"))
-            explanation(ccText(
-                "Only your choices set the recipients. Instructions in one part won’t change who gets another.",
-                "接收范围以每段的选择为准。正文里的要求不会改变其他段的去向。"))
+            heading(L10n.text("Choose recipients for each part"))
+            explanation(L10n.text("Only your choices set the recipients. Instructions in one part won’t change who gets another."))
             Text(verbatim: summary(shown.choices))
                 .desktopUIFont(.body, weight: .medium)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("comparison-scope-summary")
             if shown.choices.allSatisfy({ $0 == nil }) {
-                explanation(ccText("Both assistants and the main model receive shared criteria.",
-                                   "共同条件会发给两位助手和主答。"))
+                explanation(L10n.text("Both assistants and the main model receive shared criteria."))
                 SettingsActions {
                     Button {
                         if current(shown) { draft.shareAll() }
                     } label: {
-                        action(ccText("Use all as shared criteria", "全部作为共同条件"))
+                        action(L10n.text("Use all as shared criteria"))
                     }
                     .accessibilityIdentifier("comparison-scope-share-all")
                     Button {
                         if current(shown) { draft.withholdAll() }
                     } label: {
-                        action(ccText("Check originals only, keep all criteria on this Mac", "只核对原文，全部条件留在本机"))
+                        action(L10n.text("Check originals only, keep all criteria on this Mac"))
                     }
                     .accessibilityIdentifier("comparison-scope-originals")
                 }
@@ -207,12 +175,11 @@ struct ComparisonScopeEditor: View {
                         expanded = false
                         draft.choices = Array(repeating: nil, count: shown.choices.count)
                     } label: {
-                        action(ccText("Reset all choices", "重置全部选择"))
+                        action(L10n.text("Reset all choices"))
                     }
                     .accessibilityIdentifier("comparison-scope-reset")
                 }
-                explanation(ccText("Change any part below. Reset all choices to use a bulk option.",
-                                   "可逐段修改。要批量设置，请先重置全部选择。"))
+                explanation(L10n.text("Change any part below. Reset all choices to use a bulk option."))
             }
             let copies = shown.otherCopies
             ForEach(shown.slots.indices, id: \.self) { index in
@@ -237,27 +204,22 @@ struct ComparisonScopeEditor: View {
     }
 
     private func destinations(_ shown: ComparisonDraft, prefix: String) -> some View {
-        let optional = shown.separateChecks ? "" : ccText(" (if assigned)", "（如分工）")
+        let optional = shown.separateChecks ? "" : L10n.text(" (if assigned)")
         return VStack(alignment: .leading, spacing: 6) {
             Divider()
-            heading(ccText("Who gets each part", "补充段落的去向"))
+            heading(L10n.text("Who gets each part"))
             if !shown.otherCopies.isEmpty {
-                explanation(ccText("A local choice applies to this copy. Other copies follow their own recipients.",
-                                   "留在本机的选择只针对这一份。其他副本仍会按各自范围发送。"))
+                explanation(L10n.text("A local choice applies to this copy. Other copies follow their own recipients."))
             } else if shown.hasWithheld {
-                explanation(ccText(
-                    "The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs.",
-                    "仅留本机的段落不会发给模型，模型看不到其中的要求。请核对各项所需的条件是否齐全。"))
+                explanation(L10n.text("The model won’t see parts kept on this Mac or the instructions in them. Check that each step has what it needs."))
             } else {
-                explanation(ccText(
-                    "The main model also receives each part sent to an assistant. Check the recipients for each part.",
-                    "发给助手的段落也会发给主答。请逐段核对接收方。"))
+                explanation(L10n.text("The main model also receives each part sent to an assistant. Check the recipients for each part."))
             }
-            destination(ccText("\(prefix)1 assistant", "\(prefix)1 助手") + optional, shown.partNumbers(for: .first))
-            destination(ccText("\(prefix)2 assistant", "\(prefix)2 助手") + optional, shown.partNumbers(for: .second))
-            destination(ccText("Main answer", "主答"), shown.partNumbers(for: .answer))
+            destination(L10n.text("\(prefix)1 assistant") + optional, shown.partNumbers(for: .first))
+            destination(L10n.text("\(prefix)2 assistant") + optional, shown.partNumbers(for: .second))
+            destination(L10n.text("Main answer"), shown.partNumbers(for: .answer))
             if shown.hasWithheld {
-                destination(ccText("On this Mac only", "仅留本机"), shown.partNumbers(for: nil))
+                destination(L10n.text("On this Mac only"), shown.partNumbers(for: nil))
             }
         }
         .accessibilityElement(children: .contain)
@@ -266,10 +228,8 @@ struct ComparisonScopeEditor: View {
 
     private func destination(_ name: String, _ numbers: [Int]) -> some View {
         let parts = numbers.map(String.init)
-        let label = numbers.isEmpty ? ccText("Its original only", "仅对应原文") : ccText(
-            (numbers.count == 1 ? "Part " : "Parts ") + parts.joined(separator: ", "),
-            "第 " + parts.joined(separator: "、") + " 段")
-        return Text(verbatim: name + ccText(" — ", "　") + label)
+        let label = numbers.isEmpty ? L10n.text("Its original only") : (numbers.count == 1 ? L10n.text("Part \(parts[0])") : L10n.text("Parts \(parts.joined(separator: L10n.text(", ", id: "list.separator")))"))
+        return Text(verbatim: L10n.text("\(name) — \(label)", id: "comparison.destinations"))
             .desktopUIFont(.callout, weight: .medium)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -279,12 +239,10 @@ struct ComparisonScopeEditor: View {
         let pending = choices.filter { $0 == nil }.count
         let local = choices.filter { $0 == .withheld }.count
         let sent = total - pending - local
-        let parts = total == 1 ? "1 part" : "\(total) parts"
         if pending > 0 {
-            return ccText("\(parts), \(pending) undecided", "共 \(total) 段，\(pending) 段未决定")
+            return L10n.plural("comparison.undecided", count: total, values: [pending.formatted(.number.locale(L10n.locale))])
         }
-        return ccText("\(parts), \(sent) to send, \(local) to keep on this Mac",
-                      "共 \(total) 段，\(sent) 段发送，\(local) 段仅留本机")
+        return L10n.plural("comparison.destinationsSummary", count: total, values: [sent.formatted(.number.locale(L10n.locale)), local.formatted(.number.locale(L10n.locale))])
     }
 
     // A menu callback can outlive the question or source order that opened
@@ -306,17 +264,17 @@ struct ComparisonScopeEditor: View {
             draft.choices[index] = next
         })
         let options: [DesktopOption<Audience?>] = [
-            .init(.firstAndMain, ccText("\(prefix)1 assistant and main", "\(prefix)1 助手和主答")),
-            .init(.secondAndMain, ccText("\(prefix)2 assistant and main", "\(prefix)2 助手和主答")),
-            .init(.main, ccText("Main only", "仅主答")),
-            .init(.checksAndMain, ccText("Both assistants and main", "两位助手和主答")),
-            .init(.withheld, ccText("Local draft only", "仅留本机草稿"))
+            .init(.firstAndMain, L10n.text("\(prefix)1 assistant and main")),
+            .init(.secondAndMain, L10n.text("\(prefix)2 assistant and main")),
+            .init(.main, L10n.text("Main only")),
+            .init(.checksAndMain, L10n.text("Both assistants and main")),
+            .init(.withheld, L10n.text("Local draft only"))
         ]
         return VStack(alignment: .leading, spacing: 6) {
             ComparisonScopePart(number: number, text: snapshot.slots[index])
-            DesktopPicker(ccText("Recipients for part \(number)", "第 \(number) 段接收方"),
+            DesktopPicker(L10n.text("Recipients for part \(number)"),
                           selection: selection, options: options,
-                          placeholder: ccText("Choose recipients", "选择接收方"), showsLabel: false)
+                          placeholder: L10n.text("Choose recipients"), showsLabel: false)
                 .accessibilityIdentifier("comparison-scope-choice-\(number)")
         }
     }
@@ -329,7 +287,7 @@ struct ComparisonScopeEditor: View {
     }
 
     private var unavailable: some View {
-        Text(verbatim: ccText("Go back and check the question and both originals.", "请返回核对问题和两条原文。"))
+        Text(verbatim: L10n.text("Go back and check the question and both originals."))
             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -350,7 +308,7 @@ private struct ComparisonScopePart: View {
                 .accessibilityIdentifier("comparison-scope-part-\(number)")
         } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: ccText("Part \(number)", "第 \(number) 段"))
+                Text(verbatim: L10n.text("Part \(number)"))
                     .desktopUIFont(.body, weight: .medium)
                 if !expanded {
                     Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -372,36 +330,31 @@ struct ComparisonScopePreview: View {
         let prefix = delivery.mode == .home ? "S" : "I"
         VStack(alignment: .leading, spacing: 10) {
             if delivery.mode == .home && originals.count != 2 {
-                Text(verbatim: ccText("Go back and select both original messages again.", "请返回重新选择两条原文。"))
+                Text(verbatim: L10n.text("Go back and select both original messages again."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 if !delivery.separateChecks {
-                    stage(ccText("Planning", "规划"), text: delivery.question(for: .planning), id: "planning")
+                    stage(L10n.text("Planning"), text: delivery.question(for: .planning), id: "planning")
                 }
                 if delivery.mode == .inline {
-                    Text(verbatim: ccText("Coordination can receive the check type, source numbers and task status only.",
-                                          "协调时只发送核对类型、来源编号和任务状态。"))
+                    Text(verbatim: L10n.text("Coordination can receive the check type, source numbers and task status only."))
                         .desktopUIFont(.callout)
                         .foregroundStyle(DesktopSecondary())
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Divider()
-                stage(delivery.separateChecks ? ccText("\(prefix)1 assistant", "\(prefix)1 助手") :
-                      ccText("\(prefix)1 assistant, if assigned", "\(prefix)1 助手（如分工）"),
+                stage(delivery.separateChecks ? L10n.text("\(prefix)1 assistant") :
+                      L10n.text("\(prefix)1 assistant, if assigned"),
                       text: delivery.question(for: .first), id: "first", sources: [0])
                 Divider()
-                stage(delivery.separateChecks ? ccText("\(prefix)2 assistant", "\(prefix)2 助手") :
-                      ccText("\(prefix)2 assistant, if assigned", "\(prefix)2 助手（如分工）"),
+                stage(delivery.separateChecks ? L10n.text("\(prefix)2 assistant") :
+                      L10n.text("\(prefix)2 assistant, if assigned"),
                       text: delivery.question(for: .second), id: "second", sources: [1])
                 Divider()
-                stage(ccText("Main answer", "主答"),
+                stage(L10n.text("Main answer"),
                       text: delivery.question(for: .answer), id: "answer", sources: [0, 1])
-                Text(verbatim: delivery.separateChecks ? ccText(
-                    "The main model also receives any reports with verified quotes.",
-                    "如有附核实引文的报告，主答还会收到这些报告。") : ccText(
-                    "The main model also receives any reports with verified quotes. If it works alone, it still receives both originals and the same selected text.",
-                    "如有附核实引文的报告，主答还会收到这些报告。即使没有分工，主答仍会收到两条原文和相同的已选文字。"))
+                Text(verbatim: delivery.separateChecks ? L10n.text("The main model also receives any reports with verified quotes.") : L10n.text("The main model also receives any reports with verified quotes. If it works alone, it still receives both originals and the same selected text."))
                     .desktopUIFont(.callout)
                     .foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
@@ -421,7 +374,7 @@ struct ComparisonScopePreview: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if text.isEmpty {
-                Text(verbatim: ccText("No question text.", "不发送问题正文。"))
+                Text(verbatim: L10n.text("No question text."))
                     .desktopUIFont(.callout)
                     .foregroundStyle(DesktopSecondary())
             } else {
@@ -432,7 +385,7 @@ struct ComparisonScopePreview: View {
             if delivery.mode == .home {
                 ForEach(sources, id: \.self) { index in
                     if originals.indices.contains(index) {
-                        Text(verbatim: ccText("Original S\(index + 1)", "原文 S\(index + 1)"))
+                        Text(verbatim: L10n.text("Original S\(index + 1)"))
                             .desktopUIFont(.callout, weight: .medium)
                             .foregroundStyle(DesktopSecondary())
                         passage(originals[index], id: "\(id)-original-\(index + 1)")
@@ -460,7 +413,7 @@ struct ComparisonCopyLocation: View {
     static let anchor = "comparison-copy-choice"
     @Binding var request: Int
     var body: some View {
-        Button(ccText("Review and confirm duplicate text", "查看并确认副本去向")) { request += 1 }
+        Button(L10n.text("Review and confirm duplicate text")) { request += 1 }
             .desktopLink()
             .accessibilityIdentifier("comparison-copy-location")
     }
@@ -479,35 +432,34 @@ private struct ComparisonCopyReview: View {
         for n in copy.sent {
             let bits = (shown.partNumbers(for: .first).contains(n) ? 1 : 0) +
                        (shown.partNumbers(for: .second).contains(n) ? 2 : 0)
-            destinations[bits].append(ccText("part \(n)", "第 \(n) 段"))
+            destinations[bits].append(L10n.text("part \(n)"))
         }
         return destinations.indices.compactMap { bits in
             guard !destinations[bits].isEmpty else { return nil }
-            let sources = destinations[bits].joined(separator: ccText(", ", "、"))
-            let main = ccText("Part \(copy.local)’s text goes to the main model with \(sources).",
-                              "第 \(copy.local) 段的文字随 \(sources) 发给主答。")
+            let sources = destinations[bits].joined(separator: L10n.text(", ", id: "list.separator"))
+            let main = L10n.text("Part \(copy.local)’s text goes to the main model with \(sources).")
             if bits == 0 { return main }
-            let actor = bits == 3 ? ccText("Both assistants", "两位助手")
-                : ccText("The \(prefix)\(bits) assistant", "\(prefix)\(bits) 助手")
+            let actor = bits == 3 ? L10n.text("Both assistants")
+                : L10n.text("The \(prefix)\(bits) assistant")
             return main + (shown.separateChecks
-                ? ccText(" \(actor) also \(bits == 3 ? "get" : "gets") it.", "\(actor)也会收到。")
-                : ccText(" \(actor) will also get it if assigned.", "如有分工，\(actor)也会收到。"))
+                ? (bits == 3 ? L10n.text(" \(actor) also get it.") : L10n.text(" \(actor) also gets it."))
+                : L10n.text(" \(actor) will also get it if assigned."))
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
-            Text(verbatim: ccText("Where the other copies go", "相同文字的发送范围"))
+            Text(verbatim: L10n.text("Where the other copies go"))
                 .desktopUIFont(.body, weight: .semibold)
             if shown.changedCopyReview {
-                Text(verbatim: ccText("The selection changed. Confirm the new scope.", "选择已变化，请重新确认。"))
+                Text(verbatim: L10n.text("The selection changed. Confirm the new scope."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
             ForEach(shown.otherCopies, id: \.local) { copy in
                 Text(verbatim: recipients(copy).joined(separator: "\n")).desktopUIFont(.callout)
             }
-            Toggle(ccText("I agree to send this text as shown above", "我确认按上述范围发送相同文字"),
+            Toggle(L10n.text("I agree to send this text as shown above"),
                    isOn: Binding(get: { shown.copiesApproved }, set: { next in
                        guard draft == shown else { return }
                        draft.setCopiesApproved(next)

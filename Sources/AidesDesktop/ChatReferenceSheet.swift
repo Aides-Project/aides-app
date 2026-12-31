@@ -173,9 +173,9 @@ struct ChatReferenceSheet: View {
     private var actionLabel: String {
         if case .catalog(let item, _) = request.origin, item.kind == .skill,
            let previous = workspace.turnSelections[chat.id]?.skill, previous != item.id {
-            return ccText("Replace skill", "替换草稿中的技能")
+            return L10n.text("Replace skill")
         }
-        return ccText("Add to draft", "加入草稿")
+        return L10n.text("Add to draft")
     }
 
     var body: some View {
@@ -183,14 +183,12 @@ struct ChatReferenceSheet: View {
             DesktopSectionHeader(request.title)
             if let model {
                 Text(verbatim: model.kind.isLocal
-                    ? model.name + ccText(" on " + ModelHost.label(workspace),
-                                         "（在" + ModelHost.label(workspace) + "上运行）")
-                    : ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + workspace.state.billingLabel(for: model))
+                    ? model.name + L10n.text(" on \(ModelHost.label(workspace))")
+                    : L10n.text("Cloud recipient ") + model.name + "\n" + workspace.state.billingLabel(for: model))
                     .desktopUIFont(.body, weight: .semibold).fixedSize(horizontal: false, vertical: true)
             }
             if !live || failed || (preview != nil && choice == nil && !workspace.isWorking) {
-                Text(verbatim: ccText("This reference can’t be used with the current selection. Remove it or choose it again.",
-                                      "此引用无法用于当前选择。请移除或重新选择。"))
+                Text(verbatim: L10n.text("This reference can’t be used with the current selection. Remove it or choose it again."))
                     .foregroundStyle(DesktopWarning()).fixedSize(horizontal: false, vertical: true)
                 Spacer()
             } else if let preview {
@@ -198,8 +196,7 @@ struct ChatReferenceSheet: View {
                     Text(verbatim: preview).desktopContentFont().textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(verbatim: ccText("Adding this item to the draft won’t send it. It will go to the model with this message.",
-                                      "加入草稿不会发送。发送消息时，这一项会一同交给模型。"))
+                Text(verbatim: L10n.text("Adding this item to the draft won’t send it. It will go to the model with this message."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView()
@@ -228,7 +225,7 @@ struct ChatReferenceSheet: View {
                     else { options = ContextOptions(revision: 0, items: []) }
                 } else {
                     options = try await workspace.authenticated().post(
-                        ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+                        ["context", "options"], body: OptionsRequest(chat, locale: DesktopLocalization.shared.language.resolved.rawValue))
                 }
                 guard !Task.isCancelled, live, request.validCatalog(options) else { failed = true; return }
                 let text: String

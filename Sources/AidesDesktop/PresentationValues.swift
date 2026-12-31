@@ -102,22 +102,13 @@ struct PageColumn {
             guard text.utf8.count <= 40, text.wholeMatch(of: /-?[0-9]{1,28}(?:\.[0-9]{1,8})?/) != nil,
                   let amount = Decimal(string: text, locale: Locale(identifier:"en_US_POSIX")) else { return text }
             let scale = spec["scale"]?.intValue ?? 2
+            guard (0...8).contains(scale) else { return text }
             var number = format == "percent" ? amount * 100 : amount
             var rounded = Decimal()
             NSDecimalRound(&rounded, &number, scale, .plain)
-            let parts = String(describing: abs(rounded)).split(separator: ".")
-            guard let integer = parts.first else { return text }
-            let fraction = parts.count > 1 ? String(parts[1]) : ""
-            var digits = ""
-            for (offset, digit) in integer.enumerated() {
-                if offset > 0, (integer.count - offset).isMultiple(of: 3) {
-                    digits += locale.groupingSeparator ?? ","
-                }
-                digits.append(digit)
-            }
-            if scale > 0 {
-                digits += (locale.decimalSeparator ?? ".") + fraction + String(repeating: "0", count: max(0, scale - fraction.count))
-            }
+            // Keep the schema's precision and .plain rounding above. Let the
+            // locale format the magnitude without converting through Double.
+            let digits = abs(rounded).formatted(Decimal.FormatStyle(locale: locale).precision(.fractionLength(scale)))
             let sign = rounded < 0 ? "−" : (rounded > 0 && spec.flag("signed") ? "+" : "")
             let prefix = format == "currency" ? spec.text("currency") + " " : ""
             let suffix = format == "percent" ? "%" : ""

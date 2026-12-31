@@ -4,37 +4,37 @@ import Testing
 @testable import AidesDesktop
 
 struct DesktopLocalizationTests {
-    @Test func systemResolvesTheHostLanguageBeforeMatchingComponentTables() {
+    @Test func systemResolvesOnlyTheFirstPreference() {
         #expect(AppLanguage.systemLanguage(from: []) == .english)
-        #expect(AppLanguage.systemLanguage(from: ["fr-CA", "zh-Hans"]) == .english)
         #expect(AppLanguage.systemLanguage(from: ["en", "zh-Hans"]) == .english)
-        #expect(AppLanguage.systemLanguage(from: ["zh-CN", "en"]) == .simplifiedChinese)
-        #expect(AppLanguage.systemLanguage(from: ["zh-Hans-SG"]) == .simplifiedChinese)
-        #expect(AppLanguage.systemLanguage(from: ["zh-Hant-HK", "zh-Hans"]) == .english)
-        #expect(AppLanguage.systemLanguage(from: ["zh-TW"]) == .english)
+        for tag in ["zh-CN", "zh-Hans-SG", "zh-SG"] {
+            #expect(AppLanguage.systemLanguage(from: [tag]) == .simplifiedChinese)
+        }
+        for (tag, base) in [("zh-TW", "zh-Hant"), ("zh-Hant-HK", "zh-Hant"), ("zh-HK", "zh-Hant"), ("fr-CA", "fr")] {
+            let expected = AppLanguage(rawValue: tag) ?? AppLanguage(rawValue: base) ?? .english
+            #expect(AppLanguage.systemLanguage(from: [tag, "zh-Hans"]) == expected)
+        }
     }
 
-    @MainActor @Test func languageAndColorModeUseTheSameSystemOption() {
-        #expect(AppLanguage.system.label == DesktopAppearance.system.label)
-        #expect(AppLanguage.system.label == L10n.text("System"))
+    @MainActor @Test func onlyAppearanceOffersSystem() {
+        #expect(AppLanguage(rawValue: "system") == nil)
         for (language, system, light, dark) in [
             (AppLanguage.english, "System", "Light", "Dark"),
             (AppLanguage.simplifiedChinese, "跟随系统", "浅色", "深色")
         ] {
-            let languageChoices = LanguagePicker.options(in: language).map(\.title)
-            let modeChoices = DesktopAppearance.allCases.map { $0.label(in: language) }
-            #expect(languageChoices == [system, "English", "简体中文"])
-            #expect(modeChoices == [system, light, dark])
-            #expect(AppLanguage.system.label(in: language) == DesktopAppearance.system.label(in: language))
-            #expect(!(languageChoices + modeChoices).contains("System language"))
+            let choices = LanguagePicker.options(in: language).map(\.title)
+            #expect(choices == AppLanguage.allCases.map(\.label))
+            #expect(choices.contains("English") && choices.contains("简体中文"))
+            #expect(!choices.contains(system) && !choices.contains("System language"))
+            #expect(DesktopAppearance.allCases.map { $0.label(in: language) } == [system, light, dark])
         }
     }
 
-    @Test func everyBundledInterfaceTableIsRegisteredExactlyOnce() throws {
-        let base = try #require(Bundle.module.url(forResource: "zh-Hans", withExtension: "json"))
-        let resources = try FileManager.default.contentsOfDirectory(atPath: base.deletingLastPathComponent().path)
-        let tables = resources.filter { $0.hasSuffix(".zh-Hans.json") && $0 != "Errors.zh-Hans.json" }
-        #expect(L10n.interfaceFiles.map { $0 + ".json" } == ["zh-Hans.json"] + tables.sorted())
+    @Test func eachInstalledLanguageHasOneMenuEntry() throws {
+        let root = try #require(DesktopResources.root)
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+            .filter { $0.hasPrefix("Language.") && $0.hasSuffix(".json") }
+        #expect(AppLanguage.allCases.map { "Language." + $0.rawValue + ".json" }.sorted() == files.sorted())
     }
 
     @Test func olderHostErrorsOfferAvailableActionsWithoutMatchingPartialText() {
@@ -111,30 +111,40 @@ struct DesktopLocalizationTests {
     }
     #endif
 
-    @Test func chineseResourcesHaveUniqueKeysAndKeepAllPlaceholders() throws {
-        var seen = Set<String>()
-        for name in L10n.interfaceFiles + ["Errors.zh-Hans"] {
-            let url = try #require(Bundle.module.url(forResource: name, withExtension: "json"))
-            let data = try Data(contentsOf: url)
-            let entries = try JSONDecoder().decode([String: String].self, from: data)
-            #expect(!entries.isEmpty)
-            // JSONDecoder silently collapses duplicate keys in one file. A flat
-            // string dictionary must contain exactly two JSON strings per key.
-            let json = String(decoding: data, as: UTF8.self)
-            let strings = json.matches(of: #/"(?:\\.|[^"\\])*"/#)
-            #expect(strings.count == entries.count * 2, "Repeated key in \(name)")
-            for (key, translation) in entries {
-                #expect(seen.insert(key).inserted, "Repeated key in \(name): \(key)")
-                let source = placeholders(key)
-                #expect(source == placeholders(translation), "Placeholder mismatch for \(key)")
-                #expect(L10n.lookup(key, language: .simplifiedChinese) == translation)
-                #expect(L10n.error(key, language: .simplifiedChinese) == translation)
-            }
+    @Test func bundledTablesResolveEveryDeclaredTextAndPreserveParameters() throws {
+        let root = try #require(DesktopResources.root)
+        func table(_ language: AppLanguage) throws -> ComponentJSON {
+            let url = root.appending(component: "Language.\(language.rawValue).json")
+            return try ComponentJSONDocument.decode(Data(contentsOf: url), path: url.lastPathComponent)
         }
-        #expect(!seen.contains("System language"), "Language and Color mode both use the System option")
-        #expect(!seen.contains("Component language"))
-        #expect(!seen.contains("Follow Aides"))
-        #expect(!seen.contains("General & Appearance"))
+        let base = try table(.english)
+        for language in AppLanguage.allCases {
+            let resource = try table(language)
+            let messages = try #require(resource["messages"]?.objectValue)
+            let errors = try #require(resource["errors"]?.objectValue)
+            #expect(resource["name"]?.stringValue == language.label)
+            #expect(Set(messages.keys).isDisjoint(with: errors.keys))
+            #expect(messages["System language"] == nil && messages["settings.language.system"] == nil)
+            #expect(messages["Component language"] == nil && messages["Follow Aides"] == nil)
+            #expect(messages["General & Appearance"] == nil)
+            var invalid = [String]()
+            for (key, value) in messages.merging(errors, uniquingKeysWith: { first, _ in first }) {
+                let source = base["messages"]?[key] ?? base["errors"]?[key]
+                if let translated = value.stringValue {
+                    guard let text = source?.stringValue, placeholders(text) == placeholders(translated),
+                          L10n.lookup(key, language: language) == translated else { invalid.append(key); continue }
+                    if errors[key] != nil && L10n.error(key, language: language) != translated { invalid.append(key) }
+                } else {
+                    guard let other = source?["other"]?.stringValue,
+                          let forms = value.objectValue, forms["other"] != nil,
+                          forms.values.allSatisfy({ placeholders($0.stringValue ?? "") == placeholders(other) }) else {
+                        invalid.append(key)
+                        continue
+                    }
+                }
+            }
+            #expect(invalid.isEmpty, "Invalid \(language.rawValue) translations \(invalid.prefix(10))")
+        }
     }
 
     @Test func settingsGroupsAndUsageHaveLocalizedTitles() {

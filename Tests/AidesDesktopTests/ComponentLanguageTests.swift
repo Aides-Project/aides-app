@@ -27,8 +27,6 @@ struct ComponentLanguageTests {
                 #expect(labels.message("label") == "名称")
                 #expect(labels.message("missing") == "English")
                 #expect(labels.message("blank") == "Empty")
-                settings.language = .system
-                #expect(ComponentCopy.preferred == [AppLanguage.system.resolved.rawValue])
                 settings.language = .english
             }
             let reopened = DesktopLocalization(preferences: defaults)
@@ -41,12 +39,11 @@ struct ComponentLanguageTests {
         }
     }
 
-    @Test func systemChangesRefreshBothLanguageReadersWithoutChangingPreferences() throws {
+    @Test func systemChangesDoNotRetargetTheChosenLanguageOrComponents() throws {
         let suite = "aides-display-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let notifications = NotificationCenter()
-        let settings = DesktopLocalization(preferences: defaults, notifications: notifications)
+        let settings = DesktopLocalization(preferences: defaults, systemLanguages: ["zh-SG"])
         DesktopLocalization.$shared.withValue(settings) {
             for language in AppLanguage.allCases {
                 settings.language = language
@@ -61,11 +58,86 @@ struct ComponentLanguageTests {
                 } onChange: {
                     changed.withLock { $0 += 1 }
                 }
-                notifications.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+                NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
                 let count = changed.withLock { $0 }
-                #expect(count == (language == .system ? 2 : 0))
+                #expect(count == 0)
                 #expect(settings.language == language)
             }
+        }
+    }
+
+    @Test func aConcreteInterfaceChoiceNeverCrossesScriptsOrChangesProtocolValues() throws {
+        let root = try #require(DesktopResources.root)
+        let testRoot = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: testRoot, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: testRoot) }
+        for name in ["Language.en.json", "Language.zh-Hans.json"] {
+            try FileManager.default.copyItem(at: root.appending(component: name), to: testRoot.appending(component: name))
+        }
+        let fixture = #"{"name":"繁體中文","messages":{"None":"無","Yes":"是","No":"否"},"errors":{}}"#
+        try Data(fixture.utf8).write(to: testRoot.appending(component: "Language.zh-Hant.json"))
+        let tables: [String: ComponentJSON] = [
+            "en": .object(["title": .string("Ledger"), "note": .string("Note")]),
+            "zh-Hant": .object(["title": .string("帳本")]),
+            "zh-Hans": .object(["title": .string("账本"), "note": .string("简体")]),
+            "zh": .object(["note": .string("不得作为繁体回退")])
+        ]
+        let key = "aides.language"
+        try AppLanguage.$catalog.withValue(DesktopLanguageCatalog(root: testRoot)) {
+            for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-HK"] {
+                let suite = UUID().uuidString
+                let prefs = try #require(UserDefaults(suiteName: suite))
+                defer { prefs.removePersistentDomain(forName: suite) }
+                if tag == "zh-HK" { prefs.set("system", forKey: key) }
+                let user = DesktopLocalization(preferences: prefs, systemLanguages: [tag, "zh-Hans"])
+                if tag != "zh-HK" { #expect(prefs.object(forKey: key) == nil) }
+                user.workspaceActivated(systemLanguages: [tag, "zh-Hans"])
+                #expect(prefs.string(forKey: key) == "zh-Hant")
+                #expect(user.language.label == "繁體中文")
+                #expect(user.language.legacyCatalogTag == "en")
+                let reopened = DesktopLocalization(preferences: prefs, systemLanguages: ["zh-CN"])
+                #expect(reopened.language == user.language)
+                DesktopLocalization.$shared.withValue(reopened) {
+                    let copy = ComponentCopy(tables: tables)
+                    #expect(copy.message("title") == "帳本")
+                    #expect(copy.message("note") == "Note")
+                    #expect(copy.controlLanguage == user.language)
+                    #expect(copy.emptySelectionLabel == "無")
+                    #expect(!ComponentCopy.prefersLegacyChinese)
+                    let legacy = ComponentCopy.legacy(.object(["Ledger": .string("账本")]))
+                    #expect(legacy.message("Ledger") == "Ledger")
+                    let fallback = ComponentCopy(tables: tables.filter { $0.key != "zh-Hant" })
+                    #expect(fallback.message("title") == "Ledger")
+                    #expect(fallback.emptySelectionLabel == "None")
+                    #expect(ComponentCopy(tables: [:]).controlLanguage == user.language)
+                    reopened.language = .english
+                    #expect(copy.message("title") == "Ledger")
+                }
+                let next = DesktopLocalization(preferences: prefs, systemLanguages: ["zh-TW"])
+                #expect(next.language == .english)
+            }
+            for tag in ["zh-CN", "zh-SG"] {
+                let selection = AppLanguage.systemLanguage(from: [tag, "zh-Hant"])
+                #expect(selection == .simplifiedChinese)
+                #expect(selection.legacyCatalogTag == "zh")
+            }
+            #expect(AppLanguage.systemLanguage(from: ["de", "zh-Hans"]) == .english)
+        }
+    }
+
+    @Test func explicitNumericExtensionsAndUnmodifiedItineraryExample() throws {
+        for tag in ["ar-EG-u-nu-arab", "ar-AE-u-nu-latn"] {
+            #expect(ComponentLanguage.order([tag]).first == tag)
+        }
+        let date = "ee1f88815135ff3a4f99 2026-12-23 08:00 America/New_York"
+        let area = "25% [[1]] サンプル"
+        #expect(TravelRequestExample.text(date, area: area, language: .english) ==
+                "Add travel event \(date) to \(area) calendar")
+        #expect(TravelRequestExample.text(date, area: area, language: .simplifiedChinese) ==
+                "将行程 \(date) 添加到「\(area)」日历")
+        for language in AppLanguage.allCases {
+            let example = TravelRequestExample.text(date, area: area, language: language)
+            #expect(example.contains(date) && example.contains(area))
         }
     }
 
@@ -97,10 +169,28 @@ struct ComponentLanguageTests {
                 expected.dateStyle = .medium
                 expected.timeStyle = .short
                 let date = PageColumn("updated", in: node, page: page)
-                #expect(date.label == (language.resolved == .simplifiedChinese ? "更新日期" : "Updated"))
+                let match = ComponentLanguage.order([language.rawValue]).first { tables[$0] != nil }
+                let label = match.flatMap { tables[$0]?["library.updated"]?.stringValue }
+                #expect(date.label == label)
                 #expect(date.display(.string(raw)) == expected.string(from: stamp))
                 let amount = PageColumn("amount", in: node, page: page)
-                #expect(amount.display(.string("12.50")) == "AUD 12" + (L10n.locale.decimalSeparator ?? ".") + "50")
+                let money = Decimal(12.5).formatted(Decimal.FormatStyle(locale: language.locale).precision(.fractionLength(2)))
+                #expect(amount.display(.string("12.50")) == "AUD " + money)
+                let arabic = Locale(components: .init(identifier: "ar-EG-u-nu-arab"))
+                #expect(amount.display(.string("12.50"), locale: arabic) == "AUD ١٢٫٥٠")
+                #expect(amount.display(.string("1234567.445"), locale: Locale(identifier: "en-IN")) == "AUD 12,34,567.45")
+                let max = "1234567890123456789012345678.907"
+                #expect(amount.display(.string(max), locale: Locale(identifier: "en-US")) ==
+                        "AUD 1,234,567,890,123,456,789,012,345,678.91")
+                var controlTables: [String: ComponentJSON] = ["en": .object(["library.updated": .string("Updated")])]
+                controlTables[language.rawValue] = .object(["library.updated": .string("Updated")])
+                let copy = ComponentCopy(tables: controlTables)
+                #expect(copy.controlLanguage == language)
+                #expect(copy.emptySelectionLabel == L10n.lookup("None", language: language))
+                let localized = try ComponentPage(content, tables: copy.tables)
+                let flag = PageColumn("active", in: node, page: localized)
+                #expect(flag.display(.bool(true)) == L10n.lookup("Yes", language: language))
+                #expect(flag.display(.bool(false)) == L10n.lookup("No", language: language))
                 #expect(amount.display(.string("12.50"), locale: Locale(identifier: "fr_FR")) == "AUD 12,50")
             }
         }

@@ -65,64 +65,63 @@ enum GroupSourceConsent {
 
     static func label(_ scope: String, entry: String) -> String? {
         switch (entry, scope) {
-        case ("asana","users.read"): ccText("Verify your Asana account and read team members", "验证 Asana 账户并读取团队成员")
-        case ("asana","workspaces.read"): ccText("Read Asana workspaces", "读取 Asana 工作区")
-        case ("asana","projects.read"): ccText("Read projects and sections", "读取项目和分区")
-        case ("asana","tasks.read"): ccText("Read tasks and subtasks", "读取任务和子任务")
-        case ("asana","tasks.write"): ccText("Create and update tasks", "创建和修改任务")
-        case ("asana","stories.read"): ccText("Read task comments", "读取任务评论")
-        case ("asana","stories.write"): ccText("Post task comments", "发表任务评论")
-        case ("trello","read"): ccText("Read boards, lists, cards and comments", "读取看板、列表、卡片和评论")
-        case ("trello","write"): ccText("Create, change or archive cards and post comments", "创建、修改或归档卡片并发表评论")
-        case ("jira","read"): ccText("Read issues, comments and workflow steps", "读取事项、评论和工作流步骤")
-        case ("jira","write"): ccText("Create or update issues and post comments", "创建或修改事项并发表评论")
-        case ("confluence","read"): ccText("Read pages and compare versions", "读取页面并比较版本")
-        case ("confluence","write"): ccText("Save drafts and publish page changes", "保存草稿并发布页面更改")
-        case ("miro","read"): ccText("Read boards, frames and items", "读取白板、画框和对象")
-        case ("miro","write"): ccText("Create, edit and move board items", "创建、编辑和移动白板对象")
-        case ("blogger","read"): ccText("List blogs and read posts and drafts", "列出博客并读取文章和草稿")
-        case ("blogger","write"): ccText("Save drafts and publish or schedule posts", "保存草稿、发布文章或安排定时发布")
-        case ("shopify","products"): ccText("Read products and variants", "读取商品和商品变体")
-        case ("shopify","inventory"): ccText("Read inventory items, stock levels and location names", "读取库存项、库存数量和库位名称")
-        case ("shopify","locations"): ccText("Read additional location details (optional)", "读取更多库位信息（可选）")
+        case ("asana","users.read"): L10n.text("Verify your Asana account and read team members")
+        case ("asana","workspaces.read"): L10n.text("Read Asana workspaces")
+        case ("asana","projects.read"): L10n.text("Read projects and sections")
+        case ("asana","tasks.read"): L10n.text("Read tasks and subtasks")
+        case ("asana","tasks.write"): L10n.text("Create and update tasks")
+        case ("asana","stories.read"): L10n.text("Read task comments")
+        case ("asana","stories.write"): L10n.text("Post task comments")
+        case ("trello","read"): L10n.text("Read boards, lists, cards and comments")
+        case ("trello","write"): L10n.text("Create, change or archive cards and post comments")
+        case ("jira","read"): L10n.text("Read issues, comments and workflow steps")
+        case ("jira","write"): L10n.text("Create or update issues and post comments")
+        case ("confluence","read"): L10n.text("Read pages and compare versions")
+        case ("confluence","write"): L10n.text("Save drafts and publish page changes")
+        case ("miro","read"): L10n.text("Read boards, frames and items")
+        case ("miro","write"): L10n.text("Create, edit and move board items")
+        case ("blogger","read"): L10n.text("List blogs and read posts and drafts")
+        case ("blogger","write"): L10n.text("Save drafts and publish or schedule posts")
+        case ("shopify","products"): L10n.text("Read products and variants")
+        case ("shopify","inventory"): L10n.text("Read inventory items, stock levels and location names")
+        case ("shopify","locations"): L10n.text("Read additional location details (optional)")
         case ("shopify","orders"):
-            ccText("Read order amounts, payment and fulfillment status for up to 60 days (optional)",
-                   "读取最近最多 60 天的订单金额、付款状态和履约状态（可选）")
-        case ("mastodon","profile"): ccText("Verify your account on this instance", "验证你在此实例上的账户")
-        case ("mastodon","timeline"): ccText("Read posts and your home timeline", "读取帖子和主页时间线")
-        case ("mastodon","bookmarks"): ccText("Read your bookmarks", "读取书签")
-        case ("mastodon","save"): ccText("Add or remove bookmarks", "添加或移除书签")
-        case ("mastodon","publish"): ccText("Publish reviewed posts", "发布已确认的帖子")
-        case ("stripe","payments.read"): ccText("Read sandbox payment intents and amounts received", "读取沙箱支付意向和已收金额")
-        case ("stripe","charges.read"): ccText("Read charge attempts for a payment", "读取一笔支付的扣款尝试记录")
-        case ("stripe","invoices.read"): ccText("Read invoices, outstanding balances and overdue totals", "读取发票、未付余额和逾期汇总")
+            L10n.text("Read order amounts, payment and fulfillment status for up to 60 days (optional)")
+        case ("mastodon","profile"): L10n.text("Verify your account on this instance")
+        case ("mastodon","timeline"): L10n.text("Read posts and your home timeline")
+        case ("mastodon","bookmarks"): L10n.text("Read your bookmarks")
+        case ("mastodon","save"): L10n.text("Add or remove bookmarks")
+        case ("mastodon","publish"): L10n.text("Publish reviewed posts")
+        case ("stripe","payments.read"): L10n.text("Read sandbox payment intents and amounts received")
+        case ("stripe","charges.read"): L10n.text("Read charge attempts for a payment")
+        case ("stripe","invoices.read"): L10n.text("Read invoices, outstanding balances and overdue totals")
         case ("stripe","allocations.read"):
-            ccText("Read payments applied to invoices", "读取发票的收款分配明细")
-        case ("stripe","subscriptions.read"): ccText("Read subscription and cancellation status", "读取订阅和取消状态")
+            L10n.text("Read payments applied to invoices")
+        case ("stripe","subscriptions.read"): L10n.text("Read subscription and cancellation status")
         case ("xero",_): XeroConsent.permission(scope)
-        case ("sentry","event.read"): ccText("Read issues and events", "读取问题和事件")
-        case ("hubspot","read"): ccText("Read records available to this HubSpot user", "读取当前 HubSpot 用户可访问的记录")
-        case ("confluence","tree"): ccText("Read the page hierarchy", "读取页面层级")
-        case ("confluence","space"): ccText("Read space details", "读取空间信息")
-        case ("confluence","search"): ccText("Search pages in the selected tree", "在所选页面树内搜索")
-        case ("jira","users"): ccText("Read project members", "读取项目成员")
-        case ("feishu","folder.read"), ("lark","folder.read"): ccText("Read files in the selected folder", "读取所选文件夹中的文件")
-        case ("feishu","docs.read"), ("lark","docs.read"): ccText("Read documents", "读取文档")
-        case ("feishu","docs.write"), ("lark","docs.write"): ccText("Edit documents", "编辑文档")
-        case ("feishu","base.read"), ("lark","base.read"): ccText("Read Base records", "读取多维表格记录")
-        case ("feishu","base.create"), ("lark","base.create"): ccText("Create Base records", "新增多维表格记录")
-        case ("feishu","base.update"), ("lark","base.update"): ccText("Edit Base records", "修改多维表格记录")
-        case ("googlehealth", "sleep"), ("polar", "sleep"): ccText("Read sleep records", "读取睡眠记录")
-        case ("googlehealth", "activity"): ccText("Read activity and exercise", "读取活动和运动记录")
-        case ("googlehealth", "weight"): ccText("Read health metrics for weight trends", "读取用于体重趋势的健康指标")
-        case ("polar", "training"): ccText("Read training sessions", "读取训练记录")
+        case ("sentry","event.read"): L10n.text("Read issues and events")
+        case ("hubspot","read"): L10n.text("Read records available to this HubSpot user")
+        case ("confluence","tree"): L10n.text("Read the page hierarchy")
+        case ("confluence","space"): L10n.text("Read space details")
+        case ("confluence","search"): L10n.text("Search pages in the selected tree")
+        case ("jira","users"): L10n.text("Read project members")
+        case ("feishu","folder.read"), ("lark","folder.read"): L10n.text("Read files in the selected folder")
+        case ("feishu","docs.read"), ("lark","docs.read"): L10n.text("Read documents")
+        case ("feishu","docs.write"), ("lark","docs.write"): L10n.text("Edit documents")
+        case ("feishu","base.read"), ("lark","base.read"): L10n.text("Read Base records")
+        case ("feishu","base.create"), ("lark","base.create"): L10n.text("Create Base records")
+        case ("feishu","base.update"), ("lark","base.update"): L10n.text("Edit Base records")
+        case ("googlehealth", "sleep"), ("polar", "sleep"): L10n.text("Read sleep records")
+        case ("googlehealth", "activity"): L10n.text("Read activity and exercise")
+        case ("googlehealth", "weight"): L10n.text("Read health metrics for weight trends")
+        case ("polar", "training"): L10n.text("Read training sessions")
         case ("discord", "bot.receive"), ("telegram", "bot.receive"):
-            ccText("Receive commands from linked chats", "接收已绑定会话的指令")
+            L10n.text("Receive commands from linked chats")
         case ("discord", "bot.send"), ("telegram", "bot.send"):
-            ccText("Send approved replies and notifications", "发送已批准的回复和通知")
-        case ("ga4", "read"), ("ga4agent", "read"): ccText("Read Google Analytics reports", "读取 Google Analytics 报表")
+            L10n.text("Send approved replies and notifications")
+        case ("ga4", "read"), ("ga4agent", "read"): L10n.text("Read Google Analytics reports")
         case ("searchconsole", "read"), ("searchconsoleagent", "read"):
-            ccText("Read Search Console performance", "读取 Search Console 搜索表现")
+            L10n.text("Read Search Console performance")
         default: nil
         }
     }
@@ -136,33 +135,26 @@ struct HealthSourceConsent: View {
     var body: some View {
         Section {
             if entry == "googlehealth" {
-                Text(ccText("First set up your profile in the Google Health mobile app with the same personal Google Account.",
-                            "请先在 Google Health 手机应用中使用同一个个人 Google 账户建立档案。"))
+                Text(L10n.text("First set up your profile in the Google Health mobile app with the same personal Google Account."))
                 if scopes.contains("weight") {
-                    Text(ccText("The Google permission covers health measurements. Aides requests only weight. To withdraw this permission at Google, revoke access there and reconnect with the remaining choices.",
-                                "Google 的权限涵盖多项身体测量数据，Aides 仅请求体重。如要在 Google 端收回此权限，请先撤销授权，再仅连接要保留的指标。"))
+                    Text(L10n.text("The Google permission covers health measurements. Aides requests only weight. To withdraw this permission at Google, revoke access there and reconnect with the remaining choices."))
                 }
             } else if entry == "polar" {
-                Text(ccText("A reviewed sign-in service exchanges Polar credentials. The workspace host requests your readings directly from Polar.",
-                            "经审核的登录服务负责交换 Polar 凭据。工作区主机直接向 Polar 请求读数。"))
+                Text(L10n.text("A reviewed sign-in service exchanges Polar credentials. The workspace host requests your readings directly from Polar."))
                 if scopes.contains("training") {
-                    Text(ccText("Training can include average heart rate. Choose whether to show it when you run the report.",
-                                "训练记录可能包含平均心率。生成报告时可另行选择是否显示。"))
+                    Text(L10n.text("Training can include average heart rate. Choose whether to show it when you run the report."))
                 }
             }
-            Text(ccText("For your personal review, the workspace host reads the selected records and displays reports on authorized workspace devices. Widgets hide readings until you choose a metric.",
-                        "工作区主机仅为你个人回顾读取所选记录，在已授权的工作区设备上显示报告。小组件默认隐藏读数，需单独选择指标才会显示。"))
-            Text(ccText("Aides keeps readings and reports in memory only. Close the report or hide the widget result to clear them. They stay out of AI, search, logs, memory features, automation and third-party sharing.",
-                        "读数和报告仅暂存在内存中，关闭报告或隐藏小组件结果即可清除。数据不会进入 AI、搜索、日志、记忆功能或自动化，也不会分享给第三方。"))
-            Text(ccText("The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Original records stay with the provider.",
-                        "主机会保留连接，直至你在「设置 → 账户」中断开。你也可以在服务提供方撤销授权。原始记录仍留在服务方。"))
-            Toggle(ccText("Allow display of the selected health data", "允许显示所选健康数据"), isOn: $accepted)
+            Text(L10n.text("For your personal review, the workspace host reads the selected records and displays reports on authorized workspace devices. Widgets hide readings until you choose a metric."))
+            Text(L10n.text("Aides keeps readings and reports in memory only. Close the report or hide the widget result to clear them. They stay out of AI, search, logs, memory features, automation and third-party sharing."))
+            Text(L10n.text("The host keeps your connection until you disconnect it in Settings → Accounts. You can also revoke access at the provider. Original records stay with the provider."))
+            Toggle(L10n.text("Allow display of the selected health data"), isOn: $accepted)
                 .toggleStyle(.switch).disabled(scopes.isEmpty)
                 .accessibilityIdentifier("health-display-consent-" + entry)
         } header: {
             DesktopSectionHeader(entry == "polar"
-                ? ccText("How Aides uses Polar data", "Aides 如何使用 Polar 数据")
-                : ccText("How Aides uses Google Health data", "Aides 如何使用 Google Health 数据"))
+                ? L10n.text("How Aides uses Polar data")
+                : L10n.text("How Aides uses Google Health data"))
         }
         .fixedSize(horizontal: false, vertical: true)
     }

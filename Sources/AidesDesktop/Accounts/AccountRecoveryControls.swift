@@ -52,7 +52,7 @@ struct AccountRecoveryControls: View {
                 return (name.isEmpty ? id.accountTag : name) + " (" + binding.areaName + ")"
             }
         }
-        let affected = rules.isEmpty ? "" : ccText("Automations", "自动化") + "\n" + rules.joined(separator: "\n")
+        let affected = rules.isEmpty ? "" : L10n.text("Automations") + "\n" + rules.joined(separator: "\n")
         return [accountTitle, connection.reviewLabel(in: account.connections), workspace.accountDevices, summary, affected, notice]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
@@ -98,17 +98,15 @@ struct AccountRecoveryControls: View {
                 Text(L10n.text("The original component is unavailable. Check its installation and reload."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else if nextcloudRecovery {
-                Button(ccText("Reconnect to Nextcloud…", "重新连接 Nextcloud…")) {
+                Button(L10n.text("Reconnect to Nextcloud…")) {
                     guard nextcloudRecovery else { return }
                     openEditor(replacingCredential: false)
                 }
                 .accessibilityIdentifier("nextcloud-reconnect-" + connection.id.uuidString)
-                Text(ccText("Sign in with the same account and choose resources again. Previous bindings stay off.",
-                            "请使用同一账户登录并重新选择资源。原绑定保持关闭。"))
+                Text(L10n.text("Sign in with the same account and choose resources again. Previous bindings stay off."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if connection.isNextcloud {
-                Text(ccText("Disconnect this connection before signing in again or changing its permissions.",
-                            "如需重新登录或更改权限，请先断开此连接。"))
+                Text(L10n.text("Disconnect this connection before signing in again or changing its permissions."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             } else if connection.status == .reauthorizationRequired && connection.credentialIssue == .notConfigured {
                 Text(ExternalServiceState.notConfigured.message)

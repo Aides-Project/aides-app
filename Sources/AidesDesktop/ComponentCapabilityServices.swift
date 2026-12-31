@@ -10,10 +10,10 @@ struct ComponentCapabilityServices: Equatable {
         var limit: String? {
             switch self {
             case .connect: nil
-            case .tokenOnly: ccText("Only token access is available.", "目前仅支持令牌连接。")
-            case .approval: ccText("Waiting for service approval", "等待服务方批准")
-            case .unavailable: ccText("New connections are unavailable on this host.", "此主机暂不支持新建连接。")
-            case .unknown: ccText("Could not verify service access.", "无法核实服务状态。")
+            case .tokenOnly: L10n.text("Only token access is available.")
+            case .approval: L10n.text("Waiting for service approval")
+            case .unavailable: L10n.text("New connections are unavailable on this host.")
+            case .unknown: L10n.text("Could not verify service access.")
             }
         }
     }
@@ -31,19 +31,22 @@ struct ComponentCapabilityServices: Equatable {
         guard !limits.isEmpty else { return nil }
         if limits.count == 1, let access = limits.first, byEntry.values.allSatisfy({ $0 == access }) {
             if access == .approval {
-                return ccText("New connections are awaiting service approval.", "新连接仍在等待服务方批准。")
+                return L10n.text("New connections are awaiting service approval.")
             }
             return access.limit
         }
-        return limits.compactMap { access -> String? in
+        let sentences = limits.compactMap { access -> String? in
             switch access {
-            case .approval: ccText("Some new connections are awaiting service approval.", "部分新连接仍在等待服务方批准。")
-            case .unavailable: ccText("Some services cannot accept new connections.", "部分服务暂不支持新建连接。")
-            case .tokenOnly: ccText("Some services require a token.", "部分服务需要使用令牌连接。")
-            case .unknown: ccText("Some services could not be verified.", "部分服务的状态无法核实。")
+            case .approval: L10n.text("Some new connections are awaiting service approval.")
+            case .unavailable: L10n.text("Some services cannot accept new connections.")
+            case .tokenOnly: L10n.text("Some services require a token.")
+            case .unknown: L10n.text("Some services could not be verified.")
             case .connect: nil
             }
-        }.joined(separator: ccText(" ", ""))
+        }
+        return sentences.dropFirst().reduce(sentences.first ?? "") { previous, next in
+            L10n.text("\(previous) \(next)", id: "componentAccess.sentences")
+        }
     }
 
     @MainActor

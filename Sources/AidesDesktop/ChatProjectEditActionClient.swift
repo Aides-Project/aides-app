@@ -102,8 +102,8 @@ final class EditActionGate {
     }
     func notice(for key: Key) -> String? {
         guard let warning, warning.key == key else { return nil }
-        return warning.stale ? ccText("Targets or access changed. Check again", "目标或权限已变更，重新核对") :
-            ccText("Result uncertain. Check connection and refresh", "尚未核实结果，请检查连接并刷新")
+        return warning.stale ? L10n.text("Targets or access changed. Check again") :
+            L10n.text("Result uncertain. Check connection and refresh")
     }
     func begin(_ key: Key) -> Bool {
         clear(key)

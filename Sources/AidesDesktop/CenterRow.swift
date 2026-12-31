@@ -125,8 +125,8 @@ struct CenterRow: View {
                 .buttonStyle(.plain)
                 .focused($focus, equals: .expansion)
                 .onKeyPress(.return) { expansion.wrappedValue.toggle(); return .handled }
-                .accessibilityLabel(ccText("Area access for ", "领域状态  ") + item.name)
-                .accessibilityValue(expansion.wrappedValue ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
+                .accessibilityLabel(L10n.text("Area access for ") + item.name)
+                .accessibilityValue(expansion.wrappedValue ? L10n.text("Expanded") : L10n.text("Collapsed"))
             }
             Button(action: perform) {
                 Text(verbatim: label).desktopUIFont(.callout, weight: .semibold)

@@ -31,7 +31,7 @@ struct ChatReadingCard: View {
             }
             if expanded || disclosed {
                 if card.rows.isEmpty {
-                    Text(ccText("No books in progress.", "暂无在读书目。"))
+                    Text(L10n.text("No books in progress."))
                         .desktopUIFont(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(card.rows.indices, id: \.self) { index in
@@ -51,7 +51,7 @@ struct ChatReadingCard: View {
             Button(action: toggle) { title }
                 .buttonStyle(.desktopFlat)
                 .disabled(validating)
-                .accessibilityValue(disclosed ? ccText("Expanded", "已展开") : ccText("Collapsed", "已折叠"))
+                .accessibilityValue(disclosed ? L10n.text("Expanded") : L10n.text("Collapsed", id: "chatReadingCard.collapsed"))
                 .accessibilityIdentifier("chat-reading-toggle")
         }
     }
@@ -71,7 +71,7 @@ struct ChatReadingCard: View {
             Image(systemName: "book").desktopUIFont(.title3).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: component).desktopUIFont(.headline, weight: .medium)
-                Text(ccText("Now reading", "在读书目")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("Now reading")).desktopUIFont(.caption).foregroundStyle(.secondary)
             }
             if validating {
                 ProgressView().controlSize(.small)
@@ -85,7 +85,7 @@ struct ChatReadingCard: View {
 
     @ViewBuilder private var link: some View {
         if let open, card.page != nil {
-            Button(singleLink ? ccText("Continue reading", "继续阅读") : ccText("Open ", "打开") + component) {
+            Button(singleLink ? L10n.text("Continue reading") : L10n.text("Open ") + component) {
                 open(ChatCardOpen(card, index: singleLink ? 0 : nil))
             }
             .desktopLink().accessibilityIdentifier("chat-reading-open")
@@ -99,7 +99,7 @@ struct ChatReadingCard: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: title).desktopContentFont().fontWeight(.medium)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: ccText("Progress", "阅读进度") + " " + String(progress) + "%")
+            Text(verbatim: L10n.text("Progress") + " " + String(progress) + "%")
                 .desktopContentFont().monospacedDigit()
             if let labels = card.reading?.labels {
                 let date = PageColumn(path: "items.updated", labels: labels).display(row["items.updated"])
@@ -108,8 +108,8 @@ struct ChatReadingCard: View {
                     .desktopUIFont(.caption).foregroundStyle(.secondary)
             }
             if card.rows.count > 1, let open, card.readingPin(at: index) != nil {
-                Button(ccText("Continue reading", "继续阅读")) { open(ChatCardOpen(card, index: index)) }
-                    .desktopLink().accessibilityLabel(ccText("Continue reading ", "继续阅读") + title)
+                Button(L10n.text("Continue reading")) { open(ChatCardOpen(card, index: index)) }
+                    .desktopLink().accessibilityLabel(L10n.text("Continue reading ") + title)
             }
         }.accessibilityElement(children: .contain)
     }

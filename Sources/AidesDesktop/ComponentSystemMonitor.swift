@@ -4,8 +4,7 @@ import SwiftUI
 
 private enum MonitorHelp {
     static var binding: String {
-        ccText("Check the connector and its selected Mac in Area settings.",
-               "请在领域设置中检查连接器和所选的 Mac。")
+        L10n.text("Check the connector and its selected Mac in Area settings.")
     }
 
     static var update: String {
@@ -130,12 +129,12 @@ struct SystemMonitorWidgetFace {
                               detail: timeRow ? nil : timestamp))
         }
         if fields.contains("pressure"), SystemSample.Pressure(rawValue: raw.text("pressure")) != nil {
-            let pressure = page.copy.message("metric.pressure") ?? ccText("Memory pressure", "内存压力")
+            let pressure = page.copy.message("metric.pressure") ?? L10n.text("Memory pressure")
             rows.append(.init(title: pressure, value: row.text("pressure")))
         }
         guard !rows.isEmpty else { return status(.error) }
         if timeRow, let timestamp {
-            rows.append(.init(title: page.copy.message("metric.timestamp") ?? ccText("Sample time", "采样时间"),
+            rows.append(.init(title: page.copy.message("metric.timestamp") ?? L10n.text("Sample time"),
                               value: timestamp))
         }
         if size == .large, fields.contains("device"), ["host", "paired"].contains(raw.text("device")) {
@@ -181,7 +180,7 @@ struct ComponentSystemMonitor: View {
 
     @ViewBuilder private var unavailable: some View {
         if !connected {
-            Text(ccText("Check the workspace connection.", "请检查工作区连接。"))
+            Text(L10n.text("Check the workspace connection."))
         } else if let target = client.systemTarget(for: binding) {
             let presence = workspace.presence(of: target.device)
             Label(workspace.deviceLabel(target.device), systemImage: workspace.deviceSymbol(target.device))
@@ -209,7 +208,7 @@ struct ComponentSystemMonitor: View {
 
     private func widgetModel(active: SystemMonitorSession?, presence: DevicePresence?) -> WidgetFaceModel {
         let face = SystemMonitorWidgetFace(title: widgetTitle ?? alias, size: widgetSize, presentation: widgetPresentation)
-        guard connected else { return face.status(.offline, ccText("Check the workspace connection.", "请检查工作区连接。")) }
+        guard connected else { return face.status(.offline, L10n.text("Check the workspace connection.")) }
         guard onScreen && inViewport else { return face.status(.loading) }
         guard let active else {
             switch presence {

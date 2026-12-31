@@ -8,10 +8,10 @@ enum WidgetStep: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .up: ccText("Move up", "向上移动")
-        case .down: ccText("Move down", "向下移动")
-        case .left: ccText("Move left", "向左移动")
-        case .right: ccText("Move right", "向右移动")
+        case .up: L10n.text("Move up", id: "widgetLayoutEditor.moveUp")
+        case .down: L10n.text("Move down", id: "widgetLayoutEditor.moveDown")
+        case .left: L10n.text("Move left")
+        case .right: L10n.text("Move right")
         }
     }
 
@@ -112,8 +112,7 @@ private struct WidgetLayoutActions: ViewModifier {
     private var description: String {
         let size = WidgetGalleryCard.specification(item.size)
         guard let p = item.position else { return size }
-        return ccText("\(size), row \(p.row + 1), column \(p.column + 1)",
-                      "\(size)，第 \(p.row + 1) 行，第 \(p.column + 1) 列")
+        return L10n.text("\(size), row \(p.row + 1), column \(p.column + 1)")
     }
 
     func body(content: Content) -> some View {
@@ -129,7 +128,7 @@ private struct WidgetLayoutActions: ViewModifier {
     }
 
     private var menu: some View {
-        let label = ccText("Widget actions for \(title)", "「\(title)」的小组件操作")
+        let label = L10n.text("Widget actions for \(title)")
         return DesktopActionMenu(iconOnly: true, showTrigger: shown, focusedKey: { event in
             guard draft == nil, let step = WidgetStep.shortcut(event.keyCode, modifiers: event.modifierFlags)
             else { return false }
@@ -146,15 +145,15 @@ private struct WidgetLayoutActions: ViewModifier {
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(Text(verbatim: description))
         .accessibilityActions { actions }
-        .help(label + "\n" + ccText("Move one cell with ⌘⌥ and an arrow key.", "按 ⌘⌥ 和方向键移动一格。"))
+        .help(label + "\n" + L10n.text("Move one cell with ⌘⌥ and an arrow key."))
     }
 
     @ViewBuilder private var actions: some View {
-        Button(ccText("Manage features…", "管理功能…")) {
+        Button(L10n.text("Manage features…")) {
             if commands.current { configure() }
         }
         if commands.layout.editable {
-            Button(ccText("Rename widget…", "重命名小组件…")) {
+            Button(L10n.text("Rename widget…")) {
                 if commands.editable { draft = WidgetNameDraft(commands: commands, title: title) }
             }
             .disabled(!commands.editable)
@@ -180,9 +179,9 @@ private struct WidgetLayoutActions: ViewModifier {
                     .accessibilityIdentifier("move-widget-" + step.rawValue + "-" + item.id)
             }
             Divider()
-            Button(ccText("Remove from Dashboard", "从仪表板移除")) { _ = commands.hide() }
+            Button(L10n.text("Remove from Dashboard")) { _ = commands.hide() }
                 .disabled(!commands.editable)
-                .accessibilityHint(ccText("Keeps your data, access and component.", "保留组件、授权和数据。"))
+                .accessibilityHint(L10n.text("Keeps your data, access and component."))
                 .accessibilityIdentifier("hide-widget-" + item.id)
         }
     }
@@ -234,7 +233,7 @@ private struct WidgetNameEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(ccText("Rename widget", "重命名小组件")).desktopUIFont(.title3, weight: .semibold)
+            Text(L10n.text("Rename widget")).desktopUIFont(.title3, weight: .semibold)
             Text(verbatim: draft.title).lineLimit(2)
             TextField(L10n.text("Display name"), text: $text)
                 .desktopInput().focused($focused).disabled(saving)
@@ -242,15 +241,13 @@ private struct WidgetNameEditor: View {
             if saving {
                 ProgressView().controlSize(.small)
             } else if !draft.commands.current {
-                Text(layout.message ?? ccText("The dashboard changed. Reopen this widget to rename it.",
-                                              "仪表板已变化，请重新打开此小组件再改名。"))
+                Text(layout.message ?? L10n.text("The dashboard changed. Reopen this widget to rename it."))
                     .foregroundStyle(DesktopWarning())
             } else if !WidgetLayoutSnapshot.validName(text) {
-                Text(ccText("Use a single line of up to 80 characters.", "请使用不超过 80 个字符的单行名称。"))
+                Text(L10n.text("Use a single line of up to 80 characters.", id: "widgetLayoutEditor.useASingleLineOfUpTo"))
                     .foregroundStyle(DesktopWarning())
             } else {
-                Text(ccText("Leave blank to use the default name on all devices in this Area.",
-                            "留空后，此领域在所有设备上都会使用默认名称。"))
+                Text(L10n.text("Leave blank to use the default name on all devices in this Area."))
                     .foregroundStyle(DesktopSecondary())
             }
             HStack {

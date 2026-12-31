@@ -25,8 +25,10 @@ struct MastoTile: View {
         let connected = online
         let foreground = active && phase == .active
         let state = connected && foreground ? snapshot() : nil
+        let language = MastoNativeWords.display(for: client).language
+        let locale = client.componentPreferences == nil ? L10n.locale : language.resolved.locale
         let face = MastoTileFace(title: dashboardTitle ?? title, size: size, presentation: presentation,
-                                 locale: L10n.locale, chinese: DesktopLocalization.shared.language.resolved == .simplifiedChinese)
+                                 locale: locale, language: language)
         Group {
             if case .checked(let event) = state?.bookmarks {
                 // Only the presentation changes at the cutoff. Do not touch the draft store again.
@@ -69,64 +71,86 @@ struct MastoTileFace {
     let size: WidgetGridSize
     let presentation: WidgetPresentation?
     let locale: Locale
-    let chinese: Bool
-
-    private func text(_ english: String, _ simplified: String) -> String { chinese ? simplified : english }
+    let language: AppLanguage
 
     func model(_ snapshot: MastoTileState?, online: Bool, active: Bool,
                couldNotOpen: Bool, now: Date) -> WidgetFaceModel {
         func status(_ state: WidgetFaceState, _ message: String) -> WidgetFaceModel {
-            WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation)
+            WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation, language: language)
         }
-        guard online else { return status(.offline, text("Offline", "离线")) }
-        guard active else { return status(.denied, text("Local status hidden", "本机状态已隐藏")) }
+        guard online else {
+            return status(.offline, L10n.text("Offline", id: "component.masto.widget.offline", language: language))
+        }
+        guard active else {
+            return status(.denied, L10n.text("Local status hidden", id: "component.masto.widget.hidden", language: language))
+        }
         guard let snapshot else {
-            return status(.denied, text("Check the connection and view in Area Settings.",
-                                        "请在领域设置中检查连接和对应页面。"))
+            return status(.denied, L10n.text("Check the connection and view in Area Settings.",
+                id: "component.masto.widget.checkAccess", language: language))
         }
         guard !couldNotOpen else {
-            return status(.error, text("Can’t open the view. Check Area Settings.", "无法打开页面，请检查领域设置。"))
+            return status(.error, L10n.text("Can’t open the view. Check Area Settings.",
+                id: "component.masto.widget.unavailable", language: language))
         }
 
-        let bookmarks = text("Bookmarks", "收藏")
-        let drafts = WidgetFaceRow(title: text("Drafts on this Mac", "本机待发草稿"),
-                                   value: snapshot.pending?.formatted(.number.locale(locale)) ?? text("Unavailable", "暂不可用"))
+        let bookmarks = L10n.text("Bookmarks", id: "component.masto.bookmarks", language: language)
+        let drafts = WidgetFaceRow(
+            title: L10n.text("Drafts on this Mac", id: "component.masto.widget.drafts", language: language),
+            value: snapshot.pending?.formatted(.number.locale(locale))
+                ?? L10n.text("Unavailable", id: "component.masto.widget.noCount", language: language)
+        )
         let row: WidgetFaceRow
         let state: WidgetFaceState
+        let summary: String?
         switch snapshot.bookmarks {
         case .notAllowed:
             state = .denied
-            row = .init(title: bookmarks, value: text("Access off", "未授权"))
+            summary = L10n.text("Bookmarks access off", id: "component.masto.widget.summary.access", language: language)
+            row = .init(title: bookmarks, value: L10n.text("Access off",
+                id: "component.masto.widget.accessOff", language: language))
         case .notChecked:
             state = .empty
-            row = .init(title: bookmarks, value: text("Not checked", "尚未查看"),
-                        detail: text("Open Bookmarks to refresh.", "打开收藏以刷新。"))
+            summary = L10n.text("Open Bookmarks to refresh.", id: "component.masto.widget.openBookmarks", language: language)
+            row = .init(title: bookmarks,
+                        value: L10n.text("Not checked", id: "component.masto.widget.unchecked", language: language),
+                        detail: summary)
         case let .checked(event) where event.completed <= now && now < event.expiry:
             let date = event.completed.formatted(.dateTime.locale(locale).month().day().hour().minute())
             let label: String
-            (state, label) = switch event.refresh {
-            case .updated: (.normal, text("Bookmarks checked", "已查看收藏"))
-            case .partial: (.normal, text("Partial bookmark refresh", "收藏已部分刷新"))
-            case .offline: (.offline, text("Offline", "离线，未刷新"))
-            case .limited: (.error, text("Rate limited", "刷新已限流"))
-            case .stale: (.error, text("May be stale", "收藏可能已变化"))
-            case .failed: (.error, text("Refresh failed", "刷新失败"))
+            (state, label, summary) = switch event.refresh {
+            case .updated:
+                (.normal, L10n.text("Bookmarks checked", id: "component.masto.widget.checked", language: language), nil)
+            case .partial:
+                (.normal, L10n.text("Partial bookmark refresh", id: "component.masto.widget.partial", language: language), nil)
+            case .offline:
+                (.offline, L10n.text("Offline", id: "component.masto.widget.refreshOffline", language: language),
+                 L10n.text("Bookmarks offline", id: "component.masto.widget.summary.offline", language: language))
+            case .limited:
+                (.error, L10n.text("Rate limited", id: "component.masto.widget.rateLimited", language: language),
+                 L10n.text("Bookmarks rate limited", id: "component.masto.widget.summary.limited", language: language))
+            case .stale:
+                (.error, L10n.text("May be stale", id: "component.masto.widget.stale", language: language),
+                 L10n.text("Bookmarks may be stale", id: "component.masto.widget.summary.stale", language: language))
+            case .failed:
+                (.error, L10n.text("Refresh failed", id: "component.masto.widget.failed", language: language),
+                 L10n.text("Bookmarks refresh failed", id: "component.masto.widget.summary.failed", language: language))
             }
             row = state == .normal
                 ? .init(title: label, value: date)
                 : .init(title: bookmarks, value: label, detail: date)
         case .expired, .checked:
             state = .expired
-            row = .init(title: bookmarks, value: text("Expired", "状态已过期"),
-                        detail: text("Open Bookmarks to refresh.", "打开收藏以刷新。"))
+            summary = L10n.text("Bookmarks expired", id: "component.masto.widget.summary.expired", language: language)
+            row = .init(title: bookmarks, value: L10n.text("Expired", id: "component.masto.widget.expired", language: language),
+                        detail: L10n.text("Open Bookmarks to refresh.",
+                            id: "component.masto.widget.openBookmarks", language: language))
         }
 
-        if snapshot.pending == nil && state != .normal {
-            let summary = state == .empty ? text("Open Bookmarks to refresh.", "打开收藏以刷新。")
-                : text("Bookmarks " + row.value.lowercased(), "收藏" + row.value)
-            return status(state, summary + "\n" + text("Drafts unavailable", "本机草稿数暂不可用"))
+        if snapshot.pending == nil, let summary {
+            return status(state, summary + "\n" + L10n.text("Drafts unavailable",
+                id: "component.masto.widget.noDrafts", language: language))
         }
         let rows = state == .denied || state == .empty ? [drafts, row] : [row, drafts]
-        return WidgetFaceModel(title: title, size: size, rows: rows, presentation: presentation)
+        return WidgetFaceModel(title: title, size: size, rows: rows, presentation: presentation, language: language)
     }
 }

@@ -3,6 +3,8 @@ import Foundation
 
 @MainActor
 enum ChatCanvasRevision {
+    // This is the legacy two-valued request flag for generated revisions,
+    // not the locale used for buttons or for the original canvas content.
     private static var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
 
     static func history(context: ChatBlockContext, original: ArtifactAccess? = nil) -> [ArtifactAccess] {

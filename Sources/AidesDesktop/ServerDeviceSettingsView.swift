@@ -172,7 +172,7 @@ private struct ServerSettings: View {
                 Text(L10n.text("Workspace host pending verification"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
-            DisclosureGroup(ccText("Connection details", "连接详情")) {
+            DisclosureGroup(L10n.text("Connection details")) {
                 VStack(alignment: .leading, spacing: 6) {
                     SettingsDetail(L10n.text("Server address"), value: workspace.address)
                     if ChatSession(workspace) != nil, let host = workspace.files.board.host {
@@ -345,10 +345,10 @@ private struct ServerSettings: View {
             }
             SettingsPairLayout {
                 Text(verbatim: item.owner)
-                Text(verbatim: ccText("Last used ", "上次使用 ") + item.lastUsed.deviceTimestamp)
+                Text(verbatim: L10n.text("Last used ") + item.lastUsed.deviceTimestamp)
             }
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DisclosureGroup(ccText("Workspace location", "工作区位置")) {
+            DisclosureGroup(L10n.text("Workspace location")) {
                 Text(verbatim: item.identity.path).desktopUIFont(.caption).textSelection(.enabled)
             }
             if let original = renameItem, original.id == item.id {
@@ -364,7 +364,7 @@ private struct ServerSettings: View {
             } else {
                 SettingsActions {
                     if !workspace.isLocalMode && !pending {
-                        Button(ccText("Restore and switch", "恢复并切换")) {
+                        Button(L10n.text("Restore and switch")) {
                             run {
                                 guard workspace.retainedWorkspaces.contains(item) else { changed = true; return }
                                 await workspace.switchToLocal(item)
@@ -459,7 +459,7 @@ private struct PairedDeviceSettings: View {
                             .privacySensitive()
                     }
                     Text(L10n.text("Enter this code only on your other device. It grants workspace access and expires in 10 minutes."))
-                    Text(ccText("Hiding the code does not invalidate it.", "隐藏配对码不会使其失效。"))
+                    Text(L10n.text("Hiding the code does not invalidate it."))
                         .foregroundStyle(DesktopSecondary())
                 }
                 .desktopUIFont(.callout)
@@ -485,8 +485,7 @@ private struct PairedDeviceSettings: View {
                 VStack(alignment: .leading, spacing: 3) {
                     DesktopSectionHeader(L10n.text("Paired devices"))
                     if invite == nil {
-                        Text(ccText("A code grants workspace access. It expires in 10 minutes.",
-                                    "配对码可授予工作区访问权限，10 分钟后失效。"))
+                        Text(L10n.text("A code grants workspace access. It expires in 10 minutes."))
                             .desktopUIFont(.callout, weight: .regular).foregroundStyle(DesktopSecondary())
                     }
                 }
@@ -544,7 +543,7 @@ private struct PairedDeviceSettings: View {
             }
             if let profile {
                 DeviceFolderSettings(workspace: workspace, profile: profile)
-                DisclosureGroup(ccText("Device details", "设备详情")) {
+                DisclosureGroup(L10n.text("Device details")) {
                     VStack(alignment: .leading, spacing: 4) {
                         if let family = profile.description?.family {
                             Text(verbatim: family.rawValue)

@@ -6,27 +6,26 @@ import SwiftUI
 struct ConfluencePanel: View {
     let access: ConfluenceAccess
     let selection: ConfluenceSelection?
-    let chinese: Bool
+    let language: AppLanguage
     @Binding var book: ConfluenceNotebook
     let perform: (ConfluenceRequest) -> Void
     let dismiss: () -> Void
     @ViewState private var selected = ""
     @ViewState private var composing = false
 
-    private func l(_ en: String, _ zh: String) -> String { chinese ? zh : en }
     private var draft: ConfluenceDraft { book.draft }
     private var mode: String { book.mode }
 
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Label("Confluence",systemImage:"doc.on.doc").desktopUIFont(.headline)
-            NativePanelFact(l("Account","账号"), access.label)
+            NativePanelFact(L10n.text("Account", id: "component.forms.account", language: language), access.label)
             if selection?.result.text("site").isEmpty != false {
-                NativePanelFact(l("Root page", "根页面"), ConfluenceAccess.root(access.resource) ?? access.resource)
+                NativePanelFact(L10n.text("Root page", language: language), ConfluenceAccess.root(access.resource) ?? access.resource)
             }
-            DisclosureGroup(l("Source details", "来源详情")) {
-                NativePanelFact(l("Account ID", "账号 ID"), access.accountID)
-                NativePanelFact(l("Resource", "资源"), access.resource)
+            DisclosureGroup(L10n.text("Source details", language: language)) {
+                NativePanelFact(L10n.text("Account ID", language: language), access.accountID)
+                NativePanelFact(L10n.text("Resource", language: language), access.resource)
             }.textSelection(.enabled)
             if let selection {
                 metadata(selection)
@@ -41,7 +40,7 @@ struct ConfluencePanel: View {
                 }
             }
             if selection?.deadline == nil {
-                DisclosureGroup(l("Local writing and remote changes","本地撰写与远端变更"),isExpanded:$composing) {
+                DisclosureGroup(L10n.text("Local writing and remote changes", language: language),isExpanded:$composing) {
                     editor.padding(.top,8)
                 }
             }
@@ -56,11 +55,11 @@ struct ConfluencePanel: View {
 
     /// Show the instant the host checked the source, including local offset
     /// so the repeated hour at the end of daylight saving stays unambiguous.
-    nonisolated static func checkedAt(_ raw: String, chinese: Bool, zone: TimeZone = .autoupdatingCurrent) -> String {
+    nonisolated static func checkedAt(_ raw: String, language: AppLanguage, zone: TimeZone = .autoupdatingCurrent) -> String {
         guard !raw.isEmpty else { return "" }
         let fractional = raw.contains(".")
         guard let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds:fractional).parse(raw) else { return "—" }
-        let locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        let locale = language.resolved.locale
         let style = Date.FormatStyle(date:.abbreviated,time:.standard,locale:locale,timeZone:zone)
             .timeZone(.iso8601(.long))
         return date.formatted(fractional ? style.secondFraction(.fractional(3)) : style)
@@ -69,28 +68,33 @@ struct ConfluencePanel: View {
     @ViewBuilder private func metadata(_ response: ConfluenceSelection) -> some View {
         let result = response.result
         if !result.text("site").isEmpty {
-            NativePanelFact(l("Site","站点"), result.text("site"))
-            NativePanelFact(l("Space","空间"), result.text("space"))
-            NativePanelFact(l("Root page","根页面"), result.text("root"))
+            NativePanelFact(L10n.text("Site", id: "component.forms.site", language: language), result.text("site"))
+            NativePanelFact(L10n.text("Space", id: "component.confluence.space", language: language), result.text("space"))
+            NativePanelFact(L10n.text("Root page", language: language), result.text("root"))
         }
         let notice = switch result.text("status") {
-        case "empty": l("No matches","没有匹配项")
-        case "partial": l("Partial results. Narrow your search if there are no more pages.","结果不完整。如已无更多页，请缩小检索范围。")
-        case "offline": l("Offline. Reconnect and read again.","当前离线。请重新连接后再读取。")
-        case "rateLimited": l("Rate limited. Retry after ","已限流，请等待 ") +
-            (result["retryAfter"]?.printable ?? "—") + l(" seconds."," 秒后重试。")
+        case "empty": L10n.text("No matches", id: "component.confluence.noMatches", language: language)
+        case "partial": L10n.text("Partial results. Narrow your search if there are no more pages.", language: language)
+        case "offline": L10n.text("Offline. Reconnect and read again.", language: language)
+        case "rateLimited":
+            if let seconds = result["retryAfter"]?.intValue {
+                L10n.plural("component.confluence.retryAfter", count: seconds, language: language)
+            } else {
+                L10n.text("Rate limited. Retry after \(result["retryAfter"]?.printable ?? "—") seconds.",
+                    id: "component.confluence.retryAfterUnavailable", language: language)
+            }
         default: ""
         }
-        let checked = Self.checkedAt(result.text("asOf"),chinese:chinese)
+        let checked = Self.checkedAt(result.text("asOf"),language:language)
         if !notice.isEmpty { Text(verbatim: notice).desktopUIFont(.callout) }
-        NativePanelFact(l("Checked","核对时间"), checked)
+        NativePanelFact(L10n.text("Checked", id: "component.confluence.checkedAt", language: language), checked)
         if ConfluenceAccess.writes.contains(response.operation) {
             if response.verified {
-                Label(response.operation == "save" ? l("Draft verified. Unpublished.","远端草稿已回读，尚未发布。") :
-                    l("Published version verified","已回读发布版本"),systemImage:"checkmark.circle")
+                Label(response.operation == "save" ? L10n.text("Draft verified. Unpublished.", language: language) :
+                    L10n.text("Published version verified", language: language),systemImage:"checkmark.circle")
             } else {
-                Text(l("Readback mismatch. Check Confluence before another review.",
-                       "回读结果不一致。再次预览前请在 Confluence 核对。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("Readback mismatch. Check Confluence before another review.", language: language))
+                    .foregroundStyle(DesktopWarning())
             }
         }
     }
@@ -99,27 +103,29 @@ struct ConfluencePanel: View {
         if ConfluenceAccess.lists.contains(response.operation) && ["ok","partial","empty"].contains(response.result.text("status")) {
             NativePanelActions {
                 if let back = response.turn(response.page - 1) {
-                    Button(l("Previous","上一页")) { perform(back) }
+                    Button(L10n.text("Previous", id: "component.forms.previousPage", language: language)) { perform(back) }
                 }
-                Text(verbatim:l("Page ","第 ") + String(response.page) + l(""," 页"))
+                Text(verbatim:L10n.text("Page \(response.page.formatted(.number.locale(language.resolved.locale)))",
+                    id: "component.forms.page", language: language))
                 if let next = response.turn(response.page + 1) {
-                    Button(l("Next","下一页")) { perform(next) }
+                    Button(L10n.text("Next", id: "component.forms.nextPage", language: language)) { perform(next) }
                 }
             }
         }
         if !response.rows.isEmpty {
-            DesktopPicker(l("Choose page","选择页面"), selection: $selected, options: [
-                DesktopOption("", l("Choose…","请选择…"))
+            DesktopPicker(L10n.text("Choose page",
+                id: "component.confluence.choosePage", language: language), selection: $selected, options: [
+                DesktopOption("", L10n.text("Choose…", id: "component.forms.chooseOption", language: language))
             ] + response.rows.map { DesktopOption($0.fieldID, $0.text("title"), detail: $0.fieldID) })
             .accessibilityIdentifier("confluence-page")
             if let read = response.open(selected) {
                 if access.allowed.contains(read.operation) {
-                    Button(l("Read latest","读取最新内容")) { perform(read) }
+                    Button(L10n.text("Read latest", id: "component.confluence.readLatest", language: language)) { perform(read) }
                 }
                 if let children = response.open(selected,children:true), access.allowed.contains("tree") {
-                    Button(l("Browse children","浏览子页面")) { perform(children) }
+                    Button(L10n.text("Browse children", language: language)) { perform(children) }
                 }
-                Button(l("Use as target","设为目标")) {
+                Button(L10n.text("Use as target", language: language)) {
                     book.target = selected
                     book.mode = read.operation == "draft" ? "publish" : "save"
                     composing = true
@@ -130,47 +136,46 @@ struct ConfluencePanel: View {
 
     private var editor: some View {
         VStack(alignment:.leading,spacing:8) {
-            Text(l("Local text stays in this page session. Keep a separate copy before leaving or changing roots.",
-                   "本地文字仅在本次页面会话中保留。离开或更换根页面前请另存自己的文字。"))
+            Text(L10n.text("Local text stays in this page session. Keep a separate copy before leaving or changing roots.", language: language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DesktopPicker(l("Change","变更方式"), selection: $book.mode, options: [
-                .init("save", l("New child draft","新建子页面草稿")),
-                .init("publish", l("Publish a draft","发布远端草稿")),
-                .init("update", l("Append to a page","向页面追加段落"))
+            DesktopPicker(L10n.text("Change", id: "component.confluence.changeMode", language: language), selection: $book.mode, options: [
+                .init("save", L10n.text("New child draft", language: language)),
+                .init("publish", L10n.text("Publish a draft", language: language)),
+                .init("update", L10n.text("Append to a page", language: language))
             ])
-            let target = mode == "save" ? l("Parent page ID","父页面 ID") :
-                mode == "publish" ? l("Remote draft ID","远端草稿 ID") : l("Page ID","页面 ID")
+            let target = mode == "save" ? L10n.text("Parent page ID", language: language) :
+                mode == "publish" ? L10n.text("Remote draft ID", language: language) : L10n.text("Page ID", language: language)
             TextField(target,text:$book.target).desktopInput().accessibilityLabel(target)
             if let review = ConfluenceRequest.preview(resource:access.resource,id:book.target,mode:mode) {
                 if mode != "publish" {
                     if mode == "save" {
-                        TextField(l("New title","新标题"),text:$book.draft.title).desktopInput()
+                        TextField(L10n.text("New title",
+                            id: "component.confluence.newTitle", language: language),text:$book.draft.title).desktopInput()
                         if !draft.title.isEmpty && !ConfluenceDraft.plain(draft.title, bytes: 255) {
-                            Text(l("Use one plain-text line of up to 255 bytes.", "请使用不超过 255 字节的单行纯文本标题。"))
+                            Text(L10n.text("Use one plain-text line of up to 255 bytes.", language: language))
                                 .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                         }
                     }
-                    let label = l("Your new paragraphs","你撰写的新段落")
+                    let label = L10n.text("Your new paragraphs", language: language)
                     Text(label)
                     TextEditor(text:$book.draft.body).frame(height:116)
                         .desktopInput(.multiline)
                         .accessibilityLabel(label)
-                    Text(verbatim: String(draft.body.utf8.count) + l(" / 8192 bytes (up to 200 lines)", " / 8192 字节（最多 200 行）"))
+                    Text(verbatim: L10n.text("\(draft.body.utf8.count.formatted(.number.locale(language.resolved.locale))) / 8192 bytes (up to 200 lines)",
+                        id: "component.confluence.bodyBytes", language: language))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     if !draft.body.isEmpty && !ConfluenceDraft.plain(draft.body, bytes: 8192, body: true) {
-                        Text(l("Check for blank text, control characters or text over the limit.",
-                               "请检查正文是否只有空白、含控制字符或超出限制。")).foregroundStyle(DesktopWarning())
+                        Text(L10n.text("Check for blank text, control characters or text over the limit.", language: language))
+                            .foregroundStyle(DesktopWarning())
                     }
                 } else {
-                    Text(l("Only your own never-published draft can be published, exactly as reviewed.",
-                           "仅能原样发布自己从未发布过的远端草稿。"))
+                    Text(L10n.text("Only your own never-published draft can be published, exactly as reviewed.", language: language))
                 }
                 if access.allowed.contains(mode) && access.allowed.contains("review") {
                     Button(reviewTitle) { perform(review) }.buttonStyle(.desktopFlatProminent).disabled(!draft.ready(mode))
                         .accessibilityIdentifier("confluence-review-" + mode)
                 } else {
-                    Text(l("To request this change, enable review and this action for the account and area.",
-                           "如要提交变更，请在此账号和领域启用预览及对应操作。"))
+                    Text(L10n.text("To request this change, enable review and this action for the account and area.", language: language))
                 }
             }
         }
@@ -178,17 +183,17 @@ struct ConfluencePanel: View {
 
     private var reviewTitle: String {
         switch mode {
-        case "save": l("Review new draft","预览新草稿")
-        case "publish": l("Review publication","预览发布")
-        default: l("Review changes","预览更新")
+        case "save": L10n.text("Review new draft", language: language)
+        case "publish": L10n.text("Review publication", language: language)
+        default: L10n.text("Review changes", id: "component.confluence.reviewChanges", language: language)
         }
     }
 
     private var submitTitle: String {
         switch mode {
-        case "save": l("Save remote draft","保存远端草稿")
-        case "publish": l("Publish unchanged","原样发布")
-        default: l("Append paragraphs","追加段落")
+        case "save": L10n.text("Save remote draft", language: language)
+        case "publish": L10n.text("Publish unchanged", language: language)
+        default: L10n.text("Append paragraphs", id: "component.confluence.append", language: language)
         }
     }
 
@@ -196,38 +201,36 @@ struct ConfluencePanel: View {
         let visibility = item.text("visibility").components(separatedBy:" · ")
         Text(reviewTitle).desktopUIFont(.headline)
         Text(verbatim: item.text("title")).desktopUIFont(.body, weight: .medium)
-        NativePanelFact(l("Page ID","页面 ID"), item.fieldID)
-        NativePanelFact(l("Version","版本"), item.text("version"))
+        NativePanelFact(L10n.text("Page ID", language: language), item.fieldID)
+        NativePanelFact(L10n.text("Version", language: language), item.text("version"))
         if visibility[1] != response.result.text("space") {
-            NativePanelFact(l("Space","空间"), visibility[1])
+            NativePanelFact(L10n.text("Space", id: "component.confluence.space", language: language), visibility[1])
         }
-        NativePanelFact(l("Parent page","父页面"), visibility[2].isEmpty ? l("No parent","无父页面") : visibility[2])
+        NativePanelFact(L10n.text("Parent page", language: language), visibility[2].isEmpty ? L10n.text("No parent", language: language) : visibility[2])
         Text(visibility[0] == "restricted" ?
-            l("Page or ancestor restrictions apply.","受页面或上级页面阅读权限限制。") :
-            l("Space permissions apply.","受空间权限限制。"))
+            L10n.text("Page or ancestor restrictions apply.", language: language) :
+            L10n.text("Space permissions apply.", language: language))
         if mode == "save" {
-            Text(l("This creates an unpublished child draft. Publication requires a separate review.",
-                   "仅新建未发布的子页面草稿。发布时需另行预览审批。"))
+            Text(L10n.text("This creates an unpublished child draft. Publication requires a separate review.", language: language))
             Text(verbatim:draft.title).desktopUIFont(.headline)
         } else {
-            Text(mode == "publish" ? l("Remote draft → published page, unchanged","远端草稿 → 原样发布") :
-                 l("Current text, kept unchanged","保留以下现有正文"))
+            Text(mode == "publish" ? L10n.text("Remote draft → published page, unchanged", language: language) :
+                 L10n.text("Current text, kept unchanged", language: language))
             Text(verbatim:item.text("body")).textSelection(.enabled)
-            Text(l("Publishing or updating may notify watchers. Concurrent edits can still occur after review.",
-                   "发布或更新可能通知关注者。预览后仍有并发编辑的风险。")).foregroundStyle(DesktopWarning())
+            Text(L10n.text("Publishing or updating may notify watchers. Concurrent edits can still occur after review.", language: language))
+                .foregroundStyle(DesktopWarning())
         }
         if mode != "publish" {
-            Text(l("New paragraphs","新增段落")).desktopUIFont(.headline)
+            Text(L10n.text("New paragraphs", language: language)).desktopUIFont(.headline)
             Text(verbatim:draft.body).textSelection(.enabled)
         }
-        Text(l("One use within ten minutes. If interrupted, verify in Confluence before reviewing again.",
-               "预览十分钟内单次有效。中断后请先在 Confluence 核对，再重新预览。")).desktopUIFont(.callout)
+        Text(L10n.text("One use within ten minutes. If interrupted, verify in Confluence before reviewing again.", language: language)).desktopUIFont(.callout)
         if response.mode == mode, item.fieldID == book.target, access.allowed.contains(mode),
            let write = response.write(draft) {
             Button(submitTitle) { perform(write) }.buttonStyle(.desktopFlatProminent).accessibilityIdentifier("confluence-" + mode)
         } else {
-            Text(l("Recheck the target and content limits, then review again.","请核对目标和内容限制后重新预览。"))
+            Text(L10n.text("Recheck the target and content limits, then review again.", language: language))
         }
-        Button(l("Back to local writing","返回本地撰写")) { dismiss() }
+        Button(L10n.text("Back to local writing", language: language)) { dismiss() }
     }
 }

@@ -46,8 +46,7 @@ struct ChatDocumentPreview: View {
             case let .inspected(format, data):
                 VStack(alignment: .leading) {
                     if failed {
-                        Text(fileLabel("Cannot preview this document. The reader may be unavailable, or the file may be protected, damaged or too complex.",
-                                       "暂时无法预览。阅读器可能不可用，或文件受保护、已损坏或过于复杂。"))
+                        Text(L10n.text("Cannot preview this document. The reader may be unavailable, or the file may be protected, damaged or too complex."))
                         Button(L10n.text("Retry")) { retry += 1 }
                     } else if let result {
                         projection(result, as: format)
@@ -110,15 +109,15 @@ struct ChatDocumentPreview: View {
                     .filter { !$0.isEmpty }.joined(separator: "\n\n") ?? ""
                 plain(words, code: false)
             } else {
-                Text(fileLabel("No slides to display.", "没有可显示的幻灯片。"))
+                Text(L10n.text("No slides to display."))
             }
         case .xlsx:
             if let names = data["sheets"]?.arrayValue?.compactMap(\.stringValue),
                let selected = data["sheet"]?.stringValue, let fields = data["cells"]?.arrayValue {
-                DesktopPicker(fileLabel("Worksheet", "工作表"), selection: Binding(
+                DesktopPicker(L10n.text("Worksheet"), selection: Binding(
                     get: { selected }, set: { sheet = $0 }
                 ), options: names.map { DesktopOption($0, $0) })
-                Text(fileLabel("Only A1–H20 is shown. Uncalculated formulas show …", "仅预览 A1–H20。未计算公式显示为 …"))
+                Text(L10n.text("Only A1–H20 is shown. Uncalculated formulas show …"))
                     .desktopUIFont(.caption)
                 table(Self.sheetRows(fields))
             }
@@ -175,7 +174,7 @@ struct ChatDocumentPreview: View {
     private func plain(_ text: String, code: Bool) -> some View {
         ScrollView(code ? [.vertical, .horizontal] : .vertical) {
             Group {
-                if text.isEmpty { Text(fileLabel("No readable text.", "无可读文字。")) }
+                if text.isEmpty { Text(L10n.text("No readable text.")) }
                 else if code { Text(verbatim: text).desktopCodeFont() }
                 else { Text(verbatim: text).desktopContentFont() }
             }
@@ -194,15 +193,15 @@ struct ChatDocumentPreview: View {
     }
 
     private func pageLabel(_ count: Int) -> String {
-        fileLabel("Page \(index + 1) of \(count)", "第 \(index + 1) 页，共 \(count) 页")
+        L10n.text("Page \(index + 1) of \(count)")
     }
 
     private func paging(_ count: Int) -> some View {
         HStack {
-            Button(fileLabel("Previous page", "上一页"), systemImage: "chevron.left") { index -= 1 }
+            Button(L10n.text("Previous page"), systemImage: "chevron.backward") { index -= 1 }
                 .disabled(index <= 0)
             Text(verbatim: pageLabel(count)).monospacedDigit()
-            Button(fileLabel("Next page", "下一页"), systemImage: "chevron.right") { index += 1 }
+            Button(L10n.text("Next page"), systemImage: "chevron.forward") { index += 1 }
                 .disabled(index >= count - 1)
         }
         .labelStyle(.iconOnly)
@@ -210,10 +209,10 @@ struct ChatDocumentPreview: View {
 
     private var magnification: some View {
         HStack {
-            Button(fileLabel("Zoom out", "缩小"), systemImage: "minus.magnifyingglass") { zoom -= 0.25 }
+            Button(L10n.text("Zoom out"), systemImage: "minus.magnifyingglass") { zoom -= 0.25 }
                 .disabled(zoom <= 0.5)
-            Button("\(Int(zoom * 100))%") { zoom = 1 }.help(fileLabel("Fit page", "适合页面"))
-            Button(fileLabel("Zoom in", "放大"), systemImage: "plus.magnifyingglass") { zoom += 0.25 }
+            Button(Double(zoom).formatted(.percent.locale(L10n.locale).precision(.fractionLength(0)))) { zoom = 1 }.help(L10n.text("Fit page"))
+            Button(L10n.text("Zoom in"), systemImage: "plus.magnifyingglass") { zoom += 0.25 }
                 .disabled(zoom >= 4)
         }
         .labelStyle(.iconOnly)

@@ -60,7 +60,7 @@ struct MastodonResourcePicker: View {
     var body: some View {
         VStack(alignment:.leading,spacing:6) {
             if let resource = choice?.current(client:client,selected:account) {
-                Toggle(ccText("Use this Mastodon account in this Area", "在此领域使用该 Mastodon 账户"),
+                Toggle(L10n.text("Use this Mastodon account in this Area"),
                        isOn: Binding(get: { draft.strings("resources") == [resource] }, set: { enabled in
                     guard choice?.current(client:client,selected:account) == resource,
                           draft.text("connection") == account.fieldID else { return }
@@ -69,13 +69,12 @@ struct MastodonResourcePicker: View {
                 })).toggleStyle(.switch)
                     .accessibilityIdentifier("mastodon-confirm-resource")
                 Text(verbatim: client.accountLabel(account))
-                DisclosureGroup(ccText("Verified account identifier", "已核实的账号标识")) {
+                DisclosureGroup(L10n.text("Verified account identifier")) {
                     Text(verbatim:resource).desktopUIFont(.caption).textSelection(.enabled)
                         .fixedSize(horizontal:false,vertical:true)
                 }
             } else if failed {
-                Text(ccText("Could not verify the selected Mastodon account. Reload its permissions before saving.",
-                            "无法验证所选 Mastodon 账户，请重新载入权限后再保存。"))
+                Text(L10n.text("Could not verify the selected Mastodon account. Reload its permissions before saving."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { retry = UUID() }.buttonStyle(.desktopFlat)
             } else { ProgressView().controlSize(.small) }

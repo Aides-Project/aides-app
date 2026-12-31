@@ -11,9 +11,25 @@ struct MastoNativeComposer: View {
     }
 
     @ViewState private var expanded: Bool
-    @ViewState private var draftMessage: String?
+    @ViewState private var draftMessage: DraftMessage?
     @ViewState private var savedDraft: MastoDraft?
     @ViewState private var confirm: Change?
+    private enum DraftMessage {
+        case saved, restored, missing, deleted, access
+
+        func label(in language: AppLanguage) -> String {
+            switch self {
+            case .saved: L10n.text("Saved in this Mac’s Keychain.", id: "component.masto.draft.saved", language: language)
+            case .restored: L10n.text("Restored. Preview again before publishing.",
+                id: "component.masto.draft.restored", language: language)
+            case .missing: L10n.text("No saved draft here.", id: "component.masto.draft.missing", language: language)
+            case .deleted: L10n.text("No draft saved. Editor unchanged.", id: "component.masto.draft.deleted", language: language)
+            case .access: L10n.text("Check this Mac’s Keychain and the account’s display access.",
+                id: "component.masto.draft.access", language: language)
+            }
+        }
+    }
+
     private enum Change: String, Identifiable {
         case replace, restore, discard
         var id: String { rawValue }
@@ -29,35 +45,42 @@ struct MastoNativeComposer: View {
     }
 
     var body: some View {
-        DisclosureGroup(words("Compose a post","撰写帖文"),isExpanded:$expanded) {
+        DisclosureGroup(L10n.text("Compose a post",
+            id: "component.masto.composer.title", language: words.language),isExpanded:$expanded) {
             VStack(alignment:.leading,spacing:10) {
-                Text(words("Use only your own writing. Save explicitly to keep one draft on this Mac.",
-                           "仅使用本人原创文字。手动保存后，此账号可在本机保留一份草稿。")).desktopUIFont(.callout)
-                TextField(words("Post text","帖文正文"),text:edit(\.body),axis:.vertical)
+                Text(L10n.text("Use only your own writing. Save explicitly to keep one draft on this Mac.",
+                    id: "component.masto.composer.localDraft", language: words.language)).desktopUIFont(.callout)
+                TextField(L10n.text("Post text",
+                    id: "component.masto.composer.body", language: words.language),text:edit(\.body),axis:.vertical)
                     .lineLimit(3...10).desktopInput(.multiline).accessibilityIdentifier("mastodon-body")
-                TextField(words("Content warning (optional)","内容警告（可选）"),text:edit(\.warning))
+                TextField(L10n.text("Content warning (optional)",
+                    id: "component.masto.composer.warning", language: words.language),text:edit(\.warning))
                     .desktopInput()
-                DesktopPicker(words("Audience","受众"), selection: edit(\.visibility),
+                DesktopPicker(L10n.text("Audience",
+                    id: "component.masto.composer.audience", language: words.language), selection: edit(\.visibility),
                               options: ["","private","direct","unlisted","public"].map {
                     DesktopOption($0, words.audience($0))
                 })
-                TextField(words("Language (two lowercase letters, e.g. en)","语言（两位小写代码，如 zh）"),text:edit(\.language))
+                TextField(L10n.text("Language (two lowercase letters, e.g. en)",
+                    id: "component.masto.composer.language", language: words.language),text:edit(\.language))
                     .desktopInput()
                 if !session.draft.language.isEmpty && !validLanguage {
-                    Text(words("Use a valid two-letter language code such as en.", "请输入有效的两位小写语言代码，例如 zh。"))
+                    Text(L10n.text("Use a valid two-letter language code such as en.",
+                        id: "component.masto.composer.invalidLanguage", language: words.language))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
-                DesktopPicker(words("Writing","创作方式"), selection: edit(\.authorship), options: [
-                    .init("", words("Choose…","请选择…")),
-                    .init("self", words("Written by me","本人撰写")),
-                    .init("assisted", words("AI-assisted","AI 辅助"))
+                DesktopPicker(L10n.text("Writing",
+                    id: "component.masto.composer.authorship", language: words.language), selection: edit(\.authorship), options: [
+                    .init("", L10n.text("Choose…", id: "component.masto.composer.choose", language: words.language)),
+                    .init("self", L10n.text("Written by me", id: "component.masto.composer.ownWork", language: words.language)),
+                    .init("assisted", L10n.text("AI-assisted", id: "component.masto.composer.assisted", language: words.language))
                 ])
                 draftGuidance
                 localDraft
-                Text(words("Preview checks the rules on \(session.access.instance) without posting.",
-                           "预览将核对 \(session.access.instance) 的规则，不会发帖。"))
+                Text(L10n.text("Preview checks the rules on \(session.access.instance) without posting.",
+                    id: "component.masto.composer.previewNotice", language: words.language))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-                Button(words("Preview with instance rules","按实例规则预览")) {
+                Button(L10n.text("Preview with instance rules", id: "component.masto.composer.preview", language: words.language)) {
                     draftMessage = nil
                     session.requestPreview()
                 }.disabled(!session.canPreview).accessibilityIdentifier("mastodon-preview")
@@ -69,18 +92,21 @@ struct MastoNativeComposer: View {
         .preference(key: SettingsBusyKey.self, value: confirm != nil || session.pending != nil || (session.busy && session.preview != nil))
         .alert(item:$confirm) { change in
             let question: String = switch change {
-            case .replace: words("Replace the saved draft?","替换本机已存草稿？")
-            case .restore: words("Replace this editor’s text with the saved draft?","用已存草稿替换当前编辑内容？")
-            case .discard: words("Delete the saved draft from this Mac?","删除本机已存草稿？")
+            case .replace: L10n.text("Replace the saved draft?",
+                id: "component.masto.draft.confirmReplace", language: words.language)
+            case .restore: L10n.text("Replace this editor’s text with the saved draft?",
+                id: "component.masto.draft.confirmRestore", language: words.language)
+            case .discard: L10n.text("Delete the saved draft from this Mac?",
+                id: "component.masto.draft.confirmDelete", language: words.language)
             }
             let action = switch change {
-            case .replace: words("Replace saved draft", "替换已存草稿")
-            case .restore: words("Replace editor text", "替换当前编辑内容")
-            case .discard: words("Delete saved draft", "删除已存草稿")
+            case .replace: L10n.text("Replace saved draft", id: "component.masto.draft.replace", language: words.language)
+            case .restore: L10n.text("Replace editor text", id: "component.masto.draft.restoreEditor", language: words.language)
+            case .discard: L10n.text("Delete saved draft", id: "component.masto.draft.delete", language: words.language)
             }
             return Alert(title:Text(question),message: Text(verbatim: session.access.account),
                          primaryButton:.destructive(Text(action)) { update(change) },
-                         secondaryButton:.cancel())
+                         secondaryButton:.cancel(Text(L10n.text("Cancel", language: words.language))))
         }
     }
 
@@ -93,22 +119,28 @@ struct MastoNativeComposer: View {
     @ViewBuilder private var draftGuidance: some View {
         let draft = session.draft
         if draft.authorship == "assisted" {
-            Text(words("Include #AI separated by spaces.", "请用空格隔开 #AI，标明 AI 辅助创作。"))
+            Text(L10n.text("Include #AI separated by spaces.", id: "component.masto.composer.includeAI", language: words.language))
         }
         if draft.visibility == "direct" {
-            Text(words("Mention the intended recipients in the post.", "请在正文中明确提及收件账号。"))
+            Text(L10n.text("Mention the intended recipients in the post.",
+                id: "component.masto.composer.mention", language: words.language))
         }
         if !draft.body.isEmpty, MastoNativePreview.recipients(draft.body) == nil {
-            Text(words("Check mentions and remove email addresses.", "请核对提及对象，并移除邮箱地址。"))
+            Text(L10n.text("Check mentions and remove email addresses.",
+                id: "component.masto.composer.checkMentions", language: words.language))
                 .foregroundStyle(DesktopWarning())
         }
         if !draft.warning.isEmpty {
-            Text(words("Use one line without @ or leading and trailing spaces in warnings.",
-                       "内容警告须为单行，不能包含 @ 或首尾空格。"))
+            Text(L10n.text("Use one line without @ or leading and trailing spaces in warnings.",
+                id: "component.masto.composer.warningFormat", language: words.language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
         }
-        ServiceFacts([words("Post","正文") + " \(draft.body.utf8.count)/16384 B",
-                      words("Warning","警告") + " \(draft.warning.utf8.count)/4096 B"])
+        ServiceFacts([
+            L10n.text("Post \(words.number(draft.body.utf8.count))/\(words.number(16_384)) B",
+                      id: "component.masto.composer.postSize", language: words.language),
+            L10n.text("Warning \(words.number(draft.warning.utf8.count))/\(words.number(4_096)) B",
+                      id: "component.masto.composer.warningSize", language: words.language)
+        ])
     }
 
     @ViewBuilder private var localDraft: some View {
@@ -116,20 +148,20 @@ struct MastoNativeComposer: View {
             HStack { draftControls }.fixedSize(horizontal:true,vertical:false)
             VStack(alignment:.leading) { draftControls }
         }
-        if let draftMessage { Text(verbatim:draftMessage).desktopUIFont(.callout) }
+        if let draftMessage { Text(verbatim: draftMessage.label(in: words.language)).desktopUIFont(.callout) }
     }
 
     @ViewBuilder private var draftControls: some View {
-        Button(words("Save on Mac","保存到本机")) {
+        Button(L10n.text("Save on Mac", id: "component.masto.draft.save", language: words.language)) {
             guard !session.locked else { return }
             if MastoDrafts.shared.count(client:session.client,binding:session.binding) == 0 { update(.replace) }
             else { confirm = .replace }
         }.disabled(!session.canSave)
-        Button(words("Restore","恢复草稿")) {
+        Button(L10n.text("Restore", id: "component.masto.draft.restore", language: words.language)) {
             if session.draft == MastoNativeSession.emptyDraft { update(.restore) }
             else { confirm = .restore }
         }
-        Button(words("Delete saved draft","删除已存草稿")) { confirm = .discard }
+        Button(L10n.text("Delete saved draft", id: "component.masto.draft.delete", language: words.language)) { confirm = .discard }
     }
 
     private func update(_ change: Change) {
@@ -140,59 +172,68 @@ struct MastoNativeComposer: View {
             case .replace:
                 try store.save(session.draft,client:client,binding:binding)
                 savedDraft = session.draft
-                draftMessage = words("Saved in this Mac’s Keychain.","已保存到本机钥匙串。")
+                draftMessage = .saved
             case .restore:
                 if let value = try store.load(client:client,binding:binding) {
                     session.edit(value)
                     savedDraft = value
-                    draftMessage = words("Restored. Preview again before publishing.","已恢复。发布前请重新预览。")
-                } else { draftMessage = words("No saved draft here.","本机没有已存草稿。") }
+                    draftMessage = .restored
+                } else { draftMessage = .missing }
             case .discard:
                 try store.discard(client:client,binding:binding)
                 savedDraft = nil
-                draftMessage = words("No draft saved. Editor unchanged.","本机无已存草稿，编辑内容未变。")
+                draftMessage = .deleted
             }
         } catch {
-            draftMessage = words("Check this Mac’s Keychain and the account’s display access.",
-                                 "请检查本机钥匙串和账号展示权限。")
+            draftMessage = .access
         }
     }
 
     private func review(_ preview: MastoNativePreview) -> some View {
         VStack(alignment:.leading,spacing:8) {
             Divider()
-            Text(words("Review before publishing now","立即发布前核对")).desktopUIFont(.headline)
+            Text(L10n.text("Review before publishing now",
+                id: "component.masto.review.title", language: words.language)).desktopUIFont(.headline)
             Text(verbatim: preview.author)
             Text(verbatim: session.access.account).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             Text(verbatim: words.audience(session.draft.visibility))
-            ServiceFacts([session.draft.language, session.draft.authorship == "assisted" ?
-                            words("AI-assisted (#AI)","AI 辅助（#AI）") : words("Written by me","本人撰写")])
+            let authorship = session.draft.authorship == "assisted"
+                ? L10n.text("AI-assisted (#AI)", id: "component.masto.review.assisted", language: words.language)
+                : L10n.text("Written by me", id: "component.masto.composer.ownWork", language: words.language)
+            ServiceFacts([session.draft.language, authorship])
             if preview.mentions == "none" {
-                Text(words("No mentions","无提及"))
+                Text(L10n.text("No mentions", id: "component.masto.review.noMentions", language: words.language))
             } else {
-                Text(words("May notify","可能通知")).desktopUIFont(.headline)
+                Text(L10n.text("May notify",
+                    id: "component.masto.review.mayNotify", language: words.language)).desktopUIFont(.headline)
                 Text(verbatim: preview.mentions)
             }
             if !session.draft.warning.isEmpty {
-                Text(words("Content warning","内容警告")).desktopUIFont(.headline)
+                Text(L10n.text("Content warning",
+                    id: "component.masto.post.warning", language: words.language)).desktopUIFont(.headline)
                 Text(verbatim: session.draft.warning)
             }
             Text(verbatim:session.draft.body).desktopContentFont()
-            Text(verbatim:words("Estimated length","预计字数") + " \(preview.count) / \(preview.limit)")
-            Text(words("Instance rules","实例规则")).desktopUIFont(.headline)
-            Text(verbatim:preview.rules.isEmpty ? words("No rules returned. Check the instance before posting.","未返回规则。请先核对原实例。") : preview.rules)
+            Text(verbatim:L10n.text("Estimated length \(words.number(preview.count)) / \(words.number(preview.limit))",
+                id: "component.masto.review.length", language: words.language))
+            Text(L10n.text("Instance rules", id: "component.masto.review.rules", language: words.language)).desktopUIFont(.headline)
+            Text(verbatim:preview.rules.isEmpty
+                ? L10n.text("No rules returned. Check the instance before posting.",
+                            id: "component.masto.review.noRules", language: words.language)
+                : preview.rules)
             if ["mastodon.social","mastodon.online"].contains(session.access.instance) {
-                Text(words("Disclose AI use. This instance prohibits accounts primarily posting AI content.",
-                           "须披露 AI 使用情况。此实例禁止主要发布 AI 内容的账号。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("Disclose AI use. This instance prohibits accounts primarily posting AI content.",
+                    id: "component.masto.review.discloseAI", language: words.language)).foregroundStyle(DesktopWarning())
             }
-            Text(words("Only proceed if you have publishing rights and meet the instance rules. Preview valid for up to five minutes.",
-                       "请确认你有发布权并符合实例规则。预览最长有效五分钟。")).desktopUIFont(.callout)
+            Text(L10n.text("Only proceed if you have publishing rights and meet the instance rules. Preview valid for up to five minutes.",
+                id: "component.masto.review.rights", language: words.language)).desktopUIFont(.callout)
             if session.access.allowed.contains("post") {
-                Button(words("Review publication…","确认发布…"),action:session.post)
+                Button(L10n.text("Review publication…",
+                    id: "component.masto.review.publish", language: words.language),action:session.post)
                     .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("mastodon-post")
             } else {
-                Text(words("Save your draft first. Enable posting for this account, then preview again.",
-                           "请先保存草稿，再为此账号启用发帖权限，然后重新预览。"))
+                Text(L10n.text("Save your draft first. Enable posting for this account, then preview again.",
+                    id: "component.masto.review.enablePosting", language: words.language))
             }
         }
         .fixedSize(horizontal:false,vertical:true)

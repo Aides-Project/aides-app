@@ -100,7 +100,7 @@ struct HomeResearchProgress: View {
         VStack(alignment: .leading, spacing: 6) {
             if let consent = summary.subagents, consent.supportsChecks,
                let count = summary.requestsSent, (0...(consent.additionalRequests + 1)).contains(count) {
-                Text(count == 1 ? L10n.text("1 request sent") : L10n.text("\(count) requests sent"))
+                Text(L10n.plural("homeResearch.requestsSent", count: count))
                     .desktopUIFont(.callout).accessibilityIdentifier("home-research-requests")
             }
             if let event = current ?? (restore ? archive : nil),

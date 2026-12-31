@@ -186,7 +186,7 @@ struct ComponentDisclosureButton<Label: View>: View {
         .buttonStyle(.plain)
         .focused($focused)
         .onHover { hovered = $0 }
-        .accessibilityValue(isExpanded ? ccText("Expanded", "已展开") : ccText("Collapsed", "已收起"))
+        .accessibilityValue(isExpanded ? L10n.text("Expanded") : L10n.text("Collapsed"))
         .onKeyPress(keys: [.leftArrow, .rightArrow, .return, .space], phases: .down) { key in
             guard enabled, key.modifiers.intersection([.option, .control, .command, .shift]).isEmpty else { return .ignored }
             if key.key == .return || key.key == .space {

@@ -23,8 +23,7 @@ final class Workspace {
     var acceptsCurrentInput: Bool { state.inputPolicyVersion == AppState.currentInputPolicy }
 
     static var inputPolicyNotice: String {
-        ccText("Not sent. Your draft is saved. This host version can’t verify your choices. Update the host before sending.",
-               "未发送，草稿已保留。当前主机版本不支持核对本次选择。请更新主机后再发送。")
+        L10n.text("Not sent. Your draft is saved. This host version can’t verify your choices. Update the host before sending.")
     }
 
     /// The only legacy exception is the dedicated, fail-closed route that
@@ -174,8 +173,7 @@ final class Workspace {
     func hasRetiredSources(in draft: UUID) -> Bool { retiredSourceDrafts.contains(draft) }
 
     static var expiredSourcesNotice: String {
-        ccText("This draft’s references expired. Clear the old selection and review the draft before sending.",
-               "此草稿的来源选择已失效。请先清除旧选择，再核对草稿后发送。")
+        L10n.text("This draft’s references expired. Clear the old selection and review the draft before sending.")
     }
 
     private func retireSelections(keepingMessageOnly: Bool) {
@@ -754,6 +752,7 @@ final class Workspace {
         restoreSubmissions(device: credential.deviceID)
         address = endpoint.url.absoluteString
         isConnected = true
+        if !isPreview && previewHost == nil { DesktopLocalization.shared.workspaceActivated() }
         localRecovery = nil
         connectionError = nil
         connectionRevision += 1
@@ -1399,8 +1398,7 @@ final class Workspace {
 
     private func prepareOperation(chatID: UUID, draftID: UUID, modelID: UUID, approveCloud: Bool,
                                   approval: ChatSubmissionApproval) async throws -> (ProjectIntent?, UUID?) {
-        let conflict = ServerError.response(status: 409, message: ccText(
-            "Chat permissions changed. Review them before sending again.", "对话权限已更改，请核对后再发送。"))
+        let conflict = ServerError.response(status: 409, message: L10n.text("Chat permissions changed. Review them before sending again."))
         guard let chat = state.chats.first(where: { $0.id == chatID }),
               chat.approval?.version == approval.version, draftApprovals[draftID] == approval.draft else { throw conflict }
         var version = approval.version
@@ -1419,8 +1417,7 @@ final class Workspace {
     }
 
     private func localSoloNotice() -> String {
-        return ccText("Draft kept. This host couldn’t confirm a reply from just the local model. Check the connection or update the host.",
-                      "草稿已保留。暂时无法确认仅由本地主模型回答。请检查连接或更新主机。")
+        return L10n.text("Draft kept. This host couldn’t confirm a reply from just the local model. Check the connection or update the host.")
     }
 
     /// Every host with implicit local teams advertised them from the same
@@ -1489,8 +1486,7 @@ final class Workspace {
     }
 
     private static var submissionStorageNotice: String {
-        ccText("Couldn’t update delivery checks on this Mac. Check local storage and the chat before sending again.",
-               "无法在这台 Mac 上更新送达记录。请先检查本机存储和聊天记录，再重新发送。")
+        L10n.text("Couldn’t update delivery checks on this Mac. Check local storage and the chat before sending again.")
     }
 
     private func changeSubmission(_ chat: UUID, expected: UUID?, to request: UUID?) throws {
@@ -1568,9 +1564,7 @@ final class Workspace {
                 try requireCurrentSession(session)
                 apply(latest)
             }
-            throw ServerError.response(status: 409, message: ccText(
-                "Check the earlier request before sending a different one.",
-                "请先核对上次请求是否送达，再发送不同的内容。"))
+            throw ServerError.response(status: 409, message: L10n.text("Check the earlier request before sending a different one."))
         }
         guard !hasRetiredSources(in: source), !hasRetiredSources(in: id) else {
             throw ServerError.response(status: 409, message: Self.expiredSourcesNotice)
@@ -1685,9 +1679,7 @@ final class Workspace {
             releaseSubmission(id, request: attempt.requestID)
             if status == 400, input.expectedRoute.kind.isLocal,
                message == "Review the exact turns to use, or use only this message." {
-                throw ServerError.response(status: status, message: ccText(
-                    "The host couldn’t verify the chat scope. Update the workspace host before retrying.",
-                    "主机未能核实聊天范围。请更新工作区主机后再试。"))
+                throw ServerError.response(status: status, message: L10n.text("The host couldn’t verify the chat scope. Update the workspace host before retrying."))
             }
             if changeChoice != nil, status == 404 || status == 405 {
                 throw ServerError.response(status: status, message: WorkspaceLookup.unavailableRequest)
@@ -1934,10 +1926,8 @@ final class Workspace {
             if restoredSubmission(in: chatID), let request = submissionIDs[chatID] {
                 let received = try await readSubmission(in: chatID, request: request)
                 throw ServerError.response(status: 409, message: received
-                    ? ccText("The host received your previous message. Review it before sending another.",
-                             "主机已收到上条消息。请先核对，再发送新消息。")
-                    : ccText("Delivery is still unconfirmed. Check the chat before sending again.",
-                             "仍未确认上条消息是否送达。请先核对聊天记录，再重新发送。"))
+                    ? L10n.text("The host received your previous message. Review it before sending another.")
+                    : L10n.text("Delivery is still unconfirmed. Check the chat before sending again."))
             }
             guard !hasRetiredSources(in: source), !hasRetiredSources(in: chatID) else {
                 throw ServerError.response(status: 409, message: Self.expiredSourcesNotice)
@@ -1978,9 +1968,7 @@ final class Workspace {
                 }
             }
             if comparison == nil, whole == nil, shared == nil, pendingComparison(in: chatID) {
-                throw ServerError.response(status: 409, message: ccText(
-                    "Check the earlier request before sending another message.",
-                    "请先核对上次请求是否送达，再发送新消息。"))
+                throw ServerError.response(status: 409, message: L10n.text("Check the earlier request before sending another message."))
             }
             var sending = selection
             guard selection?.delivery == nil, selection?.sharedSubagentInput == nil else {

@@ -152,7 +152,8 @@ extension GroupProjectTrelloTests {
             for theme in [ColorScheme.light,.dark] {
                 for size in [13,20] {
                     for width in [340,720] {
-                        let columns = ProjectTrelloColumns(board:board,chinese:chinese,writable:true,details:true,
+                        let columns = ProjectTrelloColumns(board:board,
+                            language: chinese ? .simplifiedChinese : .english, writable:true, details:true,
                             detail:{ _ in Issue.record("Unexpected detail") },
                             place:{ _ in Issue.record("Unexpected placement") })
                         let view = columns.frame(width:CGFloat(width))

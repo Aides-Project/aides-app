@@ -6,14 +6,13 @@ enum ComponentActivationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .upgrade: ccText("Update Aides on the workspace host to change individual features without changing other permissions.",
-                              "请更新工作区主机上的 Aides，以便单独修改功能并保留其他权限。")
-        case .changed: ccText("Setup changed. Review the latest settings before continuing.", "设置已变化，请重新核对后再继续。")
-        case .unknown: ccText("The host has not confirmed this change. Check the result before saving again.", "主机尚未确认本次更改。请先核实结果，再决定是否重新保存。")
-        case .access: ccText("Access is unavailable. Check the account, device and resource permissions.", "访问不可用，请检查账户、设备和资源权限。")
-        case .selection: ccText("The selected source cannot grant all requested actions. Check the source and turn off unavailable actions.", "所选来源无法授予全部请求的操作。请核对来源并关闭不可用的操作。")
-        case .unverified: ccText("Could not verify the saved access. Check the current settings.", "未能核实保存的权限，请检查当前设置。")
-        case .invalid: ccText("Check the selected data and required settings, then review again.", "请检查已选数据及必填设置，再重新预览。")
+        case .upgrade: L10n.text("Update Aides on the workspace host to change individual features without changing other permissions.")
+        case .changed: L10n.text("Setup changed. Review the latest settings before continuing.")
+        case .unknown: L10n.text("The host has not confirmed this change. Check the result before saving again.")
+        case .access: L10n.text("Access is unavailable. Check the account, device and resource permissions.")
+        case .selection: L10n.text("The selected source cannot grant all requested actions. Check the source and turn off unavailable actions.")
+        case .unverified: L10n.text("Could not verify the saved access. Check the current settings.")
+        case .invalid: L10n.text("Check the selected data and required settings, then review again.")
         }
     }
 
@@ -23,7 +22,7 @@ enum ComponentActivationError: LocalizedError {
         case ServerError.response(409, _): return Self.changed.localizedDescription
         case ServerError.response(401, _), ServerError.response(403, _): return Self.access.localizedDescription
         case ServerError.response(400, _): return Self.invalid.localizedDescription
-        default: return ccText("Could not load setup. Check the connection and try again.", "无法载入设置，请检查连接后重试。")
+        default: return L10n.text("Could not load setup. Check the connection and try again.")
         }
     }
 }

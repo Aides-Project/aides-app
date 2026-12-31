@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct StripeWidgetFaceTests {
     private func cases(size: WidgetGridSize, chinese: Bool) throws -> [WidgetFaceModel] {
-        let face = StripeWidgetFace(title: "Stripe", size: size, presentation: nil, chinese: chinese)
+        let face = StripeWidgetFace(title: "Stripe", size: size, presentation: nil, language: chinese ? .simplifiedChinese : .english)
         let raw = StripeTileReportTests.raw
         let report = try #require(StripeTileReport(raw))
         let empty = try #require(StripeTileReport(raw.updating("items", .array([])).updating("status", .string("empty"))))
@@ -43,7 +43,7 @@ struct StripeWidgetFaceTests {
         let partial = try #require(StripeTileReport(raw))
         let incomplete = try #require(StripeTileReport(raw.updating("items", .array([]))))
         for size in WidgetGridSize.allCases {
-            let face = StripeWidgetFace(title: "Billing", size: size, presentation: nil, chinese: false)
+            let face = StripeWidgetFace(title: "Billing", size: size, presentation: nil, language: .english)
             #expect(face.result(partial).message == "Partial results")
             #expect(face.result(incomplete).state == .error)
             #expect(face.result(incomplete).rows.isEmpty)

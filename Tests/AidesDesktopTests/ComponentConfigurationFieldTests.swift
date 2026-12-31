@@ -149,15 +149,99 @@ extension ComponentConfigurationFieldTests {
     @Test func editingANumberCannotSilentlyKeepTheLastValidNumber() {
         let spec = J.object(["type": .string("number")])
         for raw in ["-", "1e", " ", "-.", "1.2.3", "1e309", "nan", "0x10"] {
-            let edit = ComponentNumberEntry.parse(raw, separator: ".", allowMissing: true)
+            let edit = ComponentNumberEntry.parse(raw, locale: Locale(identifier: "en"), allowMissing: true)
             #expect(edit == .null)
             #expect(!check(spec, value: edit, required: false))
         }
-        #expect(ComponentNumberEntry.parse("", separator: ".", allowMissing: true) == nil)
-        #expect(ComponentNumberEntry.parse("", separator: ".", allowMissing: false) == .null)
-        #expect(ComponentNumberEntry.parse("-1,75", separator: ",", allowMissing: true) == .number(-1.75))
-        #expect(ComponentNumberEntry.parse("0", separator: ".", allowMissing: true) == .number(0))
-        #expect(ComponentNumberEntry.parse("1e-3", separator: ".", allowMissing: true) == .number(0.001))
+        #expect(ComponentNumberEntry.parse("", locale: Locale(identifier: "en"), allowMissing: true) == nil)
+        #expect(ComponentNumberEntry.parse("", locale: Locale(identifier: "en"), allowMissing: false) == .null)
+        #expect(ComponentNumberEntry.parse("-1,75", locale: Locale(identifier: "fr"), allowMissing: true) == .number(-1.75))
+        #expect(ComponentNumberEntry.parse("0", locale: Locale(identifier: "en"), allowMissing: true) == .number(0))
+        #expect(ComponentNumberEntry.parse("1e-3", locale: Locale(identifier: "en"), allowMissing: true) == .number(0.001))
+    }
+
+    @Test func nativeRegionalNumbersRoundTripWithoutAssumingOneDigitSetPerLanguage() {
+        let spec = J.object(["type": .string("number")])
+        let amount = J.object(["type": .string("string"), "format": .string("decimal"), "scale": .number(2)])
+        let field = ComponentConfigurationField(id: "price", spec: amount, title: "", detail: nil, required: false)
+        for region in ["ar", "ar-AE", "ar-EG", "fr-FR", "es-ES", "ja-JP", "fa-IR"] {
+            let locale = Locale(identifier: region)
+            let signed = (-12.5).formatted(.number.locale(locale).grouping(.never))
+            let fixed = (-12.5).formatted(.number.locale(locale).grouping(.never).precision(.fractionLength(2)))
+            #expect(ComponentNumberFormat(locale: locale).display("-12.5") == signed)
+            #expect(ComponentNumberEntry.parse(signed, locale: locale, allowMissing: true) == .number(-12.5))
+            #expect(PageField.canonical(signed, node: spec, locale: locale) == .number(-12.5))
+            #expect(field.displayedText(.string("-12.50"), locale: locale) == fixed)
+            #expect(field.textValue(fixed, locale: locale) == .string("-12.50"))
+            let partial = String(fixed.dropLast(2))
+            #expect(ComponentNumberEntry.parse(partial, locale: locale, allowMissing: true) == .null)
+            #expect(!field.accepts(field.textValue(partial, locale: locale)))
+        }
+    }
+
+    @Test func localeNumberEditsAcceptTheDisplayedSignAndDigitsOnlyInNumericFields() {
+        // Locale(identifier:) on macOS can discard "arab" as a redundant script
+        // even when it is a Unicode numbering-system extension.
+        let arabic = Locale(components: Locale.Components(identifier: "ar-EG-u-nu-arab"))
+        #expect(arabic.numberingSystem.identifier == "arab")
+        let french = Locale(identifier: "fr-FR")
+        let signed = (-12.5).formatted(.number.locale(arabic).grouping(.never))
+        #expect(signed.hasSuffix("١٢٫٥"))
+        let format = ComponentNumberFormat(locale: arabic)
+        #expect(format.display("-12.5") == signed)
+        #expect(format.canonical(signed) == "-12.5")
+        #expect(ComponentNumberEntry.parse(signed, locale: arabic, allowMissing: true) == .number(-12.5))
+        #expect(ComponentNumberEntry.parse("-١٢٫٥", locale: arabic, allowMissing: true) == .number(-12.5))
+        let positive = 12.formatted(.number.locale(arabic).sign(strategy: .always()))
+        #expect(ComponentNumberEntry.parse(positive, locale: arabic, allowMissing: true) == .number(12))
+        let spec = J.object(["type": .string("number"), "minimum": .number(-12.5)])
+        let field = ComponentConfigurationField(id: "n", spec: spec, title: "", detail: nil, required: false)
+        #expect(field.limits(locale: arabic) == "≥ " + signed)
+        #expect(field.limits(locale: french) == "≥ -12,5")
+        for raw in ["-", "١٫", "١٫٢.٣", "١٬٢٣٤", "١e-", "١⁴", "①", "٣\u{061C}٤", "\u{202E}-١", "١\u{200F}"] {
+            let edit = ComponentNumberEntry.parse(raw, locale: arabic, allowMissing: true)
+            #expect(edit == .null)
+            #expect(!check(spec, value: edit, required: false))
+            #expect(PageField.canonical(raw, node: spec, locale: arabic) == nil)
+            let draft = ComponentNumberDraft(text: raw, locale: arabic, value: edit)
+            #expect(draft.visible(for: .null, in: french) == raw)
+            #expect(draft.visible(for: .number(0), in: french) == nil)
+        }
+        let draft = ComponentNumberDraft(text: signed, locale: arabic, value: .number(-12.5))
+        #expect(draft.visible(for: .number(-12.5), in: arabic) == signed)
+        #expect(draft.visible(for: .number(-12.5), in: french) == nil)
+        #expect(draft.value == .number(-12.5))
+    }
+
+    @Test func decimalProjectionIsLosslessAndPlainStringsAndDatesAreUntouched() {
+        let decimal = J.object(["type": .string("string"), "format": .string("decimal"), "scale": .number(2)])
+        let field = ComponentConfigurationField(id: "price", spec: decimal, title: "", detail: nil, required: false)
+        let input = J.object(["type": .string("decimal"), "scale": .number(2)])
+        for raw in ["1,25", "١٫٢٥", " 12.50", "12.50 ", "1."] {
+            #expect(!check(decimal, value: .string(raw)))
+            #expect(!PageField.valid(input, value: .string(raw), choices: []))
+        }
+        for identifier in ["fr-FR", "ar-EG-u-nu-arab", "ar-AE-u-nu-latn", "ja", "es"] {
+            let locale = Locale(components: Locale.Components(identifier: identifier))
+            if identifier == "ar-AE-u-nu-latn" { #expect(locale.numberingSystem.identifier == "latn") }
+            for raw in ["-12.50", "999999999999999999999999.09", "0.00"] {
+                let display = field.displayedText(.string(raw), locale: locale)
+                if identifier == "fr-FR" { #expect(display == raw.replacingOccurrences(of: ".", with: ",")) }
+                if identifier == "ar-EG-u-nu-arab", raw == "-12.50" { #expect(display.hasSuffix("١٢٫٥٠")) }
+                #expect(field.textValue(display, locale: locale) == .string(raw))
+                #expect(PageField.canonical(display, node: input, locale: locale) == .string(raw))
+                #expect(check(decimal, value: .string(raw)))
+            }
+            let invalid = field.displayedText(.string("0.123"), locale: locale)
+            #expect(!check(decimal, value: field.textValue(invalid, locale: locale)))
+            #expect(PageField.canonical(invalid, node: input, locale: locale) == nil)
+            for raw in ["007", "12.50", "12,50", "١٢٫٥٠", "2024-02-29", "2024-02-29T11:10:00+10:00"] {
+                let spec = J.object(["type": .string("string")])
+                let plain = ComponentConfigurationField(id: "id", spec: spec, title: "", detail: nil, required: true)
+                #expect(plain.displayedText(.string(raw), locale: locale) == raw)
+                #expect(plain.textValue(raw, locale: locale) == .string(raw))
+            }
+        }
     }
 
     @Test func unknownKeysAreNotDiscardedToMakeARestrictedFormPass() {

@@ -129,7 +129,7 @@ final class HomeAgentReading {
         var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item(in: snapshot))
         action.conversationID = target.conversation ?? UUID()
         action.question = draft.trimmed
-        action.language = DesktopLocalization.shared.language.resolved == .simplifiedChinese ? "zh" : "en"
+        action.language = DesktopLocalization.shared.language.legacyCatalogTag
         return action
     }
 }
@@ -155,8 +155,7 @@ extension HomeAgentItem {
             if interrupted == true { return L10n.text("The reply was interrupted when the service stopped") }
             return L10n.text("A task is waiting for you")
         case .connection:
-            if count == 1 { return L10n.text("An automation needs a connection restored") }
-            return L10n.text("\(count) automations need the same connection restored")
+            return L10n.plural("home.restoreConnection", count: count)
         case .automation: return L10n.text("An automation didn’t finish normally")
         case .dependency: return L10n.text("Another Area paused an automation")
         }
@@ -197,8 +196,7 @@ extension HomeAgentItem {
         if queuedMessageID != nil, blockedCount == 1 {
             queued = L10n.text("Your follow-up is queued and hasn’t changed the task.")
         } else {
-            queued = blockedCount == 1 ? L10n.text("One more task is queued in this chat.")
-                : L10n.text("\(blockedCount) more tasks are queued in this chat.")
+            queued = L10n.plural("home.moreTasksQueued", count: blockedCount)
         }
         if kind == .waiting, interrupted != true { return queued }
         return advice + " " + queued

@@ -122,7 +122,7 @@ struct ChatMessageBlocks: View {
     @ViewBuilder private func row(_ block: MessageBlock) -> some View {
         let index = block.hasSourcePin && sources?.scope == ChatSourceScope(workspace, message.id) ? sources?.index : nil
         if block.hasSourcePin && index?.withdrawn(block) != false {
-            Text(index == nil ? ccText("Source not verified.", "尚未核验来源。") :
+            Text(index == nil ? L10n.text("Source not verified.") :
                 L10n.text("This source is no longer available.")).foregroundStyle(.secondary)
                 .accessibilityIdentifier("chat-source-withheld")
         } else if block.kind == "markdown", let source = block.text, !source.isEmpty, block.artifact == nil {
@@ -348,8 +348,8 @@ private struct ChatBlockSlot: View {
                                 let pages = ChatGallerySequence.items(from: block, in: message)
                                 ForEach(pages.isEmpty ? [block] : pages) { ChatBlockFallback(block: $0) }
                             }
-                            Text(scope.session == nil ? ccText("Check the workspace connection.", "请检查工作区连接。") :
-                                ccText("Content unavailable. Check access or expiry.", "内容不可用，请检查权限或有效期。"))
+                            Text(scope.session == nil ? L10n.text("Check the workspace connection.") :
+                                L10n.text("Content unavailable. Check access or expiry."))
                                 .desktopUIFont(.caption)
                                 .foregroundStyle(.secondary)
                         }

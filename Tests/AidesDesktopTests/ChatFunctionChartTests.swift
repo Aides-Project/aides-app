@@ -95,7 +95,7 @@ struct ChatFunctionChartTests {
                 .init(x: 1, y: 1, move: move), .init(x: 2, y: 0.5)
             ])
             let context = ChatChartContext(chart: chart, visibleIndices: [0, 1, 2, 3], selection: .constant(nil),
-                                           zoom: .constant(1), resetID: 0, isExpanded: false, chinese: dark)
+                                           zoom: .constant(1), resetID: 0, isExpanded: false, language: dark ? .simplifiedChinese : .english)
             let chartView = ChatFunctionChart(context: context)
                 .frame(width: dark ? 245 : 650)
                 .environment(\.colorScheme, dark ? .dark : .light)

@@ -220,7 +220,7 @@ struct ComponentSettings: View {
                         .preference(key: SettingsDraftKey.self, value: entryDrafts.values.contains(where: \.dirty))
                         .preference(key: SettingsBusyKey.self, value: entryDrafts.values.contains(where: \.creating))
                     if loading {
-                        ProgressView(ccText("Checking setup…", "正在检查设置…")).controlSize(.small)
+                        ProgressView(L10n.text("Checking setup…")).controlSize(.small)
                     }
                     if let visible, !loading {
                         ComponentMigrationNotice(client: client, item: visible.item)
@@ -324,7 +324,7 @@ struct ComponentSettings: View {
                 if let area = workspace.state.areas.first(where: { $0.id == client.area }),
                    let action = AreaComponentActivation(workspace: workspace, area: area, client: client, item: item),
                    action.journal.hasPending, action.current != nil {
-                    Button(ccText("Check result", "核实结果")) {
+                    Button(L10n.text("Check result", id: "areaAddSheet.checkResult")) {
                         guard !performing, !client.busy, confirmation == nil else { return }
                         performing = true
                         error = nil
@@ -375,7 +375,7 @@ struct ComponentSettings: View {
                           galleryArea(next) != nil else { return }
                     gallery = next
                 } label: {
-                    Label(ccText("Edit widgets", "编辑小组件"), systemImage: "slider.horizontal.3")
+                    Label(L10n.text("Edit widgets"), systemImage: "slider.horizontal.3")
                 }
                 .buttonStyle(.desktopFlat)
                 .disabled(dirty)
@@ -453,11 +453,11 @@ extension ComponentJSON {
     }
 
     @MainActor @ViewBuilder var packageDetails: some View {
-        SettingsDetail(ccText("Source", "来源"), value: packageOrigin)
+        SettingsDetail(L10n.text("Source"), value: packageOrigin)
         if let version = self["manifest"]?["version"]?.stringValue {
-            SettingsDetail(ccText("Version", "版本"), value: version)
+            SettingsDetail(L10n.text("Version"), value: version)
         }
-        SettingsDetail(ccText("Installation ID", "安装标识"), value: fieldID)
+        SettingsDetail(L10n.text("Installation ID", id: "componentSettings.installationId"), value: fieldID)
         if !text("digest").isEmpty {
             SettingsDetail("SHA-256", value: text("digest"))
         }
@@ -468,7 +468,7 @@ extension ComponentJSON {
             if let url = packageRepositoryURL {
                 Link(text("repository"), destination: url).desktopLink()
             } else {
-                SettingsDetail(ccText("Repository", "仓库"), value: text("repository"))
+                SettingsDetail(L10n.text("Repository"), value: text("repository"))
             }
         }
     }
@@ -498,7 +498,7 @@ struct ComponentUpdatePolicyField: View {
     }
 
     var body: some View {
-        let label = location == .center ? ccText("Update policy", "更新策略") : L10n.text("Updates")
+        let label = location == .center ? L10n.text("Update policy") : L10n.text("Updates")
         VStack(alignment: .leading, spacing: 6) {
             DesktopPicker(label, selection: Binding(get: { item.componentUpdatePolicy }, set: { change($0) }),
                           options: options)
@@ -600,7 +600,7 @@ struct ComponentSources: View {
                             reviewOfficialComponent.wrappedValue = target
                         }
                     } else {
-                        Text(ccText("Updates unavailable for this package", "此组件包不支持更新"))
+                        Text(L10n.text("Updates unavailable for this package"))
                             .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     }
                     Button(L10n.text("Uninstall…"), role: .destructive) {
@@ -609,8 +609,7 @@ struct ComponentSources: View {
                             return name
                         }.sorted()
                         var summary = [item.trustedPackageLabel, workspace.componentHostName] + areas + [
-                            ccText("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies remain in the workspace. Revoke third-party access separately with the provider.",
-                                   "将从所有领域移除该组件、连接、绑定和自动化。数据集与导入的副本保留在工作区。如需撤销第三方授权，请前往服务商处操作。")
+                            L10n.text("This removes the component, connections, bindings and automations from all Areas. Datasets and imported copies remain in the workspace. Revoke third-party access separately with the provider.")
                         ]
                         if item.isRetiredInstallation { summary.append(item.retirementUninstallNotice) }
                         confirmation = ComponentConfirmation(title: L10n.text("Uninstall component?"),

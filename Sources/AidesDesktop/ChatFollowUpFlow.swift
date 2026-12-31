@@ -134,7 +134,7 @@ struct ChatFollowUpSegments: View {
                             .fixedSize(horizontal:false,vertical:true)
                             .accessibilityIdentifier("chat-steer-status-" + entry.id.uuidString)
                         if entry.status == .unapplied, entry.continued == nil, let selection {
-                            ChatCopyButton(value: entry.text, label: ccText("Copy follow-up","复制追加消息")) {
+                            ChatCopyButton(value: entry.text, label: L10n.text("Copy follow-up")) {
                                 selection.active() && selection.workspace.state.chatFollowUps.contains {
                                     $0.id == entry.id && $0.taskID == entry.taskID && $0.chatID == entry.chatID &&
                                         $0.status == .unapplied && $0.text == entry.text
@@ -152,7 +152,7 @@ struct ChatFollowUpSegments: View {
                             .accessibilityIdentifier("chat-steer-answer-" + entry.id.uuidString)
                     }
                     if entry.continued == true {
-                        milestone(ccText("Continued the original task","已继续原任务"), icon:"arrow.turn.down.right")
+                        milestone(L10n.text("Continued the original task"), icon:"arrow.turn.down.right")
                             .accessibilityIdentifier("chat-steer-continued-" + entry.id.uuidString)
                     }
                 }
@@ -167,19 +167,19 @@ struct ChatFollowUpSegments: View {
         // The ledger uses the same generic interruption for approval and
         // recovery. Only the live review or a host answer names the reason.
         if event.status == .waiting, event.reason == nil || event.reason == .interrupted {
-            return ccText("Task was waiting", "当时正在等待处理")
+            return L10n.text("Task was waiting")
         }
         return L10n.text(event.headline)
     }
 
     static func status(_ entry: ChatFollowUp) -> String {
         switch entry.status {
-        case .received: ccText("Received · Pending next step","已追加 · 等待下一步")
-        case .applied where entry.continued == false: ccText("Side question answered","插问已答复")
-        case .applied: ccText("Applied","已采纳")
+        case .received: L10n.text("Received · Pending next step")
+        case .applied where entry.continued == false: L10n.text("Side question answered")
+        case .applied: L10n.text("Applied", id: "chatFollowUpFlow.applied")
         case .unapplied where entry.continued != nil:
-            ccText("No verified answer to the side question","插问没有可核验的答复")
-        default: ccText("Not applied · Send again if still needed","未采纳 · 如仍需要，请重新发送")
+            L10n.text("No verified answer to the side question")
+        default: L10n.text("Not applied · Send again if still needed")
         }
     }
 

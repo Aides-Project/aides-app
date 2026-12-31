@@ -52,6 +52,19 @@ struct AgendaSource: Identifiable, Equatable {
     var id: String { binding.fieldID }
     var resource: String { connector.strings("resources").first ?? "" }
 
+    /// Display labels can be translated while a sheet is open. Match a read
+    /// against the whole grant, including both versions, never just the page ID.
+    struct Access: Equatable {
+        let epoch: UUID
+        let binding, connector: ComponentJSON
+        let provider: Provider
+        let readable: Bool
+    }
+
+    var access: Access {
+        Access(epoch: epoch, binding: binding, connector: connector, provider: provider, readable: readable)
+    }
+
     @MainActor
     static func candidates(_ client: ComponentClient, from selected: ComponentJSON) -> [Self] {
         guard client.project == nil, client.chatProject == nil, client.areaEnabled,
@@ -90,7 +103,7 @@ struct AgendaSource: Identifiable, Equatable {
 
     @MainActor
     func current(in client: ComponentClient) -> Bool {
-        epoch == client.epoch && Self.candidates(client, from: binding).first == self
+        epoch == client.epoch && Self.candidates(client, from: binding).first?.access == access
     }
 
     struct Result {

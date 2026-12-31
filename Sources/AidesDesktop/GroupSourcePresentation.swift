@@ -21,8 +21,8 @@ extension ComponentJSON {
         let label = displayName("connector", definition)
         guard serviceEntries.contains(id) else { return label }
         if self["manifest"]?.fieldID == "lark" {
-            if id == "feishu" { return label + ccText(" (Mainland China)", "（中国大陆）") }
-            if id == "lark" { return label + ccText(" (International)", "（国际版）") }
+            if id == "feishu" { return label + L10n.text(" (Mainland China)") }
+            if id == "lark" { return label + L10n.text(" (International)") }
         }
         let duplicate = self["manifest"]?.items("connectors").contains {
             $0.fieldID != id && displayName("connector", $0) == label

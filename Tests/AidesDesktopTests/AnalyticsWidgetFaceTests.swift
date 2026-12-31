@@ -5,10 +5,10 @@ import Testing
 
 @MainActor
 struct AnalyticsWidgetFaceTests {
-    private func cases(_ source: String, size: WidgetGridSize, chinese: Bool) throws -> [WidgetFaceModel] {
+    private func cases(_ source: String, size: WidgetGridSize, language: AppLanguage) throws -> [WidgetFaceModel] {
         let resource = source == "ga4" ? "123/456" : "sc-domain:example.org"
         let sample = AnalyticsTileReportTests.sample(source, resource: resource)
-        let face = AnalyticsWidgetFace(title: source, size: size, presentation: nil, chinese: chinese)
+        let face = AnalyticsWidgetFace(title: source, size: size, presentation: nil, language: language)
         func result(_ data: ComponentJSON) throws -> WidgetFaceModel {
             let report = try #require(AnalyticsTileReport(data, source: source, resource: resource, days: 7))
             return face.result(report, source: source, resource: resource, missingView: false)
@@ -19,13 +19,16 @@ struct AnalyticsWidgetFaceTests {
 
     @Test(arguments: ["ga4", "searchconsole"])
     func twoProvidersKeepUnitsDatesAndNoStaleResults(_ source: String) throws {
-        for chinese in [false, true] {
+        for language in [AppLanguage.english, .simplifiedChinese] {
             for size in WidgetGridSize.allCases {
-                let models = try cases(source, size: size, chinese: chinese)
+                let models = try cases(source, size: size, language: language)
                 #expect(models.map(\.state) == [.normal, .empty, .denied, .error])
                 let normal = models[0]
-                let metric = source == "ga4" ? (chinese ? "自然搜索会话数" : "Organic sessions")
-                                             : (chinese ? "网页点击数" : "Web clicks")
+                let denied = language == .simplifiedChinese ? "访问被拒绝" : "Access denied"
+                #expect(models[2].statusCaption == denied)
+                #expect(models[2].message == denied)
+                let metric = source == "ga4" ? (language == .simplifiedChinese ? "自然搜索会话数" : "Organic sessions")
+                                             : (language == .simplifiedChinese ? "网页点击数" : "Web clicks")
                 #expect(normal.rows.first == WidgetFaceRow(title: metric, value: "6", detail: "2026-03-05 – 2026-03-11"))
                 #expect(normal.size == size && normal.title == source)
                 #expect(normal.rows.count == (size == .small ? 1 : size == .medium ? 3 : 4))
@@ -51,7 +54,7 @@ struct AnalyticsWidgetFaceTests {
         for sample in [zero, partial] {
             let report = try #require(AnalyticsTileReport(sample, source: "ga4", resource: resource, days: 7))
             for size in WidgetGridSize.allCases {
-                let face = AnalyticsWidgetFace(title: "Custom name", size: size, presentation: nil, chinese: false)
+                let face = AnalyticsWidgetFace(title: "Custom name", size: size, presentation: nil, language: .english)
                 let model = face.result(report, source: "ga4", resource: resource, missingView: false)
                 #expect(model.title == "Custom name")
                 #expect(model.rows.first?.value == (report.partial ? "No data" : "6"))
@@ -71,15 +74,15 @@ struct AnalyticsWidgetFaceTests {
         for source in ["ga4", "searchconsole"] {
             for size in WidgetGridSize.allCases {
                 let frame = grid.size(for: size)
-                for chinese in [false, true] {
-                    for model in try cases(source, size: size, chinese: chinese) {
+                for language in [AppLanguage.english, .simplifiedChinese] {
+                    for model in try cases(source, size: size, language: language) {
                         let view = WidgetFace(model: model, open: { actions += 1 }) {
                             Button("Details", systemImage: "info.circle") { actions += 1 }
                             Button("Check trend", systemImage: "arrow.clockwise") { actions += 1 }
                         }
                         .frame(width: frame.width, height: frame.height)
-                        .environment(\.desktopTypography, DesktopTypography(ui: chinese ? 20 : 13))
-                        .environment(\.colorScheme, chinese ? .dark : .light)
+                        .environment(\.desktopTypography, DesktopTypography(ui: language == .simplifiedChinese ? 20 : 13))
+                        .environment(\.colorScheme, language == .simplifiedChinese ? .dark : .light)
                         let renderer = ImageRenderer(content: view)
                         renderer.scale = 1
                         let image = try #require(renderer.cgImage)

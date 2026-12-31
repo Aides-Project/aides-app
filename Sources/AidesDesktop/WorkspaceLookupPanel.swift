@@ -226,7 +226,7 @@ private struct WorkspaceLookupBrowser: View {
                 .accessibilityIdentifier("workspace-search-kind")
             }.frame(maxWidth: .infinity, alignment: .leading)
             if kind == nil || kind == .external {
-                Text(ccText("Connected services may receive your search terms.", "已连接的服务可能会收到搜索词。"))
+                Text(L10n.text("Connected services may receive your search terms."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -239,12 +239,12 @@ private struct WorkspaceLookupBrowser: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     if missingArea {
-                        Text(ccText("The selected Area is no longer available.", "所选领域已不可用。"))
+                        Text(L10n.text("The selected Area is no longer available."))
                         clearOptions
                     } else if let page {
                         if page.hits.isEmpty {
                             if page.issues.isEmpty { Text(L10n.text("No matching sources.")) }
-                            else { Text(ccText("The search was incomplete.", "搜索未能完整执行。")) }
+                            else { Text(L10n.text("The search was incomplete.")) }
                             clearOptions
                         } else if !page.issues.isEmpty {
                             Text(L10n.text("Only some results are available"))
@@ -282,7 +282,7 @@ private struct WorkspaceLookupBrowser: View {
     }
 
     private var clearOptions: some View {
-        Button(area != nil || kind != nil ? ccText("Clear filters", "清除筛选") : L10n.text("Clear search")) {
+        Button(area != nil || kind != nil ? L10n.text("Clear filters", id: "workspaceLookupPanel.clearFilters") : L10n.text("Clear search")) {
             if area != nil || kind != nil {
                 area = nil
                 kind = nil
@@ -306,7 +306,7 @@ private struct WorkspaceLookupBrowser: View {
                 if hit.source.kind == .message,
                    workspace.turnSelections[draft.id]?.workspaceSources?.contains(hit.source) == true {
                     Image(systemName: "checkmark").desktopUIFont(.caption)
-                        .accessibilityLabel(ccText("Selected for this turn", "本次已选"))
+                        .accessibilityLabel(L10n.text("Selected for this turn"))
                 }
                 Image(systemName: "chevron.right").desktopUIFont(.caption)
                     .foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
@@ -316,7 +316,7 @@ private struct WorkspaceLookupBrowser: View {
                 .contentShape(.rect)
         }.buttonStyle(.plain)
             .accessibilityAddTraits(highlighted ? .isSelected : [])
-            .accessibilityHint(ccText("Preview source", "预览来源"))
+            .accessibilityHint(L10n.text("Preview source"))
     }
 
     private func issueRow(_ issue: WorkspaceSearchIssue) -> some View {
@@ -400,8 +400,8 @@ enum WorkspaceLookupFailure: Equatable {
 
     var explanation: String {
         switch self {
-        case .timeout: ccText("Search timed out. Try again or narrow the search.", "搜索超时。请重试或缩小搜索范围。")
-        case .changed: ccText("Results changed. Search again from the first page.", "搜索结果已变化，请从第一页重新搜索。")
+        case .timeout: L10n.text("Search timed out. Try again or narrow the search.")
+        case .changed: L10n.text("Results changed. Search again from the first page.")
         case .unavailable: L10n.text("Search failed. Check access and search again without sensitive information.")
         }
     }

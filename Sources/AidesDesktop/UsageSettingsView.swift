@@ -147,10 +147,7 @@ struct UsageSettingsView: View {
             DesktopSectionHeader(L10n.text("Recorded workspace usage"))
         } footer: {
             if totals != nil {
-                Text(ccText(
-                    "Cumulative totals include all connections, local models and automations. Some models omit token counts. Check your provider’s bill for charges.",
-                    "工作区累计用量包含本地模型和自动化，不按连接拆分。部分模型未返回 Token 数，费用以服务商账单为准。"
-                ))
+                Text(L10n.text("Cumulative totals include all connections, local models and automations. Some models omit token counts. Check your provider’s bill for charges."))
                 .fixedSize(horizontal: false, vertical: true)
             }
         }

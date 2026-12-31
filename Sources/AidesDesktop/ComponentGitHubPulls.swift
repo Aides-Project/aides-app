@@ -98,7 +98,9 @@ struct GitHubPullSection: Identifiable {
         id = kind
         let item = kind == .checks ? "Check" : "Comment"
         let group = item + "s"
-        title = copy.message("ui.kind." + group) ?? group
+        title = copy.message("ui.kind." + group) ?? (kind == .checks
+            ? L10n.text("Checks", id: "component.github.checks", language: copy.controlLanguage)
+            : L10n.text("Comments", id: "component.github.comments", language: copy.controlLanguage))
         let items = ComponentPage.rows(result)
         rows = items.filter { $0.text("kind") == item }
         let statusRow = items.first { $0.text("kind") == group && $0.text("name").isEmpty }
@@ -110,7 +112,7 @@ struct GitHubPullSection: Identifiable {
             let known = code.flatMap { value in
                 value != "listPartial" && ComponentMessages.githubLabels["status"]?.contains(value) == true ? value : nil
             }
-            notice = copy.message("ui.status." + (known ?? "failed")) ?? L10n.text("Operation unavailable.")
+            notice = copy.message("ui.status." + (known ?? "failed")) ?? L10n.text("Operation unavailable.", language: copy.controlLanguage)
             warning = known != "empty" && known != "forkEmpty"
         }
     }

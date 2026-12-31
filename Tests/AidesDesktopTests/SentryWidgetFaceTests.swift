@@ -19,26 +19,35 @@ struct SentryWidgetFaceTests {
                 .updating("retryAfter", status == "rateLimited" ? .number(30) : nil)
             let trend = try #require(SentryTileTrend(data, resource: host.resource))
             for size in WidgetGridSize.allCases {
-                for chinese in [false, true] {
+                for language in [AppLanguage.english, .simplifiedChinese] {
                     let model = SentryTile.widgetFace(title: "Alias", size: size, presentation: nil,
-                        chinese: chinese, online: true, active: true, grant: grant, result: .received(trend))
+                        language: language, online: true, active: true, grant: grant, result: .received(trend))
                     #expect(model.title == "Alias" && model.size == size && model.state == expected)
                     #expect(!model.accessibilityLabel.contains("team/web"))
                     if expected == .normal {
                         #expect(model.rows.count == (size == .small ? 1 : size == .medium ? 3 : 4))
-                        #expect(model.rows.first?.value == "8")
-                        #expect(model.accessibilityLabel.contains(chinese ? "近 7 天未解决" : "Unresolved (7d)"))
+                        let current = 8.formatted(.number.locale(L10n.locale))
+                        #expect(model.rows.first?.value == current)
+                        #expect(model.accessibilityLabel.contains(language == .simplifiedChinese ? "近 7 天未解决" : "Unresolved (7d)"))
                         #expect(model.accessibilityLabel.contains("34 / demo"))
-                        if size != .small { #expect(model.rows.map(\.value).prefix(3) == ["8", "3", "+5"]) }
+                        if size != .small {
+                            let previous = 3.formatted(.number.locale(L10n.locale))
+                            let change = 5.formatted(.number.sign(strategy: .always()).locale(L10n.locale))
+                            #expect(model.rows.map(\.value).prefix(3) == [current, previous, change])
+                        }
                         if size == .large { #expect(model.accessibilityLabel.contains("2026-03-11 08:01 UTC")) }
                     } else {
                         #expect(model.rows.isEmpty && model.trend.isEmpty && model.message != nil)
+                        if status == "rateLimited" {
+                            let expectedText = language == .english ? "Rate limited. Retry after 30 s." : "请求受限。30 秒后重试。"
+                            #expect(model.message == expectedText)
+                        }
                     }
                     if ProcessInfo.processInfo.environment["AIDES_TEST_SENTRY_RENDER"] == "1" {
                         let frame = geometry.size(for: size)
                         let view = WidgetFace(model: model, open: { Issue.record("Unexpected navigation") }) {
                             Button("Details", systemImage: "info.circle") { Issue.record("Unexpected details") }
-                            Button(chinese ? "查看" : "Check") { Issue.record("Unexpected read") }
+                            Button(L10n.text("Check", id: "sentry.tile.check", language: language)) { Issue.record("Unexpected read") }
                         }.frame(width: frame.width, height: frame.height)
                         let renderer = ImageRenderer(content: view)
                         renderer.scale = 1
@@ -66,10 +75,10 @@ struct SentryWidgetFaceTests {
             func project(_ result: SentryTileSession.State?, online: Bool = true, active: Bool = true,
                          permitted: Bool = true) -> WidgetFaceModel {
                 SentryTile.widgetFace(title: "Alias", size: size, presentation: presentation,
-                    chinese: false, online: online, active: active, grant: permitted ? grant : nil, result: result)
+                    language: .english, online: online, active: active, grant: permitted ? grant : nil, result: result)
             }
             let normal = project(.received(data))
-            #expect(normal.rows.map(\.value) == ["3"])
+            #expect(normal.rows.map(\.value) == [3.formatted(.number.locale(L10n.locale))])
             let checks: [(WidgetFaceModel, WidgetFaceState)] = [
                 (project(.received(data), online: false), .offline),
                 (project(.received(data), active: false), .loading),

@@ -68,7 +68,7 @@ struct ComparisonPanel: View {
     let serviceLinks: ComponentServiceLinks?
     let columns: [PageColumn]
     let title: String
-    let chinese: Bool
+    let language: AppLanguage
     @Environment(\.componentMessages) private var messages
     @Environment(\.desktopPalette) private var palette
     @ViewState private var chart = true
@@ -80,7 +80,7 @@ struct ComparisonPanel: View {
             : report.source.columns
     }
     private func localized(_ english: String) -> String {
-        L10n.lookup(english, language: chinese ? .simplifiedChinese : .english)
+        L10n.lookup(english, language: language)
     }
 
     private func label(_ key: String) -> String {
@@ -120,8 +120,8 @@ struct ComparisonPanel: View {
             }
             if report.source == .toggl {
                 let total = report.rows.reduce(0) { $0 + ($1["seconds"]?.intValue ?? 0) }
-                field(localized("Completed entries"), String(report.rows.count))
-                field(localized("Total seconds"), String(total))
+                field(localized("Completed entries"), report.rows.count.formatted(.number.locale(language.locale)))
+                field(localized("Total seconds"), total.formatted(.number.locale(language.locale)))
                 Text(localized("Entries are selected by start time. Full durations count, including overlaps. Local timers are excluded."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 ComparisonSave(context: context)
@@ -143,7 +143,7 @@ struct ComparisonPanel: View {
                     }
                 }
                 ForEach(trends.indices, id: \.self) { index in
-                    ComparisonTrend(trend: trends[index], chinese: chinese, selection: $selected)
+                    ComparisonTrend(trend: trends[index], language: language, selection: $selected)
                 }
             } else {
                 table
@@ -247,7 +247,7 @@ struct ComparisonPanel: View {
 
 private struct ComparisonTrend: View {
     let trend: ComparisonReport.Trend
-    let chinese: Bool
+    let language: AppLanguage
     @Binding var selection: Int?
     @ViewState private var filter = ChatChartFilter()
 
@@ -260,7 +260,7 @@ private struct ComparisonTrend: View {
         })
         let chart = ChatChartContext(chart: trend.chart, visibleIndices: data.indices(hiding: filter.hidden),
                                      selection: point, zoom: $filter.zoom, resetID: filter.resetID,
-                                     isExpanded: false, chinese: chinese)
+                                     isExpanded: false, language: language)
         ChatChartGraphic(data: data, context: chart, hidden: filter.hidden) { series in
             filter.toggle(series, in: data)
             if let index = point.wrappedValue, filter.hidden.contains(data.series[index]) { selection = nil }

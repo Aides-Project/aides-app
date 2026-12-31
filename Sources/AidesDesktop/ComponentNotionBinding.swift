@@ -138,7 +138,7 @@ struct ComponentNotionResources: View {
         VStack(alignment: .leading, spacing: 6) {
             field(\.item, target.kind == .page ? L10n.text("Notion page ID") : L10n.text("Notion data source ID"))
             if let selector = target.selector {
-                DisclosureGroup(ccText("Full resource ID","完整资源 ID")) {
+                DisclosureGroup(L10n.text("Full resource ID")) {
                     Text(verbatim: selector).textSelection(.enabled).desktopUIFont(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -165,7 +165,7 @@ struct ComponentNotionResources: View {
                 if draft.revertResourceEdit(to: old) { target = previous }
             })
             if !input.wrappedValue.isEmpty && !NotionConnection.validID(input.wrappedValue) {
-                Text(ccText("Use a lowercase UUID with hyphens.", "请使用带连字符的小写 UUID。"))
+                Text(L10n.text("Use a lowercase UUID with hyphens."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
             }
         }

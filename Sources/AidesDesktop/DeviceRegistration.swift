@@ -137,10 +137,10 @@ enum DevicePresence: Equatable {
 
     var label: String {
         switch self {
-        case .checking: ccText("Checking device status…", "正在核实设备状态…")
+        case .checking: L10n.text("Checking device status…")
         case .unknown: L10n.text("Unknown")
-        case .unregistered: ccText("Not registered yet", "尚未登记")
-        case .unsupported: ccText("Update required", "需要更新")
+        case .unregistered: L10n.text("Not registered yet")
+        case .unsupported: L10n.text("Update required")
         case .online: L10n.text("Online")
         case .offline: L10n.text("Offline")
         }

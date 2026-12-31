@@ -44,12 +44,12 @@ struct ComponentDateSetting: View {
                     .accessibilityIdentifier(identifier)
                 } else {
                     if value == nil {
-                        ComponentSettingText(ccText("Not set", "未设置"), .detail)
+                        ComponentSettingText(L10n.text("Not set"), .detail)
                     } else {
-                        Text(verbatim: ccText("Invalid date", "日期无效"))
+                        Text(verbatim: L10n.text("Invalid date"))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
-                    let label = instant ? ccText("Use now", "设为现在") : ccText("Use today", "设为今天")
+                    let label = instant ? L10n.text("Use now") : L10n.text("Use today")
                     Button(label) {
                         value = ComponentConfigurationDate.stored(Date(), instant: instant, zone: zone)
                     }
@@ -58,7 +58,7 @@ struct ComponentDateSetting: View {
                 }
                 if value != nil {
                     Button(L10n.text("Clear")) { value = nil }
-                        .accessibilityLabel(ccText("Clear \(title)", "清除\(title)"))
+                        .accessibilityLabel(L10n.text("Clear \(title)"))
                         .accessibilityIdentifier(identifier + "-clear")
                 }
             }

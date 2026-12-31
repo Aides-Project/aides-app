@@ -65,7 +65,7 @@ struct CenterAreas: View {
         let key = Key(scope: scope, members: members.map(\.id), serial: serial, activityStamp: model.client.activityStamp)
         VStack(alignment: .leading, spacing: 10) {
             if manage {
-                Text(ccText("Areas", "领域")).desktopUIFont(.title3, weight: .semibold)
+                Text(L10n.text("Areas")).desktopUIFont(.title3, weight: .semibold)
                     .accessibilityAddTraits(.isHeader)
                 if let limit = services?.serviceLimit {
                     Text(verbatim: limit).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -75,11 +75,11 @@ struct CenterAreas: View {
                 Text(L10n.text("Update the App Server to manage Area components."))
             } else {
                 if (!manage || package.isRetiredInstallation) && members.isEmpty {
-                    Text(ccText("This component has not been added to an Area.", "此组件尚未加入领域。"))
+                    Text(L10n.text("This component has not been added to an Area."))
                         .foregroundStyle(DesktopSecondary())
                 }
                 if rows.isEmpty && manage && !package.isRetiredInstallation {
-                    Text(ccText("Create an Area, then choose whether to add this component.", "请先新建领域，再选择是否加入此组件。"))
+                    Text(L10n.text("Create an Area, then choose whether to add this component."))
                         .foregroundStyle(DesktopSecondary())
                 }
                 if let failure {
@@ -135,7 +135,7 @@ struct CenterAreas: View {
         }
         .sheet(item: $configuring, onDismiss: reload) { area in
             if let target {
-                CenterSettingsPanel(name: target.name + ccText(" in ", "，") + target.subtitle(area: area.name)) {
+                CenterSettingsPanel(name: target.name + L10n.text(" in ") + target.subtitle(area: area.name)) {
                     ComponentSettings(workspace: workspace, areaID: area.id, installationID: package.fieldID, setup: target) { page in
                         guard target.valid(in: workspace), scope.session == host, configuring?.id == area.id else { return }
                         configuring = nil
@@ -190,7 +190,7 @@ struct CenterAreas: View {
             }
             if joined && (client != nil && current == nil || status == .unknown) {
                 SettingsActions {
-                    Text(ccText("Could not verify the latest access or approvals.", "无法核实最新权限或审批状态。"))
+                    Text(L10n.text("Could not verify the latest access or approvals."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     Button(L10n.text("Reload")) { reload() }
                 }
@@ -208,11 +208,11 @@ struct CenterAreas: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: area.name).desktopUIFont(.body, weight: .medium)
                 if joined {
-                    Text(verbatim: status?.label ?? (areas[area.id] == nil ? ccText("Checking access…", "正在核实权限…") : CenterAreaStatus.unknown.label))
+                    Text(verbatim: status?.label ?? (areas[area.id] == nil ? L10n.text("Checking access…") : CenterAreaStatus.unknown.label))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
                 if area.id == source {
-                    Text(ccText("Selected Area", "已选领域")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Selected Area")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 }
             }
         }.accessibilityElement(children: .combine)
@@ -222,15 +222,15 @@ struct CenterAreas: View {
         if manage {
             if joined {
                 if target != nil, status != nil, status != .notAdded, status != .legacyRestriction {
-                    let label = package.isRetiredInstallation ? ccText("Manage features", "管理功能") :
-                        status == .unconfigured ? ccText("Continue setup", "继续设置") :
+                    let label = package.isRetiredInstallation ? L10n.text("Manage features") :
+                        status == .unconfigured ? L10n.text("Continue setup") :
                         status == .resource || status == .missingStorage
-                            ? ccText("Repair setup…", "修复设置…") : ccText("Manage features", "管理功能")
+                            ? L10n.text("Repair setup…") : L10n.text("Manage features")
                     Button(label) {
                         guard !busy, scope.matches(host: host, client: model.client) else { return }
                         configuring = area
                     }
-                        .accessibilityLabel(ccText("\(label) in \(area.name)", "\(area.name)的\(label)"))
+                        .accessibilityLabel(L10n.text("\(label) in \(area.name)"))
                         .accessibilityIdentifier("center-configure-" + area.id.uuidString)
                 }
                 Button(role: .destructive) {
@@ -248,11 +248,11 @@ struct CenterAreas: View {
                 .disabled(status == nil || status == .notAdded)
                 .accessibilityIdentifier("center-remove-" + area.id.uuidString)
             } else if target != nil {
-                Button(ccText("Enable in Area", "在领域中启用")) {
+                Button(L10n.text("Enable in Area")) {
                     guard scope.matches(host: host, client: model.client), !busy else { return }
                     configuring = area
                 }
-                .accessibilityLabel(ccText("Enable in \(area.name)", "在「\(area.name)」中启用"))
+                .accessibilityLabel(L10n.text("Enable in \(area.name)"))
                 .accessibilityIdentifier("center-add-" + area.id.uuidString)
             }
         }
@@ -347,7 +347,7 @@ struct CenterAreas: View {
                   request.summary == AreaComponentRemoval.summary(item: row, area: request.area,
                                                                   hostName: model.hostName, client: client),
                   workspace.state.areas.contains(where: { $0.id == request.area.id && $0.name == request.area.name }) else {
-                failure = ccText("Access changed. Check the Area before continuing.", "访问状态已变化，请重新核对领域。")
+                failure = L10n.text("Access changed. Check the Area before continuing.")
                 reload()
                 return
             }
@@ -356,8 +356,7 @@ struct CenterAreas: View {
                                                  inventory: model.client, scoped: client)
             } catch {
                 guard host == expected.session else { return }
-                failure = ccText("Could not confirm the change. Check the refreshed Area before trying again.",
-                                 "未能确认变更。请核对刷新后的领域状态，再决定是否重试。")
+                failure = L10n.text("Could not confirm the change. Check the refreshed Area before trying again.")
             }
             guard host == expected.session else { return }
             await model.load()

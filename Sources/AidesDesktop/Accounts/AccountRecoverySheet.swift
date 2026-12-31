@@ -75,8 +75,7 @@ struct AccountRecoverySheet: View {
             } else if account.connections.isEmpty {
                 Text(L10n.text("This account has no connections.")).foregroundStyle(DesktopSecondary())
             } else if account.provider == "Nextcloud" {
-                Text(ccText("Reconnect each source separately, then select its resources in each Area.",
-                            "请分别重新连接每个来源，再到各领域选择对应资源。"))
+                Text(L10n.text("Reconnect each source separately, then select its resources in each Area."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             } else {
                 Text(L10n.text("Sign in to each connection separately. Review its previous access before restoring any bindings."))

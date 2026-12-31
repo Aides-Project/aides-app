@@ -87,7 +87,7 @@ struct ComponentLogPanel: View {
             ComponentSourceButton(workspace: workspace, client: client, binding: binding, deviceLabel: hostLabel)
             if let consent {
                 let prompt = L10n.text("View redacted logs on this device")
-                Button(ccText("View here", "在此查看")) {
+                Button(L10n.text("View here")) {
                     guard consent == pairedRead else { return }
                     approved = consent
                 }
@@ -120,14 +120,14 @@ struct ComponentLogPanel: View {
                            messages: ComponentCopy, binding: ComponentJSON, reader: ComponentLogReader,
                            active: ComponentLogSession?, connected: Bool, consentHost: String?) -> WidgetFaceModel {
         func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
-            WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation)
+            WidgetFaceModel(title: title, size: size, state: state, message: message, presentation: presentation, language: messages.controlLanguage)
         }
-        guard connected else { return status(.offline, ccText("Check the workspace connection.", "请检查工作区连接。")) }
+        guard connected else { return status(.offline, L10n.text("Check the workspace connection.", language: messages.controlLanguage)) }
         if let consentHost {
-            return status(.setup, ccText("Redacted logs from", "脱敏日志来源") + "\n" + consentHost)
+            return status(.setup, L10n.text("Redacted logs from", language: messages.controlLanguage) + "\n" + consentHost)
         }
         guard binding["connector"] != nil else { return status(.empty, messages.message("widget.empty")) }
-        guard let active, active.widget else { return status(.denied, L10n.text("Check the binding")) }
+        guard let active, active.widget else { return status(.denied, L10n.text("Check the binding", language: messages.controlLanguage)) }
         guard reader.failure == nil else { return status(.error, messages.message("widget.error")) }
         // Check the lease before reading the summary, even in the frame before onChange resets it.
         guard reader.session == active, reader.page != nil else { return status(.loading) }
@@ -136,19 +136,19 @@ struct ComponentLogPanel: View {
               let window = try? ComponentLogReader.window(in: binding) else {
             return status(.error, messages.message("widget.error"))
         }
-        let windowLabel = messages.message("ui.log.window") ?? "Recent lines"
-        let timeLabel = messages.message("widget.time") ?? "Sampled at (UTC)"
+        let windowLabel = messages.message("ui.log.window") ?? L10n.text("Recent lines", language: messages.controlLanguage)
+        let timeLabel = messages.message("widget.time") ?? L10n.text("Sampled at (UTC)", language: messages.controlLanguage)
         let limit = presentation?.maxRows(for: size) ?? WidgetPresentation.rowLimit(for: size)
         // The reader has already normalized the sample to a UTC ISO 8601 instant.
         let sample = String(timestamp.prefix(16)).replacingOccurrences(of: "T", with: " ") + "Z"
-        let countLabel = limit == 1 ? ccText("Errors + fatal", "错误与致命错误") :
-            (messages.message("widget.count") ?? "Errors and fatal events")
+        let countLabel = limit == 1 ? L10n.text("Errors + fatal", language: messages.controlLanguage) :
+            (messages.message("widget.count") ?? L10n.text("Errors and fatal events", language: messages.controlLanguage))
         let context = limit == 1 ? sample : (limit == 2 ? "\(windowLabel) \(window)" : nil)
         return WidgetFaceModel(title: title, size: size, rows: [
             .init(title: countLabel, value: String(count), detail: context),
             .init(title: timeLabel, value: timestamp),
             .init(title: windowLabel, value: String(window))
-        ], presentation: presentation)
+        ], presentation: presentation, language: messages.controlLanguage)
     }
 
     private func logView(_ active: ComponentLogSession?) -> some View {
@@ -167,7 +167,7 @@ struct ComponentLogPanel: View {
                 if let failure = reader.failure {
                     let message = failure == .unavailable ? messages.message("view.error")
                         : messages.message("ui.log." + failure.rawValue)
-                    Text(verbatim: message ?? L10n.text("Check the binding")).foregroundStyle(DesktopWarning())
+                    Text(verbatim: message ?? L10n.text("Check the binding", language: messages.controlLanguage)).foregroundStyle(DesktopWarning())
                         .fixedSize(horizontal: false, vertical: true)
                 } else if reader.session == active, reader.page != nil {
                     Label(hostLabel, systemImage: workspace.serverDeviceSymbol)
@@ -181,7 +181,7 @@ struct ComponentLogPanel: View {
                     Button(L10n.text("View redacted logs on this device")) { approved = pairedRead }
                         .buttonStyle(.desktopFlatProminent).accessibilityIdentifier("logs-paired-read")
                 } else {
-                    Text(!connected ? ccText("Check the workspace connection.", "请检查工作区连接。") : L10n.text("Check the binding"))
+                    Text(!connected ? L10n.text("Check the workspace connection.", language: messages.controlLanguage) : L10n.text("Check the binding", language: messages.controlLanguage))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
@@ -191,14 +191,33 @@ struct ComponentLogPanel: View {
     }
 }
 
+extension ComponentCopy {
+    /// The picker and the results share labels. Filter values remain the host’s exact codes.
+    func logLevel(_ code: String) -> String {
+        guard ComponentLogFilter.levels.contains(code) else { return "" }
+        if let title = message("ui.log." + code) { return title }
+        let language = controlLanguage
+        switch code {
+        case "all": return L10n.text("All levels", language: language)
+        case "trace": return L10n.text("Trace", id: "component.log.trace", language: language)
+        case "debug": return L10n.text("Debug", id: "component.log.debug", language: language)
+        case "info": return L10n.text("Info", id: "component.log.info", language: language)
+        case "warn": return L10n.text("Warn", id: "component.log.warn", language: language)
+        case "error": return L10n.text("Error", id: "component.log.error", language: language)
+        case "fatal": return L10n.text("Fatal", id: "component.log.fatal", language: language)
+        default: return code
+        }
+    }
+}
+
 private struct ComponentLogControls: View {
     @Bindable var reader: ComponentLogReader
     let messages: ComponentCopy
     let current: () -> ComponentLogSession?
     @FocusState private var searching: Bool
 
-    private func label(_ key: String, _ fallback: String) -> String {
-        messages.message("ui.log." + key) ?? fallback
+    private func label(_ key: String, _ fallback: LocalizedText, id: String? = nil) -> String {
+        messages.message("ui.log." + key) ?? L10n.text(fallback, id: id, language: messages.controlLanguage)
     }
 
     var body: some View {
@@ -255,7 +274,7 @@ private struct ComponentLogControls: View {
                 }.desktopInput(.search)
                 DesktopPicker(label("level", "Level"), selection: $reader.filter.level,
                               options: ComponentLogFilter.levels.map { level in
-                    .init(level, label(level, level == "all" ? "All levels" : level.capitalized))
+                    .init(level, messages.logLevel(level))
                 }, showsLabel: false)
                 .layoutPriority(1)
             }
@@ -263,19 +282,20 @@ private struct ComponentLogControls: View {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField(label("source", "Source"), text: $reader.filter.source)
                         .desktopInput().accessibilityLabel(label("source", "Source"))
-                    TextField(label("from", "From"), text: $reader.filter.from)
-                        .desktopInput().accessibilityLabel(label("from", "From"))
+                    TextField(label("from", "From", id: "component.log.from"), text: $reader.filter.from)
+                        .desktopInput().accessibilityLabel(label("from", "From", id: "component.log.from"))
                     TextField(label("to", "Through"), text: $reader.filter.to)
                         .desktopInput().accessibilityLabel(label("to", "Through"))
                     Text(messages.message("help.time") ?? "ISO 8601 (2026-01-01T08:00:00+08:00)")
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     Stepper(value: $reader.filter.limit, in: 1...100) {
-                        NativePanelFact(messages.message("field.limit") ?? "Lines", String(reader.filter.limit))
+                        let lines = messages.message("field.limit") ?? L10n.text("Lines", language: messages.controlLanguage)
+                        NativePanelFact(lines, String(reader.filter.limit))
                     }
                 }.padding(.top, 6)
             }
             if !reader.filter.valid {
-                Text(L10n.text("Check the time range and keep each filter within 128 UTF-8 bytes."))
+                Text(L10n.text("Check the time range and keep each filter within 128 UTF-8 bytes.", language: messages.controlLanguage))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
         }
@@ -323,15 +343,16 @@ private struct ComponentLogRows: View {
     var body: some View {
         ScrollViewReader { scroll in
             HStack {
-                Text(messages.message("result.lines") ?? "Redacted lines").desktopUIFont(.headline)
+                let lines = messages.message("result.lines") ?? L10n.text("Redacted lines", language: messages.controlLanguage)
+                Text(lines).desktopUIFont(.headline)
                 Spacer()
-                let top = messages.message("ui.log.top") ?? "Scroll to top"
+                let top = messages.message("ui.log.top") ?? L10n.text("Scroll to top", language: messages.controlLanguage)
                 Button {
                     if reader.following { reader.pause() }
                     if let row = reader.rows.first { scroll.scrollTo(row.id, anchor: .top) }
                 } label: { Label(top, systemImage: "arrow.up.to.line") }
                     .help(top).accessibilityIdentifier("log-top")
-                let bottom = messages.message("ui.log.bottom") ?? "Scroll to bottom"
+                let bottom = messages.message("ui.log.bottom") ?? L10n.text("Scroll to bottom", language: messages.controlLanguage)
                 Button {
                     if let row = reader.rows.last { scroll.scrollTo(row.id, anchor: .bottom) }
                 } label: { Label(bottom, systemImage: "arrow.down.to.line") }
@@ -358,7 +379,8 @@ private struct ComponentLogRows: View {
             }
         }
         if reader.copied != nil {
-            Label(messages.message("ui.log.copied") ?? "Line reference copied", systemImage: "checkmark")
+            let copied = messages.message("ui.log.copied") ?? L10n.text("Line reference copied", language: messages.controlLanguage)
+            Label(copied, systemImage: "checkmark")
                 .desktopUIFont(.callout)
         }
         if let hint = messages.message("ui.log.hint") {
@@ -372,9 +394,9 @@ private struct ComponentLogRows: View {
     }
 
     private func entry(_ row: ComponentLogReader.Row) -> some View {
-        let level = ComponentLogFilter.levels.contains(row.level)
-            ? messages.message("ui.log." + row.level) ?? row.level : ""
-        let line = (messages.message("column.line") ?? "Line") + " " + String(row.line)
+        let level = messages.logLevel(row.level)
+        let line = messages.message("column.line").map { $0 + " " + String(row.line) }
+            ?? L10n.text("Line \(row.line)", language: messages.controlLanguage)
         return VStack(alignment: .leading, spacing: 4) {
             Divider()
             HStack(alignment: .top) {
@@ -393,7 +415,7 @@ private struct ComponentLogRows: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 if row.canCopy {
-                    let title = messages.message("ui.log.copy") ?? "Copy line reference"
+                    let title = messages.message("ui.log.copy") ?? L10n.text("Copy line reference", language: messages.controlLanguage)
                     let id = row.id
                     Button { reader.copy(id, current: current()) } label: {
                         Label(title, systemImage: reader.copied == id ? "checkmark" : "doc.on.doc")

@@ -18,31 +18,29 @@ struct ChatDistributionChart: View {
         plot = Plot(chart: context.chart, visibleIndices: context.visibleIndices)
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var hint: String {
-        chinese ? "单击或按左右键选择样本。放大后可拖动或按 Shift 和方向键平移。"
-            : "Click or use ← and → to select a sample. After zooming, drag or use Shift and arrows to pan."
+        L10n.text("Click or use ← and → to select a sample. After zooming, drag or use Shift and arrows to pan.", language: language)
     }
 
     private func number(_ value: Double) -> String {
-        value.rounded() == value && abs(value) <= 1e12 ? String(Int64(value)) : String(value)
+        context.number(value)
     }
 
     private func summary(_ plot: Plot) -> String {
-        let name = context.chart.yLabel ?? (chinese ? "数值" : "Value")
+        let name = context.chart.yLabel ?? L10n.text("Value", id: "plot.value", language: language)
         if plot.kind == .histogram {
             let peak = plot.bins.map(\.count).max() ?? 0
             if plot.bins.count == 1, let bin = plot.bins.first, bin.lower == bin.upper {
-                return chinese ? "\(name)均为 \(number(bin.lower))，共 \(peak) 次"
-                    : "\(name) = \(number(bin.lower)) (n = \(peak))"
+                return L10n.text("\(name) = \(number(bin.lower)) (n = \(peak.formatted(.number.locale(language.locale))))",
+                                 language: language)
             }
-            return chinese ? "\(name)分为 \(plot.bins.count) 个区间，最高频数 \(peak)。\n区间左闭右开，末组含右端点。"
-                : "\(name) spans \(plot.bins.count) bins with a peak count of \(peak).\nBins use [lower, upper) except the last, which includes the upper limit."
+            return L10n.plural("plot.bins", count: plot.bins.count,
+                               values: [name, peak.formatted(.number.locale(language.locale))], language: language)
         }
         if plot.kind == .boxPlot {
             let n = plot.boxes.reduce(0) { $0 + $1.outliers.count }
-            return chinese ? "\(name)中有 \(n) 个异常点超出 1.5 × IQR 界限。\n分位数按 (n−1)p 线性插值。"
-                : "\(name) has \(n) observations outside the 1.5 × IQR fences.\nQuantiles use linear interpolation at (n−1)p."
+            return L10n.plural("plot.outliers", count: n, values: [name], language: language)
         }
         return context.axes ?? ""
     }
@@ -55,11 +53,11 @@ struct ChatDistributionChart: View {
                     let name = plot.samples.first { $0.series == stats.series }.flatMap { context.chart.points[$0.index].series }
                     return (name ?? "#\(stats.series + 1)") + " \(number(stats.median))"
                 }
-                return (chinese ? "中位数\n" : "Medians\n") + names.joined(separator: chinese ? "，" : ", ")
+                return L10n.text("Medians\n\(context.joined(names))", id: "plot.medians", language: language)
             }
             let range = "\(number(plot.samples[0].x)) … \(number(plot.samples[plot.samples.count - 1].x))"
             if plot.kind == .histogram {
-                return (chinese ? "观测范围 " : "Observed range ") + range
+                return L10n.text("Observed range \(range)", id: "plot.observedRange", language: language)
             }
             let values = plot.samples.map(\.y)
             return "x \(range)\ny \(number(values.min()!)) … \(number(values.max()!))"
@@ -70,21 +68,21 @@ struct ChatDistributionChart: View {
         if let (bin, segment) = plot.bin(for: row) {
             let bounds = "[\(number(bin.lower)), \(number(bin.upper))" + (bin.closed ? "]" : ")")
             let count = bin.count == segment.rows.count ? "\(bin.count)" : "\(segment.rows.count) / \(bin.count)"
-            return "\(label) = \(number(sample.y))\n" + bounds + (chinese ? " 频数 " : " Count ") + count
+            return L10n.text("\(label) = \(number(sample.y))\n\(bounds) Count \(count)", id: "plot.binReadout", language: language)
         }
         if let box = plot.boxes.first(where: { $0.series == sample.series }) {
             let outlier = sample.y < box.lower || sample.y > box.upper
-            let flag = outlier ? (chinese ? "（异常点）" : " (Outlier)") : ""
-            return "\(label) = \(number(sample.y))" + flag + "\n" + details(box)
+            let value = "\(label) = \(number(sample.y))"
+            let reading = outlier ? L10n.text("\(value) (Outlier)", id: "plot.outlier", language: language) : value
+            return reading + "\n" + details(box)
         }
         return "x = \(number(sample.x))   y = \(number(sample.y))\n\(label)"
     }
 
     private func details(_ box: Plot.Box) -> String {
-        let median = chinese ? "中位数" : "Median"
-        let whiskers = chinese ? "须线" : "Whiskers"
-        let quartiles = ["Q1 \(number(box.q1))", "\(median) \(number(box.median))", "Q3 \(number(box.q3))"]
-        return quartiles.joined(separator: chinese ? "，" : ", ") + "\n\(whiskers) \(number(box.lower)) … \(number(box.upper))"
+        let median = L10n.text("Median \(number(box.median))", id: "plot.median", language: language)
+        let whiskers = L10n.text("Whiskers \(number(box.lower)) … \(number(box.upper))", id: "plot.whiskers", language: language)
+        return context.joined(["Q1 \(number(box.q1))", median, "Q3 \(number(box.q3))"]) + "\n" + whiskers
     }
 
     var body: some View {
@@ -109,7 +107,7 @@ struct ChatDistributionChart: View {
             }
             .environment(\.layoutDirection, .leftToRight)
         } else {
-            Text(verbatim: chinese ? "没有可显示的观测值，请查看数据。" : "No observations to plot. View the data below.")
+            Text(verbatim: L10n.text("No observations to plot. View the data below.", language: language))
                 .desktopUIFont(.callout)
         }
     }

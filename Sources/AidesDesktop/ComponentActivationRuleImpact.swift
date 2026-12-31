@@ -23,8 +23,7 @@ enum ComponentActivationRuleImpact {
         let affected = linked.filter { $0["bindingVersion"] == row["version"] }
         var lines = [String]()
         if !affected.isEmpty {
-            lines.append(ccText("After saving, these automations will need approval again before they can run.",
-                                "保存后，以下自动化的原授权将失效，需重新核准才能运行。"))
+            lines.append(L10n.text("After saving, these automations will need approval again before they can run."))
             let names = Dictionary(grouping: rules, by: \.fieldName)
             lines += affected.map {
                 AreaCollection.distinct($0.fieldName, id: $0.fieldID, matches: names[$0.fieldName] ?? [])
@@ -35,7 +34,6 @@ enum ComponentActivationRuleImpact {
     }
 
     private static var unknown: String {
-        ccText("Couldn’t verify all affected automations. Those using this source will need approval again.",
-               "未能核实全部受影响的自动化。使用此来源的自动化将需要重新核准。")
+        L10n.text("Couldn’t verify all affected automations. Those using this source will need approval again.")
     }
 }

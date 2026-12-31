@@ -76,15 +76,14 @@ enum ExternalServiceState: String, CaseIterable, Error {
         case .signInRequired: L10n.text("Sign in again in Settings → Accounts to restore access.")
         case .expired: L10n.text("This credential has expired.")
         case .insufficientPermissions: L10n.text("This connection lacks the required permission. Review access in Settings → Accounts.")
-        case .healthNotLinked: ccText("Set up a Google Health profile in the mobile app, then reconnect with the same Google Account.",
-                                      "请先在手机应用中建立 Google Health 档案，再使用同一个 Google 账户重新连接。")
+        case .healthNotLinked: L10n.text("Set up a Google Health profile in the mobile app, then reconnect with the same Google Account.")
         case .adminConsentRequired: L10n.text("Microsoft requires administrator consent. Ask your organization’s administrator to approve this app.")
         case .organizationPolicy: L10n.text("Your organization’s policy blocks Microsoft sign-in. Contact your administrator.")
         case .noResources: L10n.text("No accessible resources. Check the account and the resources shared with it.")
         case .partial: L10n.text("Some results are incomplete.")
         case .rateLimited: L10n.text("The service is limiting requests. Wait before trying again.")
         case .unavailable: L10n.text("Operation unavailable.")
-        case .timedOut: ccText("The request timed out. Check for a result before trying again.", "请求超时。请先核实结果，再决定是否重试。")
+        case .timedOut: L10n.text("The request timed out. Check for a result before trying again.")
         case .offline: L10n.text("The connection is offline. Reconnect and reload.")
         case .intervention: L10n.text("Review the pending request before continuing.")
         case .unknownResult: L10n.text("Delivery is unconfirmed. Check the destination before retrying.")
@@ -104,7 +103,7 @@ struct ServiceReadSummary: Equatable {
 
     var message: String? {
         guard let warning, let retryAfter else { return warning }
-        let wait = ccText("Try again after \(retryAfter) s.", "请等待 \(retryAfter) 秒后再试。")
+        let wait = L10n.text("Try again after \(retryAfter) s.")
         return warning + "\n" + wait
     }
 }
@@ -139,21 +138,18 @@ extension ExternalServiceState {
         case "empty" where items.isEmpty, "ok" where !items.isEmpty: warning = nil
         case "partial": warning = Self.partial.message
         case "restricted" where profile == "youtubepublic":
-            warning = ccText("YouTube refused the search. Ask the project operator to check access.",
-                             "YouTube 拒绝了搜索请求，请联系项目运营方核实访问权限。")
+            warning = L10n.text("YouTube refused the search. Ask the project operator to check access.")
         case "restricted": warning = Self.insufficientPermissions.message
         case "invalidPage":
-            warning = ccText("This page is no longer available. Start a new search.", "此分页已失效，请重新搜索。")
+            warning = L10n.text("This page is no longer available. Start a new search.")
         case "rateLimited": warning = Self.rateLimited.message
         case "timeout": warning = Self.timedOut.message
         case "offline": warning = Self.offline.message
-        case "ambiguous": warning = ccText("More than one flight matched. Check the departure time.",
-                                           "匹配到多个航班，请核对出发时间。")
-        case "outOfRange": warning = ccText("The departure is outside the supported time range.",
-                                            "出发时间超出可查询范围。")
-        case "checkZone": warning = ccText("Check the departure airport’s time zone.", "请核对出发机场的时区。")
-        case "uncovered": warning = ccText("This stop or date is outside the schedule.", "时刻表未覆盖该站点或日期。")
-        case "disabled": warning = ccText("Transit lookup is disabled.", "公共交通查询已停用。")
+        case "ambiguous": warning = L10n.text("More than one flight matched. Check the departure time.")
+        case "outOfRange": warning = L10n.text("The departure is outside the supported time range.")
+        case "checkZone": warning = L10n.text("Check the departure airport’s time zone.")
+        case "uncovered": warning = L10n.text("This stop or date is outside the schedule.")
+        case "disabled": warning = L10n.text("Transit lookup is disabled.")
         default: warning = Self.unavailable.message
         }
         var delay: Int?

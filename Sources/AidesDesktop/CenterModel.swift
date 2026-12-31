@@ -6,13 +6,13 @@ extension Workspace {
     /// Match the target used by component installation and Area removal.
     /// An address is not a verified device name.
     var componentHostName: String {
-        if isLocalMode { return ccText("This Mac", "这台 Mac") }
+        if isLocalMode { return L10n.text("This Mac") }
         if let host = files.board.host {
             let name = deviceLabel(host, includeHost: false)
             if !name.trimmed.isEmpty && name != L10n.text("Unknown") { return name }
-            return ccText("Unnamed host ", "未命名主机 ") + String(host.uuidString.prefix(8))
+            return L10n.text("Unnamed host ") + String(host.uuidString.prefix(8))
         }
-        let unknown = ccText("Host name unverified", "主机名未核实")
+        let unknown = L10n.text("Host name unverified")
         guard let currentWorkspaceID else { return unknown }
         return unknown + " (" + String(currentWorkspaceID.uuidString.prefix(8)) + ")"
     }
@@ -82,7 +82,7 @@ final class CenterModel {
         self.client = client
     }
 
-    var locale: String { ccText("en", "zh") }
+    var locale: String { DesktopLocalization.shared.language.legacyCatalogTag }
     var hostName: String { workspace.componentHostName }
     var connected: Bool {
         ComponentUpdateHost.current(workspace) != nil && !workspace.isConnectionBusy
@@ -98,16 +98,16 @@ final class CenterModel {
     }
 
     var title: String {
-        if location.detailID != nil { return ccText("Component Details", "组件详情") }
+        if location.detailID != nil { return L10n.text("Component Details") }
         switch page {
-        case .discover: return ccText("Discover", "发现")
-        case .all: return ccText("All Components", "全部组件")
-        case .installed: return ccText("Installed", "已安装")
-        case .updates: return ccText("Available Updates", "可用更新")
-        case .sources: return ccText("Workspace and Sources", "工作区与数据来源")
+        case .discover: return L10n.text("Discover")
+        case .all: return L10n.text("All Components")
+        case .installed: return L10n.text("Installed")
+        case .updates: return L10n.text("Available Updates")
+        case .sources: return L10n.text("Workspace and Sources")
         case .category(let name): return ccCategory(name)
-        case .topic(let id): return topics.first { $0.fieldID == id }?.text("title") ?? ccText("Collection", "专题")
-        case .search: return ccText("Search Results", "搜索结果")
+        case .topic(let id): return topics.first { $0.fieldID == id }?.text("title") ?? L10n.text("Collection")
+        case .search: return L10n.text("Search Results")
         }
     }
 
@@ -307,8 +307,8 @@ final class CenterModel {
         case .checked(let rows):
             manualCheckFailure = nil
             await refresh(fresh: rows)
-        case .unsupported: manualCheckFailure = ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。")
-        default: manualCheckFailure = ccText("Could not check for updates. Try again.", "无法检查更新，请重试。")
+        case .unsupported: manualCheckFailure = L10n.text("Update the App Server to check all components.")
+        default: manualCheckFailure = L10n.text("Could not check for updates. Try again.")
         }
     }
 
@@ -335,7 +335,7 @@ final class CenterModel {
             guard valid() else { return }
             notices = []
             checkedAt = nil
-            historyFailure = ccText("Update history unavailable.", "无法读取更新检查记录。")
+            historyFailure = L10n.text("Update history unavailable.")
         }
     }
 

@@ -4,9 +4,9 @@ import SwiftUI
 extension ProjectPlatform {
     var pickerLabel: String {
         switch self {
-        case .untrustedMac: ccText("Inspect only", "仅查看")
-        case .trustedMac: ccText("Isolated macOS process", "macOS 隔离进程")
-        case .linux: ccText("Linux virtual machine", "Linux 虚拟机")
+        case .untrustedMac: L10n.text("Inspect only")
+        case .trustedMac: L10n.text("Isolated macOS process", id: "projectFolderSettings.isolatedMacosProcess")
+        case .linux: L10n.text("Linux virtual machine")
         }
     }
 
@@ -109,10 +109,9 @@ struct ProjectNeedsArea: View {
         } message: { request in
             if request.current(in: workspace) {
                 Text(L10n.text("Assign \(request.projectName) and its chats to \(request.areaName)?") + "\n\n" +
-                     ccText("The Area’s instructions and component permissions will apply. You can’t move this project to another Area.",
-                            "该领域的指令和组件权限将适用。分配后无法将项目改到其他领域。"))
+                     L10n.text("The Area’s instructions and component permissions will apply. You can’t move this project to another Area."))
             } else {
-                Text(ccText("The project or workspace changed. Cancel and check again.", "项目或工作区已变化，请取消并重新核对。"))
+                Text(L10n.text("The project or workspace changed. Cancel and check again."))
             }
         }
     }
@@ -260,7 +259,7 @@ private struct ProjectFolderForm: View {
                     if let binding {
                         currentAccess(binding)
                     } else if !draft.dirty {
-                        Text(ccText("No check folder selected.", "尚未选择检查文件夹。")).foregroundStyle(DesktopSecondary())
+                        Text(L10n.text("No check folder selected.")).foregroundStyle(DesktopSecondary())
                     }
                 } header: { DesktopSectionHeader(L10n.text("Project checks")) }
                 if !workspace.isPreview {
@@ -268,7 +267,7 @@ private struct ProjectFolderForm: View {
                         Text(L10n.text("Folder access changed elsewhere. Review the new access and choose the folder again."))
                             .foregroundStyle(DesktopWarning())
                     } else if ChatSession(workspace) == nil {
-                        Text(ccText("Reconnect to review folder access.", "请重新连接工作区后核对文件夹权限。"))
+                        Text(L10n.text("Reconnect to review folder access."))
                             .foregroundStyle(DesktopWarning())
                     }
                     if binding == nil || replacing || draft.dirty {
@@ -286,7 +285,7 @@ private struct ProjectFolderForm: View {
                         replacing = false
                     }
                     .buttonStyle(.desktopFlat).desktopUIFont(.body)
-                    Button(binding == nil ? L10n.text("Use this folder") : ccText("Replace folder access", "替换文件夹权限"), action: save)
+                    Button(binding == nil ? L10n.text("Use this folder") : L10n.text("Replace folder access"), action: save)
                         .buttonStyle(.desktopFlatProminent)
                         .disabled(!ready || !draft.permitsSelection || conflict || !online)
                 }.padding(14)
@@ -328,13 +327,13 @@ private struct ProjectFolderForm: View {
 
     private func currentAccess(_ binding: CheckBinding) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SettingsDetail(ccText("Current access", "当前权限"), value: L10n.text(binding.platform.label))
-            SettingsDetail(ccText("Markdown reports", "Markdown 报告"), value: binding.canReport
-                ? ccText("Create new files only", "仅允许新建文件") : ccText("Not allowed", "不允许"))
+            SettingsDetail(L10n.text("Current access"), value: L10n.text(binding.platform.label))
+            SettingsDetail(L10n.text("Markdown reports"), value: binding.canReport
+                ? L10n.text("Create new files only", id: "projectFolderSettings.createNewFilesOnly") : L10n.text("Not allowed"))
             if binding.platform == .linux && !replacing { LinuxPreparationNote() }
             if !workspace.isPreview && !replacing && !draft.dirty {
                 SettingsActions {
-                    Button(ccText("Change folder access…", "更改文件夹权限…")) { replacing = true }
+                    Button(L10n.text("Change folder access…")) { replacing = true }
                         .accessibilityIdentifier("project-check-change")
                     Button(L10n.text("Remove folder access"), role: .destructive) {
                         removing = ProjectFolderRemoval(project.id, in: workspace)
@@ -348,8 +347,7 @@ private struct ProjectFolderForm: View {
     private var options: some View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
-                Text(ccText("Choose the folder containing the check.sh script you reviewed.",
-                            "请选择包含已核对的 check.sh 脚本的文件夹。"))
+                Text(L10n.text("Choose the folder containing the check.sh script you reviewed."))
                 if workspace.isLocalMode {
                     Button(L10n.text("Choose folder…")) { choose() }
                         .accessibilityIdentifier("project-check-folder")
@@ -367,8 +365,7 @@ private struct ProjectFolderForm: View {
                     .accessibilityIdentifier("project-check-platform")
                     if draft.platform == .linux { LinuxPreparationNote() }
                     if draft.platform == .trustedMac {
-                        Text(ccText("With this check, choose “Suggest file changes” below an eligible project reply. Preview and confirm each proposal. Direct editing requires separate file access.",
-                                    "设置此检查后，可在符合条件的项目回复下点“建议文件修改”，逐次预览并确认。直接编辑须单独授予文件权限。"))
+                        Text(L10n.text("With this check, choose “Suggest file changes” below an eligible project reply. Preview and confirm each proposal. Direct editing requires separate file access."))
                             .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -388,8 +385,7 @@ private struct ProjectFolderForm: View {
                     if let selected = draft.selected, ready {
                         Text(verbatim: selected.name).textSelection(.enabled)
                     } else if draft.needsNewSelection || draft.selected != nil {
-                        Text(ccText("Access or device changed. Choose the folder again.",
-                                    "权限或设备已变化，请重新选择文件夹。"))
+                        Text(L10n.text("Access or device changed. Choose the folder again."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                     }
                 }
@@ -399,12 +395,11 @@ private struct ProjectFolderForm: View {
                     .toggleStyle(.switch)
             }
             if ready && binding != nil {
-                Text(ccText("Saving replaces the current access for all chats in this project. Existing files and reports stay in place.",
-                            "保存后，此项目所有对话将改用新权限。已有文件和报告保留在原处。"))
+                Text(L10n.text("Saving replaces the current access for all chats in this project. Existing files and reports stay in place."))
                     .desktopUIFont(.callout).fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            DesktopSectionHeader(binding == nil ? ccText("Check folder", "检查文件夹") : ccText("New access", "新权限"))
+            DesktopSectionHeader(binding == nil ? L10n.text("Check folder") : L10n.text("New access", id: "projectFolderSettings.newAccess"))
         }
     }
 
@@ -439,8 +434,7 @@ private struct ProjectFolderForm: View {
         choosing = true
         let panel = NSOpenPanel()
         panel.message = SidebarName.project(project, in: workspace.state.projects) + "\n" +
-            ccText("Choose the folder containing the check.sh script you reviewed.",
-                   "请选择包含已核对的 check.sh 脚本的文件夹。")
+            L10n.text("Choose the folder containing the check.sh script you reviewed.")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false

@@ -212,7 +212,7 @@ struct GitHubRepositoryPicker: View {
                     }.desktopInput(.search)
                     if !search.trimmed.isEmpty && !rows.contains(where: { $0.fullName.localizedCaseInsensitiveContains(search.trimmed) }) {
                         Text(selection == nil ? L10n.text("No results") :
-                            ccText("No matches. Your selected repository is unchanged.", "没有匹配的仓库。已保留当前选择。"))
+                            L10n.text("No matches. Your selected repository is unchanged."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     DesktopPicker(L10n.text("Repository"), selection: Binding(get: { selection?.id ?? 0 }, set: { id in

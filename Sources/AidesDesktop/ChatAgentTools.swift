@@ -4,18 +4,16 @@ import Foundation
 extension RunSummary {
     var agentToolNotice: String? {
         if chatBrowse == true {
-            return ccText("Stop the reply to end history access. Already sent text cannot be recalled.",
-                          "停止回复即可终止本次聊天记录访问。已发送的内容无法撤回。")
+            return L10n.text("Stop the reply to end history access. Already sent text cannot be recalled.")
         }
         let label: String
         switch (agentWeb == true, agentTerminal == true) {
-        case (true, true): label = ccText("Web and full terminal access", "网页与完整终端权限")
-        case (true, false): label = ccText("Web search and browsing", "网页搜索与浏览")
-        case (false, true): label = ccText("Full terminal access", "完整终端权限")
+        case (true, true): label = L10n.text("Web and full terminal access")
+        case (true, false): label = L10n.text("Web search and browsing")
+        case (false, true): label = L10n.text("Full terminal access")
         case (false, false): return nil
         }
-        return label + " · " + ccText("Stop the reply to end tool access. This cannot undo changes or recall data already sent.",
-                                     "停止回复即可终止本次工具权限。已执行的更改和已发送的数据无法撤回。")
+        return label + " · " + L10n.text("Stop the reply to end tool access. This cannot undo changes or recall data already sent.")
     }
 }
 
@@ -57,7 +55,6 @@ extension TurnSelection {
     var stagesHostTools: Bool { agentTools != nil || chatBrowse != nil }
 
     static var retiredToolsNotice: String {
-        ccText("Draft kept. Its old tool permissions can’t be reused.",
-               "草稿已保留。旧工具授权无法沿用。")
+        L10n.text("Draft kept. Its old tool permissions can’t be reused.")
     }
 }

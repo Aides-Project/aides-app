@@ -13,23 +13,22 @@ enum AreaIconCategory: String, CaseIterable, Identifiable {
 struct AreaIconEntry: Identifiable {
     let id: AreaIcon
     let category: AreaIconCategory
-    let english, chinese, keywords: String
 
-    var label: String {
-        DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
-    }
+    // Icon identity and recents are independent of the language of its name.
+    private var labelKey: String { "areaIcon.name." + id.rawValue }
+    private var keywordsKey: String { "areaIcon.keywords." + id.rawValue }
+    var label: String { L10n.lookup(labelKey) }
 
-    init(_ symbol: String, _ category: AreaIconCategory, _ english: String, _ chinese: String, _ keywords: String) {
+    init(_ symbol: String, _ category: AreaIconCategory) {
         id = AreaIcon(rawValue: symbol)!
         self.category = category
-        self.english = english
-        self.chinese = chinese
-        self.keywords = keywords
     }
 
-    func matches(_ term: String) -> Bool {
-        term.isEmpty || id.rawValue.localizedStandardContains(term) || english.localizedStandardContains(term)
-            || chinese.contains(term) || keywords.localizedStandardContains(term)
+    func matches(_ term: String, languages: [AppLanguage]) -> Bool {
+        term.isEmpty || id.rawValue.localizedStandardContains(term) || languages.contains { language in
+            L10n.lookup(labelKey, language: language).localizedStandardContains(term) ||
+                L10n.lookup(keywordsKey, language: language).localizedStandardContains(term)
+        }
     }
 }
 
@@ -39,12 +38,14 @@ enum AreaIconCatalog {
 
     static func hasMatch(in category: AreaIconCategory, search: String) -> Bool {
         let term = search.trimmed
-        return available.contains { (category == .all || $0.category == category) && $0.matches(term) }
+        let languages = AppLanguage.allCases
+        return available.contains { (category == .all || $0.category == category) && $0.matches(term, languages: languages) }
     }
 
     static func results(category: AreaIconCategory, search: String, recent: String) -> [AreaIconEntry] {
         let term = search.trimmed
-        let options = available.filter { (category == .all || $0.category == category) && $0.matches(term) }
+        let languages = AppLanguage.allCases
+        let options = available.filter { (category == .all || $0.category == category) && $0.matches(term, languages: languages) }
         let keys = recent.split(separator: ",").prefix(6)
         var seen = Set<AreaIcon>()
         let first = keys.compactMap { key in options.first { $0.id.rawValue == key } }.filter { seen.insert($0.id).inserted }

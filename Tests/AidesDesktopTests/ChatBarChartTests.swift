@@ -125,7 +125,7 @@ struct ChatBarChartTests {
                 func pixels(_ selection: Int?) throws -> Data {
                     let context = ChatChartContext(chart: chart, visibleIndices: [0, 1, 2],
                                                    selection: .constant(selection), zoom: .constant(1),
-                                                   resetID: 0, isExpanded: !dark, chinese: dark)
+                                                   resetID: 0, isExpanded: !dark, language: dark ? .simplifiedChinese : .english)
                     let view = ChatBarChart(context: context)
                         .frame(width: dark ? 250 : 780)
                         .environment(\.colorScheme, dark ? .dark : .light)
@@ -155,7 +155,7 @@ struct ChatBarChartTests {
             @SwiftUI.State var index: Int?
             var body: some View {
                 let context = ChatChartContext(chart: chart, visibleIndices: [1, 2], selection: $index,
-                                               zoom: .constant(1), resetID: 0, isExpanded: false, chinese: false)
+                                               zoom: .constant(1), resetID: 0, isExpanded: false, language: .english)
                 ChatBarChart(context: context)
                     .frame(width: 600)
                     .onChange(of: index) { selection.index = index }

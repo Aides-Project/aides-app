@@ -71,7 +71,7 @@ struct AreaComponentsSection: View {
                 addOwner = host
                 presentingAdd = true
             } label: {
-                Text(ccText("Add installed components to this Area", "添加已安装组件到此区域"))
+                Text(L10n.text("Add installed components to this Area"))
                     .desktopUIFont(.body)
                     .lineLimit(nil)
                     .multilineTextAlignment(.leading)
@@ -99,7 +99,7 @@ struct AreaComponentsSection: View {
                     } else if current.loading {
                         ProgressView().controlSize(.small).frame(maxWidth: .infinity)
                     } else if current.members.isEmpty {
-                        Text(ccText("No components in this Area yet.", "此领域还没有组件。"))
+                        Text(L10n.text("No components in this Area yet."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("area-components-empty")
@@ -168,7 +168,7 @@ struct AreaComponentsSection: View {
 /// These destinations already open feature settings on a single click. Keep
 /// every shortcut on that same guarded route, never on the adjacent removal.
 struct AreaFeatureShortcut: ViewModifier {
-    static var title: String { ccText("Manage features", "管理功能") }
+    static var title: String { L10n.text("Manage features") }
     let open: () -> Void
     @Environment(\.isEnabled) private var enabled
 

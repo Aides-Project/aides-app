@@ -47,6 +47,19 @@ struct ChatModelPickerTests {
         #expect(known.capabilities(in: .simplifiedChinese).contains("估算可用上下文为 62,260 个 token"))
     }
 
+    @Test func localizedCapacityRespectsSingularAndMissingCountsWithoutChangingTheRoute() throws {
+        var state = AppState()
+        state.models = [local(vision: true)]
+        let catalog = ChatModelCatalog(state)
+        let row = try #require(catalog.rows.first)
+        let single = ChatModelCatalog.Row(route: row.route, name: row.name, vision: true, context: 1)
+        #expect(catalog.detail(for: single, searching: false, language: .english) == "Image input, 1 token")
+        #expect(catalog.detail(for: single, searching: false, language: .simplifiedChinese) == "图像输入，1 个 token")
+        let empty = ChatModelCatalog.Row(route: row.route, name: row.name, vision: true, context: 0)
+        #expect(catalog.detail(for: empty, searching: false, language: .english) == "Image input")
+        #expect(single.route == row.route && catalog.rows == [row])
+    }
+
     @Test func modelSeriesUseActiveConnectionAndSearchAcrossGroupsWithoutMutation() throws {
         var state = AppState()
         for method in CloudConnectionMethod.allCases.reversed() {

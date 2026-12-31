@@ -29,10 +29,10 @@ struct MemorySettingsEditorTests {
         fresh.receive(snapshot(3,[record]))
         let expired = fresh.open(source, scopes: [scope])
         #expect(!expired)
-        #expect(ChatCitation.caption(source, chinese: true).contains("已确认记忆"))
+        #expect(ChatCitation.caption(source, language: .simplifiedChinese).contains("已确认记忆"))
         let suggestion = ContextCitation(id: "R3", kind: .history, location: .init(UUID()),
                                         label: "Earlier assistant proposal (unverified)")
-        #expect(ChatCitation.caption(suggestion, chinese: true).contains("助手之前的建议"))
+        #expect(ChatCitation.caption(suggestion, language: .simplifiedChinese).contains("助手之前的建议"))
     }
 
     @Test func onlyAnOpenedMessageCanChangeItsOwnAutomaticContext() throws {

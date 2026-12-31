@@ -51,7 +51,7 @@ struct ComponentSetupTarget: Identifiable, Equatable {
         return conflicts.contains { $0.id.hasPrefix(short) } ? title.id : short
     }
 
-    static var importedPackage: String { ccText("Imported package", "本地导入") }
+    static var importedPackage: String { L10n.text("Imported package") }
 
     var source: String {
         switch origin {
@@ -200,7 +200,7 @@ struct ComponentSetupFlow: View {
                         Text(L10n.text("Choose an Area")).desktopUIFont(.title3, weight: .semibold)
                         SettingsDetail(L10n.text("Workspace host"), value: workspace.componentHostName)
                             .accessibilityIdentifier("setup-workspace-host")
-                        ComponentSettingText(ccText("Review actions and data before enabling.", "启用前可核对操作与数据。"), .detail)
+                        ComponentSettingText(L10n.text("Review actions and data before enabling."), .detail)
                         ForEach(workspace.state.areas.sorted { $0.sortOrder < $1.sortOrder }) { item in
                             Button { areaID = item.id } label: {
                                 HStack(spacing: 10) {

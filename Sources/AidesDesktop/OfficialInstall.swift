@@ -98,18 +98,15 @@ extension ComponentJSON {
     var acceptsOfficialUpdates: Bool { isOfficial && !isRetiredRepository }
 
     var retirementUninstallNotice: String {
-        ccText("You can’t reinstall this component after uninstalling it. The built-in terminal in chat requires separate permission.",
-               "卸载后，无法重新安装此组件。普通聊天中的内置终端需单独授权。")
+        L10n.text("You can’t reinstall this component after uninstalling it. The built-in terminal in chat requires separate permission.")
     }
 
     var retirementNotice: String {
-        var text = ccText("This component is closed to new installations and new grants.",
-                          "此组件不再接受新安装或新增授权。")
+        var text = L10n.text("This component is closed to new installations and new grants.")
         if (self["bindingCount"]?.intValue ?? 0) > 0 {
-            text += ccText(" Existing bindings are preserved.", "原有绑定保留。")
+            text += L10n.text(" Existing bindings are preserved.")
         }
-        return text + ccText(" The built-in terminal in ordinary chat requires separate permission.",
-                             "普通聊天中的内置终端需单独授权。")
+        return text + L10n.text(" The built-in terminal in ordinary chat requires separate permission.")
     }
 }
 
@@ -316,24 +313,24 @@ struct ComponentImpact {
         // sources, so don't imply they grant access to a Mac's filesystem.
         Self.unique(resourceTypes.map {
             switch $0 {
-            case "file": ccText("Files", "文件")
-            case "folder": ccText("Folders", "文件夹")
-            case "directory": ccText("Selected sources", "所选来源")
-            case "documents": ccText("Documents", "文档")
-            case "dataset": ccText("Data collections", "数据集合")
-            default: ccText("Other resources", "其他资源")
+            case "file": L10n.text("Files")
+            case "folder": L10n.text("Folders")
+            case "directory": L10n.text("Selected sources", id: "officialInstall.selectedSources")
+            case "documents": L10n.text("Documents")
+            case "dataset": L10n.text("Data collections")
+            default: L10n.text("Other resources")
             }
         })
     }
 
     var outboundTargets: [String] {
         destinations + (missingDestination
-            ? [ccText("Some destinations aren't listed. Check before sending.", "部分外发目标未列出，请在发送前核对。")] : [])
+            ? [L10n.text("Some destinations aren't listed. Check before sending.")] : [])
     }
 
     var executionTargets: [String] {
         programs + (missingProgram
-            ? [ccText("Some operations can run without a named program.", "部分操作可执行，但未列出程序名。")] : [])
+            ? [L10n.text("Some operations can run without a named program.")] : [])
     }
 
     static func labels(_ effects: [String]) -> [String] {
@@ -398,10 +395,10 @@ struct OfficialCapabilityChanges {
     var expandedLabels: [String] {
         expandedAccess.map { key in
             switch key {
-            case "destination": ccText("External destination", "外发目标")
-            case "program": ccText("Program", "执行程序")
-            case "connection": ccText("Account connection", "账户连接")
-            case "resources": ccText("Resource scope", "资源范围")
+            case "destination": L10n.text("External destination")
+            case "program": L10n.text("Program", id: "officialInstall.program")
+            case "connection": L10n.text("Account connection")
+            case "resources": L10n.text("Resource scope")
             default: ComponentImpact.labels([key])[0]
             }
         }

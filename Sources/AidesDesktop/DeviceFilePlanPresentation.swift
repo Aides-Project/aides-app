@@ -49,14 +49,14 @@ struct DeviceFilePlanPresentation {
     var label: String {
         if uncertain { return L10n.text("Unknown") }
         if ticket.status == .unknown { return L10n.text("Result unknown") }
-        if expired && canCancel { return ccText("Expired", "已过期") }
+        if expired && canCancel { return L10n.text("Expired") }
         if ticket.status == .denied {
             // The gateway also uses denied for cancellation and expired plans.
-            return ccText("Stopped", "已停止")
+            return L10n.text("Stopped")
         }
-        if partialFailure { return ccText("Partially completed", "部分完成") }
+        if partialFailure { return L10n.text("Partially completed") }
         if ticket.status == .verified && ticket.outcomes.contains(.skipped) {
-            return ticket.outcomes.contains(.done) ? ccText("Partially completed", "部分完成") : L10n.text("Skipped")
+            return ticket.outcomes.contains(.done) ? L10n.text("Partially completed") : L10n.text("Skipped")
         }
         return Self.status(ticket.status.rawValue)
     }

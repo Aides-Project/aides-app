@@ -15,8 +15,7 @@ struct ProjectSelection: Equatable, Identifiable {
     var report: String?
 
     static var sourceConflict: String {
-        ccText("To add a project check, clear the current source selection from the draft first.",
-               "如需添加项目检查，请先清除草稿中已选的来源。")
+        L10n.text("To add a project check, clear the current source selection from the draft first.")
     }
 
     static func validName(_ name: String) -> Bool {
@@ -70,28 +69,23 @@ extension Workspace {
     /// Check both against the live draft, including changes from another window.
     func selectedMaterialIssue(_ selection: TurnSelection?, in draft: UUID, attached: Bool) -> String? {
         if hasChange(in: draft), !canUseMessageOnly(in: draft, attached: attached) {
-            return ccText("Remove attachments, device targets and project checks to request a change.",
-                          "请求跨领域更改前，请移除附件、设备目标和项目检查。")
+            return L10n.text("Remove attachments, device targets and project checks to request a change.")
         }
         if selection?.stagesHostTools == true, !canUseMessageOnly(in: draft, attached: attached) || draftApprovals[draft] != nil {
             return TurnSelection.retiredToolsNotice
         }
         if selection?.subagents == true, !canUseMessageOnly(in: draft, attached: attached) {
-            return ccText("To use subtasks, remove attachments, device targets and project checks from the draft.",
-                          "如需使用子任务，请先移除草稿中的附件、目标设备和项目检查。")
+            return L10n.text("To use subtasks, remove attachments, device targets and project checks from the draft.")
         }
         guard let selection, selection.selectedOnly == true else { return nil }
         if projectSelections[draft] != nil {
-            return ccText("Clear the project check or the previous source selection from the draft.",
-                          "请清除草稿中的项目检查或之前选择的来源。")
+            return L10n.text("Clear the project check or the previous source selection from the draft.")
         }
         guard selection.hasSelectedMaterial(attachments: attached) else {
-            return ccText("Add an attachment or clear the previous source selection from the draft.",
-                          "请添加附件，或清除草稿中之前选择的来源。")
+            return L10n.text("Add an attachment or clear the previous source selection from the draft.")
         }
         return selection.compatibleWithSelectedOnly ? nil :
-            ccText("This selection can’t be combined with the other sources or actions in the draft. Clear it before sending.",
-                   "这项选择与草稿中的其他来源或操作不兼容。请清除这项选择后再发送。")
+            L10n.text("This selection can’t be combined with the other sources or actions in the draft. Clear it before sending.")
     }
 
     func project(for chat: Chat) -> Project? {

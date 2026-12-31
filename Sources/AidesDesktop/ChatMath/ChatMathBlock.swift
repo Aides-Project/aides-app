@@ -22,8 +22,7 @@ extension ChatInlineFormula {
         let size = display ? metrics.displayMathSize : metrics.inlineMathSize
         guard let expression = ChatLaTeX(source),
               let layout = ChatMathLayout(expression, size: size, display: display) else { return nil }
-        let chinese = DesktopLocalization.shared.language.resolved == .simplifiedChinese
-        self.init(layout: layout, alternative: expression.spoken(chinese: chinese))
+        self.init(layout: layout, alternative: expression.spoken(language: DesktopLocalization.shared.language.resolved))
     }
 }
 
@@ -150,7 +149,8 @@ struct ChatMathText: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(choices[index].0, forType: .string)
             } label: {
-                Text(verbatim: "\(L10n.text("Copy LaTeX")) \(index + 1). \(choices[index].1)")
+                let number = (index + 1).formatted(.number.locale(L10n.locale))
+                Text(verbatim: L10n.text("Copy LaTeX \(number). \(choices[index].1)", id: "math.copyInline"))
             }
         }
     }

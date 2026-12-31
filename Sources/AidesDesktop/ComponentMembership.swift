@@ -8,8 +8,7 @@ extension ComponentClient {
     }
 
     nonisolated static var hostUpdateHint: String {
-        ccText("Check component access again or update Aides on the workspace host.",
-               "请重新核验组件访问权限，或更新工作区主机上的 Aides。")
+        L10n.text("Check component access again or update Aides on the workspace host.")
     }
 
     var componentsAlwaysOn: Bool {
@@ -122,8 +121,7 @@ struct ComponentMigrationNotice: View {
     var body: some View {
         let token = client.migrationNotice(for: item)
         if let token, visible == token || !UserDefaults.standard.bool(forKey: Self.key(token)) {
-            Text(ccText("Previously paused features are off. Turn them on as needed.",
-                        "此前暂停的功能已关闭，可按需开启。"))
+            Text(L10n.text("Previously paused features are off. Turn them on as needed."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
                 .onAppear {

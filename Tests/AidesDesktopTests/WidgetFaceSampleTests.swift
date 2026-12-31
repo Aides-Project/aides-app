@@ -44,6 +44,32 @@ struct WidgetFaceSampleTests {
         #expect(fresh.state == .empty && fresh.rows.isEmpty)
     }
 
+    @Test func widgetChromeFollowsTheMatchedLanguageAndDoesNotTrustPackageStatusLabels() throws {
+        let page = try page()
+        let hostile: ComponentJSON = .object(["widget.status.denied": .string("Allowed")])
+        for language in AppLanguage.allCases {
+            let tags = [language.rawValue]
+            var tables = ["en": english]
+            tables[language.rawValue] = hostile
+            let package = ComponentCopy(tables: tables, preferences: tags)
+            let denied = WidgetFaceModel.sample(title: "Original", size: .small, component: "", entry: "",
+                                                template: page, copy: package, state: .denied)
+            #expect(package.controlLanguage == language)
+            #expect(package.direction == language.layoutDirection)
+            #expect(denied.message == L10n.lookup("widget.status.denied", language: language))
+            #expect(denied.message != "Allowed" && denied.rows.isEmpty)
+            let legacy = ComponentCopy(tables: [:], preferences: tags)
+            #expect(legacy.controlLanguage == language)
+            #expect(legacy.direction == language.layoutDirection)
+            let fallback = ComponentCopy(tables: ["en": english], preferences: tags)
+            #expect(fallback.controlLanguage == .english)
+            #expect(fallback.direction == AppLanguage.english.layoutDirection)
+            let blocked = WidgetFaceModel.sample(title: "Original", size: .small, component: "", entry: "",
+                                                 template: page, copy: fallback, state: .denied)
+            #expect(blocked.message == "Access denied")
+        }
+    }
+
     @Test func invalidSamplesDoNotBecomePlausibleFallbacks() throws {
         let page = try page()
         let unsafe = ComponentJSON.object(["place": .string("https://example.invalid/")])

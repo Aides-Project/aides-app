@@ -74,7 +74,7 @@ struct ComponentSourceButton: View {
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     }
                     if let deviceLabel { field(L10n.text("Resource device"), deviceLabel) }
-                    DisclosureGroup(ccText("Installation and binding", "安装与绑定信息")) {
+                    DisclosureGroup(L10n.text("Installation and binding")) {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(verbatim: source.origin)
                             field(L10n.text("Installation ID"), source.installation)

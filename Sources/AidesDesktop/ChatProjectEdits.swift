@@ -384,7 +384,7 @@ struct ProjectEditContext: View {
         target
         if let warning { Text(warning).foregroundStyle(DesktopWarning()) }
         if !chains.isEmpty {
-            DisclosureGroup(ccText("Verified file histories (\(chains.count))", "已核验的文件历史（\(chains.count)）")) {
+            DisclosureGroup(L10n.text("Verified file histories (\(chains.count))")) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L10n.text("Only verified consecutive changes are combined. Unproven links appear separately."))
                         .foregroundStyle(ReviewSecondary())
@@ -411,10 +411,10 @@ extension ProjectEditPlan {
 
     var reviewState: String {
         if sequence == 1 {
-            return undoOf == nil ? L10n.text("Preview") : ccText("Undo preview", "撤销预览")
+            return undoOf == nil ? L10n.text("Preview") : L10n.text("Undo preview")
         }
         if hasUnknownOutcome { return L10n.text("Unknown result") }
-        return undoOf == nil ? L10n.text("Receipt") : ccText("Undo receipt", "撤销回执")
+        return undoOf == nil ? L10n.text("Receipt") : L10n.text("Undo receipt")
     }
 
     var reviewTitle: String {

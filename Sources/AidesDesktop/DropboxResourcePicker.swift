@@ -66,10 +66,10 @@ struct DropboxResourcePicker: View {
                     if let selectedName {
                         SettingsDetail(L10n.text("Folder"), value: selectedName)
                         DisclosureGroup(L10n.text("Technical details")) {
-                            SettingsDetail(ccText("Folder ID", "文件夹编号"), value: String(id))
+                            SettingsDetail(L10n.text("Folder ID"), value: String(id))
                         }
                     } else {
-                        SettingsDetail(ccText("Folder ID", "文件夹编号"), value: String(id))
+                        SettingsDetail(L10n.text("Folder ID"), value: String(id))
                     }
                 }
                 if request != nil {

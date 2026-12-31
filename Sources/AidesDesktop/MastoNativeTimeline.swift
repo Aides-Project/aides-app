@@ -11,11 +11,15 @@ struct MastoNativeTimeline: View {
         if !session.access.allowed.isDisjoint(with:["home","bookmarks"]) {
             VStack(alignment:.leading,spacing:10) {
                 Divider()
-                Text(words("Filter the loaded page","筛选已加载的一页")).desktopUIFont(.headline)
-                TextField(words("Author","作者"),text:$author).desktopInput()
-                TextField(words("Visible text","可见正文"),text:$query).desktopInput()
+                Text(L10n.text("Filter the loaded page",
+                    id: "component.masto.timeline.filter", language: words.language)).desktopUIFont(.headline)
+                TextField(L10n.text("Author",
+                    id: "component.masto.timeline.author", language: words.language),text:$author).desktopInput()
+                TextField(L10n.text("Visible text",
+                    id: "component.masto.timeline.visibleText", language: words.language),text:$query).desktopInput()
                 if author.utf8.count > 320 || query.utf8.count > 512 {
-                    Text(words("Use up to 320 bytes for the author and 512 for text.", "作者最多 320 字节，正文筛选词最多 512 字节。"))
+                    Text(L10n.text("Use up to \(words.number(320)) bytes for the author and \(words.number(512)) for text.",
+                        id: "component.masto.timeline.filterLimits", language: words.language))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
                 ViewThatFits(in:.horizontal) {
@@ -33,15 +37,17 @@ struct MastoNativeTimeline: View {
             }
             .fixedSize(horizontal:false,vertical:true)
         } else {
-            Text(words("To browse, enable Home or Bookmarks for this account in Area settings.",
-                       "如需浏览，请在领域设置中为此账号启用首页动态或收藏。")).foregroundStyle(DesktopSecondary())
+            Text(L10n.text("To browse, enable Home or Bookmarks for this account in Area settings.",
+                id: "component.masto.timeline.enable", language: words.language)).foregroundStyle(DesktopSecondary())
         }
     }
 
     @ViewBuilder private var actions: some View {
         ForEach(["home","bookmarks"],id:\.self) { name in
             if session.access.allowed.contains(name) {
-                Button(name == "home" ? words("Home timeline","首页动态") : words("My bookmarks","我的收藏")) {
+                Button(name == "home"
+                    ? L10n.text("Home timeline", id: "component.masto.timeline.homeAction", language: words.language)
+                    : L10n.text("My bookmarks", id: "component.masto.timeline.bookmarksAction", language: words.language)) {
                     session.list(name,author:author,query:query)
                 }
                 .disabled(author.utf8.count > 320 || query.utf8.count > 512)
@@ -49,28 +55,37 @@ struct MastoNativeTimeline: View {
             }
         }
         if !author.isEmpty || !query.isEmpty {
-            Button(words("Clear filters","清空筛选")) { author = ""; query = "" }
+            Button(L10n.text("Clear filters",
+                id: "component.masto.timeline.clearFilters", language: words.language)) { author = ""; query = "" }
         }
     }
 
     private var pagination: some View {
         let number = session.pageNumber
-        let name = session.operation == "home" ? words("Home","首页动态") : words("Bookmarks","收藏")
+        let name = session.operation == "home"
+            ? L10n.text("Home", id: "component.masto.timeline.home", language: words.language)
+            : L10n.text("Bookmarks", id: "component.masto.bookmarks", language: words.language)
         let changed = session.filters != ["author":author,"query":query]
         return VStack(alignment:.leading,spacing:6) {
             HStack {
                 Text(verbatim: name).desktopUIFont(.headline)
-                Text(words("Page \(number)", "第 \(number) 页")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Page \(words.number(number))", id: "component.masto.timeline.page", language: words.language))
+                    .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             if changed {
-                Text(words("Filters changed. Reload Home or Bookmarks to apply.","筛选条件已变更，请重新读取首页动态或收藏。"))
+                Text(L10n.text("Filters changed. Reload Home or Bookmarks to apply.",
+                    id: "component.masto.timeline.changed", language: words.language))
             } else {
                 HStack {
                     if number > 1 {
-                        Button(words("Previous","上一页")) { session.list(session.operation,author:author,query:query,page:number-1) }
+                        Button(L10n.text("Previous", id: "component.masto.timeline.previous", language: words.language)) {
+                            session.list(session.operation, author: author, query: query, page: number - 1)
+                        }
                     }
                     if number < 10, session.result?.text("next") == String(number+1) {
-                        Button(words("Next","下一页")) { session.list(session.operation,author:author,query:query,page:number+1) }
+                        Button(L10n.text("Next", id: "component.masto.timeline.next", language: words.language)) {
+                            session.list(session.operation, author: author, query: query, page: number + 1)
+                        }
                     }
                 }
             }
@@ -84,12 +99,16 @@ struct MastoNativeTimeline: View {
             Text(verbatim:item.text("author")).desktopUIFont(.headline)
             ServiceFacts([words.audience(item.text("visibility")), item.text("language"), item.text("updated")])
             if session.operation == "detail" {
-                Text(verbatim: words("Post #", "帖文 #") + item.fieldID)
+                Text(verbatim: L10n.text("Post #\(item.fieldID)", id: "component.masto.post.id", language: words.language))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary()).textSelection(.enabled)
             }
-            if item.flag("bookmarked") { Label(words("Bookmarked","已收藏"),systemImage:"bookmark.fill") }
+            if item.flag("bookmarked") {
+                Label(L10n.text("Bookmarked", id: "component.masto.post.bookmarked", language: words.language),
+                      systemImage: "bookmark.fill")
+            }
             if warned {
-                Label(words("Content warning","内容警告"),systemImage:"exclamationmark.triangle")
+                Label(L10n.text("Content warning",
+                    id: "component.masto.post.warning", language: words.language),systemImage:"exclamationmark.triangle")
                 Text(verbatim:item.text("warning"))
             }
             if !warned || session.operation == "detail" { Text(verbatim:item.text("body")).desktopContentFont() }
@@ -98,18 +117,25 @@ struct MastoNativeTimeline: View {
             } else { Text(verbatim:item.text("link")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary()) }
             if ["home","bookmarks"].contains(session.operation) {
                 if session.access.allowed.contains("detail") {
-                    Button(warned ? words("Reveal content and open details","显示正文并打开详情") : words("Open details","打开详情")) {
+                    Button(warned
+                        ? L10n.text("Reveal content and open details", id: "component.masto.post.reveal", language: words.language)
+                        : L10n.text("Open details", id: "component.masto.post.details", language: words.language)) {
                         session.detail(item)
                     }.accessibilityIdentifier("mastodon-detail")
-                } else { Text(words("Enable timeline access for details.","请启用时间线读取权限查看详情。")) }
+                } else { Text(L10n.text("Enable timeline access for details.",
+                    id: "component.masto.post.enableDetails", language: words.language)) }
             } else if session.operation == "detail" {
                 let saved = item.flag("bookmarked")
                 let name = saved ? "unbookmark" : "bookmark"
                 if session.access.allowed.contains(name) {
-                    Button(saved ? words("Review removal…","确认取消收藏…") : words("Review private bookmark…","确认加入私人收藏…")) {
+                    Button(saved
+                        ? L10n.text("Review removal…", id: "component.masto.post.reviewRemoval", language: words.language)
+                        : L10n.text("Review private bookmark…",
+                                    id: "component.masto.post.reviewBookmark", language: words.language)) {
                         session.changeBookmark(item)
                     }.disabled(session.unknown).accessibilityIdentifier("mastodon-" + name)
-                } else { Text(words("Enable bookmark changes for this account to edit.","请为此账号启用收藏写入权限。")) }
+                } else { Text(L10n.text("Enable bookmark changes for this account to edit.",
+                    id: "component.masto.post.enableBookmark", language: words.language)) }
             }
         }
         .frame(maxWidth:.infinity,alignment:.leading)

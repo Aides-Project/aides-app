@@ -25,8 +25,7 @@ struct ChatArtifactSaveButton: View {
     var body: some View {
         if let ext = Self.suffix(for: outputFormat) {
             if format == .csv && saveCSVAsText {
-                Label(fileLabel("Possible formulas or unsupported CSV layout. Save as plain text to keep formulas inactive.",
-                                "CSV 可能含公式或不受支持的格式。将存为纯文本，避免激活公式。"),
+                Label(L10n.text("Possible formulas or unsupported CSV layout. Save as plain text to keep formulas inactive."),
                       systemImage: "exclamationmark.triangle")
                     .desktopUIFont(.callout)
                     .fixedSize(horizontal: false, vertical: true)
@@ -41,15 +40,14 @@ struct ChatArtifactSaveButton: View {
                 }
             }
             .buttonStyle(.desktopFlat)
-            .help(fileLabel("Save a new copy on this Mac", "在本机另存为新文件"))
+            .help(L10n.text("Save a new copy on this Mac"))
             .accessibilityIdentifier(weeklyExport == nil ? "chat-file-save" : "chat-weekly-export")
             .background { WorkspaceWindowAnchor(owner: owner) }
             .disabled(pending != nil || !canSave)
             .managementFocusRestore(coveredBy: failed)
             .sheet(isPresented: $failed) {
-                WorkspaceInformationSheet(message: fileLabel("Could not save this file", "未能保存文件") + "\n" +
-                    fileLabel("Check access, then choose a new filename. Existing files are never replaced.",
-                              "请检查访问权限并选择新文件名。不会覆盖已有文件。"))
+                WorkspaceInformationSheet(message: L10n.text("Could not save this file") + "\n" +
+                    L10n.text("Check access, then choose a new filename. Existing files are never replaced."))
             }
             .onChange(of: weeklyExport?.selection) {
                 cancel()
@@ -78,11 +76,11 @@ struct ChatArtifactSaveButton: View {
     }
 
     private var saveTitle: String {
-        if weeklyExport != nil { return fileLabel("Export preview…", "导出预览…") }
-        if saved { return fileLabel("Saved on this Mac", "已存到本机") }
-        if reportTitle != nil { return fileLabel("Download original…", "下载原版…") }
-        if format == .csv && saveCSVAsText { return fileLabel("Save as text on this Mac…", "存为本机文本…") }
-        return fileLabel("Save to this Mac…", "存到本机…")
+        if weeklyExport != nil { return L10n.text("Export preview…") }
+        if saved { return L10n.text("Saved on this Mac", id: "chatArtifactSaveButton.savedOnThisMac") }
+        if reportTitle != nil { return L10n.text("Download original…") }
+        if format == .csv && saveCSVAsText { return L10n.text("Save as text on this Mac…") }
+        return L10n.text("Save to this Mac…")
     }
 
     private var outputFormat: ArtifactFormat { format == .csv && saveCSVAsText ? .text : format }
@@ -113,17 +111,14 @@ struct ChatArtifactSaveButton: View {
                 let picker = NSSavePanel()
                 panel = picker
                 picker.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
-                let title = reportTitle ?? (format == .csv ? fileLabel("Data", "数据") : "Aides")
+                let title = reportTitle ?? (format == .csv ? L10n.text("Data", id: "chatArtifactSaveButton.data") : "Aides")
                 if weeklyExport != nil {
-                    picker.nameFieldStringValue = title + fileLabel(" - Preview.", " - 预览.") + ext
-                    picker.prompt = fileLabel("Export", "导出")
-                    picker.message = fileLabel(
-                        "Save this preview as a separate workspace version and download it to this Mac. Existing files will be kept.",
-                        "将此预览保存为独立的工作区版本，并下载到这台 Mac。已有文件将保留。")
+                    picker.nameFieldStringValue = title + L10n.text(" - Preview.") + ext
+                    picker.prompt = L10n.text("Export")
+                    picker.message = L10n.text("Save this preview as a separate workspace version and download it to this Mac. Existing files will be kept.")
                 } else {
                     picker.nameFieldStringValue = title + "." + ext
-                    picker.message = fileLabel("Choose a new file on this Mac. Existing files will be kept.",
-                                               "请选择本机的新文件名，已有文件将保留。")
+                    picker.message = L10n.text("Choose a new file on this Mac. Existing files will be kept.", id: "chatArtifactSaveButton.chooseANewFileOnThisMac")
                 }
                 picker.allowsOtherFileTypes = false
                 guard owner.window === parent, await SourcePanel.present(picker, in: parent),
@@ -168,8 +163,4 @@ struct ChatArtifactSaveButton: View {
                                            expires: Date?) async throws {
         try target.write(data, expiresAt: expires)
     }
-}
-
-func fileLabel(_ english: String, _ chinese: String) -> String {
-    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
 }

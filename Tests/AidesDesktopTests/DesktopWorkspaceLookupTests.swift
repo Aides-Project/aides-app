@@ -262,15 +262,15 @@ struct DesktopWorkspaceLookupTests {
         }
         let cite = ContextCitation(id: "R8", kind: .reference, location: original[1].location,
                                    label: "Assistant reply · original order 2/3 · excerpt · read-only")
-        #expect(ChatCitation.caption(cite, chinese: true) == "助手回复（节选），原对话顺序 2/3")
-        #expect(ChatCitation.caption(cite, chinese: false) == "Assistant reply (Excerpt), original order 2/3")
+        #expect(ChatCitation.caption(cite, language: .simplifiedChinese) == "助手回复（节选），原对话顺序 2/3")
+        #expect(ChatCitation.caption(cite, language: .english) == "Assistant reply (Excerpt), original order 2/3")
         let group = ContextCitation(id: "R3", kind: .reference, location: original[1].location,
             label: "Assistant reply · chat group 2 · original order 2/2 · full text · read-only")
-        #expect(ChatCitation.caption(group, chinese: true) == "对话组 2，助手回复（全文），原对话顺序 2/2")
-        #expect(ChatCitation.caption(group, chinese: false) == "Chat group 2, Assistant reply (Full text), original order 2/2")
+        #expect(ChatCitation.caption(group, language: .simplifiedChinese) == "对话组 2，助手回复（全文），原对话顺序 2/2")
+        #expect(ChatCitation.caption(group, language: .english) == "Chat group 2, Assistant reply (Full text), original order 2/2")
         let singleton = ContextCitation(id: "R1", kind: .reference, location: original[0].location,
             label: "User message · chat group 1 · excerpt · read-only")
-        #expect(ChatCitation.caption(singleton, chinese: false) == "Chat group 1, User message (Excerpt)")
+        #expect(ChatCitation.caption(singleton, language: .english) == "Chat group 1, User message (Excerpt)")
     }
 
     @Test func legacyDestinationLabelsNeverAuthorizeAnOrdinaryReference() throws {

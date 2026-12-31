@@ -15,6 +15,28 @@ struct CanvasLayoutViewTests {
         }
     }
 
+    @Test func numericDraftKeepsItsMeaningWhenSwitchingNumberSystems() {
+        let control = CanvasControl(id: "x", kind: .number, label: "X", min: -2, max: 6, step: 0.25)
+        let en = Locale(identifier: "en_US")
+        let de = Locale(identifier: "de_DE")
+        let ar = Locale(components: Locale.Components(identifier: "ar-EG-u-nu-arab"))
+        let input = (-1.75).formatted(.number.locale(ar).grouping(.never))
+        let draft = CanvasLayoutInput.NumberDraft(input, locale: ar)
+        #expect(draft.value(for: control) == -1.75)
+        #expect(draft.visible(for: control, in: de) == "-1,75")
+        #expect(draft.visible(for: control, in: ar) == input)
+        let exact = CanvasLayoutInput.NumberDraft("-1,750", locale: de)
+        #expect(exact.visible(for: control, in: en) == "-1.750")
+        #expect(exact.value(for: control) == -1.75)
+
+        let incomplete = CanvasLayoutInput.NumberDraft("1,000", locale: en)
+        #expect(incomplete.visible(for: control, in: de) == "1,000")
+        #expect(incomplete.value(for: control) == nil)
+        for invalid in ["١٫٢", "١٬٠٠٠", "١\u{061c}-٢", "١e٩٩٩٩", String(repeating: "٠", count: 33)] {
+            #expect(CanvasLayoutInput.NumberDraft(invalid, locale: ar).value(for: control) == nil)
+        }
+    }
+
     @Test func sliderAlwaysEmitsValidStepEvenIfMaximumIsOffGrid() throws {
         for step: Double? in [0.3, 0.2, 1e-9, nil] {
             let work = CanvasWork(title: "Slider", purpose: "Learn", summary: "Change a value", interaction: "Slide",

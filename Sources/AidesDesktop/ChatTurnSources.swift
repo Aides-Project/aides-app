@@ -331,8 +331,8 @@ struct ChatTurnBar: View {
                     HStack {
                         Label(invalidSourceMessage(selection), systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("chat-review-invalid-sources")
-                        Button(selection.stagesHostTools ? ccText("Clear old permissions", "清除旧授权")
-                               : workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
+                        Button(selection.stagesHostTools ? L10n.text("Clear old permissions")
+                               : workspace.nameDrafts.contains(chat.id) ? L10n.text("Remove from this message")
                                : L10n.text("Clear")) {
                             sources.mention = nil
                             sources.failure = nil
@@ -349,7 +349,7 @@ struct ChatTurnBar: View {
                         Button(L10n.text("Retry")) { sources.retry += 1 }
                     }
                     if sources.mention == nil && document == nil && selection != nil && !scoped {
-                        Button(ccText("Clear sources", "清除来源")) {
+                        Button(L10n.text("Clear sources")) {
                             workspace.clearSources(in: chat.id)
                             sources.failure = nil
                         }
@@ -372,14 +372,14 @@ struct ChatTurnBar: View {
                             .frame(maxWidth:.infinity,alignment:.leading)
                     }.frame(maxHeight:125)
                     if !target.route.kind.isLocal {
-                        Label(ccText("Cloud model \(target.route.model)", "云端模型 \(target.route.model)"),
+                        Label(L10n.text("Cloud model \(target.route.model)"),
                               systemImage: "cloud").desktopUIFont(.callout)
                     }
                     SettingsActions {
                         if !workspace.nameDrafts.contains(chat.id) && selection?.stagesHostTools != true && selection?.messageOnly != true && selection?.canvasSummary == nil && selection?.analysisDocuments == nil && selection?.hasReportChoices != true &&
                             selection?.workspaceSources == nil && selection?.subagents != true &&
                             (target.route.kind.isLocal || offer.flag("eligible")) {
-                            Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : ccText("Allow once with the next message", "允许随下一条消息发送一次")) {
+                            Button(target.route.kind.isLocal ? L10n.text("Use in a Chat") : L10n.text("Allow once with the next message")) {
                                 guard ChatSession(workspace) == target.session, target.route.available(in:workspace.state),
                                       target.revision == workspace.state.revision, valid else { return }
                                 var choice = selection ?? target.initialSelection(options.revision)
@@ -458,8 +458,7 @@ struct ChatTurnBar: View {
         if selection.messageOnly == true && scoped && sources.options?.supportsMessageOnly != true {
             return L10n.text("This host cannot guarantee a reply limited to this message.")
         }
-        return ccText("This selection is no longer valid. Clear it and choose the sources again.",
-                      "本次选择已失效。请清除后重新选择来源。")
+        return L10n.text("This selection is no longer valid. Clear it and choose the sources again.")
     }
 
     @ViewBuilder private func chips(_ selection: TurnSelection, items: [TurnOption]) -> some View {
@@ -477,8 +476,8 @@ struct ChatTurnBar: View {
                 }
                 if selection.subagents == true {
                     Text(target?.route.kind.isLocal == true
-                         ? ccText("Local subtasks for this message", "仅本条允许本地子任务")
-                         : ccText("Cloud subtasks for this message", "仅本条允许云端子任务"))
+                         ? L10n.text("Local subtasks for this message")
+                         : L10n.text("Cloud subtasks for this message"))
                         .accessibilityIdentifier("chat-subagent-review")
                 }
                 if let interval = selection.reviewedInterval {
@@ -488,7 +487,7 @@ struct ChatTurnBar: View {
                         workspace.clearSources(in: chat.id)
                     } label: {
                         Image(systemName: "xmark").frame(width: 18, height: 18).contentShape(Rectangle())
-                    }.accessibilityLabel(ccText("Remove conversation range", "移除这段对话"))
+                    }.accessibilityLabel(L10n.text("Remove conversation range"))
                 }
                 ForEach(selection.chips(in: items)) { item in
                     let prefix = selection.analysisDocuments?.firstIndex(of: item.id).map { "\($0 + 1). " } ?? ""
@@ -509,7 +508,7 @@ struct ChatTurnBar: View {
                 }
                 if let id = selection.analysisConnector,
                    let widget = sources.options?.replyWidgets.first(where: { $0.id == id }) {
-                    chip(ccText("Display only — ", "仅展示 ") + widget.label, icon: "rectangle.grid.1x2", id: id)
+                    chip(L10n.text("Display only — ") + widget.label, icon: "rectangle.grid.1x2", id: id)
                 }
                 if selection.record != nil { Label(L10n.text("Selected record"),systemImage:"doc.text") }
                 if let id = selection.reference, let message = chat.messages.first(where: { $0.id == id }) {
@@ -519,7 +518,7 @@ struct ChatTurnBar: View {
                         .privacySensitive()
                 }
                 if target?.route.kind == .mlx && selection.lookup && !selection.stagesHostTools && selection.subagents != true {
-                    Text(ccText("Local lookup allowed for this message", "本次允许本地检索"))
+                    Text(L10n.text("Local lookup allowed for this message"))
                         .accessibilityIdentifier("chat-local-lookup-review")
                 }
                 if target?.route.kind.isLocal == false && selection.chatBrowse == nil && selection.subagents != true && (selection.lookup || selection.approvePreference == true) {
@@ -530,9 +529,9 @@ struct ChatTurnBar: View {
                     selection.approvePreference == true || selection.analysisDocuments != nil ||
                     selection.approved.count + (selection.reviewedInterval == nil ? picks.count : 0) +
                         (selection.reference == nil ? 0 : 1) > 1 {
-                    Button(workspace.nameDrafts.contains(chat.id) ? ccText("Remove from this message", "从本条移除")
-                           : selection.messageOnly == true ? ccText("Remove limit", "移除限制")
-                           : ccText("Clear all", "全部清除")) { workspace.clearSources(in: chat.id) }
+                    Button(workspace.nameDrafts.contains(chat.id) ? L10n.text("Remove from this message")
+                           : selection.messageOnly == true ? L10n.text("Remove limit")
+                           : L10n.text("Clear all")) { workspace.clearSources(in: chat.id) }
                         .accessibilityIdentifier("chat-clear-selection")
                 }
             }.padding(.horizontal, 3)
@@ -551,7 +550,7 @@ struct ChatTurnBar: View {
                     let label = source.lookupLabel(in: workspace.state, chronological: ordered)
                     HStack {
                         if ordered == nil, picks.count > 1, let index = picks.firstIndex(of: source) {
-                            Text(verbatim: ccText("Pick \(index + 1)", "所选第 \(index + 1) 项"))
+                            Text(verbatim: L10n.text("Pick \(index + 1)"))
                         }
                         Label(label, systemImage: "quote.bubble")
                             .fixedSize(horizontal: false, vertical: true)
@@ -616,7 +615,7 @@ struct ChatTurnBar: View {
                 options = ContextOptions(revision: 0, items: [])
             } else {
                 options = try await workspace.authenticated().post(
-                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+                    ["context", "options"], body: OptionsRequest(chat, locale: DesktopLocalization.shared.language.resolved.rawValue))
             }
             guard !Task.isCancelled, requested == scope, ChatSession(workspace) == target.session else { return }
             sources.options = options
@@ -631,8 +630,7 @@ struct ChatTurnBar: View {
             }
             if let incoming, incoming.offer == nil {
                 guard workspace.canStageReference(in: chat.id), location.matches(chat, in: workspace) else {
-                    sources.failure = ccText("Clear the previous selection before choosing sources again.",
-                                             "请先清除之前的选择，再重新选择来源。")
+                    sources.failure = L10n.text("Clear the previous selection before choosing sources again.", id: "chatTurnSources.clearThePreviousSelectionBeforeChoosingSources")
                     return
                 }
                 guard let item = incoming.find(in: options, for: target),
@@ -655,8 +653,7 @@ struct ChatTurnBar: View {
               target.route.available(in: workspace.state), !workspace.isWorking else { return }
         let mention = incoming == nil ? sources.mention : nil
         guard let request = sources.reviewItem(item, mention: mention) else { return }
-        let conflict = ccText("Clear the previous selection before choosing sources again.",
-                              "请先清除之前的选择，再重新选择来源。")
+        let conflict = L10n.text("Clear the previous selection before choosing sources again.", id: "chatTurnSources.clearThePreviousSelectionBeforeChoosingSources")
         if !target.route.kind.isLocal {
             review(request)
         } else {

@@ -115,7 +115,7 @@ struct ChatTimeChartTests {
                 let chart = try ChatChart(kind: kind, title: "Project", timeZone: zone, sample: true, points: points)
                 let context = ChatChartContext(chart: chart, visibleIndices: Array(points.indices),
                                                selection: .constant(nil), zoom: .constant(1), resetID: 0,
-                                               isExpanded: !narrow, chinese: narrow)
+                                               isExpanded: !narrow, language: narrow ? .simplifiedChinese : .english)
                 let view = ChatTimeChart(context: context)
                     .frame(width: narrow ? 230 : 850)
                     .environment(\.desktopTypography, DesktopTypography(ui: narrow ? 20 : 13))

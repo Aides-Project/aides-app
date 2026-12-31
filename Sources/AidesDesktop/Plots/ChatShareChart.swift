@@ -14,7 +14,7 @@ struct ChatShareChart: View {
         plot = ChatSharePlot(chart: context.chart, visibleIndices: context.visibleIndices)
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var current: Int? { hover ?? context.selection.wrappedValue }
     private var unit: String { context.chart.unit.map { " " + $0 } ?? "" }
 
@@ -28,8 +28,7 @@ struct ChatShareChart: View {
                 if plot.rows.count > ChatSharePlot.legendLimit {
                     interactive(plot, dense: true)
                         .frame(height: typography.uiSize * 10)
-                    Text(verbatim: chinese ? "按行排列。密集处显示每列正负极值。" :
-                            "In row order. Dense columns show positive and negative extremes.")
+                    Text(verbatim: L10n.text("In row order. Dense columns show positive and negative extremes.", language: language))
                         .desktopUIFont(.caption).fixedSize(horizontal: false, vertical: true)
                 } else if plot.fallback == nil {
                     let diameter = typography.uiSize * (context.isExpanded ? 19 : 14)
@@ -59,37 +58,38 @@ struct ChatShareChart: View {
             .onChange(of: context.visibleIndices) { hover = nil }
             .onChange(of: context.selection.wrappedValue) { hover = nil }
         } else {
-            Text(chinese ? "没有可显示的数据。" : "No data to display.").desktopUIFont(.callout)
+            Text(L10n.text("No data to display.", language: language)).desktopUIFont(.callout)
         }
     }
 
     private func explanation(_ fallback: ChatSharePlot.Fallback) -> String {
         switch fallback {
-        case .negative: chinese ? "数据含负值，无法表示占比。以下为原始数值。" :
-            "Shares are undefined for negative values. Showing original values."
-        case .zero: chinese ? "合计为零，无法计算占比。以下为原始数值。" :
-            "The total is zero. Showing original values instead of percentages."
-        case .crowded: chinese ? "类别过多，改用原始数值比较。" :
-            "Too many categories for clear slices. Comparing original values."
+        case .negative: L10n.text("Shares are undefined for negative values. Showing original values.", language: language)
+        case .zero: L10n.text("The total is zero. Showing original values instead of percentages.", language: language)
+        case .crowded: L10n.text("Too many categories for clear slices. Comparing original values.", language: language)
         }
     }
 
     private func number(_ value: Double) -> String {
-        if value == 0 { return "0" }
-        if abs(value) < 0.0001 { return String(value) }
-        return value.formatted(.number.precision(.significantDigits(1...15)))
+        if abs(value) < 0.0001 { return context.number(value) }
+        return value.formatted(.number.locale(language.locale).precision(.significantDigits(1...15)))
     }
 
     private func share(_ row: ChatSharePlot.Row, in plot: ChatSharePlot) -> String {
         guard plot.fallback == nil else { return "" }
         let fraction = row.value / plot.total
-        if row.value > 0 && fraction < 0.001 { return "<0.1%" }
-        if fraction > 0.999 && plot.rows.contains(where: { $0.id != row.id && $0.value > 0 }) { return ">99.9%" }
-        return fraction.formatted(.percent.precision(.fractionLength(0...1)))
+        func percent(_ value: Double) -> String {
+            value.formatted(.percent.locale(language.locale).precision(.fractionLength(0...1)))
+        }
+        if row.value > 0 && fraction < 0.001 { return "<" + percent(0.001) }
+        if fraction > 0.999 && plot.rows.contains(where: { $0.id != row.id && $0.value > 0 }) {
+            return ">" + percent(0.999)
+        }
+        return percent(fraction)
     }
 
     private func description(_ row: ChatSharePlot.Row, in plot: ChatSharePlot) -> String {
-        let position = chinese ? "第 \(row.id + 1) 行" : "Row \(row.id + 1)"
+        let position = L10n.text("Row \(row.id + 1)", language: language)
         let ratio = share(row, in: plot)
         let amount = number(row.value) + unit + (ratio.isEmpty ? "" : " (\(ratio))")
         return amount + "\n" + row.label + " (\(position))"
@@ -99,7 +99,7 @@ struct ChatShareChart: View {
         if let current, let row = plot.rows.first(where: { $0.id == current }) {
             return description(row, in: plot)
         }
-        return (chinese ? "合计 " : "Total ") + number(plot.total) + unit
+        return L10n.text("Total \(number(plot.total))\(unit)", id: "plot.shareTotal", language: language)
     }
 
     private func legend(_ plot: ChatSharePlot) -> some View {
@@ -145,7 +145,7 @@ struct ChatShareChart: View {
     }
 
     private func interactive(_ plot: ChatSharePlot, dense: Bool) -> some View {
-        let hint = chinese ? "单击选择，按左右键逐行查看。" : "Click to select. Use left and right arrows to inspect rows."
+        let hint = L10n.text("Click to select. Use left and right arrows to inspect rows.", language: language)
         return GeometryReader { proxy in
             Canvas { graphics, size in
                 if dense {

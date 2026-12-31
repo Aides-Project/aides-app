@@ -46,9 +46,6 @@ package struct TravelEvent: Equatable, Sendable {
     }
 
     package var description: String { [reference, date, time, zone].joined(separator: " ") }
-    package func command(area: String, chinese: Bool) -> String {
-        chinese ? "将行程 \(description) 添加到「\(area)」日历" : "Add travel event \(description) to \(area) calendar"
-    }
 
     package var record: ComponentJSON {
         .object(["title":.string("Travel"),"id":.string(eventID),"date":.string(date),

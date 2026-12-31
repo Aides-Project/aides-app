@@ -50,10 +50,10 @@ enum AreaCardCapability: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .connector: ccText("Connector", "连接器")
-        case .skill: ccText("Skill", "技能")
-        case .view: ccText("View", "视图")
-        case .widget: ccText("Widget", "小组件")
+        case .connector: L10n.text("Connector")
+        case .skill: L10n.text("Skill")
+        case .view: L10n.text("View", id: "areaComponentCard.view")
+        case .widget: L10n.text("Widget")
         }
     }
 }
@@ -174,8 +174,8 @@ struct AreaComponentCard: View {
 
     private func member(area: Area, settings: @escaping () -> Void, canManage: Bool,
                         remove: @escaping () -> Void, canRemove: Bool) -> some View {
-        let settingsLabel = ccText("Settings for \(name) in \(area.name)", "「\(area.name)」中「\(name)」的设置")
-        let removeLabel = ccText("Remove \(name) from \(area.name)", "从「\(area.name)」移除「\(name)」")
+        let settingsLabel = L10n.text("Settings for \(name) in \(area.name)")
+        let removeLabel = L10n.text("Remove \(name) from \(area.name)")
         let capabilities = AreaCardCapability.list(in: item)
         return card(openSettings: canManage ? settings : nil) {
             if !capabilities.isEmpty {
@@ -190,7 +190,7 @@ struct AreaComponentCard: View {
             }
             if !item.canJoinArea || item.flag("upgradeClient") || item["manifest"]?.objectValue == nil {
                 let message = item.canJoinArea && !item.flag("upgradeClient")
-                    ? ccText("Manifest unavailable.", "无法读取组件清单。") : item.componentSummary
+                    ? L10n.text("Manifest unavailable.") : item.componentSummary
                 Text(verbatim: message).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             }
         } actions: {
@@ -221,7 +221,7 @@ struct AreaComponentCard: View {
         .accessibilityFocused($reader, equals: control)
         .accessibilityIdentifier((remove ? "context-remove-" : "area-manage-") + item.fieldID)
         .accessibilityLabel(title)
-        .help(remove ? ccText("Remove", "移除") : ccText("Settings", "设置"))
+        .help(remove ? L10n.text("Remove") : L10n.text("Settings"))
         .onKeyPress(keys: [.return, .space], phases: .down) { key in
             guard enabled, active, available, key.modifiers.isEmpty, focus == control else { return .ignored }
             action()
@@ -251,12 +251,12 @@ struct AreaComponentCard: View {
                 .help(name + "\n" + item.componentSummary)
         } actions: {
             ZStack {
-                Text(verbatim: ccText("Added", "已添加"))
+                Text(verbatim: L10n.text("Added", id: "areaComponentCard.added"))
                     .desktopUIFont(.caption, weight: .medium).foregroundStyle(palette.link)
                     .opacity(added ? 1 : 0).accessibilityHidden(!added)
                 if !added && busy {
                     ProgressView().controlSize(.small)
-                        .accessibilityLabel(ccText("Adding \(name)", "正在添加「\(name)」"))
+                        .accessibilityLabel(L10n.text("Adding \(name)"))
                 } else if allowed {
                     Button(action: add) {
                         glyph("plus", color: palette.link, control: .add)
@@ -265,9 +265,9 @@ struct AreaComponentCard: View {
                     .focusable(false)
                     .allowsHitTesting(revealed)
                     .accessibilityFocused($reader, equals: .add)
-                    .accessibilityLabel(ccText("Add \(name) to this Area", "将「\(name)」添加到此领域"))
+                    .accessibilityLabel(L10n.text("Add \(name) to this Area", id: "areaComponentCard.addToThisArea"))
                     .accessibilityIdentifier("add-" + item.fieldID)
-                    .help(ccText("Add", "添加"))
+                    .help(L10n.text("Add"))
                 }
             }
             .frame(minWidth: typography.controlHeight(30), minHeight: typography.controlHeight(30))
@@ -284,7 +284,7 @@ struct AreaComponentCard: View {
         }
         .contextMenu {
             if allowed {
-                Button(ccText("Add \(name) to this Area", "将「\(name)」添加到此领域"), action: add)
+                Button(L10n.text("Add \(name) to this Area", id: "areaComponentCard.addToThisArea"), action: add)
             }
         }
     }

@@ -114,7 +114,7 @@ struct OfficialInstallSheet: View {
             await checkRevision()
         }
         .environment(\.componentArtworkPending, loading || writing || (artwork != nil && artwork != resolvedArtwork))
-        .task(id: OfficialMediaKey(request: artwork, locale: ccText("en", "zh"))) {
+        .task(id: OfficialMediaKey(request: artwork, locale: DesktopLocalization.shared.language.legacyCatalogTag)) {
             guard !Task.isCancelled else { return }
             guard let artwork else {
                 // load() owns the new binding until the verified ticket is published.
@@ -145,7 +145,7 @@ struct OfficialInstallSheet: View {
         let entry = artworkEntry
         let copy = review?.entry.map {
             OfficialInstallCopy(entry: $0, projection: entry != nil && !verificationLost ? media.index : nil,
-                                locale: ccText("en", "zh"))
+                                locale: DesktopLocalization.shared.language.legacyCatalogTag)
         }
         return VStack(alignment: .leading, spacing: 0) {
             ScrollView {
@@ -242,7 +242,7 @@ struct OfficialInstallSheet: View {
         let name = copy?.name ?? target.id
         let heading: String
         if installed == nil, let review, review.request != nil {
-            heading = ccText("\(review.actionLabel) \(name)?", "\(review.actionLabel)\(name)？")
+            heading = L10n.text("\(review.actionLabel) \(name)?")
         } else {
             heading = name
         }
@@ -284,7 +284,7 @@ struct OfficialInstallSheet: View {
             Text(verbatim: copy.summary).desktopContentFont()
         }
         VStack(alignment: .leading, spacing: 8) {
-            ReviewField(title: workspace.isLocalMode ? L10n.text("Local workspace") : ccText("Remote workspace", "远程工作区"),
+            ReviewField(title: workspace.isLocalMode ? L10n.text("Local workspace") : L10n.text("Remote workspace"),
                         value: workspace.componentHostName)
                 .accessibilityIdentifier("official-target")
             if review.status == "incompatible", !item.text("minAidesVersion").isEmpty {
@@ -297,8 +297,7 @@ struct OfficialInstallSheet: View {
             if let previous { updateWarnings(previous, changes: changes) }
         }
         if !separate.isEmpty {
-            Label(ccText("A separate copy shares this component ID. This action won't change that copy.",
-                         "工作区另有同标识的组件。本次操作不会改动其他副本。"),
+            Label(L10n.text("A separate copy shares this component ID. This action won't change that copy."),
                   systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
         }
         if installed == nil, !capabilities.isEmpty { impactSummary(ComponentImpact(capabilities)) }
@@ -316,24 +315,24 @@ struct OfficialInstallSheet: View {
                     Image(systemName: "exclamationmark.shield").foregroundStyle(DesktopWarning())
                         .accessibilityHidden(true)
                 }
-                Text(ccText("Possible actions after enabling", "启用后可能执行的操作"))
+                Text(L10n.text("Possible actions after enabling"))
                     .desktopUIFont(.headline).accessibilityAddTraits(.isHeader)
             }
             if !impact.resourceNames.isEmpty {
-                ReviewField(title: ccText("Resources", "涉及资源"),
-                            value: impact.resourceNames.joined(separator: ccText(", ", "、")))
+                ReviewField(title: L10n.text("Resources", id: "centerDetailPermissions.resources"),
+                            value: impact.resourceNames.joined(separator: L10n.text(", ", id: "list.separator")))
             }
             if !impact.dataActions.isEmpty {
-                ReviewField(title: ccText("Data access", "数据访问"),
-                            value: impact.dataActions.joined(separator: ccText(", ", "、")))
+                ReviewField(title: L10n.text("Data access"),
+                            value: impact.dataActions.joined(separator: L10n.text(", ", id: "list.separator")))
             }
             if !impact.outboundTargets.isEmpty {
-                ReviewField(title: impact.effects.contains("outbound") ? ccText("Send data to", "外发目标")
-                            : ccText("Network destinations", "网络目标"),
+                ReviewField(title: impact.effects.contains("outbound") ? L10n.text("Send data to")
+                            : L10n.text("Network destinations"),
                             value: impact.outboundTargets.joined(separator: "\n"))
             }
             if !impact.executionTargets.isEmpty {
-                ReviewField(title: ccText("Run programs", "执行程序"),
+                ReviewField(title: L10n.text("Run programs"),
                             value: impact.executionTargets.joined(separator: "\n"))
             }
         }
@@ -343,50 +342,48 @@ struct OfficialInstallSheet: View {
     @ViewBuilder private func updateWarnings(_ previous: ComponentJSON, changes: OfficialCapabilityChanges?) -> some View {
         let ids = Set(previous.strings("memberAreas") + previous.strings("areas"))
         let names = workspace.state.areas.filter { ids.contains($0.id.uuidString) }.map(\.name)
-        let affected = names + (names.count < ids.count ? [ccText("Unknown Area", "未知领域")] : [])
+        let affected = names + (names.count < ids.count ? [L10n.text("Unknown Area")] : [])
         VStack(alignment: .leading, spacing: 8) {
             if !affected.isEmpty {
-                ReviewField(title: ccText("Affected Areas", "影响的领域"),
-                            value: affected.joined(separator: ccText(", ", "、")))
+                ReviewField(title: L10n.text("Affected Areas"),
+                            value: affected.joined(separator: L10n.text(", ", id: "list.separator")))
             }
-            Label(ccText("Changes beyond the version and translations can pause access until you review it.",
-                         "除版本号和翻译外，其他变更可能暂停访问，需复核后才能恢复。"),
+            Label(L10n.text("Changes beyond the version and translations can pause access until you review it."),
                   systemImage: "exclamationmark.triangle").foregroundStyle(DesktopWarning())
-            Text(ccText("Choose files again for any affected file access.", "涉及文件访问时，需要重新选择受影响的文件。"))
+            Text(L10n.text("Choose files again for any affected file access."))
             if let changes {
                 if !changes.expandedAccess.isEmpty {
-                    ReviewField(title: ccText("Added access requests", "新增权限请求"),
-                                value: changes.expandedLabels.joined(separator: ccText(", ", "、")))
+                    ReviewField(title: L10n.text("Added access requests"),
+                                value: changes.expandedLabels.joined(separator: L10n.text(", ", id: "list.separator")))
                 } else if !changes.changed.isEmpty {
-                    ReviewField(title: ccText("New or changed", "新增或变更"), value: actionCount(changes.changed.count))
+                    ReviewField(title: L10n.text("New or changed"), value: actionCount(changes.changed.count))
                 }
                 if !changes.removed.isEmpty {
-                    ReviewField(title: ccText("Removed", "移除"), value: actionCount(changes.removed.count))
+                    ReviewField(title: L10n.text("Removed", id: "officialInstallSheet.removed"), value: actionCount(changes.removed.count))
                 }
             } else {
-                Text(ccText("Previous permissions are unavailable. Check the full permission list.",
-                            "无法读取原有权限，请核对完整权限列表。"))
+                Text(L10n.text("Previous permissions are unavailable. Check the full permission list."))
             }
         }
     }
 
     private func actionCount(_ count: Int) -> String {
-        ccText(count == 1 ? "1 operation" : "\(count) operations", "\(count) 项操作")
+        L10n.plural("officialInstallSheet.operations", count: count)
     }
 
     private func permissionDetails(_ capabilities: [ComponentJSON], changes: OfficialCapabilityChanges?) -> some View {
         DisclosureGroup(L10n.text("Capabilities and permissions")) {
             VStack(alignment: .leading, spacing: 10) {
                 if let changes, !changes.changed.isEmpty {
-                    SettingsDetail(ccText("New or changed operations", "新增或变更的操作"),
+                    SettingsDetail(L10n.text("New or changed operations"),
                                    value: changes.changed.joined(separator: "\n"))
                 }
                 if let changes, !changes.removed.isEmpty {
-                    SettingsDetail(ccText("Removed operations", "移除的操作"),
+                    SettingsDetail(L10n.text("Removed operations"),
                                    value: changes.removed.joined(separator: "\n"))
                 }
                 if capabilities.isEmpty {
-                    Text(ccText("No connector operations declared.", "未声明连接器操作。"))
+                    Text(L10n.text("No connector operations declared."))
                 }
                 ForEach(Array(capabilities.enumerated()), id: \.offset) { offset, op in
                     if offset > 0 { Divider() }
@@ -399,26 +396,26 @@ struct OfficialInstallSheet: View {
     }
 
     private func operationDetails(_ op: ComponentJSON) -> some View {
-        let separator = ccText(", ", "、")
+        let separator = L10n.text(", ", id: "list.separator")
         return VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: op.text("connector") + "." + op.text("operation"))
                 .desktopUIFont(.body, weight: .medium)
-            ReviewField(title: ccText("Actions", "操作"),
+            ReviewField(title: L10n.text("Actions"),
                         value: ComponentImpact.labels(op.strings("effects")).joined(separator: separator))
             if !op.strings("resources").isEmpty {
-                ReviewField(title: ccText("Resources", "资源"), value: op.strings("resources").joined(separator: separator))
+                ReviewField(title: L10n.text("Resources"), value: op.strings("resources").joined(separator: separator))
             }
             if let connection = op["connection"]?.stringValue {
-                ReviewField(title: ccText("Connection", "连接"), value: connection)
+                ReviewField(title: L10n.text("Connection"), value: connection)
             }
             if let destination = op["destination"]?.stringValue {
-                ReviewField(title: ccText("Destination", "目标地址"), value: destination)
+                ReviewField(title: L10n.text("Destination", id: "officialInstallSheet.destination"), value: destination)
             }
             if let program = op["program"]?.stringValue {
-                ReviewField(title: ccText("Program", "程序"), value: program)
+                ReviewField(title: L10n.text("Program", id: "officialInstallSheet.program"), value: program)
             }
-            ReviewField(title: ccText("Adapter", "适配器"), value: op.text("adapter"))
-            ReviewField(title: ccText("Available to", "可调用方"),
+            ReviewField(title: L10n.text("Adapter"), value: op.text("adapter"))
+            ReviewField(title: L10n.text("Available to"),
                         value: op.strings("availability").joined(separator: separator))
         }.desktopUIFont(.callout)
     }
@@ -428,13 +425,13 @@ struct OfficialInstallSheet: View {
         DisclosureGroup(L10n.text("Technical details")) {
             VStack(alignment: .leading, spacing: 8) {
                 if copy.name != item.fieldName {
-                    SettingsDetail(ccText("Signed name", "签名目录名称"), value: item.fieldName)
+                    SettingsDetail(L10n.text("Signed name"), value: item.fieldName)
                 }
                 if !item.text("description").isEmpty, copy.summary != item.text("description") {
-                    SettingsDetail(ccText("Signed description", "签名目录说明"), value: item.text("description"))
+                    SettingsDetail(L10n.text("Signed description"), value: item.text("description"))
                 }
-                SettingsDetail(ccText("Host address", "主机地址"), value: workspace.address)
-                SettingsDetail(ccText("Workspace ID", "工作区标识"), value: review.index.text("workspaceID"))
+                SettingsDetail(L10n.text("Host address"), value: workspace.address)
+                SettingsDetail(L10n.text("Workspace ID", id: "officialInstallSheet.workspaceId"), value: review.index.text("workspaceID"))
                 if review.status != "incompatible", !item.text("minAidesVersion").isEmpty {
                     SettingsDetail(L10n.text("Requires Aides"), value: item.text("minAidesVersion"))
                 }
@@ -442,21 +439,21 @@ struct OfficialInstallSheet: View {
                     SettingsDetail(L10n.text("Installation"), value: id)
                 }
                 if let generation = installed?.generation.uuidString ?? review.request?["generation"]?.stringValue {
-                    SettingsDetail(ccText("Generation", "安装代次"), value: generation)
+                    SettingsDetail(L10n.text("Generation"), value: generation)
                 }
                 if let id = item["repositoryID"]?.intValue {
                     SettingsDetail(L10n.text("Repository ID"), value: String(id))
                 }
                 if let revision = review.index["catalogRevision"]?.intValue {
-                    SettingsDetail(ccText("Catalog revision", "目录修订号"), value: String(revision))
+                    SettingsDetail(L10n.text("Catalog revision"), value: String(revision))
                 }
                 SettingsDetail("SHA-256", value: item.text("digest"))
-                if !item.text("commit").isEmpty { SettingsDetail(ccText("Commit", "发布提交"), value: item.text("commit")) }
+                if !item.text("commit").isEmpty { SettingsDetail(L10n.text("Commit"), value: item.text("commit")) }
                 ForEach(Array(item.items("entries").enumerated()), id: \.offset) { _, entry in
                     SettingsDetail(EntryKindLabels.title(entry.text("kind")), value: entry.fieldID)
                 }
                 ForEach(separate, id: \.fieldID) { other in
-                    SettingsDetail(ccText("Separate installation", "其他安装实例"), value: other.fieldID)
+                    SettingsDetail(L10n.text("Separate installation"), value: other.fieldID)
                     SettingsDetail(L10n.text("Source"), value: other.text("source") == "github"
                                    ? other.text("repository") : L10n.text("Local"))
                 }
@@ -500,10 +497,8 @@ struct OfficialInstallSheet: View {
         guard current else { dismiss(); return }
         selectionChanged = target.pin != nil
         error = selectionChanged
-            ? ccText("The catalog or installation changed. Close this review and select the component again.",
-                     "目录或安装记录已变化。请关闭此页，重新选择组件。")
-            : ccText("The installation details changed. Reload to check the current status.",
-                     "安装资料已变化。请重新载入以核对当前状态。")
+            ? L10n.text("The catalog or installation changed. Close this review and select the component again.")
+            : L10n.text("The installation details changed. Reload to check the current status.")
     }
 
     private func load() async {
@@ -516,7 +511,7 @@ struct OfficialInstallSheet: View {
         ticket = nil
         media.reset()
         resolvedArtwork = nil
-        async let prepared: Void = media.prepare(locale: ccText("en", "zh"))
+        async let prepared: Void = media.prepare(locale: DesktopLocalization.shared.language.legacyCatalogTag)
         await client.refresh(force: true)
         guard !Task.isCancelled else { return }
         guard current else { dismiss(); return }
@@ -599,11 +594,11 @@ enum OfficialSetupStep {
     }
 
     var title: String {
-        self == .enable ? ccText("Enable in an Area", "在领域中启用") : ccText("Manage", "管理")
+        self == .enable ? L10n.text("Enable in an Area") : L10n.text("Manage")
     }
 
     var dismissTitle: String {
-        self == .enable ? ccText("Set up later", "稍后设置") : L10n.text("Done")
+        self == .enable ? L10n.text("Set up later", id: "officialInstallSheet.setUpLater") : L10n.text("Done")
     }
 }
 
@@ -660,7 +655,7 @@ enum OfficialArtworkRequest: Equatable {
     @MainActor func prepareReview(client: ComponentClient, media: CenterMedia, entry: ComponentJSON?,
                                   scale: Int, current: @MainActor () -> ComponentUpdateHost?) async {
         guard case let .reviewed(index, host, epoch) = self else { return }
-        let locale = ccText("en", "zh")
+        let locale = DesktopLocalization.shared.language.legacyCatalogTag
         guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
         await media.bind(client: client, catalog: index, locale: locale, scale: scale, preloadDiscovery: false)
         guard !Task.isCancelled, client.epoch == epoch, current() == host,
@@ -677,7 +672,7 @@ enum OfficialArtworkRequest: Equatable {
         case let .installed(request, _):
             await request.load(client: client, media: media, scale: scale, current: current)
         case let .reviewed(index, host, epoch):
-            let locale = ccText("en", "zh")
+            let locale = DesktopLocalization.shared.language.legacyCatalogTag
             guard !Task.isCancelled, client.epoch == epoch, current() == host else { return }
             if !media.isBound(to: client, catalog: index, locale: locale) {
                 await media.prepare(locale: locale, scale: scale)
@@ -720,16 +715,14 @@ extension OfficialReview {
     }
 
     var confirmLabel: String {
-        status == "installable" ? ccText("Download and install", "下载并安装") : actionLabel
+        status == "installable" ? L10n.text("Download and install") : actionLabel
     }
 
     var accessNotice: String {
         if status == "installable" {
-            return ccText("Installing grants no access. Review permissions when enabling in an Area.",
-                          "安装不会授予访问权限。请在领域中启用时核对权限。")
+            return L10n.text("Installing grants no access. Review permissions when enabling in an Area.")
         }
-        return ccText("No new access is granted. Review any new permissions in the affected Areas.",
-                      "本次操作不授予新权限。请在受影响的领域中核对新增权限。")
+        return L10n.text("No new access is granted. Review any new permissions in the affected Areas.")
     }
 
     var actionLabel: String {
@@ -747,10 +740,10 @@ extension OfficialReview {
         case "repair": L10n.text("Repair this installation")
         case "available": L10n.text("Update available")
         case "withdrawn": L10n.text("No longer listed. Your existing data is unchanged.")
-        case "incompatible": ccText("This version requires a newer Aides client or workspace host.", "此版本需要更新 Aides 客户端或工作区主机。")
-        case "offline": ccText("Offline. This catalog is read-only.", "当前离线，缓存目录仅供查看。")
+        case "incompatible": L10n.text("This version requires a newer Aides client or workspace host.")
+        case "offline": L10n.text("Offline. This catalog is read-only.")
         case "unlisted": L10n.text("This component is not in the official catalog.")
-        default: ccText("Installation blocked. Check the source and version, then reload.", "安装已阻止。请核对来源和版本后重新载入。")
+        default: L10n.text("Installation blocked. Check the source and version, then reload.")
         }
     }
 }

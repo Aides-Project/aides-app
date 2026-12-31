@@ -145,7 +145,7 @@ struct ComponentContentSheet: View {
                                     Text(verbatim:target.domain).multilineTextAlignment(.leading)
                                 }
                             }.desktopLink().help(target.url.absoluteString)
-                                .accessibilityHint(ccText("Review the link before opening it.", "先核对链接，再决定是否打开。"))
+                                .accessibilityHint(L10n.text("Review the link before opening it."))
                                 .accessibilityIdentifier("component-content-review-\(index)")
                         case .image(let image):
                             Image(decorative:image,scale:1).resizable().scaledToFit()
@@ -164,8 +164,7 @@ struct ComponentContentSheet: View {
             VStack(alignment:.leading,spacing:12) {
                 Text(L10n.text("Open this link in your browser?")).desktopUIFont(.body,weight:.semibold)
                 Text(verbatim:target.domain).desktopUIFont(.headline)
-                Text(ccText("Your browser will receive this full URL. The site may track your visit.",
-                            "浏览器将收到以下完整网址。网站可能跟踪此次访问。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Your browser will receive this full URL. The site may track your visit.")).foregroundStyle(DesktopSecondary())
                 Text(verbatim:target.url.absoluteString).desktopContentFont().textSelection(.enabled)
             }.frame(maxWidth:.infinity,alignment:.leading)
         }

@@ -117,10 +117,8 @@ struct GitHubAccountEditor: View {
             Button(L10n.text("Keep editing"),role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"),role:.destructive) { close() }
         } message: {
-            Text(useToken ? ccText("The unsaved GitHub account name and token will be discarded.",
-                                   "将放弃未保存的 GitHub 账户名称和令牌。") :
-                            ccText("The unsaved GitHub account details and permissions will be discarded.",
-                                   "将放弃未保存的 GitHub 账户资料和权限选择。"))
+            Text(useToken ? L10n.text("The unsaved GitHub account name and token will be discarded.") :
+                            L10n.text("The unsaved GitHub account details and permissions will be discarded."))
         }
     }
 
@@ -258,8 +256,7 @@ struct GitHubAccountEditor: View {
     private func requireAccountCheck() {
         token = ""
         unconfirmed = true
-        error = ccText("The host did not confirm this connection. Check Settings → Accounts before trying again.",
-                       "主机未确认此连接。请先在「设置 → 账户」中核对结果，再决定是否重试。")
+        error = L10n.text("The host did not confirm this connection. Check Settings → Accounts before trying again.")
     }
 
     private func requestClose() {
@@ -334,10 +331,10 @@ struct GitHubPermissions: View {
                 .accessibilityIdentifier("github-permission-" + scope)
         }
         if scopes.isEmpty {
-            Text(ccText("Select at least one permission to continue.", "请至少选择一项权限。"))
+            Text(L10n.text("Select at least one permission to continue."))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
-        DisclosureGroup(ccText("Permission codes", "权限代码")) {
+        DisclosureGroup(L10n.text("Permission codes")) {
             ForEach(permissions, id: \.self) { scope in SettingsDetail(Self.title(scope), value: scope) }
         }
     }
@@ -349,9 +346,9 @@ struct GitHubAppDetails: View {
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
             Text(verbatim: service.profile.text("appName")).desktopUIFont(.headline)
-            SettingsDetail(ccText("App owner", "应用所有者"), value: "@" + service.profile.text("appOwner"))
-            SettingsDetail(ccText("Sign in at", "登录地址"), value: GitHubSignIn.verification.absoluteString)
-            SettingsDetail(ccText("Service", "服务"), value: GitHubSignIn.origin)
+            SettingsDetail(L10n.text("App owner"), value: "@" + service.profile.text("appOwner"))
+            SettingsDetail(L10n.text("Sign in at"), value: GitHubSignIn.verification.absoluteString)
+            SettingsDetail(L10n.text("Service"), value: GitHubSignIn.origin)
             Link(L10n.text("Review the app and select repositories on GitHub"),destination:service.installationURL)
                 .desktopLink().fixedSize(horizontal: false, vertical: true)
         }

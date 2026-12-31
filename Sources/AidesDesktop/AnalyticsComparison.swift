@@ -16,11 +16,11 @@ struct AnalyticsComparison: View {
             let choices = AnalyticsChoice.candidates(client, item: item)
             NativeReportLine {
                 Button { presented = true } label: {
-                    Label(ccText("Compare periods", "比较两个周期"), systemImage: "chart.bar.xaxis")
+                    Label(L10n.text("Compare periods"), systemImage: "chart.bar.xaxis")
                 }
                 .disabled(choices.isEmpty)
                 .accessibilityIdentifier("website-comparison")
-                Button(ccText("Manage sources…", "管理来源…"), action: configure)
+                Button(L10n.text("Manage sources…"), action: configure)
             }
             .buttonStyle(.desktopFlat)
             .sheet(isPresented: $presented) {
@@ -28,8 +28,7 @@ struct AnalyticsComparison: View {
             }
             .onChange(of: choices) { presented = false }
             if choices.isEmpty {
-                Text(ccText("Check report access for a property or site in Manage sources.",
-                            "请在管理来源中核对属性或站点的报表权限。"))
+                Text(L10n.text("Check report access for a property or site in Manage sources."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }
@@ -91,15 +90,14 @@ private struct AnalyticsComparisonSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(ccText("Website trends", "网站趋势")).desktopUIFont(.title2, weight: .semibold)
+                Text(L10n.text("Website trends")).desktopUIFont(.title2, weight: .semibold)
                 Spacer()
                 Button(L10n.text("Done"), action: finish).keyboardShortcut(.cancelAction)
             }
             if current {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text(ccText("Choose one source or pair a property with a site. Sessions and clicks measure different events. Each period uses the source’s own time zone.",
-                                    "可单选来源，或手动配对属性和站点。会话与点击是两种独立指标，日期均按各自来源的时区计算。"))
+                        Text(L10n.text("Choose one source or pair a property with a site. Sessions and clicks measure different events. Each period uses the source’s own time zone."))
                             .foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)
                         picker("GA4", source: "ga4", value: $property)
                         picker("Search Console", source: "searchconsole", value: $site)
@@ -114,7 +112,7 @@ private struct AnalyticsComparisonSheet: View {
                     }
                 }
             } else {
-                Text(ccText("Access changed. Reopen the comparison.", "访问权限已变更，请重新打开比较。"))
+                Text(L10n.text("Access changed. Reopen the comparison."))
             }
         }
         .buttonStyle(.desktopFlat)
@@ -135,19 +133,19 @@ private struct AnalyticsComparisonSheet: View {
     private func picker(_ label: String, source: String, value: Binding<String>) -> some View {
         let rows = choices.filter { $0.source == source }
         return DesktopPicker(label, selection: value, options: [
-            DesktopOption("", rows.isEmpty ? ccText("No access", "暂无权限") : ccText("Not selected", "未选择"))
+            DesktopOption("", rows.isEmpty ? L10n.text("No access") : L10n.text("Not selected", id: "analyticsComparison.notSelected"))
         ] + rows.map { DesktopOption($0.id, $0.label) })
         .disabled(rows.isEmpty)
         .help(rows.first { $0.id == value.wrappedValue }?.label ?? label)
     }
 
     @ViewBuilder private var filters: some View {
-        DesktopPicker(ccText("Days per period", "每期天数"), selection: $days,
+        DesktopPicker(L10n.text("Days per period"), selection: $days,
                       options: [7, 14, 28].map { DesktopOption($0, String($0)) }).fixedSize()
-        DatePicker(ccText("Through", "截至"), selection: $end,
+        DatePicker(L10n.text("Through"), selection: $end,
                    in: (CivilDate.calendar.date(byAdding: .day, value: -365, to: Date.now) ?? .now)...Date.now,
                    displayedComponents: .date).fixedSize()
-        Button(ccText("Run report", "运行报表")) { clear(); ticket = UUID() }
+        Button(L10n.text("Run report", id: "analyticsComparison.runReport")) { clear(); ticket = UUID() }
             .buttonStyle(.desktopFlatProminent)
             .disabled(loading || selected.isEmpty)
         if loading { ProgressView().controlSize(.small) }
@@ -164,7 +162,7 @@ private struct AnalyticsComparisonSheet: View {
         guard ticket == key, !selected.isEmpty, current else { return }
         guard let workspace = client.catalog?["workspaceID"], let area = client.area, let generation = item["generation"] else {
             clear()
-            message = ccText("Reload the source and reopen the comparison.", "请重新载入来源后再打开比较。")
+            message = L10n.text("Reload the source and reopen the comparison.")
             return
         }
         loading = true
@@ -181,8 +179,7 @@ private struct AnalyticsComparisonSheet: View {
             loading = false
             guard let display = AnalyticsComparisonDisplay(result, selected: selected) else {
                 clear()
-                message = ccText("Could not verify the report. Check source access and try again.",
-                                 "无法核验报表。请检查来源权限后重试。")
+                message = L10n.text("Could not verify the report. Check source access and try again.")
                 return
             }
             let seconds = display.expires.timeIntervalSinceNow
@@ -192,12 +189,12 @@ private struct AnalyticsComparisonSheet: View {
             }
             guard key == ticket, !Task.isCancelled else { return }
             clear()
-            message = ccText("Display expired. Run the report again.", "展示已过期，请重新运行报表。")
+            message = L10n.text("Display expired. Run the report again.")
         } catch {
             guard key == ticket, !Task.isCancelled else { return }
             clear()
             message = ExternalServiceState.classify(error)?.message ??
-                ccText("Check access and the connection, then try again.", "请检查权限和连接后重试。")
+                L10n.text("Check access and the connection, then try again.")
         }
     }
 }

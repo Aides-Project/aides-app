@@ -13,9 +13,9 @@ enum MailWidgetCounter: String, CaseIterable {
     var label: String {
         switch self {
         case .snapshot: L10n.text("Unread messages")
-        case .important: ccText("Important (starred or flagged)", "重要邮件（已加星标或旗标）")
-        case .pending: ccText("Pending reply (unread and starred or flagged)", "待回复（已加星标或旗标且未读）")
-        case .today: ccText("Received today in the schedule’s time zone", "按计划时区统计今日收件")
+        case .important: L10n.text("Important (starred or flagged)")
+        case .pending: L10n.text("Pending reply (unread and starred or flagged)")
+        case .today: L10n.text("Received today in the schedule’s time zone")
         }
     }
 
@@ -102,9 +102,9 @@ struct MailAccountPermissions: View {
     private func prerequisite(_ scope: String) -> String? {
         guard needsPermission(scope) else { return nil }
         switch scope {
-        case "mail.send": return ccText("Allow drafts before sending.", "发送前请先允许访问草稿。")
-        case "mail.sync": return ccText("Allow message listing before background refresh.", "后台刷新需要先允许读取邮件列表。")
-        case "mail.local", "mail.cloud": return ccText("Allow mail access in chat before choosing a model.", "请先允许在聊天中访问邮件，再选择模型。")
+        case "mail.send": return L10n.text("Allow drafts before sending.")
+        case "mail.sync": return L10n.text("Allow message listing before background refresh.")
+        case "mail.local", "mail.cloud": return L10n.text("Allow mail access in chat before choosing a model.")
         default: return nil
         }
     }

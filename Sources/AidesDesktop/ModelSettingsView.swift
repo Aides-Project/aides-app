@@ -28,8 +28,7 @@ struct ModelSettingsView: View {
                         Text(L10n.text("Review chat requests before sending them to a cloud model."))
                             .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         if !hasLocalModels {
-                            Text(ccText("Download a local model in Models to turn on cloud request review.",
-                                        "在「模型」中下载本地模型，即可开启云端请求审核。"))
+                            Text(L10n.text("Download a local model in Models to turn on cloud request review."))
                                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         }
                         SettingsConflictNotice(field: $review, label: L10n.text("Local review model"),
@@ -51,11 +50,10 @@ struct ModelSettingsView: View {
                                       placeholder: L10n.text("Choose a local model"))
                             .accessibilityIdentifier("chat-settings-default-model")
                         if !hasLocalModels {
-                            Text(ccText("Download a model above to choose a local default.", "在上方下载模型后，即可选择默认本地模型。"))
+                            Text(L10n.text("Download a model above to choose a local default."))
                                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         } else {
-                            Text(ccText("Only local models are listed. Chats with a model already selected keep their choice.",
-                                        "这里只可选择本地模型。对话已单独选择的模型保持不变。"))
+                            Text(L10n.text("Only local models are listed. Chats with a model already selected keep their choice."))
                                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                         }
                         SettingsConflictNotice(field: $selection, label: L10n.text("Default local chat model"),
@@ -94,7 +92,7 @@ struct ModelSettingsView: View {
                         if saving {
                             ProgressView().controlSize(.small).accessibilityLabel(saveTitle)
                         } else {
-                            Button(ccText("Revert", "还原")) {
+                            Button(L10n.text("Revert")) {
                                 if permissions { review.useLatest() }
                                 else { selection.useLatest(); preference.useLatest() }
                             }
@@ -129,10 +127,10 @@ struct ModelSettingsView: View {
     }
 
     private var saveTitle: String {
-        if permissions { return ccText("Save cloud request review", "保存云端请求审核设置") }
-        if selection.dirty && !preference.dirty { return ccText("Save default model", "保存默认模型") }
-        if !selection.dirty && preference.dirty { return ccText("Save reply preference", "保存回复偏好") }
-        return ccText("Save chat settings", "保存聊天设置")
+        if permissions { return L10n.text("Save cloud request review") }
+        if selection.dirty && !preference.dirty { return L10n.text("Save default model") }
+        if !selection.dirty && preference.dirty { return L10n.text("Save reply preference") }
+        return L10n.text("Save chat settings")
     }
 
     private var hasEdits: Bool {

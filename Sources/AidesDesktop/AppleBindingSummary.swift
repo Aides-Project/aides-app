@@ -9,15 +9,15 @@ enum AppleBindingSummary {
     static func loadFailure(_ error: Error) -> String {
         switch ExternalServiceState.classify(error) {
         case .timedOut:
-            ccText("The workspace took too long to respond. Reload to try again.", "工作区响应超时，请重新加载。")
+            L10n.text("The workspace took too long to respond. Reload to try again.")
         case .offline:
             ExternalServiceState.offline.message
         case .rateLimited:
             ExternalServiceState.rateLimited.message
         case .signInRequired, .insufficientPermissions:
-            ccText("Review this component’s access in Area Settings.", "请在领域设置中核对该组件的访问权限。")
+            L10n.text("Review this component’s access in Area Settings.")
         default:
-            ccText("Couldn’t load this view. Reload or check its source in Area Settings.", "未能加载页面，请重新加载或在领域设置中检查来源。")
+            L10n.text("Couldn’t load this view. Reload or check its source in Area Settings.")
         }
     }
 

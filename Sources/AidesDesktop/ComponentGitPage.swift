@@ -123,7 +123,7 @@ struct GitStatusLine: View {
                 if head.isEmpty {
                     Text(L10n.text("No commits yet")).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } else {
-                    DisclosureGroup(ccText("Current commit", "当前提交")) {
+                    DisclosureGroup(L10n.text("Current commit")) {
                         NativePanelFact("HEAD", head).textSelection(.enabled)
                     }
                 }

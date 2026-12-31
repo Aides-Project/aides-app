@@ -41,16 +41,16 @@ extension SentryTileFocusTests {
         for status in ["ok","partial","empty","rateLimited","offline","forbidden","unavailable"] {
             let data = SentryTileTrendTests.data(status).updating("retryAfter",status == "rateLimited" ? .number(30) : nil)
             let trend = try #require(SentryTileTrend(data,resource:SentryTileTrendTests.resource))
-            for chinese in [false,true] {
+            for language in [AppLanguage.english, .simplifiedChinese] {
                 for scheme in [ColorScheme.light,.dark] {
                     for size in [13,20] {
                         for width in [190,380] {
-                            let view = SentryTileSummary(trend:trend,chinese:chinese).frame(width:CGFloat(width))
+                            let view = SentryTileSummary(trend:trend,language: language).frame(width:CGFloat(width))
                                 .environment(\.desktopTypography,DesktopTypography(ui:size))
                                 .environment(\.colorScheme,scheme)
                             let image = try #require(ImageRenderer(content:view).cgImage)
                             #expect(image.width == width && image.height > 35)
-                            print("Sentry",status,chinese ? "zh-Hans" : "en",scheme,size,image.width,image.height)
+                            print("Sentry",status,language.rawValue,scheme,size,image.width,image.height)
                         }
                     }
                 }

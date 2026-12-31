@@ -7,22 +7,33 @@ import Testing
 @MainActor
 struct ChatTableBlockTests {
     @Test func filteredCountsAgreeWithMatchesAndTotalRows() {
-        func label(_ shown: Int, _ loaded: Int = 4, _ total: Int = 12, chinese: Bool = false) -> String {
-            ChatTableCount.label(shown: shown, loaded: loaded, total: total, filtered: true, chinese: chinese)
+        func label(_ shown: Int, _ loaded: Int = 4, _ total: Int = 12, language: AppLanguage = .english) -> String {
+            ChatTableCount.label(shown: shown, loaded: loaded, total: total, filtered: true, language: language)
         }
         #expect(label(0) == "0 matches\nLoaded the first 4 of 12 rows")
         #expect(label(1) == "1 match\nLoaded the first 4 of 12 rows")
         #expect(label(2) == "2 matches\nLoaded the first 4 of 12 rows")
         #expect(label(1, 1, 1) == "1 of 1 row")
         #expect(label(1, 4, 4) == "1 of 4 rows")
-        #expect(label(1, chinese: true) == "匹配 1 行\n共 12 行，仅载入前 4 行")
+        #expect(label(1, language: .simplifiedChinese) == "匹配 1 行\n共 12 行，仅载入前 4 行")
     }
 
     @Test func partialTablesDistinguishLoadedRowsFromFilteredMatches() {
         for chinese in [false, true] {
-            let value = ChatTableCount.label(shown: 4, loaded: 4, total: 12, filtered: false, chinese: chinese)
+            let value = ChatTableCount.label(shown: 4, loaded: 4, total: 12, filtered: false,
+                                             language: chinese ? .simplifiedChinese : .english)
             #expect(value == (chinese ? "共 12 行，仅载入前 4 行" : "Loaded the first 4 of 12 rows"))
         }
+    }
+
+    @Test func loadingAndExportUseTheTotalAsThePluralAndRetainTheSelectedCount() {
+        #expect(ChatTableCount.label(shown: 0, loaded: 0, total: 1, filtered: false, language: .english)
+                == "0 of 1 row loaded")
+        #expect(ChatTableCount.label(shown: 0, loaded: 0, total: 3, filtered: false, language: .simplifiedChinese)
+                == "共 3 行，尚未载入数据")
+        #expect(ChatTableCount.exporting(1, total: 1, language: .english) == "Exporting 1 of 1 row to CSV.")
+        #expect(ChatTableCount.exporting(1, total: 3, language: .english) == "Exporting 1 of 3 rows to CSV.")
+        #expect(ChatTableCount.exporting(1, total: 3, language: .simplifiedChinese) == "共 3 行，将导出 1 行到 CSV。")
     }
 
     /// Runs in the native window matrix. No real chat, clipboard or file panel.

@@ -35,7 +35,7 @@ struct DashboardGridCards {
     }
 
     func title(_ id: String) -> String {
-        guard let binding = bindings[id] else { return ccText("Widget", "小组件") }
+        guard let binding = bindings[id] else { return L10n.text("Widget") }
         return titles[id] ?? client.entryTitle(binding)
     }
 

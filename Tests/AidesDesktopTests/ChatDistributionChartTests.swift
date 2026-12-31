@@ -101,7 +101,7 @@ extension ChatDistributionChartTests {
             for dark in [false, true] {
                 func pixels(_ selected: Int?) throws -> Data {
                     let context = ChatChartContext(chart: chart, visibleIndices: Array(points.indices),
-                        selection: .constant(selected), zoom: .constant(1), resetID: 0, isExpanded: false, chinese: dark)
+                        selection: .constant(selected), zoom: .constant(1), resetID: 0, isExpanded: false, language: dark ? .simplifiedChinese : .english)
                     let content = ChatDistributionChart(context: context)
                         .frame(width: dark ? 245 : 560)
                         .environment(\.colorScheme, dark ? .dark : .light)

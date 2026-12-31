@@ -40,14 +40,11 @@ enum EditInterruption: Equatable {
         case .planning(let issue):
             L10n.error(issue.rawValue)
         case .unconfirmed:
-            ccText("Delivery is unconfirmed and may count toward usage. Check the target files before sending another request.",
-                   "尚未确认请求是否送达，可能已计入用量。请先核对目标文件，再决定是否另发请求。")
+            L10n.text("Delivery is unconfirmed and may count toward usage. Check the target files before sending another request.")
         case .review:
-            ccText("Check the target files, folder access and sources before sending a new message.",
-                   "请先核对目标文件、文件夹权限和来源，再发送新消息。")
+            L10n.text("Check the target files, folder access and sources before sending a new message.")
         case .interrupted:
-            ccText("Check the target files, model and connection before sending a new message.",
-                   "请先核对目标文件，检查模型和连接，再发送新消息。")
+            L10n.text("Check the target files, model and connection before sending a new message.")
         }
     }
 }

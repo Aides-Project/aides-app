@@ -58,7 +58,7 @@ struct ChatProjectEditActions: View {
                 if gate.busy(scope.key) {
                     if file == nil {
                         ProgressView().controlSize(.small)
-                            .accessibilityLabel(ccText("Checking the result", "正在核对结果"))
+                            .accessibilityLabel(L10n.text("Checking the result"))
                     }
                 } else {
                     controls(scope, options: EditRecoveryOptions(results))
@@ -96,7 +96,7 @@ struct ChatProjectEditActions: View {
             }
             ForEach(Array(results.reviews.enumerated()), id: \.element.id) { index, review in
                 let number = results.reviews.count > 1 ? " \(index + 1)" : ""
-                Button(ccText("Review\(number)…", "复核\(number)…")) {
+                Button(L10n.text("Review\(number)…")) {
                     opened = .init(scope: scope, results: results, review: review)
                 }
                 .desktopLink().accessibilityIdentifier("edit-review-\(review.id)")
@@ -116,20 +116,20 @@ struct ChatProjectEditActions: View {
 
     private func issueTitle(_ options: EditRecoveryOptions) -> String {
         if !options.blocked.isEmpty, !options.undo.isEmpty {
-            return ccText("Can undo \(options.undo.count)…", "可撤销 \(options.undo.count) 项…")
+            return L10n.text("Can undo \(options.undo.count)…")
         }
         if !options.blocked.isEmpty, !options.redo.isEmpty {
-            return ccText("Can redo \(options.redo.count)…", "可重做 \(options.redo.count) 项…")
+            return L10n.text("Can redo \(options.redo.count)…")
         }
-        return ccText("Check results…", "核对结果…")
+        return L10n.text("Check results…")
     }
 
     private func inverse(_ scope: EditActionScope, _ action: ProjectEditDirection,
                          items: [UUID], mixed: Bool = false) -> some View {
         let undo = action == .undo
-        let name = undo ? ccText("Undo", "撤销") : ccText("Redo", "重做")
-        let title = !mixed ? name : undo ? ccText("Undo remaining edits", "撤销剩余修改") :
-            ccText("Redo undone edits", "重做已撤销项")
+        let name = undo ? L10n.text("Undo") : L10n.text("Redo")
+        let title = !mixed ? name : undo ? L10n.text("Undo remaining edits") :
+            L10n.text("Redo undone edits")
         let suffix = file.map { "-\($0.id)" } ?? ""
         let subject = results.editSubject(items, focused: file)
         return Button {

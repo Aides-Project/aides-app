@@ -1,34 +1,44 @@
+import AidesCore
 import Foundation
 import Observation
 import SwiftUI
 
-enum AppLanguage: String, CaseIterable, Identifiable {
-    case system, english = "en", simplifiedChinese = "zh-Hans"
+typealias DesktopLanguageCatalog = InterfaceLanguageCatalog
+
+struct AppLanguage: RawRepresentable, CaseIterable, Hashable, Identifiable, Sendable {
+    #if DEBUG
+    @TaskLocal static var catalog = DesktopLanguageCatalog(root: DesktopResources.root)
+    #else
+    static let catalog = DesktopLanguageCatalog(root: DesktopResources.root)
+    #endif
+
+    static let english = Self(tag: "en")
+    static let simplifiedChinese = Self(tag: "zh-Hans")
+    static var allCases: [Self] { catalog.tags.map(Self.init(tag:)) }
+
+    let rawValue: String
+    private init(tag: String) { rawValue = tag }
+    init?(rawValue: String) {
+        guard Self.catalog.name(rawValue) != nil else { return nil }
+        self.init(tag: rawValue)
+    }
 
     var id: Self { self }
-
-    var label: String { label(in: DesktopLocalization.shared.language) }
-
-    func label(in language: AppLanguage) -> String {
-        switch self {
-        case .system: L10n.systemOption(in: language)
-        case .english: "English"
-        case .simplifiedChinese: "简体中文"
-        }
+    var label: String { Self.catalog.name(rawValue) ?? rawValue }
+    func label(in _: AppLanguage) -> String { label }
+    var resolved: Self { self }
+    var locale: Locale { Locale(components: Locale.Components(identifier: rawValue)) }
+    var layoutDirection: LayoutDirection {
+        locale.language.characterDirection == .rightToLeft ? .rightToLeft : .leftToRight
     }
 
-    var resolved: Self {
-        guard self == .system else { return self }
-        return Self.systemLanguage(from: Locale.preferredLanguages)
-    }
+    static func order(_ preferred: [String]) -> [String] { ComponentLanguage.order(preferred) }
+    static func match(_ preferred: [String]) -> Self { Self(tag: catalog.match(preferred)) }
 
-    /// Keep the app's primary-language policy. Other system preferences are
-    /// not additional fallback languages for installed components.
+    /// Initial setup consults only the primary preference. Subsequent language
+    /// changes are explicit choices on this device, independent of macOS.
     static func systemLanguage(from languages: [String]) -> Self {
-        guard let first = languages.first else { return .english }
-        let preferred = Locale.Language(identifier: first)
-        return preferred.languageCode?.identifier == "zh" && preferred.script?.identifier != "Hant"
-            ? .simplifiedChinese : .english
+        match(Array(languages.prefix(1)))
     }
 }
 
@@ -37,7 +47,7 @@ extension DesktopAppearance {
 
     func label(in language: AppLanguage) -> String {
         switch self {
-        case .system: L10n.systemOption(in: language)
+        case .system: L10n.lookup("System", language: language)
         case .light: L10n.lookup("Light", language: language)
         case .dark: L10n.lookup("Dark", language: language)
         }
@@ -47,30 +57,36 @@ extension DesktopAppearance {
 @Observable
 final class DesktopLocalization: @unchecked Sendable {
     #if DEBUG
-    @TaskLocal static var shared = DesktopLocalization()
+    // AppKit can redraw an existing SwiftUI window outside its initiating
+    // task. Give that isolated test process a single, fresh defaults suite.
+    static let isolatedWindowDomain: String? = ProcessInfo.processInfo.environment["AIDES_LANGUAGE_WINDOWS"] == nil
+        ? nil : "Aides.Test.LanguageWindow." + UUID().uuidString
+    static var isolatedWindowPreferences: UserDefaults? { isolatedWindowDomain.flatMap { UserDefaults(suiteName: $0) } }
+    @TaskLocal static var shared = DesktopLocalization(preferences: isolatedWindowPreferences ?? .standard)
     #else
     static let shared = DesktopLocalization()
     #endif
     private static let preferenceKey = "aides.language"
     private let preferences: UserDefaults
-    private let notifications: NotificationCenter
-    @ObservationIgnored private var localeObserver: NSObjectProtocol?
+    private let initialLanguage: AppLanguage
 
-    init(preferences: UserDefaults = .standard, notifications: NotificationCenter = .default) {
+    init(preferences: UserDefaults = .standard, systemLanguages: [String] = Locale.preferredLanguages) {
         self.preferences = preferences
-        self.notifications = notifications
-        localeObserver = notifications.addObserver(
-            forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self, self.language == .system else { return }
-            // Re-resolve in every open window without replacing any view or
-            // writing a concrete language back over the System preference.
-            self.withMutation(keyPath: \.language) {}
+        initialLanguage = AppLanguage.systemLanguage(from: systemLanguages)
+        guard let stored = preferences.object(forKey: Self.preferenceKey) else { return }
+        if stored as? String == "system" {
+            preferences.set(initialLanguage.rawValue, forKey: Self.preferenceKey)
+        } else if (stored as? String).flatMap(AppLanguage.init(rawValue:)) == nil {
+            preferences.set(AppLanguage.english.rawValue, forKey: Self.preferenceKey)
         }
     }
 
-    deinit {
-        if let localeObserver { notifications.removeObserver(localeObserver) }
+    // Opening the welcome screen or a preview does not commit a preference.
+    // The first successful connection samples the system again. Even choosing
+    // the preselected row explicitly in setup takes priority over that sample.
+    @MainActor func workspaceActivated(systemLanguages: [String] = Locale.preferredLanguages) {
+        guard preferences.object(forKey: Self.preferenceKey) == nil else { return }
+        language = AppLanguage.systemLanguage(from: systemLanguages)
     }
 
     // UserDefaults provides thread-safe reads for native panels and background errors.
@@ -78,7 +94,7 @@ final class DesktopLocalization: @unchecked Sendable {
         get {
             access(keyPath: \.language)
             return preferences.string(forKey: Self.preferenceKey)
-                .flatMap(AppLanguage.init(rawValue:)) ?? .system
+                .flatMap(AppLanguage.init(rawValue:)) ?? initialLanguage
         }
         set {
             withMutation(keyPath: \.language) {
@@ -89,17 +105,19 @@ final class DesktopLocalization: @unchecked Sendable {
 }
 
 enum L10n {
-    fileprivate static func systemOption(in language: AppLanguage) -> String {
-        lookup("System", language: language)
+    static var locale: Locale { DesktopLocalization.shared.language.locale }
+
+    static func text(_ message: LocalizedText, id: String? = nil,
+                     language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        let template = translation(id ?? message.key, language: language) ?? message.key
+        return render(template, values: message.values, language: language)
     }
 
-    static var locale: Locale {
-        let language = DesktopLocalization.shared.language
-        return language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
-    }
-
-    static func text(_ message: LocalizedText) -> String {
-        render(lookup(message.key), values: message.values)
+    static func plural(_ id: String, count: Int, values: [String] = [],
+                       language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        let number = count.formatted(.number.locale(language.locale))
+        guard let template = AppLanguage.catalog.plural(id, count: count, tag: language.rawValue) else { return number }
+        return render(template, values: [number] + values, language: language)
     }
 
     static func lookup(_ key: String) -> String {
@@ -107,89 +125,36 @@ enum L10n {
     }
 
     static func lookup(_ key: String, language: AppLanguage) -> String {
-        guard language.resolved == .simplifiedChinese else { return key }
-        return translation(for: key) ?? key
+        translation(key, language: language) ?? key
     }
 
-    private static func translation(for key: String) -> String? {
-        interface[key] ?? chineseErrors[key]
+    private static func translation(_ key: String, language: AppLanguage) -> String? {
+        AppLanguage.catalog.text(key, tag: language.rawValue) ?? AppLanguage.catalog.error(key, tag: language.rawValue)
     }
 
-    /// Translates app-defined errors from current and older servers. Unrecognized
-    /// provider messages and other data remain available in their original form.
+    /// Only whole, known host messages are translatable. A semantic UI ID is
+    /// not an error just because a provider happened to send the same text.
     static func error(_ message: String, language: AppLanguage = DesktopLocalization.shared.language) -> String {
-        guard language.resolved == .simplifiedChinese else {
-            // Older hosts may refer to controls that are no longer available.
-            switch message {
-            case "Nothing was sent to the cloud. Specify which turns to exclude, or remove previous sources and use only this message.":
-                return "Nothing was sent to the cloud. The host couldn’t verify the chat range. Update the workspace host and try again."
-            case "Remove the prior source or clarify which material to use.":
-                return "Clear the previous source from the draft, then review what you want to send."
-            default: return message
-            }
-        }
-        if let translated = translation(for: message) { return translated }
+        let catalog = AppLanguage.catalog
+        if let translated = catalog.error(message, tag: language.rawValue) { return translated }
+        if catalog.text(message, tag: "en") == message, let text = catalog.text(message, tag: language.rawValue) { return text }
         let range = NSRange(message.startIndex..., in: message)
-        for template in errorTemplates {
-            guard let match = template.pattern.firstMatch(in: message, range: range) else { continue }
+        for template in catalog.patterns {
+            guard let match = template.pattern.firstMatch(in: message, range: range),
+                  let translation = catalog.error(template.key, tag: language.rawValue) else { continue }
             let values = (1..<match.numberOfRanges).map { index in
                 Range(match.range(at: index), in: message).map { String(message[$0]) } ?? ""
             }
-            return render(template.translation, values: values)
+            return render(translation, values: values, language: language)
         }
         return message
     }
 
     private static let placeholder = try! NSRegularExpression(pattern: #"\[\[([1-9][0-9]*)\]\]"#)
 
-    // Discover and load tables from the same desktop resource root. Keep the base
-    // table first and server error templates separate from UI translations.
-    static let interfaceFiles: [String] = {
-        guard let root = DesktopResources.root,
-              let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return ["zh-Hans"] }
-        return ["zh-Hans"] + names
-            .filter { $0.hasSuffix(".zh-Hans.json") && $0 != "Errors.zh-Hans.json" }
-            .sorted()
-            .map { String($0.dropLast(".json".count)) }
-    }()
-
-    private static let interface = interfaceFiles.reduce(into: [String: String]()) { result, file in
-        result.merge(load(file)) { first, _ in first }
-    }
-    private static let chineseErrors = load("Errors.zh-Hans")
-    private static let errorTemplates: [ErrorTemplate] = chineseErrors.keys.sorted {
-        $0.count == $1.count ? $0 < $1 : $0.count > $1.count
-    }.compactMap { key in
-        let parts = placeholder.matches(in: key, range: NSRange(key.startIndex..., in: key))
-        guard !parts.isEmpty, let translation = chineseErrors[key] else { return nil }
-        var source = "\\A"
-        var past = key.startIndex
-        for match in parts {
-            guard let range = Range(match.range, in: key) else { return nil }
-            source += NSRegularExpression.escapedPattern(for: String(key[past..<range.lowerBound])) + "(.+?)"
-            past = range.upperBound
-        }
-        source += NSRegularExpression.escapedPattern(for: String(key[past...])) + "\\z"
-        guard let pattern = try? NSRegularExpression(pattern: source, options: [.dotMatchesLineSeparators]) else {
-            return nil
-        }
-        return ErrorTemplate(pattern: pattern, translation: translation)
-    }
-
-    private struct ErrorTemplate {
-        let pattern: NSRegularExpression
-        let translation: String
-    }
-
-    private static func load(_ name: String) -> [String: String] {
-        guard let file = DesktopResources.root?.appending(component: name + ".json"),
-              (try? FileManager.default.attributesOfItem(atPath: file.path)[.type]) as? FileAttributeType == .typeRegular,
-              let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
-    }
-
-    private static func render(_ template: String, values: [String]) -> String {
+    private static func render(_ template: String, values: [String], language: AppLanguage) -> String {
         guard !values.isEmpty else { return template }
+        let bidi = language.layoutDirection == .rightToLeft
         var result = ""
         var past = template.startIndex
         for match in placeholder.matches(in: template, range: NSRange(template.startIndex..., in: template)) {
@@ -198,7 +163,8 @@ enum L10n {
                   let number = Int(template[numberRange]),
                   values.indices.contains(number - 1) else { continue }
             result += template[past..<placeholderRange.lowerBound]
-            result += values[number - 1]
+            let value = values[number - 1]
+            result += bidi ? "\u{2068}" + value + "\u{2069}" : value
             past = placeholderRange.upperBound
         }
         return result + template[past...]
@@ -248,7 +214,7 @@ struct LanguagePicker: View {
         DesktopPicker(L10n.lookup("Language", language: localization.language), selection: Binding(
             get: { localization.language },
             set: { localization.language = $0 }
-        ), options: Self.options(in: localization.language))
+        ), options: Self.options(in: localization.language), allowsReselection: true)
         .accessibilityIdentifier("settings-language")
     }
 }

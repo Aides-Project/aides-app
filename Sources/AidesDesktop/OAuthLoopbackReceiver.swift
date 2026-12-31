@@ -61,12 +61,17 @@ final class OAuthLoopbackReceiver: Sendable {
         try Task.checkCancellation()
         guard timeout > .zero, timeout <= .seconds(600) else { throw Failure.invalidRequest }
         let session = Session(expiry: .now + timeout)
+        // Freeze the initiating app’s display language before handing off to NIO.
+        // Neither response interpolates anything from the request.
+        let language = DesktopLocalization.shared.language.resolved
+        let success = L10n.text("Return to Aides to continue.", id: "oauth.loopback.continue", language: language)
+        let invalid = L10n.text("Invalid callback.", id: "oauth.loopback.invalid", language: language)
         let server = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.backlog, value: 8)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.configureHTTPServerPipeline(withPipeliningAssistance: false)
-                    try channel.pipeline.syncOperations.addHandler(LoopbackHandler { head in
+                    try channel.pipeline.syncOperations.addHandler(LoopbackHandler(success: success, invalid: invalid) { head in
                         session.accept(head, on: channel)
                     })
                     session.track(channel)
@@ -359,13 +364,19 @@ private final class LoopbackHandler: ChannelInboundHandler {
     private let receive: (HTTPRequestHead) -> Bool
     private var answered = false
 
-    init(receive: @escaping (HTTPRequestHead) -> Bool) { self.receive = receive }
+    private let success, invalid: String
+
+    init(success: String, invalid: String, receive: @escaping (HTTPRequestHead) -> Bool) {
+        self.success = success
+        self.invalid = invalid
+        self.receive = receive
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !answered, case .head(let head) = unwrapInboundIn(data) else { return }
         answered = true
         let accepted = receive(head)
-        let text = accepted ? "Return to Aides to continue. / 请返回 Aides 继续。" : "Invalid callback. / 回调无效。"
+        let text = accepted ? success : invalid
         let headers = HTTPHeaders([
             ("Connection", "close"), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
             ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),

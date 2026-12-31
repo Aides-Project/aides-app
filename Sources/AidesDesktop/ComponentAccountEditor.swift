@@ -579,8 +579,7 @@ struct ComponentAccountEditor: View {
             Button(L10n.text("Keep editing"), role:.cancel) {}.keyboardShortcut(.defaultAction)
             Button(L10n.text("Discard changes"), role:.destructive) { close() }
         } message: {
-            Text(ccText("Your unsaved account details and permissions will be discarded.",
-                        "将放弃尚未保存的账户资料和权限选择。"))
+            Text(L10n.text("Your unsaved account details and permissions will be discarded."))
         }
         .onAppear {
             guard original == nil else { return }
@@ -707,8 +706,7 @@ struct ComponentAccountEditor: View {
                 return L10n.text("Trakt sign-in requires an approved app and a verified link to this Mac. Once available, update Aides on this Mac and the workspace host, then reload account options.")
             }
             if entry.fieldID == "hubspot", status == "missingReview" {
-                return ccText("HubSpot requires an approved sign-in service and reviewed read-only tools. Ask your workspace administrator to check both.",
-                              "HubSpot 需要获准的登录服务和已审核的只读工具，请联系工作区管理员检查两项配置。")
+                return L10n.text("HubSpot requires an approved sign-in service and reviewed read-only tools. Ask your workspace administrator to check both.")
             }
             if status == "missingReview" { return ExternalServiceState.notApproved.message }
             if blockedEndpoint {

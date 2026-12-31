@@ -256,7 +256,7 @@ struct ChatView: View {
                 guard canSendWhole(review), !workspace.isPreview else { throw ChatModelProblem.changed }
                 // OptionsRequest contains the conversation IDs and locale only.
                 return try await workspace.authenticated().post(
-                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+                    ["context", "options"], body: OptionsRequest(chat, locale: DesktopLocalization.shared.language.resolved.rawValue))
             }) { grant in
                 guard wholeReview?.id == review.id else { return }
                 wholeReview = nil
@@ -300,7 +300,7 @@ struct ChatView: View {
             DesktopActionMenu(iconOnly: true) {
                 if chat.archivedAt == nil {
                     if composition == nil, let session = ChatSession(workspace) {
-                        Button(ccText("Chat memory…", "对话记忆…")) {
+                        Button(L10n.text("Chat memory…")) {
                             guard target.current(in: workspace), session == ChatSession(workspace) else { return }
                             editor.save()
                             chatMemory = MemoryOwner(id: .chat(chat.id), session: session, origin: .chat(chat.id))
@@ -455,7 +455,7 @@ struct ChatView: View {
             switch modelPrompt {
             case .setup(let replacing):
                 VStack(spacing: 12) {
-                    Text(replacing ? ccText("The previous model is unavailable", "之前的模型已不可用") :
+                    Text(replacing ? L10n.text("The previous model is unavailable") :
                             L10n.text("Choose how to get started"))
                         .desktopUIFont(.title2, weight: .semibold)
                     ViewThatFits(in: .horizontal) {
@@ -556,7 +556,7 @@ struct ChatView: View {
                 SettingsActions {
                     Text(verbatim: Workspace.expiredSourcesNotice)
                         .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
-                    Button(ccText("Clear old selection", "清除旧选择")) { workspace.clearSources(in: chat.id) }
+                    Button(L10n.text("Clear old selection")) { workspace.clearSources(in: chat.id) }
                         .accessibilityIdentifier("chat-clear-expired-references")
                 }
             } else if workspace.hasChange(in: chat.id) || workspace.turnSelections[chat.id] != nil || sources.mention != nil ||
@@ -600,8 +600,8 @@ struct ChatView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("comparison-whole-reminder")
                 }
-                Button(draft.isEmpty ? ccText("Finish reviewing empty draft", "结束空草稿复核") :
-                        ccText("Keep draft on this Mac", "将草稿留在本机")) {
+                Button(draft.isEmpty ? L10n.text("Finish reviewing empty draft") :
+                        L10n.text("Keep draft on this Mac")) {
                     guard !workspace.isWorking, protection.wrappedValue.active else { return }
                     if !draft.isEmpty { originals.wrappedValue.append(protection.wrappedValue.copy(draft)) }
                     // Putting this comparison aside must not move its
@@ -616,7 +616,7 @@ struct ChatView: View {
                 .disabled(workspace.isWorking || workspace.pendingSubmission(in: chat.id) != nil)
                 .accessibilityIdentifier("comparison-keep-draft")
             } else if idle, homeEdit == nil, draft.isEmpty, draftAttachments.isEmpty, !originals.wrappedValue.isEmpty {
-                Button(ccText("Restore original draft including unsent text", "取回本机原稿（含未发送内容）")) {
+                Button(L10n.text("Restore original draft including unsent text")) {
                     guard draft.isEmpty, pendingReply == nil, !originals.wrappedValue.isEmpty else { return }
                     let restored = originals.wrappedValue.removeLast()
                     protection.wrappedValue.restore(restored)
@@ -647,8 +647,7 @@ struct ChatView: View {
             } else if homeEdit != nil && target == nil {
                 EmptyView()
             } else if protection.wrappedValue.active && !idle {
-                Text(verbatim: ccText("Review this draft after the current reply finishes, or keep it on this Mac to send a different follow-up.",
-                                      "请等当前回复结束后再复核这份草稿，或先留在本机再补充其他内容。"))
+                Text(verbatim: L10n.text("Review this draft after the current reply finishes, or keep it on this Mac to send a different follow-up."))
                     .desktopUIFont(.callout)
                     .accessibilityIdentifier("comparison-await-reply")
             } else if draftNeedsReview && (idle || active != nil) {
@@ -719,7 +718,7 @@ struct ChatView: View {
         let details = model.map { profile in
             let host = ModelHost.label(workspace)
             let provider = workspace.state.billingLabel(for: profile)
-            let via = workspace.isLocalMode ? provider : ccText("\(provider) via \(host)", "\(provider)，经由\(host)")
+            let via = workspace.isLocalMode ? provider : L10n.text("\(provider) via \(host)")
             return [title, profile.model == title ? nil : profile.model,
                     profile.kind.isLocal ? host : via].compactMap { $0 }.joined(separator: "\n")
         }
@@ -739,9 +738,9 @@ struct ChatView: View {
 
     private func changedDestination(_ shown: DraftDestination) -> some View {
         HStack {
-            Text(verbatim: ccText("The task changed while you were drafting.", "起草时任务已变化，请确认发送目标。"))
-            Button(shown.task == nil ? ccText("Use as a new message", "改为新消息") :
-                       ccText("Use the current task", "改为当前任务")) {
+            Text(verbatim: L10n.text("The task changed while you were drafting."))
+            Button(shown.task == nil ? L10n.text("Use as a new message") :
+                       L10n.text("Use the current task")) {
                 guard shown == DraftDestination(pendingReply) else { return }
                 destination.wrappedValue = shown
             }
@@ -764,13 +763,12 @@ struct ChatView: View {
     private func initialMessageNotice(request: UUID, receipt: Message?) -> some View {
         let retain = workspace.retainedComparison(in: chat.id, request: request, matches: draft) && draftAttachments.isEmpty
         let sent = receipt?.text == draft.trimmed && (receipt?.attachments ?? []).isEmpty && draftAttachments.isEmpty
-        let label = retain ? ccText("Keep original on this Mac", "将原稿留在本机") :
-            (sent ? ccText("Clear sent draft", "清除已发送的草稿") : L10n.text("Dismiss check"))
+        let label = retain ? L10n.text("Keep original on this Mac") :
+            (sent ? L10n.text("Clear sent draft") : L10n.text("Dismiss check"))
         return HStack {
             Text(verbatim: receipt == nil
-                ? ccText("Check whether your previous message arrived before sending again.",
-                         "上条消息送达情况不明，请先核对聊天记录。")
-                : ccText("Your previous message was received.", "主机已收到上条消息。"))
+                ? L10n.text("Check whether your previous message arrived before sending again.")
+                : L10n.text("Your previous message was received."))
             Button(label) {
                 if retain {
                     guard draftAttachments.isEmpty,
@@ -925,8 +923,8 @@ struct ChatView: View {
                 .contentShape(.rect)
         }
         .buttonStyle(ChatToolbarButtonStyle())
-        .help(ccText("Attachments, devices and subtasks", "附件、设备与子任务"))
-        .accessibilityLabel(ccText("Attachments, devices and subtasks", "附件、设备与子任务"))
+        .help(L10n.text("Attachments, devices and subtasks"))
+        .accessibilityLabel(L10n.text("Attachments, devices and subtasks"))
         .disabled(workspace.isWorking || isPickingFiles || messageOnly || toolSelected)
         .background { WorkspaceWindowAnchor(owner: attachmentOwner).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityIdentifier("chat-attachments")
@@ -939,7 +937,7 @@ struct ChatView: View {
             ChatTeamReviewSheet(request: request, chat: chat, current: canConfirmTeam(request), load: {
                 guard canConfirmTeam(request) else { throw ChatModelProblem.changed }
                 return try await workspace.authenticated().post(
-                    ["context", "options"], body: OptionsRequest(chat, locale: ccText("en", "zh-Hans")))
+                    ["context", "options"], body: OptionsRequest(chat, locale: DesktopLocalization.shared.language.resolved.rawValue))
             }) { approval in
                 guard teamRequest?.id == request.id else { return }
                 defer { teamRequest = nil }
@@ -959,7 +957,7 @@ struct ChatView: View {
                 }
                 if chat.role == .task && homeEdit == nil && pendingReply == nil {
                     Button { reviewTeam() } label: {
-                        Label(ccText("Read-only subtasks for this message…", "允许本次只读分工…"),
+                        Label(L10n.text("Read-only subtasks for this message…"),
                               systemImage: "person.2")
                     }
                     .desktopLink()
@@ -977,7 +975,7 @@ struct ChatView: View {
                         showsFilesMenu = false
                         projectAccess = access
                     } label: {
-                        Label(ccText("Project file access…", "项目文件权限…"), systemImage: "folder.badge.gearshape")
+                        Label(L10n.text("Project file access…"), systemImage: "folder.badge.gearshape")
                     }.desktopLink()
                         .disabled(ChatSession(workspace) == nil || workspace.isPreview)
                         .accessibilityIdentifier("chat-project-file-access")
@@ -1167,8 +1165,8 @@ struct ChatView: View {
 
     private func recipient(_ model: ModelProfile) -> String {
         model.kind.isLocal ?
-            ccText("Local model on ", "本地模型运行于") + ModelHost.label(workspace) + " " + model.name :
-            ccText("Cloud recipient ", "云端接收方 ") + model.name + "\n" + workspace.state.billingLabel(for: model)
+            L10n.text("Local model on ") + ModelHost.label(workspace) + " " + model.name :
+            L10n.text("Cloud recipient ") + model.name + "\n" + workspace.state.billingLabel(for: model)
     }
 
     private func canConfirmTeam(_ request: ChatTeamRequest) -> Bool {
@@ -1222,9 +1220,7 @@ struct ChatView: View {
             guard approval.version == nil, approval.draft == nil,
                   let target = turnTarget, selection.isolatedComparison,
                   workspace.canUseMessageOnly(in: chat.id, attached: !draftAttachments.isEmpty) else {
-                workspace.error = ccText(
-                    "Compare these materials separately from other sources or actions. Your draft was kept.",
-                    "请将这两份材料与其他来源或操作分开核对。已保留草稿。")
+                workspace.error = L10n.text("Compare these materials separately from other sources or actions. Your draft was kept.")
                 return
             }
             editor.save()
@@ -1265,9 +1261,7 @@ struct ChatView: View {
                   let review = ChatSharedSubagentReview(original: draft, target: target, approval: approval,
                       selection: selection, options: options, recipient: recipient(selectedModel),
                       localHost: workspace.isLocalMode, protection: protection.wrappedValue) else {
-                workspace.error = ccText(
-                    "This full message can’t be shared for subtasks. Your draft was kept. Clear the old selection and review the draft before sending.",
-                    "本条无法按全文分工。已保留草稿，请清除旧选择，核对草稿后再发送。")
+                workspace.error = L10n.text("This full message can’t be shared for subtasks. Your draft was kept. Clear the old selection and review the draft before sending.")
                 return
             }
             editor.save()
@@ -1357,24 +1351,22 @@ private struct RestoredMessageCheck: View {
         }
         return VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: received
-                ? ccText("The host received your previous message. Ending the check keeps your current draft.",
-                         "主机已收到上次发送的消息。结束核对后，当前草稿会保留。")
-                : ccText("Delivery of your previous message is unconfirmed. Checking again won’t resend it. Ending the check won’t recall it. Sending it again could create a duplicate.",
-                         "上次发送的消息是否送达还不确定。重新核对不会重发。结束核对无法撤回已发消息，再发相同内容可能重复。"))
+                ? L10n.text("The host received your previous message. Ending the check keeps your current draft.")
+                : L10n.text("Delivery of your previous message is unconfirmed. Checking again won’t resend it. Ending the check won’t recall it. Sending it again could create a duplicate."))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("chat-submission-status")
             if checked && !received {
-                Text(verbatim: ccText("No receipt found yet.", "暂未查到送达回执。"))
+                Text(verbatim: L10n.text("No receipt found yet."))
                     .foregroundStyle(DesktopWarning())
                     .accessibilityIdentifier("chat-submission-unconfirmed")
             }
             HStack(spacing: 14) {
                 if !received {
-                    let button = Button(ccText("Check Again", "重新核对"), action: recheck)
+                    let button = Button(L10n.text("Check Again", id: "chatView.checkAgain"), action: recheck)
                     recoveryControl(button, enabled: idle && session != nil, action: recheck)
                         .accessibilityIdentifier("chat-submission-recheck")
                 }
-                let button = Button(ccText("End Check", "结束核对"), action: end).desktopLink()
+                let button = Button(L10n.text("End Check"), action: end).desktopLink()
                 recoveryControl(button, enabled: idle, action: end)
                     .accessibilityIdentifier("chat-submission-resolve")
             }
@@ -1501,7 +1493,7 @@ private struct ChatTranscriptMessage: View {
         // Keep the host receipt out of the answer's selectable/copyable text.
         // The result slot is bound by ChatReplyRows to the visible original.
         if !streaming, confirmedNoSubtasks {
-            Text(verbatim: ccText("The host confirmed that no subtasks were started.", "本次未启动子任务（主机已确认）。"))
+            Text(verbatim: L10n.text("The host confirmed that no subtasks were started."))
                 .desktopUIFont(.callout)
                 .foregroundStyle(DesktopSecondary())
                 .fixedSize(horizontal: false, vertical: true)
@@ -1523,7 +1515,7 @@ private struct ChatTranscriptMessage: View {
         }
         .contextMenu {
             if let memory {
-                Button(message.isUser ? ccText("Memory and automatic context…", "记忆与自动上下文…") :
+                Button(message.isUser ? L10n.text("Memory and automatic context…") :
                     L10n.text("Remember…"), action: memory.reviewCurrent)
                 referenceAction
             }
@@ -1634,7 +1626,7 @@ private struct ChatMessageView: View {
             return L10n.lookup(text)
         }
         let project = header[header.index(after: header.startIndex)..<separator.lowerBound]
-        let summary = L10n.text("[\(project)] \(count) file changes")
+        let summary = L10n.plural("chat.project.fileChanges", count: count, values: [String(project)])
         let changes = lines.dropFirst().map { line -> String in
             if line.hasPrefix("Added: ") { return L10n.text("Added: \(line.dropFirst("Added: ".count))") }
             if line.hasPrefix("Changed: ") { return L10n.text("Changed: \(line.dropFirst("Changed: ".count))") }

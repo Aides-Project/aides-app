@@ -9,6 +9,8 @@ struct ChatTimeChart: View {
     private let plot: ChatTimePlot?
     private let instant: DateFormatter
     private let day: DateFormatter
+    private let localInstant: DateFormatter
+    private let localDay: DateFormatter
     @Environment(\.desktopTypography) private var typography
     @Environment(\.desktopPalette) private var palette
     @ViewState private var offset = CGSize.zero
@@ -20,6 +22,8 @@ struct ChatTimeChart: View {
     init(context: ChatChartContext) {
         self.context = context
         plot = ChatTimePlot(chart: context.chart, visibleIndices: context.visibleIndices)
+        // The compact axis abbreviates fixed-position ISO fields. Readouts
+        // use the selected display locale while preserving the chart's zone.
         instant = DateFormatter()
         instant.locale = Locale(identifier: "en_US_POSIX")
         instant.timeZone = plot?.zone
@@ -28,13 +32,21 @@ struct ChatTimeChart: View {
         day.locale = instant.locale
         day.timeZone = TimeZone(secondsFromGMT: 0)
         day.dateFormat = "yyyy-MM-dd"
+        localInstant = DateFormatter()
+        localInstant.locale = context.language.locale
+        localInstant.timeZone = plot?.zone
+        let format = DateFormatter.dateFormat(fromTemplate: "yyyyMMddjmmss", options: 0, locale: context.language.locale)
+        localInstant.dateFormat = (format ?? "yyyy-MM-dd HH:mm:ss") + " XXX"
+        localDay = DateFormatter()
+        localDay.locale = context.language.locale
+        localDay.timeZone = day.timeZone
+        localDay.setLocalizedDateFormatFromTemplate("yyyyMMdd")
     }
 
-    private var chinese: Bool { context.chinese }
+    private var language: AppLanguage { context.language }
     private var font: CGFloat { typography.uiSize }
     private var hint: String {
-        chinese ? "单击或用方向键逐条查看，拖动平移。"
-            : "Click or use the arrow keys to inspect records. Drag to pan."
+        L10n.text("Click or use the arrow keys to inspect records. Drag to pan.", language: language)
     }
 
     var body: some View {
@@ -51,7 +63,7 @@ struct ChatTimeChart: View {
             .onChange(of: context.resetID) { reset() }
             .onChange(of: context.visibleIndices) { reset() }
         } else {
-            Text(chinese ? "无法显示时间，请查看数据。" : "Time unavailable. View the data below.")
+            Text(L10n.text("Time unavailable. View the data below.", language: language))
                 .desktopUIFont(.callout)
         }
     }
@@ -154,8 +166,8 @@ struct ChatTimeChart: View {
 }
 
 private extension ChatTimeChart {
-    func date(_ index: Int) -> String {
-        day.string(from: Date(timeIntervalSinceReferenceDate: Double(index) * 86_400))
+    func date(_ index: Int, display: Bool = false) -> String {
+        (display ? localDay : day).string(from: Date(timeIntervalSinceReferenceDate: Double(index) * 86_400))
     }
 
     func readout(_ plot: ChatTimePlot, grid: Grid?, hovered: Int?, selected: Int?) -> String {
@@ -165,22 +177,24 @@ private extension ChatTimeChart {
             }
             guard let cell else {
                 let n = grid.weeksPerColumn
-                let scope = chinese ? "每列 \(n) 周，按星期取最大值" : "Peak by weekday (\(n) wk/column)"
-                let key = chinese ? "空框为无数据" : "Outline = no data"
-                return "\(scope)\n\(plot.limits.lowerBound) – \(plot.limits.upperBound)\n\(key)"
+                let scope = L10n.text("Peak by weekday (\(n) wk/column)", language: language)
+                let key = L10n.text("Outline = no data", language: language)
+                return "\(scope)\n\(context.number(plot.limits.lowerBound)) – \(context.number(plot.limits.upperBound))\n\(key)"
             }
             let range = grid.range(cell)
-            let period = date(range.lowerBound) + (range.lowerBound == range.upperBound ? "" : " – " + date(range.upperBound))
+            let period = date(range.lowerBound, display: true)
+                + (range.lowerBound == range.upperBound ? "" : " – " + date(range.upperBound, display: true))
             let rows = grid.cells[cell].rows
             guard let peak = grid.cells[cell].peak, let first = rows.first else {
-                return period + (chinese ? "\n无数据" : "\nNo data")
+                return period + "\n" + L10n.text("No data", id: "plot.noData", language: language)
             }
             let row = rows.first { plot.entries[$0].index == selected } ?? first
             let observation = context.chart.points[plot.entries[row].index]
-            let peakText = chinese ? "最大值 \(peak)（\(rows.count) 条）" : "Peak \(peak) (\(rows.count))"
-            let stamp = instant.string(from: plot.entries[row].start)
+            let peakText = L10n.text("Peak \(context.number(peak)) (\(rows.count.formatted(.number.locale(language.locale))))",
+                                     language: language)
+            let stamp = localInstant.string(from: plot.entries[row].start)
             let name = context.pointName(observation.label, series: observation.series)
-            let value = observation.y.map { String($0) }
+            let value = observation.y.map { context.number($0) }
             let reading = [name, value].compactMap { $0 }.joined(separator: " = ")
             let summary = rows.count > 1 ? "\(period)  \(peakText)" : nil
             return [reading, stamp, summary].compactMap { $0 }.joined(separator: "\n")
@@ -188,12 +202,12 @@ private extension ChatTimeChart {
         if let row = hovered ?? plot.entries.firstIndex(where: { $0.index == selected }) {
             let entry = plot.entries[row]
             let point = context.chart.points[entry.index]
-            let finish = point.end == nil ? nil : instant.string(from: entry.end)
-            let times = instant.string(from: entry.start) + (finish.map { " → " + $0 } ?? "")
+            let finish = point.end == nil ? nil : localInstant.string(from: entry.end)
+            let times = localInstant.string(from: entry.start) + (finish.map { " → " + $0 } ?? "")
             return [context.pointName(point.label, series: point.series), times].compactMap { $0 }.joined(separator: "\n")
         }
-        let start = instant.string(from: plot.entries[0].start)
-        let end = instant.string(from: plot.entries.map(\.end).max() ?? plot.start)
+        let start = localInstant.string(from: plot.entries[0].start)
+        let end = localInstant.string(from: plot.entries.map(\.end).max() ?? plot.start)
         return start == end ? start : start + " → " + end
     }
 
@@ -232,7 +246,15 @@ private extension ChatTimeChart {
 
     func heatmap(_ graphics: inout GraphicsContext, plot: ChatTimePlot, grid: Grid, hovered: Int?, selected: Int?) {
         endpoints(&graphics, box: grid.box, start: date(grid.firstMonday), end: date(grid.lastMonday + 6))
-        let days = chinese ? ["一", "二", "三", "四", "五", "六", "日"] : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        let days = [
+            L10n.text("Mon", id: "plot.weekday.mon", language: language),
+            L10n.text("Tue", id: "plot.weekday.tue", language: language),
+            L10n.text("Wed", id: "plot.weekday.wed", language: language),
+            L10n.text("Thu", id: "plot.weekday.thu", language: language),
+            L10n.text("Fri", id: "plot.weekday.fri", language: language),
+            L10n.text("Sat", id: "plot.weekday.sat", language: language),
+            L10n.text("Sun", id: "plot.weekday.sun", language: language)
+        ]
         for i in 0..<7 {
             graphics.draw(label(days[i]), at: CGPoint(x: 0, y: grid.rect(i).midY), anchor: .leading)
         }

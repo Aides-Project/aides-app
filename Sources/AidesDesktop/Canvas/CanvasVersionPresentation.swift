@@ -25,11 +25,11 @@ enum CanvasComparison {
     static func between(_ old: CanvasDocument, _ new: CanvasDocument) -> [String] {
         let a = old.work, b = new.work
         var result = [String]()
-        if a.script != b.script { result.append(canvasLabel("Logic changed", "计算逻辑已修改")) }
+        if a.script != b.script { result.append(L10n.text("Logic changed")) }
         if a.html != b.html || a.css != b.css || a.svg != b.svg || a.drawing != b.drawing || a.scene != b.scene {
-            result.append(canvasLabel("Visuals changed", "布局或图形已修改"))
+            result.append(L10n.text("Visuals changed"))
         }
-        if a.controls != b.controls { result.append(canvasLabel("Controls changed", "控件已修改")) }
+        if a.controls != b.controls { result.append(L10n.text("Controls changed")) }
         let first = old.savedState ?? a.initialState
         let last = new.savedState ?? b.initialState
         for id in Set((a.controls + b.controls).map(\.id)).sorted() where first[id] != last[id] {

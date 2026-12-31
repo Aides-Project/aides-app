@@ -8,36 +8,34 @@ extension ContextScope {
         case .area(let id):
             guard let name = state.areas.first(where: { $0.id == id })?.name,
                   ModelContent.classify(name) != .credential else { return L10n.text("Area") }
-            return ccText("Area “\(name)”", "领域「\(name)」")
+            return L10n.text("Area “\(name)”")
         case .project(let id):
             guard let name = state.projects.first(where: { $0.id == id })?.name,
                   ModelContent.classify(name) != .credential else { return L10n.text("Project") }
-            return ccText("Project “\(name)”", "项目「\(name)」")
+            return L10n.text("Project “\(name)”")
         case .chat(let id):
             guard let chat = state.chats.first(where: { $0.id == id }),
                   ModelContent.classify(chat.title) != .credential else { return L10n.text("Chat") }
-            return ccText("Chat “\(chatTitle(chat))”", "对话「\(chatTitle(chat))」")
+            return L10n.text("Chat “\(chatTitle(chat))”")
         }
     }
 
     var lookupEffect: String {
         let scope = switch self {
-        case .global: ccText("chats in this workspace", "本工作区的聊天")
-        case .area: ccText("chats in this Area", "本领域的聊天")
-        case .project: ccText("chats in this project", "本项目的聊天")
-        case .chat: ccText("this chat", "本聊天")
+        case .global: L10n.text("chats in this workspace")
+        case .area: L10n.text("chats in this Area")
+        case .project: L10n.text("chats in this project")
+        case .chat: L10n.text("this chat")
         }
-        return ccText("Allows on-demand lookup of \(scope) within approved limits. Home can also use related tasks.",
-                      "允许在已授权范围内按需查阅\(scope)。主页也可使用相关任务。")
+        return L10n.text("Allows on-demand lookup of \(scope) within approved limits. Home can also use related tasks.")
     }
 
     var memoryEffect: String {
         switch self {
-        case .global: ccText("Workspace memories can be used across chats.", "工作区记忆可跨对话使用。")
-        case .area: ccText("Area instructions also apply to its projects.", "领域的常驻指令也适用于下属项目。")
-        case .project: ccText("For the same issue, your current request takes priority, then project instructions, then area instructions.",
-                              "同一事项以当前要求为先，其次是项目指令，再是领域指令。")
-        case .chat: ccText("Entries saved here apply only to this chat.", "保存在这里的条目仅适用于本对话。")
+        case .global: L10n.text("Workspace memories can be used across chats.")
+        case .area: L10n.text("Area instructions also apply to its projects.")
+        case .project: L10n.text("For the same issue, your current request takes priority, then project instructions, then area instructions.")
+        case .chat: L10n.text("Entries saved here apply only to this chat.")
         }
     }
 }
@@ -88,7 +86,7 @@ struct MemoryInheritance: View {
 
     var body: some View {
         if let parents = MemoryScopeOptions.parents(of: scope, in: state), !parents.isEmpty {
-            DisclosureGroup(ccText("Other sources in scope", "可用的上级来源"), isExpanded: $expanded) {
+            DisclosureGroup(L10n.text("Other sources in scope"), isExpanded: $expanded) {
                 if expanded {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(parents, id: \.self) { parent in
@@ -101,16 +99,15 @@ struct MemoryInheritance: View {
                                         Text(verbatim: note.value).lineLimit(3)
                                     }
                                     let count = entries.saved.count
-                                    Text(ccText(count == 1 ? "1 saved memory" : "\(count) saved memories", "\(count) 条已保存记忆"))
+                                    Text(L10n.plural("memoryScopePresentation.savedMemories", count: count))
                                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                                 }
-                                Button(ccText("Manage", "管理")) { open(parent) }
-                                    .accessibilityLabel(ccText("Manage \(name)", "管理\(name)"))
+                                Button(L10n.text("Manage")) { open(parent) }
+                                    .accessibilityLabel(L10n.text("Manage \(name)", id: "memoryScopePresentation.manage"))
                                     .accessibilityIdentifier("memory-parent")
                             }
                         }
-                        Text(ccText("Use the buttons above to manage saved memories and standing instructions for each scope.",
-                                    "可在上方管理对应范围的记忆和常驻指令。"))
+                        Text(L10n.text("Use the buttons above to manage saved memories and standing instructions for each scope."))
                             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                             .fixedSize(horizontal: false, vertical: true)
                     }

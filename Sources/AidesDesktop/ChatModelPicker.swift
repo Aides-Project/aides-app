@@ -117,12 +117,10 @@ struct ChatModelCatalog: Equatable {
             var values = [String]()
             if vision { values.append(L10n.lookup("Image input", language: language)) }
             if let context, context > 0 {
-                let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier: language.rawValue)
-                let count = context.formatted(.number.locale(locale))
-                let template = route.method == .chatGPTSubscription
-                    ? L10n.lookup("Estimated usable context of [[1]] tokens", language: language)
-                    : L10n.lookup("[[1]] tokens", language: language)
-                values.append(template.replacingOccurrences(of: "[[1]]", with: count))
+                let capacity = route.method == .chatGPTSubscription
+                    ? L10n.plural("chat.model.estimatedCapacity", count: context, language: language)
+                    : L10n.plural("chat.model.capacity", count: context, language: language)
+                values.append(capacity)
             }
             return values
         }
@@ -169,8 +167,10 @@ struct ChatModelCatalog: Equatable {
             }
         }
         let capabilities = row.capabilities(in: language)
-        if !capabilities.isEmpty {
-            parts.append(capabilities.joined(separator: language.resolved == .simplifiedChinese ? "，" : ", "))
+        if let first = capabilities.first {
+            parts.append(capabilities.dropFirst().reduce(first) { list, value in
+                L10n.text("\(list), \(value)", id: "chat.model.capabilities", language: language)
+            })
         }
         return parts.joined(separator: "\n")
     }

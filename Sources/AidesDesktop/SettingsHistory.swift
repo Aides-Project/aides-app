@@ -176,15 +176,12 @@ struct SettingsHistory {
         case .close, nil: nil
         }
         if destination == source {
-            return ccText("Continuing in “\(source)” will discard your current edits.",
-                          "继续在「\(source)」中操作将放弃当前编辑。")
+            return L10n.text("Continuing in “\(source)” will discard your current edits.")
         }
         if let destination {
-            return ccText("You’ll leave “\(source)” without saving and open “\(destination)”.",
-                          "将放弃「\(source)」中尚未保存的更改，并打开「\(destination)」。")
+            return L10n.text("You’ll leave “\(source)” without saving and open “\(destination)”.")
         }
-        return ccText("Settings will close without saving changes in “\(source)”.",
-                      "将关闭设置，并放弃「\(source)」中尚未保存的更改。")
+        return L10n.text("Settings will close without saving changes in “\(source)”.")
     }
 
     var accountsListTarget: Departure { parentTarget(.accounts) }

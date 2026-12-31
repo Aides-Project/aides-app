@@ -43,16 +43,11 @@ struct WeeklyProjectSave {
 
         var message: String {
             switch self {
-            case .saved: fileLabel("New file verified. See this chat for changes and undo.",
-                                   "新文件已核验。可在本对话查看改动和撤销。")
-            case .review: fileLabel("Review the pending change in this chat before the file can be created.",
-                                    "请回到本对话复核待处理的改动，通过后才会新建文件。")
-            case .conflict: fileLabel("The target changed or the name is in use. Check the folder and filename.",
-                                      "目标已变化或文件名已被占用，请核对文件夹和文件名。")
-            case .blocked: fileLabel("Couldn’t save. Check access to the report and project folder.",
-                                     "未能保存，请检查报告和项目文件夹的访问权限。")
-            case .unknown: fileLabel("The result is unconfirmed. Check this chat and the target Mac before trying again.",
-                                     "结果待核实，请先查看本对话并核对目标设备，避免重复提交。")
+            case .saved: L10n.text("New file verified. See this chat for changes and undo.")
+            case .review: L10n.text("Review the pending change in this chat before the file can be created.")
+            case .conflict: L10n.text("The target changed or the name is in use. Check the folder and filename.")
+            case .blocked: L10n.text("Couldn’t save. Check access to the report and project folder.")
+            case .unknown: L10n.text("The result is unconfirmed. Check this chat and the target Mac before trying again.")
             }
         }
     }
@@ -67,8 +62,8 @@ struct ChatWeeklyProjectSave: View {
 
     var body: some View {
         if let project = context.chat.projectID, let area = context.chat.areaID {
-            Button(preview == nil ? fileLabel("Save original to project…", "原版存入项目…")
-                                  : fileLabel("Save preview to project…", "预览存入项目…"),
+            Button(preview == nil ? L10n.text("Save original to project…")
+                                  : L10n.text("Save preview to project…"),
                    systemImage: "folder.badge.plus") {
                 opened = ProjectEditFolderContext(context.workspace, project: project, area: area, chat: context.chat.id)
             }
@@ -78,7 +73,7 @@ struct ChatWeeklyProjectSave: View {
             .onChange(of: preview?.selection) { opened = nil }
             .sheet(item: $opened) { scope in
                 WeeklyProjectSheet(context: context, scope: scope, preview: preview, download: download,
-                                   suggestedName: title + (preview == nil ? "" : fileLabel(" - Preview", " - 预览")) + ".md")
+                                   suggestedName: title + (preview == nil ? "" : L10n.text(" - Preview")) + ".md")
             }
         }
     }
@@ -114,25 +109,23 @@ private struct WeeklyProjectSheet: View {
 
     var body: some View {
         SourceForm(height: 448) {
-            DesktopSectionHeader(fileLabel("Save to project", "存入项目"))
+            DesktopSectionHeader(L10n.text("Save to project"))
             if current, let project = workspace.project(for: context.chat) {
-                SettingsDetail(fileLabel("Project", "项目"), value: SidebarName.project(project, in: workspace.state.projects))
+                SettingsDetail(L10n.text("Project"), value: SidebarName.project(project, in: workspace.state.projects))
                 if let binding = folder?.binding {
                     SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(binding.target))
-                    SettingsDetail(fileLabel("Folder", "文件夹"), value: binding.folder)
+                    SettingsDetail(L10n.text("Folder"), value: binding.folder)
                 }
                 if let outcome {
-                    SettingsDetail(fileLabel("Filename", "文件名"), value: name)
+                    SettingsDetail(L10n.text("Filename"), value: name)
                     Text(outcome.message).accessibilityIdentifier("chat-weekly-project-result")
                 } else if failed {
-                    Text(fileLabel("Couldn’t verify the destination. Check access and the connection to the target Mac.",
-                                   "无法核实目标，请检查授权及目标设备连接。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Couldn’t verify the destination. Check access and the connection to the target Mac.")).foregroundStyle(DesktopWarning())
                 } else if eligible {
                     destination
                 } else if folder != nil {
-                    Text(fileLabel("Choose an available project folder that allows creating and undoing files.",
-                                   "请选择可用且允许新建和撤销文件的项目文件夹。"))
-                    Button(fileLabel("Manage project file access…", "管理项目文件权限…")) { managing = true }
+                    Text(L10n.text("Choose an available project folder that allows creating and undoing files."))
+                    Button(L10n.text("Manage project file access…")) { managing = true }
                 }
             }
         } actions: {
@@ -144,7 +137,7 @@ private struct WeeklyProjectSheet: View {
                 if let prepared {
                     let request = prepared.request(name: name, id: identifier)
                     let needsReview = folder?.binding?.access.mode == .ask
-                    Button(needsReview ? fileLabel("Submit for review", "提交复核") : fileLabel("Create file", "新建文件")) {
+                    Button(needsReview ? L10n.text("Submit for review") : L10n.text("Create file")) {
                         guard let request, !busy else { return }
                         busy = true
                         Task { await submit(request) }
@@ -153,7 +146,7 @@ private struct WeeklyProjectSheet: View {
                     .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("chat-weekly-project-create")
                 } else if preview != nil {
-                    Button(fileLabel("Prepare preview version", "生成预览版本")) {
+                    Button(L10n.text("Prepare preview version")) {
                         busy = true
                         Task { await prepare() }
                     }
@@ -179,14 +172,13 @@ private struct WeeklyProjectSheet: View {
     }
 
     @ViewBuilder private var destination: some View {
-        TextField("", text: $name).desktopInput(label: fileLabel("Filename", "文件名"))
+        TextField("", text: $name).desktopInput(label: L10n.text("Filename"))
             .accessibilityIdentifier("chat-weekly-project-name").disabled(busy)
         if !validName {
-            Text(fileLabel("Enter a permitted .md filename without a folder path.",
-                           "请输入授权范围内的 .md 文件名，不含目录。")).foregroundStyle(DesktopWarning())
+            Text(L10n.text("Enter a permitted .md filename without a folder path.")).foregroundStyle(DesktopWarning())
         }
         if let report = prepared?.report {
-            SettingsDetail(fileLabel("Report version", "报告版本"), value: String(report.access.reference.revision))
+            SettingsDetail(L10n.text("Report version"), value: String(report.access.reference.revision))
                 .task(id: report.expiresAt) {
                     guard let expiry = report.expiresAt else { return }
                     while expiry > .now {
@@ -196,14 +188,11 @@ private struct WeeklyProjectSheet: View {
                     if !Task.isCancelled, outcome == nil, !busy { failed = true }
                 }
         } else if preview != nil {
-            Text(fileLabel("Prepare a separate workspace version first. This won’t write to the project.",
-                           "先在工作区生成独立版本，此步不会写入项目。"))
+            Text(L10n.text("Prepare a separate workspace version first. This won’t write to the project."))
         }
         Text(folder?.binding?.access.mode == .ask
-             ? fileLabel("Creates a new file only after review in this chat. Existing files are kept.",
-                         "需在本对话中复核后才会新建文件。已有文件会保留。")
-             : fileLabel("Creates a new file without replacing existing files. If review is needed, continue in this chat.",
-                         "仅新建文件，保留已有文件。如需复核，请在本对话继续。"))
+             ? L10n.text("Creates a new file only after review in this chat. Existing files are kept.")
+             : L10n.text("Creates a new file without replacing existing files. If review is needed, continue in this chat."))
             .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
     }
 

@@ -103,14 +103,17 @@ struct DesktopEditableValue<Editor: View>: View {
         self.editor = editor
     }
 
-    private var chinese: Bool { DesktopLocalization.shared.language.resolved == .simplifiedChinese }
+    private let localization = DesktopLocalization.shared
+
     private var action: String {
-        if session == nil { return chinese ? "编辑\(title)" : "Edit \(title)" }
-        return chinese ? "结束编辑\(title)" : "Finish editing \(title)"
+        if session == nil {
+            return L10n.text("Edit \(title)", id: "editor.begin", language: localization.language)
+        }
+        return L10n.text("Finish editing \(title)", id: "editor.end", language: localization.language)
     }
 
     var body: some View {
-        let label = DesktopEditSession.display(value, secure: secure, chinese: chinese)
+        let label = DesktopEditSession.display(value, secure: secure, language: localization.language)
         DesktopValueLayout(editing: session != nil, multiline: (multiline && (!componentSettings || session != nil)) || label.contains(where: \.isNewline),
                            minimumEditorWidth: type.uiSize * 10, componentSettings: componentSettings) {
             Text(verbatim: title)
@@ -235,9 +238,9 @@ final class DesktopEditSession {
         }
     }
 
-    static func display(_ value: String, secure: Bool, chinese: Bool) -> String {
+    static func display(_ value: String, secure: Bool, language: AppLanguage) -> String {
         if value.isEmpty || (!secure && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-            return chinese ? "未设置" : "Not set"
+            return L10n.text("Not set", id: "editor.notSet", language: language)
         }
         return secure ? "••••••••" : value
     }

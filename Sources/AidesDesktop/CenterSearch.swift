@@ -13,13 +13,13 @@ struct CenterSearch: View {
     @ViewState private var request = 0
 
     var body: some View {
-        let label = ccText("Search components", "搜索组件")
+        let label = L10n.text("Search components")
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(palette.secondary.color)
                 .accessibilityHidden(true)
             CenterSearchEditor(text: model.searchText, label: label,
-                               placeholder: width < typography.uiSize * 17 ? ccText("Search", "搜索") : label,
+                               placeholder: width < typography.uiSize * 17 ? L10n.text("Search") : label,
                                request: request,
                                change: model.search, submit: submit, escape: escape)
                 .frame(maxWidth: .infinity)

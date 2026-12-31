@@ -19,7 +19,7 @@ struct EcoPickerPresentationTests {
 
         func content(_ chinese: Bool, _ theme: DesktopTheme, dark: Bool) -> some View {
             let typography = DesktopTypography(ui: dark ? 20 : 13)
-            return JiraScreenEditor(screen: screen, chinese: chinese, account: "Example",
+            return JiraScreenEditor(screen: screen, language: chinese ? .simplifiedChinese : .english, account: "Example",
                                     submit: { _ in Issue.record("Unexpected submission") },
                                     cancel: { Issue.record("Unexpected cancellation") })
                 .font(typography.uiFont(.body))

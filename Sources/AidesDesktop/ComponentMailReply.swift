@@ -184,7 +184,7 @@ struct MailReplyMenu: View {
                     Label(L10n.text("Continue to sending account"),systemImage:"square.and.pencil")
                 }.fixedSize(horizontal:false,vertical:true)
                  .accessibilityIdentifier("component-continue-to-smtp")
-                Text(ccText("Continue editing without sending. Choose the same mailbox and select attachments again.", "继续编辑，不会发送。请选择同一邮箱，并在发件账户中重新选择附件。"))
+                Text(L10n.text("Continue editing without sending. Choose the same mailbox and select attachments again."))
                     .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             }
         }.fixedSize(horizontal:false,vertical:true)
@@ -237,8 +237,8 @@ private struct MailReplySheet: View {
                 }
             } else {
                 Text(!online
-                     ? ccText("Reconnect to the workspace to verify the sending account.", "请重新连接工作区以核实发件账户。")
-                     : ccText("The sending account or its permissions changed. Close this draft and select the account again.", "发件账户或权限已更改。请关闭此草稿，重新选择发件账户。"))
+                     ? L10n.text("Reconnect to the workspace to verify the sending account.")
+                     : L10n.text("The sending account or its permissions changed. Close this draft and select the account again."))
                     .foregroundStyle(ReviewSecondary())
             }
         }.desktopUIFont(.body).privacySensitive().padding(16).reviewSheetSize(width: 760, height: 680)
@@ -249,7 +249,7 @@ private struct MailReplySheet: View {
                                   disabled: confirming || blocked) { close() }
             .confirmationDialog(L10n.text("Close this sending draft? Unsaved edits will be lost."),isPresented:$confirming,
                                 titleVisibility:.visible) {
-                Button(ccText("Discard unsaved edits", "丢弃未保存的编辑"),role:.destructive) { if !blocked { dismiss() } }
+                Button(L10n.text("Discard unsaved edits"),role:.destructive) { if !blocked { dismiss() } }
                 Button(L10n.text("Keep editing"),role:.cancel) {}
             }
     }

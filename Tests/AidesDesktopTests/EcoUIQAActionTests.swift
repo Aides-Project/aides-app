@@ -126,8 +126,8 @@ extension EcoUIQATests {
             var products = [ShopNativeRead]()
             var pipelines = [HubSpotNativeRead]()
             let catalog = ShopNativePanel(access: inventory, selection: nil,
-                fields: store.content["state"] ?? .object([:]), chinese: chinese) { products.append($0) }
-            let contacts = HubSpotNativePanel(access: portal, selection: nil, chinese: chinese) { pipelines.append($0) }
+                fields: store.content["state"] ?? .object([:]), language: store.copy.controlLanguage) { products.append($0) }
+            let contacts = HubSpotNativePanel(access: portal, selection: nil, language: deals.copy.controlLanguage) { pipelines.append($0) }
             try await press(catalog, "shop-products-1", title: chinese ? "商品" : "Products")
             try await press(contacts, "hubspot-pipelines-1", title: chinese ? "读取销售管道" : "Load pipelines")
             let product = try #require(ShopNativeRead.first("products", shop: shop.shop))

@@ -418,8 +418,7 @@ struct HomeResearchSheet: View {
         }
         if review.materials != nil {
             Text(verbatim: review.proposal.delivery != nil
-                 ? ccText("Paired devices with chat access can cancel the task and see the submitted question and report. The report may quote both originals. Parts kept on this Mac are not shared.",
-                          "有权查看此聊天的配对设备可取消任务、查看已发送的问题内容和报告。报告可能引用两条原文。仅留本机的段落不会共享。")
+                 ? L10n.text("Paired devices with chat access can cancel the task and see the submitted question and report. The report may quote both originals. Parts kept on this Mac are not shared.")
                  : L10n.text("Paired devices with access can cancel and see the question and report, including quotes."))
                 .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
                 .fixedSize(horizontal: false, vertical: true)

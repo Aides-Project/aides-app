@@ -63,15 +63,14 @@ struct LocalModelsSettings: View {
         }
         .onChange(of: ModelHost(workspace)) { removal = nil; removalChanged = false }
         .sheet(isPresented: $removalChanged) {
-            WorkspaceInformationSheet(message: ccText(
-                "Model status changed. Check the model before deleting.", "模型状态已变化，请核对后再删除。"))
+            WorkspaceInformationSheet(message: L10n.text("Model status changed. Check the model before deleting."))
         }
         .task(id: ModelHost(workspace)) {
             await library.watch(workspace)
         }
         .confirmationDialog(
             removal?.status == .downloaded ? L10n.text("Delete model weights?")
-                : ccText("Clear this download record?", "清除此下载记录？"),
+                : L10n.text("Clear this download record?"),
             isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
             titleVisibility: .visible,
             presenting: removal
@@ -91,8 +90,7 @@ struct LocalModelsSettings: View {
             if item.status == .downloaded {
                 Text(ModelHost.removal(item, from: host))
             } else {
-                Text(ccText("Clear the download record for \(item.modelName) (\(item.variant.name)) on \(host)?",
-                            "清除\(host)上的 \(item.modelName)（\(item.variant.name)）下载记录？"))
+                Text(L10n.text("Clear the download record for \(item.modelName) (\(item.variant.name)) on \(host)?"))
             }
         }
     }
@@ -117,8 +115,7 @@ struct LocalModelsSettings: View {
                 ModelSettingsError(message: error)
             }
             if !item.references.isEmpty {
-                DisclosureGroup(ccText("In use. Change these selections before deleting.",
-                                       "使用中，请先更改以下选择再删除。")) {
+                DisclosureGroup(L10n.text("In use. Change these selections before deleting.")) {
                     VStack(alignment: .leading, spacing: 5) {
                         ForEach(Array(item.references.enumerated()), id: \.offset) { _, reference in
                             if let title = reference.title, !title.isEmpty {
@@ -146,7 +143,7 @@ struct LocalModelsSettings: View {
             Text("\(item.modelName) (\(item.variant.name))").desktopUIFont(.body)
             Text(item.variant.inputLabel).desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
             if library.refreshError != nil {
-                Text(ccText("Status unknown", "状态待核实")).desktopUIFont(.caption)
+                Text(L10n.text("Status unknown")).desktopUIFont(.caption)
             } else {
                 installationState(item)
                     .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
@@ -161,16 +158,16 @@ struct LocalModelsSettings: View {
         case .downloaded:
             if let profile = item.chatProfile(in: workspace.state.models) {
                 if profile.id == selection.latest {
-                    Label(ccText("Default for chat", "聊天默认模型"), systemImage: "checkmark.circle")
+                    Label(L10n.text("Default for chat"), systemImage: "checkmark.circle")
                 } else if profile.id == selection.value {
-                    Text(ccText("New default, pending save", "新默认模型，待保存"))
+                    Text(L10n.text("New default, pending save"))
                 } else if item.loaded {
                     Label(L10n.text("Loaded"), systemImage: "memorychip")
                 } else {
                     Label(L10n.text("Downloaded"), systemImage: "checkmark.circle")
                 }
             } else {
-                Text(ccText("Downloaded, not yet available in chat", "已下载，聊天中暂不可用"))
+                Text(L10n.text("Downloaded, not yet available in chat"))
             }
         case .downloading: Text(L10n.text("Download in progress"))
         case .failed: Text(L10n.text("Download failed"))
@@ -192,13 +189,13 @@ struct LocalModelsSettings: View {
                         Task { await library.download(item.variant, on: workspace, target: target) }
                     }
                 } else if let profile = item.chatProfile(in: workspace.state.models), profile.id != selection.value {
-                    Button(ccText("Set as default", "设为默认模型")) {
+                    Button(L10n.text("Set as default")) {
                         selection.value = profile.id
                     }
                     .accessibilityIdentifier("local-default-\(item.id)")
                 }
-                Button(item.status == .downloaded ? ccText("Delete weights…", "删除权重…")
-                       : ccText("Clear record…", "清除记录…"), role: .destructive) { removal = item }
+                Button(item.status == .downloaded ? L10n.text("Delete weights…")
+                       : L10n.text("Clear record…"), role: .destructive) { removal = item }
                     .disabled(!item.references.isEmpty || item.chatProfile(in: workspace.state.models).map {
                         $0.id == selection.value || $0.id == selection.latest
                     } == true)
@@ -259,7 +256,7 @@ private struct MLXProfileControls: View {
     }
 
     var body: some View {
-        DisclosureGroup(context.dirty ? ccText("Runtime settings pending save", "运行设置待保存") : L10n.text("Runtime settings")) {
+        DisclosureGroup(context.dirty ? L10n.text("Runtime settings pending save") : L10n.text("Runtime settings")) {
             VStack(alignment: .leading, spacing: 8) {
                 let defaultLabel = contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext))
                 DesktopPicker(L10n.text("Context length (tokens)"), selection: $context.value,
@@ -272,10 +269,10 @@ private struct MLXProfileControls: View {
                     summary: context.latest.map(contextLabel) ?? contextLabel(LocalModelVariant.defaultContextLength(maximum: maximumContext)))
                 if context.dirty {
                     SettingsActions {
-                        Button(ccText("Save context length", "保存上下文长度"), action: save)
+                        Button(L10n.text("Save context length"), action: save)
                             .buttonStyle(.desktopFlatProminent)
                             .disabled(!canSave)
-                        Button(ccText("Revert", "还原")) { context.useLatest() }
+                        Button(L10n.text("Revert")) { context.useLatest() }
                     }
                 }
             }

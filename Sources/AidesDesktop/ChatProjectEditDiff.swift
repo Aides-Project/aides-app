@@ -42,11 +42,11 @@ struct ChatProjectEditDiff: View {
                         rows(page)
                     }
                 } else if failed {
-                    Button(ccText("Can’t verify these changes. Check again", "暂时无法核实差异，重新核对")) {
+                    Button(L10n.text("Can’t verify these changes. Check again")) {
                         refresh()
                     }.desktopLink()
                 } else {
-                    ProgressView().controlSize(.small).accessibilityLabel(ccText("Reading changes", "正在读取更改"))
+                    ProgressView().controlSize(.small).accessibilityLabel(L10n.text("Reading changes"))
                 }
             }
         }
@@ -87,7 +87,7 @@ struct ChatProjectEditDiff: View {
                     pagination(page)
                     ScrollView { rows(page) }.id(cursor.start)
                 } else if failed {
-                    Button(ccText("Check again", "重新核对")) { wide = false; refresh() }
+                    Button(L10n.text("Check again", id: "chatProjectEditActionSheet.checkAgain")) { wide = false; refresh() }
                 } else {
                     ProgressView()
                 }
@@ -111,7 +111,7 @@ struct ChatProjectEditDiff: View {
         Button {
             wide = true
         } label: {
-            Label(ccText("Wider view", "宽阅读"), systemImage: "arrow.up.left.and.arrow.down.right")
+            Label(L10n.text("Wider view"), systemImage: "arrow.up.left.and.arrow.down.right")
         }
         .desktopLink()
         .focused($wideFocus)
@@ -126,11 +126,11 @@ struct ChatProjectEditDiff: View {
         return HStack(spacing: 8) {
             if back || next {
                 Button { cursor.back() } label: {
-                    Label(ccText("Previous section", "上一区段"), systemImage: "chevron.left")
+                    Label(L10n.text("Previous section"), systemImage: "chevron.left")
                 }.labelStyle(.iconOnly).disabled(!back).accessibilityIdentifier("edit-previous")
-                Text(verbatim: ccText("From line \(first)", "从第 \(first) 行起")).monospacedDigit()
+                Text(verbatim: L10n.text("From line \(first)")).monospacedDigit()
                 Button { cursor.advance(page) } label: {
-                    Label(ccText("Next section", "下一区段"), systemImage: "chevron.right")
+                    Label(L10n.text("Next section"), systemImage: "chevron.right")
                 }.labelStyle(.iconOnly).disabled(!next).accessibilityIdentifier("edit-next")
             }
         }
@@ -142,7 +142,7 @@ struct ChatProjectEditDiff: View {
         let columns = max(2, String(slice.flatMap { [$0.new, $0.old].compactMap { $0 } }.max() ?? 0).count)
         return VStack(alignment: .leading, spacing: 0) {
             if slice.isEmpty {
-                Text(ccText("No text lines", "没有文本行")).padding(.horizontal, 14)
+                Text(L10n.text("No text lines")).padding(.horizontal, 14)
             }
             ForEach(slice) { row in
                 EditLineView(row: row, digits: columns)
@@ -162,16 +162,16 @@ private struct EditLineView: View {
     private var ending: String {
         switch row.ending {
         case "LF", "more": ""
-        case "": ccText("  No final newline", "  末尾无换行")
+        case "": L10n.text("  No final newline")
         default: "  " + row.ending
         }
     }
     private var spoken: String {
-        let label = row.continued ? ccText("Continued", "续行") : [
-            row.old.map { ccText("Old line \($0)", "旧第 \($0) 行") },
-            row.new.map { ccText("New line \($0)", "新第 \($0) 行") }
+        let label = row.continued ? L10n.text("Continued") : [
+            row.old.map { L10n.text("Old line \($0)") },
+            row.new.map { L10n.text("New line \($0)") }
         ].compactMap { $0 }.joined(separator: " ")
-        let change = row.old == nil ? ccText("Added", "新增") : row.new == nil ? ccText("Removed", "删除") : ""
+        let change = row.old == nil ? L10n.text("Added", id: "chatProjectEditDiff.added") : row.new == nil ? L10n.text("Removed", id: "chatProjectEditDiff.removed") : ""
         return [label, change, row.text, ending].joined(separator: " ")
     }
 

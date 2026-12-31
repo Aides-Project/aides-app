@@ -38,7 +38,7 @@ struct ChatFileBlock: View {
                         }
                         Spacer(minLength: 0)
                         if !context.isExpanded {
-                            Button(requested ? fileLabel("Collapse", "收起") : previewTitle(loaded),
+                            Button(requested ? L10n.text("Collapse") : previewTitle(loaded),
                                    systemImage: requested ? "chevron.up" : "chevron.down") {
                                 requested.toggle()
                                 if !requested { preview = false }
@@ -65,14 +65,13 @@ struct ChatFileBlock: View {
                     }
                 } else if failed {
                     context.fallback
-                    Text(fileLabel("Cannot open this file. Check the connection and access. The file may have expired or its format may be unsupported.",
-                                   "无法打开此文件。请检查连接和访问权限，文件可能已过期或格式不受支持。"))
+                    Text(L10n.text("Cannot open this file. Check the connection and access. The file may have expired or its format may be unsupported."))
                         .foregroundStyle(.secondary)
                     Button(L10n.text("Retry")) { attempt += 1 }.buttonStyle(.desktopFlat)
                 } else {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text(fileLabel("Checking file access…", "正在核验文件权限…"))
+                        Text(L10n.text("Checking file access…"))
                     }
                     .frame(minHeight: 48)
                 }
@@ -99,11 +98,11 @@ struct ChatFileBlock: View {
     }
 
     private func previewTitle(_ file: Loaded) -> String {
-        file.report == nil ? fileLabel("Preview", "预览") : fileLabel("Preview original", "预览原版")
+        file.report == nil ? L10n.text("Preview") : L10n.text("Preview original")
     }
 
     @ViewBuilder private func actions(_ file: Loaded) -> some View {
-        let title = file.report == nil ? fileLabel("Open in reader", "在阅读器中打开") : fileLabel("Read original", "阅读原版")
+        let title = file.report == nil ? L10n.text("Open in reader") : L10n.text("Read original")
         Button(title, systemImage: "macwindow") { reader = true }
             .accessibilityIdentifier("chat-file-reader")
         ChatArtifactSaveButton(context: context, format: file.format, sha256: file.sha256,
@@ -137,14 +136,14 @@ struct ChatFileBlock: View {
         let source: String
         if context.message.role == .user {
             if file.format == .text && file.document.name.lowercased().hasSuffix(".pdf") {
-                source = fileLabel("Text from PDF attachment", "PDF 附件的文字快照")
+                source = L10n.text("Text from PDF attachment")
             } else {
-                source = fileLabel("Attachment snapshot", "附件快照")
+                source = L10n.text("Attachment snapshot")
             }
         } else if file.report != nil, let revision = context.block.artifact?.revision {
-            source = fileLabel("Version \(revision)", "版本 \(revision)")
+            source = L10n.text("Version \(revision)")
         } else {
-            source = fileLabel("Workspace result", "工作区结果")
+            source = L10n.text("Workspace result")
         }
         return source
     }
@@ -171,7 +170,7 @@ struct ChatFileBlock: View {
                 name = attachment.name
             } else { name = nil }
             let report = ChatWeeklyReportFile(bytes, block: context.block, isAssistant: context.message.role == .assistant)
-            let title = report?.title ?? (bytes.format == .csv ? fileLabel("Data", "数据") : "Aides")
+            let title = report?.title ?? (bytes.format == .csv ? L10n.text("Data", id: "chatArtifactSaveButton.data") : "Aides")
             let document = try await ChatDocument.from(bytes, attachment: name, title: title)
             try Task.checkCancellation()
             guard context.isCurrent else { return }
@@ -189,7 +188,7 @@ private struct DocumentDetails: View {
     var body: some View {
         SettingsActions {
             Text(verbatim: source)
-            Text(verbatim: document.type == "MD" ? fileLabel("Markdown document", "Markdown 文档") : document.type)
+            Text(verbatim: document.type == "MD" ? L10n.text("Markdown document") : document.type)
             Text(verbatim: Int64(document.size).formatted(.byteCount(style: .file).locale(L10n.locale)))
         }
         .desktopUIFont(.caption)
@@ -256,7 +255,7 @@ struct ChatLocalDocumentButton: View {
             close()
             Task { await choose(in: parent) }
         } label: {
-            Label(fileLabel("Preview a local document…", "预览本机文档…"), systemImage: "doc.text.magnifyingglass")
+            Label(L10n.text("Preview a local document…"), systemImage: "doc.text.magnifyingglass")
         }
         .desktopLink()
         .accessibilityIdentifier("chat-document-local")
@@ -274,8 +273,7 @@ struct ChatLocalDocumentButton: View {
         picker.allowedContentTypes = ["pdf", "docx", "xlsx", "pptx", "md", "markdown", "txt", "json", "csv"].compactMap {
             UTType(filenameExtension: $0)
         }
-        picker.message = fileLabel("Only on this Mac. Nothing is attached, sent to the workspace or shared with a model.",
-                                   "仅在本机查看。不会作为附件发送，不会传给工作区或模型。")
+        picker.message = L10n.text("Only on this Mac. Nothing is attached, sent to the workspace or shared with a model.")
         guard await picker.beginSheetModal(for: parent) == .OK, owner.window === parent,
               parent.isVisible, picker.urls.count == 1,
               let url = picker.url else { return }
@@ -288,9 +286,8 @@ struct ChatLocalDocumentButton: View {
         } catch {
             guard owner.window === parent else { return }
             await SourcePanel.showInformation(
-                fileLabel("Cannot preview this file.", "无法预览此文件。"),
-                detail: fileLabel("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB.",
-                                  "请选择 8 MiB 以内的普通 PDF 或 Office 文件，或 2 MiB 以内的 UTF-8 文本文件。"),
+                L10n.text("Cannot preview this file."),
+                detail: L10n.text("Choose a regular PDF or Office file up to 8 MiB, or a UTF-8 text file up to 2 MiB."),
                 in: parent)
         }
     }
@@ -301,11 +298,11 @@ struct ChatLocalDocumentButton: View {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: limit),
                             styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         panel.minSize = NSSize(width: min(300, limit.width), height: min(260, limit.height))
-        panel.title = fileLabel("Local preview", "本机预览")
+        panel.title = L10n.text("Local preview")
         await SourcePanel.presentReadOnly(panel, in: parent) { close in
             VStack(alignment: .leading, spacing: 12) {
                 ReadingHeader(title: document.name, symbol: "doc.text", identifier: "chat-document", close: close)
-                DocumentDetails(document: document, source: fileLabel("Only on this Mac", "仅本机"))
+                DocumentDetails(document: document, source: L10n.text("Only on this Mac"))
                 ChatDocumentPreview(document: document)
             }
             .padding(16)

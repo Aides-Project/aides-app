@@ -138,7 +138,7 @@ struct WeatherReadings: View {
                 Text(verbatim: data.text("timeZone"))
                 Text(verbatim: label("updated") + " " + timestamp(data,"updatedAt"))
                 if !widget {
-                    DisclosureGroup(ccText("Forecast timing", "预报时效")) {
+                    DisclosureGroup(L10n.text("Forecast timing")) {
                         Text(verbatim: label("checked") + " " + timestamp(data,"fetchedAt"))
                         Text(verbatim: label("expires") + " " + timestamp(data,"expiresAt"))
                     }

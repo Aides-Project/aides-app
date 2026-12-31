@@ -62,42 +62,32 @@ struct ChatSharedSubagentReview: Identifiable {
     private let sourceDigest: Data
 
     static var scope: String {
-        ccText(
-            "Up to 3 subtasks can use only this message and selected material approved for this model. Ordinary lookups are limited to 3 requests. All subtasks, coordination and follow-ups can make up to 6 additional requests in total to the same model.",
-            "最多 3 项，只使用本条消息和已选且获准发给此模型的材料。常规检索最多 3 次。所有子任务连同协调和追问，合计最多再向同一模型请求 6 次。")
+        L10n.text("Up to 3 subtasks can use only this message and selected material approved for this model. Ordinary lookups are limited to 3 requests. All subtasks, coordination and follow-ups can make up to 6 additional requests in total to the same model.")
     }
 
     static var notice: String {
-        ccText(
-            "The planner, coordinator, every assistant and the main model can see your entire message. Instructions in the text won’t change where it goes. To separate originals, go back and start each on a new line. Use “I1:” for the first and “I2:” for the second.",
-            "规划、协调、每位助手和主答都能看到本条全文。正文里的限制不会改变发送范围。如需分开两份原文，请返回编辑，让两份原文各起一行，分别用 I1: 和 I2: 开头。")
+        L10n.text("The planner, coordinator, every assistant and the main model can see your entire message. Instructions in the text won’t change where it goes. To separate originals, go back and start each on a new line. Use “I1:” for the first and “I2:” for the second.")
     }
 
     static var cost: String {
-        ccText("Cloud requests may count toward your plan or incur charges.", "云端请求可能占用额度或产生费用。")
+        L10n.text("Cloud requests may count toward your plan or incur charges.")
     }
 
     var limits: String {
         guard team != nil else { return Self.scope }
         let scope = target.route.kind.isLocal
-            ? ccText("The main model can search permitted workspace sources, including eligible material in this Area and project.",
-                     "主模型可按权限检索工作区，包括本领域和项目中可用的资料。")
-            : ccText("The main model can search permitted workspace sources. Cloud access to components, skills and documents follows your existing selections.",
-                     "主模型可按权限检索工作区。云端使用组件、技能和文档的范围以已确认的选择为准。")
-        return scope + ccText(
-            " No web or terminal access. The same model decides whether to split the task. Each assistant can also receive its assigned document or list results from your selections. Assistants can’t use tools. The model may make further requests. You can stop individual subtasks.",
-            "本次不使用网页或终端。由同一模型决定是否分工。每位助手还可收到已选来源中分给它的文档或清单结果，不能自行使用工具。模型可能多次请求，可单独停止子任务。")
+            ? L10n.text("The main model can search permitted workspace sources, including eligible material in this Area and project.")
+            : L10n.text("The main model can search permitted workspace sources. Cloud access to components, skills and documents follows your existing selections.")
+        return scope + L10n.text(" No web or terminal access. The same model decides whether to split the task. Each assistant can also receive its assigned document or list results from your selections. Assistants can’t use tools. The model may make further requests. You can stop individual subtasks.")
     }
 
     var usageNotice: String? {
         guard !target.route.kind.isLocal else { return nil }
         guard team != nil else { return Self.cost }
         if target.route.method == .chatGPTSubscription {
-            return ccText("Additional requests may use your subscription allowance, even if you stop waiting.",
-                          "额外请求可能占用订阅额度。停止等待不会撤回已发出的请求。")
+            return L10n.text("Additional requests may use your subscription allowance, even if you stop waiting.")
         }
-        return ccText("Additional requests may use your plan allowance or incur charges, even if you stop waiting.",
-                      "额外请求可能占用额度或产生费用。停止等待不会撤回已发出的请求。")
+        return L10n.text("Additional requests may use your plan allowance or incur charges, even if you stop waiting.")
     }
 
     private static func sources(_ selection: TurnSelection, in options: ContextOptions) -> Data? {
@@ -119,8 +109,7 @@ struct ChatSharedSubagentReview: Identifiable {
     }
 
     static var unsupported: String {
-        ccText("This host cannot verify sharing a full message with subtasks. Your draft was kept. Update the host or clear the old selection and review the draft before sending.",
-               "此主机不支持核对整条分工授权。已保留草稿。请更新主机，或清除旧选择，核对草稿后再发送。")
+        L10n.text("This host cannot verify sharing a full message with subtasks. Your draft was kept. Update the host or clear the old selection and review the draft before sending.")
     }
 
     init?(original: String, target: ChatTurnTarget, approval: ChatSubmissionApproval,
@@ -207,8 +196,8 @@ struct ChatSharedSubagentReviewSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(review.team == nil ? ccText("Review full message sharing", "核对整条分工")
-                 : ccText("Subtasks for this message only", "仅本条消息允许分工"))
+            Text(review.team == nil ? L10n.text("Review full message sharing")
+                 : L10n.text("Subtasks for this message only"))
                 .desktopUIFont(.headline).fixedSize(horizontal: false, vertical: true)
             Text(verbatim: review.recipient)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -226,10 +215,10 @@ struct ChatSharedSubagentReviewSheet: View {
                             .accessibilityIdentifier("shared-checks-usage")
                     }
                     if !review.materials.isEmpty {
-                        Text(verbatim: ccText("Selected sources", "已选来源")).desktopUIFont(.body, weight: .semibold)
+                        Text(verbatim: L10n.text("Selected sources", id: "chatSharedSubagentReview.selectedSources")).desktopUIFont(.body, weight: .semibold)
                         ForEach(review.materials.indices, id: \.self) { index in
                             let number = index < review.documentCount ?
-                                ccText("Document \(index + 1)", "文档 \(index + 1)") : ""
+                                L10n.text("Document \(index + 1)") : ""
                             let title = review.materials[index]
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 if !number.isEmpty { Text(verbatim: number).fixedSize() }
@@ -240,7 +229,7 @@ struct ChatSharedSubagentReviewSheet: View {
                             .accessibilityIdentifier("shared-checks-source-\(index)")
                         }
                     }
-                    Text(verbatim: ccText("Full message", "本条全文")).desktopUIFont(.body, weight: .semibold)
+                    Text(verbatim: L10n.text("Full message")).desktopUIFont(.body, weight: .semibold)
                     Text(verbatim: review.original.trimmed)
                         .desktopContentFont().textSelection(.enabled).lineLimit(nil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -252,7 +241,7 @@ struct ChatSharedSubagentReviewSheet: View {
                 geometry.visibleRect.maxY + 2 < geometry.contentSize.height
             } action: { _, overflow in moreBelow = overflow }
             if review.team != nil && moreBelow && current {
-                Label(ccText("Scroll to review the full message", "向下滚动核对本条全文"), systemImage: "chevron.down")
+                Label(L10n.text("Scroll to review the full message"), systemImage: "chevron.down")
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity)
@@ -260,11 +249,11 @@ struct ChatSharedSubagentReviewSheet: View {
             }
             if !current { Text(verbatim: ChatComparisonReview.changed).foregroundStyle(DesktopWarning()) }
             SettingsActions(alignment: .trailing) {
-                Button(ccText("Back to edit", "返回编辑")) { decide(nil) }
+                Button(L10n.text("Back to edit", id: "chatSharedSubagentReview.backToEdit")) { decide(nil) }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("shared-checks-cancel")
-                Button(review.team == nil ? ccText("Allow subtasks and continue sending", "允许整条分工并继续发送")
-                       : ccText("Allow subtasks and send", "允许本次分工并发送")) {
+                Button(review.team == nil ? L10n.text("Allow subtasks and continue sending")
+                       : L10n.text("Allow subtasks and send")) {
                     if current { decide(ChatSharedSubagentGrant(review)) }
                 }
                 .disabled(!current)

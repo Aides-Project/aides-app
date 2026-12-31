@@ -88,7 +88,7 @@ struct AppleMapSurface: View {
                     .formatted(.measurement(width:.abbreviated,usage:.road))
                 let duration = Duration.seconds(seconds).formatted(.units(allowed:[.hours,.minutes,.seconds],width:.abbreviated,maximumUnitCount:2))
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(ccText("Estimated route", "预计路线"), systemImage: "clock").desktopUIFont(.body, weight: .medium)
+                    Label(L10n.text("Estimated route"), systemImage: "clock").desktopUIFont(.body, weight: .medium)
                     Text(verbatim: distance).monospacedDigit()
                     Text(verbatim: duration).monospacedDigit()
                 }.accessibilityElement(children: .combine)

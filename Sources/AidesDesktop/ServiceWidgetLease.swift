@@ -42,14 +42,11 @@ struct ServiceWidgetLease: Equatable {
             switch self {
             case .hidden: ""
             case .offline: ExternalServiceState.offline.message
-            case .device: ccText("This Mac is not ready. Check Devices in Settings.", "这台 Mac 尚未就绪，请在设置中检查设备。")
-            case .verification: ccText("Could not verify access. Review this widget in Area Settings.",
-                                       "无法核实访问权限，请在领域设置中检查此小组件。")
+            case .device: L10n.text("This Mac is not ready. Check Devices in Settings.")
+            case .verification: L10n.text("Could not verify access. Review this widget in Area Settings.")
             case .legacyRestriction: ComponentClient.hostUpdateHint
-            case .expired: ccText("Widget access expired. Review the source in Area Settings.",
-                                  "小组件访问授权已到期，请在领域设置中检查来源。")
-            case .denied: ccText("This source does not allow display. Review permissions in Area Settings.",
-                                 "此来源未允许展示，请在领域设置中检查权限。")
+            case .expired: L10n.text("Widget access expired. Review the source in Area Settings.")
+            case .denied: L10n.text("This source does not allow display. Review permissions in Area Settings.")
             case .account(let issue): issue.message
             }
         }

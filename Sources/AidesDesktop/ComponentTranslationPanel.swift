@@ -439,7 +439,7 @@ struct ComponentTranslationForm: View {
             DisclosureGroup(label("tokens")) {
                 ForEach(result.usage.indices, id: \.self) { i in
                     let usage = result.usage[i]
-                    let counts = usage.map { ccText("Input \($0.0), output \($0.1)", "输入 \($0.0)，输出 \($0.1)") }
+                    let counts = usage.map { L10n.text("Input \($0.0), output \($0.1)") }
                     Text(verbatim: "\(i+1). " + (counts ?? label("unknown")))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }

@@ -56,6 +56,23 @@ struct MermaidDiagramTests {
         #expect(chain.direction == .right)
     }
 
+    @MainActor @Test func spokenLinksTranslateRelationsWithoutTranslatingNodeText() throws {
+        let simple = try MermaidDiagram.parse("graph LR; A[Source] --> B[Zoom in] --> C[100%]")
+        #expect(ChatMermaidView.accessibleDiagram(simple, language: .simplifiedChinese)
+                == "流程图\nSource，然后Zoom in，然后100%")
+        #expect(ChatMermaidView.accessibleDiagram(simple, language: .english)
+                == "Flowchart\nSource then Zoom in then 100%")
+        let graph = try MermaidDiagram.parse("architecture\nservice a[Desktop]\nservice b[Server]\na:R <--> L:b")
+        #expect(ChatMermaidView.accessibleDiagram(graph, language: .english)
+                .hasSuffix("Desktop connects both ways to Server"))
+        #expect(ChatMermaidView.accessibleDiagram(graph, language: .simplifiedChinese)
+                .hasSuffix("Desktop 双向连接 Server"))
+        let sequence = try MermaidDiagram.parse(Self.sequence)
+        let localized = ChatMermaidView.accessibleDiagram(sequence, language: .simplifiedChinese)
+        #expect(localized.contains("工作区，App Server"))
+        #expect(localized.contains("loop 每个允许读取的分区\nApp Server 指向 只读存储 请求"))
+    }
+
     @Test func sequencePreservesOrderAndSelfCalls() throws {
         let diagram = try MermaidDiagram.parse(Self.sequence)
         #expect(diagram.kind == .sequence)

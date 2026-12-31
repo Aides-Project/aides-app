@@ -70,11 +70,11 @@ private struct JUnitSummary: View {
 
     private var counts: some View {
         SettingsActions {
-            Label(localImport ? ccText("Local report", "本机报告") : ccText("Test results", "测试结果"),
+            Label(localImport ? L10n.text("Local report") : L10n.text("Test results"),
                   systemImage: "checklist")
-            Text(ccText("Passed \(report.passed)", "通过 \(report.passed)"))
-            Text(ccText("Failed \(report.failed)", "失败 \(report.failed)"))
-            Text(ccText("Skipped \(report.skipped)", "跳过 \(report.skipped)"))
+            Text(L10n.text("Passed \(report.passed)"))
+            Text(L10n.text("Failed \(report.failed)"))
+            Text(L10n.text("Skipped \(report.skipped)"))
         }
         .desktopUIFont(.body, weight: .medium, monospacedDigit: true)
         .accessibilityElement(children: .combine)
@@ -115,8 +115,8 @@ private struct JUnitCaseList: View {
         VStack(alignment: .leading, spacing: 8) {
             if let items {
                 if report.failed > 0 && report.failed < items.count {
-                    Button(failuresOnly ? ccText("Show all cases", "显示全部用例") :
-                            ccText("Show failures only", "只看失败用例")) {
+                    Button(failuresOnly ? L10n.text("Show all cases") :
+                            L10n.text("Show failures only")) {
                         failuresOnly.toggle()
                         start = 0
                     }.desktopLink()
@@ -124,11 +124,10 @@ private struct JUnitCaseList: View {
                 let rows = failuresOnly ? items.filter { $0.outcome == .failed || $0.outcome == .error } : items
                 page(rows)
             } else if unavailable {
-                Text(ccText("Case details couldn’t be verified. Check access or reopen the results.",
-                            "无法核验用例明细，请检查权限或重新展开结果。"))
+                Text(L10n.text("Case details couldn’t be verified. Check access or reopen the results."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
             } else if !localImport && loadCases == nil {
-                Text(ccText("Only summary data is available for this report.", "这份报告仅有摘要。"))
+                Text(L10n.text("Only summary data is available for this report."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
                 ForEach(report.failures.prefix(start + pageSize)) { failure in
                     caseRow(failure.id, name: nil, outcome: failure.isError ? .error : .failed,
@@ -142,7 +141,7 @@ private struct JUnitCaseList: View {
                 }
             } else {
                 ProgressView().controlSize(.small)
-                    .accessibilityLabel(ccText("Loading test cases", "正在读取用例"))
+                    .accessibilityLabel(L10n.text("Loading test cases"))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,19 +196,18 @@ private struct JUnitCaseList: View {
 enum JUnitCaseText {
     static func title(_ id: Int, name: String?, outcome: JUnitReport.TestCase.Outcome) -> String {
         let state = switch outcome {
-        case .passed: ccText("Passed", "通过")
-        case .failed: ccText("Failed", "失败")
-        case .error: ccText("Error", "出错")
-        case .skipped: ccText("Skipped", "跳过")
+        case .passed: L10n.text("Passed")
+        case .failed: L10n.text("Failed")
+        case .error: L10n.text("Error")
+        case .skipped: L10n.text("Skipped", id: "chatTestsBlock.skipped")
         }
-        let prefix = ccText("Case #\(id) — \(state)", "用例 \(id)　\(state)")
+        let prefix = L10n.text("Case #\(id) — \(state)")
         return name.map { "\(prefix)　\($0)" } ?? prefix
     }
 
     static func location(_ xmlLine: Int, sourceLine: Int?) -> String {
         if let line = sourceLine {
-            return ccText("Reported source line \(line) (XML line \(xmlLine))",
-                          "报告中的源代码第 \(line) 行（XML 第 \(xmlLine) 行）")
+            return L10n.text("Reported source line \(line) (XML line \(xmlLine))")
         }
         return L10n.text("XML line \(xmlLine)")
     }
@@ -238,7 +236,7 @@ struct ChatJUnitImportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(ccText("Local JUnit report", "本机 JUnit 报告")).desktopUIFont(.title3, weight: .semibold)
+            Text(L10n.text("Local JUnit report")).desktopUIFont(.title3, weight: .semibold)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {

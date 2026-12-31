@@ -110,8 +110,7 @@ struct ProjectSelectionPanel: View {
     let lease: ComponentServiceDraft
 
     private var profile: String { binding.text("entry") }
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private var language: AppLanguage { page.copy.controlLanguage }
 
     private func grants(_ action: ComponentJSON) -> Set<String> {
         return ProjectRowSelection.grants(action,binding:binding,page:page,client:client,lease:lease)
@@ -162,15 +161,15 @@ struct ProjectSelectionPanel: View {
         return VStack(alignment: .leading, spacing: 4) {
             NativePanelActions {
                 if let previous = pages.previous {
-                    Button(label("Set previous page", "填入上一页")) { setPage(previous) }
+                    Button(L10n.text("Set previous page", language: language)) { setPage(previous) }
                 }
-                Text(label("Page \(pages.current)", "第 \(pages.current) 页")).monospacedDigit()
+                Text(L10n.text("Page \(pages.current.formatted(.number.locale(language.resolved.locale)))",
+                    id: "component.forms.page", language: language)).monospacedDigit()
                 if let next = pages.next {
-                    Button(label("Set next page", "填入下一页")) { setPage(next) }
+                    Button(L10n.text("Set next page", language: language)) { setPage(next) }
                 }
             }
-            Text(label("Changing the page clears edits. Run the search again to load it.",
-                       "切换页码将清除编辑内容。再次查询后读取该页。"))
+            Text(L10n.text("Changing the page clears edits. Run the search again to load it.", language: language))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
     }
@@ -183,7 +182,8 @@ struct ProjectSelectionPanel: View {
     }
 
     @ViewBuilder private func controls(_ action: ComponentJSON, resources: [String]) -> some View {
-        let title = profile == "trello" ? label("Choose board","选择看板") : label("Choose project","选择项目")
+        let title = profile == "trello" ? L10n.text("Choose board", id: "component.trello.chooseBoard", language: language)
+            : L10n.text("Choose project", id: "component.projects.chooseProject", language: language)
         DesktopPicker(title, selection: Binding(
             get: { form.fields.text("resource") },
             set: { resource in
@@ -193,31 +193,30 @@ struct ProjectSelectionPanel: View {
         .accessibilityIdentifier("project-select-resource")
         let zone = TimeZone.current.identifier
         if zone != form.fields.text("zone") {
-            NativePanelFact(label("Local time zone","本机时区"), zone)
-            Button(label("Use my time zone","使用本机时区")) {
+            NativePanelFact(L10n.text("Local time zone", language: language), zone)
+            Button(L10n.text("Use my time zone", language: language)) {
                 if !grants(action).isEmpty { change("zone",to:zone) }
             }.desktopLink()
         }
         if profile == "asana", !form.fields.text("also").isEmpty {
-            Text(label("Select a task to work in its project. Clear additional projects before listing sections or creating tasks.",
-                       "选择任务后会进入它所属的项目。查看分区或新建任务前，请清空附加项目。"))
+            Text(L10n.text("Select a task to work in its project. Clear additional projects before listing sections or creating tasks.", language: language))
                 .foregroundStyle(DesktopSecondary())
         }
         if profile == "trello", form.fields.flag("composing"), !form.fields.text("targetSection").isEmpty {
-            Text(label("After editing the title or list, load lists again before creating the card.",
-                       "修改标题或目标列表后，请重新读取列表，再创建卡片。")).foregroundStyle(DesktopSecondary())
+            Text(L10n.text("After editing the title or list, load lists again before creating the card.", language: language))
+                .foregroundStyle(DesktopSecondary())
         }
     }
 
     private var selected: some View {
         VStack(alignment:.leading,spacing:4) {
-            NativePanelFact(label("Selected for editing","已选择编辑对象"), form.fields.text("previous"))
+            NativePanelFact(L10n.text("Selected for editing", language: language), form.fields.text("previous"))
             NativePanelFact("ID", form.fields.fieldID)
             if profile == "jira" {
-                Text(label("Read issue details to load workflow transitions.","请先查看问题详情，再读取工作流转换。"))
+                Text(L10n.text("Read issue details to load workflow transitions.", language: language))
                     .foregroundStyle(DesktopSecondary())
             }
-            Button(label("Clear selection and edits","清除选择与编辑内容")) {
+            Button(L10n.text("Clear selection and edits", language: language)) {
                 ProjectRowSelection.reset(&form,binding:binding)
             }.accessibilityIdentifier("project-clear-selection")
         }
@@ -225,12 +224,12 @@ struct ProjectSelectionPanel: View {
 
     @ViewBuilder private func status(_ result: ComponentJSON, action: String) -> some View {
         let message = switch result.text("status") {
-        case "ok": label("Loaded","已读取")
-        case "empty": label("No results","没有结果")
-        case "partial": label("Partial results","部分结果")
-        case "rateLimited": label("Rate limited","请求受限")
-        case "offline": label("Offline","离线")
-        default: label("Unavailable","暂不可用")
+        case "ok": L10n.text("Loaded", id: "component.projects.loaded", language: language)
+        case "empty": L10n.text("No results", id: "component.projects.noResults", language: language)
+        case "partial": L10n.text("Partial results", language: language)
+        case "rateLimited": L10n.text("Rate limited", id: "component.projects.rateLimited", language: language)
+        case "offline": L10n.text("Offline", language: language)
+        default: L10n.text("Unavailable", id: "component.projects.unavailable", language: language)
         }
         // Jira and Trello own these receipts. A generic flag must not
         // contradict their stricter per-item readback checks.
@@ -238,44 +237,48 @@ struct ProjectSelectionPanel: View {
             (profile == "trello" && action == "move")
         if !specific {
             if result.flag("verified") && result.text("status") == "ok" {
-                Label(label("Verified by the service","服务已回读核实"), systemImage: "checkmark.circle")
+                Label(L10n.text("Verified by the service", language: language), systemImage: "checkmark.circle")
             } else if ["create", "move", "assign", "due", "comment", "complete", "reopen", "archive"].contains(action) {
-                Text(label("Change unconfirmed. Check the original before retrying.",
-                           "变更未核实。请在重试前先核对原件。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("Change unconfirmed. Check the original before retrying.", language: language))
+                    .foregroundStyle(DesktopWarning())
             } else {
                 Text(verbatim: message).desktopUIFont(.headline)
             }
         }
         let visibility = switch result.text("visibility") {
-        case "public": label("Public","公开")
-        case "private": label("Private","私密")
-        case "org": label("Visible to workspace","工作区可见")
-        case "enterprise": label("Visible to enterprise","企业可见")
+        case "public": L10n.text("Public", id: "component.forms.publicVisibility", language: language)
+        case "private": L10n.text("Private", id: "component.forms.privateVisibility", language: language)
+        case "org": L10n.text("Visible to workspace", language: language)
+        case "enterprise": L10n.text("Visible to enterprise", language: language)
         default: ""
         }
-        NativePanelFact(label("Site","站点"), result.text("site"))
-        NativePanelFact(profile == "trello" ? label("Board","看板") : label("Project","项目"), result.text("project"))
-        NativePanelFact(label("Visibility","可见范围"), visibility)
-        NativePanelFact(label("As of","更新时间"), result.text("asOf"))
+        NativePanelFact(L10n.text("Site", id: "component.forms.site", language: language), result.text("site"))
+        NativePanelFact(profile == "trello" ? L10n.text("Board", id: "component.trello.board", language: language)
+            : L10n.text("Project", id: "component.projects.project", language: language), result.text("project"))
+        NativePanelFact(L10n.text("Visibility", id: "component.forms.visibility", language: language), visibility)
+        NativePanelFact(L10n.text("As of", id: "component.forms.asOf", language: language), result.text("asOf"))
         if profile == "asana", let completed = result["completed"]?.intValue, let total = result["total"]?.intValue {
-            let partial = result.flag("progressPartial") ? label(" (partial count)","（部分统计）") : ""
-            Text(verbatim:label("Completed","已完成") + " \(completed) / \(total)" + partial)
+            let done = completed.formatted(.number.locale(language.resolved.locale))
+            let count = total.formatted(.number.locale(language.resolved.locale))
+            Text(verbatim: result.flag("progressPartial")
+                ? L10n.text("Completed \(done) / \(count) (partial count)", id: "component.projects.partialProgress", language: language)
+                : L10n.text("Completed \(done) / \(count)", id: "component.projects.progress", language: language))
         }
         if let seconds = result["retryAfter"]?.intValue {
-            Text(verbatim:label("Retry after \(seconds) seconds","请在 \(seconds) 秒后重试"))
+            Text(verbatim:L10n.plural("component.projects.retryAfter", count: seconds, language: language))
         }
     }
 
     @ViewBuilder private func choices(_ action: ComponentJSON, result: ComponentJSON) -> some View {
         let members = action.fieldID == "members", sections = action.fieldID == "sections"
-        let title = members ? label("Choose assignee","选择负责人") :
-            sections ? label("Choose destination","选择目标分区或列表") :
-            label("Select for editing","选择用于编辑")
+        let title = members ? L10n.text("Choose assignee", id: "component.projects.chooseAssignee", language: language) :
+            sections ? L10n.text("Choose destination", id: "component.projects.chooseDestination", language: language) :
+            L10n.text("Select for editing", language: language)
         if members && !form.fields.flag("selected") {
-            Text(label("Select a work item before choosing an assignee.","请选择工作项后再选择负责人。"))
+            Text(L10n.text("Select a work item before choosing an assignee.", language: language))
         } else if sections && !(profile == "asana" ? form.fields.flag("selected") : form.fields.flag("composing")) {
-            Text(profile == "asana" ? label("Select a task before choosing a section.","请选择任务后再选择分区。") :
-                    label("Start a new card before choosing its list.","请先展开新建卡片，再选择目标列表。"))
+            Text(profile == "asana" ? L10n.text("Select a task before choosing a section.", language: language) :
+                    L10n.text("Start a new card before choosing its list.", language: language))
         } else {
             let rows = result.items("items")
             let response = ProjectPickerResponse(action: action.fieldID, result: result)
@@ -298,8 +301,8 @@ struct ProjectSelectionPanel: View {
             .accessibilityIdentifier("project-select-" + action.fieldID)
             .id(response)
             if !members && !sections {
-                Text(label("Selecting a row replaces current edits. Use the form below to review changes.",
-                           "选择一行会清除原有编辑内容。请在下方表单中核对更改。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Selecting a row replaces current edits. Use the form below to review changes.", language: language))
+                    .foregroundStyle(DesktopSecondary())
             }
         }
     }

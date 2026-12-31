@@ -88,27 +88,26 @@ struct NextcloudResourcePicker: View {
         VStack(alignment: .leading, spacing: 8) {
             DesktopSectionHeader(NextcloudCopy.title(service.entry))
             if let selected {
-                SettingsDetail(ccText("Selected", "已选"), value: selected)
-                Button(ccText("Clear selection", "清除选择")) { choose(nil) }
+                SettingsDetail(L10n.text("Selected"), value: selected)
+                Button(L10n.text("Clear selection")) { choose(nil) }
             }
             if files {
-                Text(ccText("Changing the root clears local file access. To save a copy, choose an output folder and allow file listing, download, save and storage.",
-                            "更换根目录会清除本地文件授权。如需另存副本，请选择输出文件夹，并允许列出文件、下载、保存和存储。"))
+                Text(L10n.text("Changing the root clears local file access. To save a copy, choose an output folder and allow file listing, download, save and storage."))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 Text(verbatim: parent).desktopUIFont(.body).textSelection(.enabled)
             }
             SettingsActions {
                 if files, parent != "/" {
-                    Button(ccText("Up one folder", "上一级")) {
+                    Button(L10n.text("Up one folder")) {
                         let parts = parent.split(separator: "/").dropLast()
                         load("/" + parts.joined(separator: "/"))
                     }
                 }
-                Button(page == nil && !failed ? ccText("Browse available resources", "浏览可选资源") : L10n.text("Reload")) {
+                Button(page == nil && !failed ? L10n.text("Browse available resources") : L10n.text("Reload")) {
                     load(parent)
                 }.accessibilityIdentifier("nextcloud-discover-" + service.entry)
                 if files, page != nil {
-                    Button(ccText("Choose this folder", "选择此文件夹")) {
+                    Button(L10n.text("Choose this folder")) {
                         if parent == "/" { confirmingRoot = true }
                         else { selectFolder() }
                     }
@@ -117,17 +116,15 @@ struct NextcloudResourcePicker: View {
             .disabled(request != nil && page == nil && !failed)
             if request != nil && page == nil && !failed { ProgressView().controlSize(.small) }
             if !current {
-                Text(ccText("The connection changed. Reopen this setting to verify access.",
-                            "连接已变更。请重新打开此设置以核实访问权限。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("The connection changed. Reopen this setting to verify access.")).foregroundStyle(DesktopWarning())
             } else if failed {
-                Text(ccText("Could not verify access. Check this connection and its permissions, then reload.",
-                            "无法核实访问权限。请检查此连接及权限后重新加载。"))
+                Text(L10n.text("Could not verify access. Check this connection and its permissions, then reload."))
                     .foregroundStyle(DesktopWarning())
             }
             if let page {
                 if page.isEmpty {
-                    Text(files ? ccText("No subfolders", "没有子文件夹") :
-                            ccText("No readable collections", "没有可读取的集合")).foregroundStyle(DesktopSecondary())
+                    Text(files ? L10n.text("No subfolders") :
+                            L10n.text("No readable collections")).foregroundStyle(DesktopSecondary())
                 }
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(page) { choice in
@@ -142,7 +139,7 @@ struct NextcloudResourcePicker: View {
                                         Text(verbatim: choice.id).desktopUIFont(.caption)
                                     }
                                     if !files && !choice.writable {
-                                        Text(ccText("Read only", "只读")).desktopUIFont(.caption)
+                                        Text(L10n.text("Read only")).desktopUIFont(.caption)
                                     }
                                 }.fixedSize(horizontal: false, vertical: true)
                             } icon: {
@@ -167,13 +164,12 @@ struct NextcloudResourcePicker: View {
                 page = values
             } catch { if !Task.isCancelled, request == ticket { failed = true } }
         }
-        .alert(ccText("Allow the entire files root?", "允许访问全部文件？"), isPresented: $confirmingRoot) {
+        .alert(L10n.text("Allow the entire files root?"), isPresented: $confirmingRoot) {
             Button(L10n.text("Cancel"), role: .cancel) {}
-            Button(ccText("Choose entire root", "选择整个根目录")) { selectFolder() }
+            Button(L10n.text("Choose entire root")) { selectFolder() }
         } message: {
             let label = client.accountLabel(account)
-            Text(ccText("This includes every folder in the Nextcloud account \(label).",
-                        "这会包含 Nextcloud 账户「\(label)」下的所有文件夹。"))
+            Text(L10n.text("This includes every folder in the Nextcloud account \(label)."))
         }
     }
 

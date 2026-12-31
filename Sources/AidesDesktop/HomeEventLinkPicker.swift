@@ -44,16 +44,16 @@ struct HomeEventLinkPicker: View {
         VStack(alignment: .leading, spacing: 8) {
             if let date = current.startsAt {
                 SettingsActions {
-                    Label(ccText("Linked event", "关联日程"), systemImage: "calendar")
+                    Label(L10n.text("Linked event"), systemImage: "calendar")
                     Text(date, format: .dateTime.year().month().day().hour().minute().timeZone())
-                    Button(ccText("Unlink", "取消关联")) { begin(.unlink) }
+                    Button(L10n.text("Unlink")) { begin(.unlink) }
                         .desktopLink()
                         .accessibilityIdentifier("home-event-unlink")
                 }
             } else if expanded {
                 search
             } else {
-                Button(ccText("Link an event…", "关联日程…")) {
+                Button(L10n.text("Link an event…")) {
                     expanded = true
                     focused = true
                 }
@@ -62,8 +62,7 @@ struct HomeEventLinkPicker: View {
             }
             if request != nil { ProgressView().controlSize(.small) }
             if failure {
-                Text(ccText("Couldn’t verify this event or approval. Reopen the review and try again.",
-                            "无法核实日程或审批状态。请重新打开审批后再试。"))
+                Text(L10n.text("Couldn’t verify this event or approval. Reopen the review and try again."))
                     .foregroundStyle(DesktopWarning())
             }
         }
@@ -78,11 +77,10 @@ struct HomeEventLinkPicker: View {
 
     private var search: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(ccText("Choose the event this action is for. Home can flag an earlier start while approval is pending.",
-                        "选择这项操作对应的日程。等待审批期间，如果日程提前，首页会提示你。"))
+            Text(L10n.text("Choose the event this action is for. Home can flag an earlier start while approval is pending."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             HStack {
-                TextField(ccText("Find a calendar event", "搜索日程"), text: $query)
+                TextField(L10n.text("Find a calendar event"), text: $query)
                     .textFieldStyle(.plain).desktopInput(.search)
                     .focused($focused)
                     .accessibilityIdentifier("home-event-query")
@@ -93,7 +91,7 @@ struct HomeEventLinkPicker: View {
             }
             if let result {
                 if result.events.isEmpty && result.nextCursor == nil {
-                    Text(ccText("No upcoming events with a start time on this page.", "本页没有已设开始时间的未来日程。"))
+                    Text(L10n.text("No upcoming events with a start time on this page."))
                         .foregroundStyle(DesktopSecondary())
                 }
                 ForEach(result.events, id: \.source) { item in
@@ -107,18 +105,18 @@ struct HomeEventLinkPicker: View {
                                 Label(L10n.text("Local only"), systemImage: "lock")
                                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                             }
-                            Text(item.startsAt, format: .dateTime.year().month().day().hour().minute().timeZone())
-                            Button(ccText("Link this event", "关联此日程")) { begin(.link(item.source)) }
+                            let start = item.startsAt.formatted(.dateTime.year().month().day().hour().minute().timeZone().locale(L10n.locale))
+                            Text(verbatim: start)
+                            Button(L10n.text("Link this event")) { begin(.link(item.source)) }
                                 .desktopLink()
-                                .accessibilityHint(Text(verbatim: [item.title, item.calendar,
-                                    item.startsAt.formatted(.dateTime.year().month().day().hour().minute().timeZone())
-                                ].joined(separator: ", ")))
+                                .accessibilityHint(Text(verbatim: L10n.text(
+                                    "\(item.title), \(item.calendar), \(start)", id: "homeEventLinkPicker.eventHint")))
                         }
                         .accessibilityElement(children: .contain)
                     }
                 }
                 if let cursor = result.nextCursor {
-                    Button(ccText("Next results", "下一页")) { begin(cursor: cursor) }.desktopLink()
+                    Button(L10n.text("Next results")) { begin(cursor: cursor) }.desktopLink()
                 }
             }
         }

@@ -50,17 +50,17 @@ struct SentryTile: View {
         let deadline = session.deadline
         let package = client.installations.first(where:{ $0["id"] == binding["installation"] })
         let copy = ComponentCopy(tables:package?["locales"]?.objectValue ?? [:],preferences:client.componentPreferences)
-        let chinese = copy.controlLanguage == .simplifiedChinese
-        let check = copy.message("tile.check") ?? (chinese ? "查看每周趋势" : "Check weekly trend")
+        let language = copy.controlLanguage
+        let check = copy.message("tile.check") ?? L10n.text("Check weekly trend", language: language)
         let alias = binding["widgetLayout"]?.text("name").trimmed ?? ""
         let name = widgetTitle ?? (alias.isEmpty ? copy.message("widget.sentry.name") ?? title : alias)
         let result = session.result(for: grant)
-        let model = Self.widgetFace(title: name, size: size, presentation: presentation, chinese: chinese,
+        let model = Self.widgetFace(title: name, size: size, presentation: presentation, language: language,
                                     online: online, active: visible && active && phase == .active,
                                     grant: grant, result: result)
         WidgetFace(model: model, open: openView(grant)) {
             if let grant {
-                let info = L10n.text("Source details")
+                let info = L10n.text("Source details", language: language)
                 Button { showingDetails = focus == grant } label: {
                     Label(info, systemImage: "info.circle")
                         .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
@@ -68,10 +68,10 @@ struct SentryTile: View {
                 .help(info)
                 .accessibilityIdentifier("sentry-trend-details")
                 .desktopPopover(isPresented: $showingDetails) {
-                    if focus == grant { details(grant, chinese: chinese) }
+                    if focus == grant { details(grant, language: language) }
                 }
                 Button { read(grant) } label: {
-                    Text(verbatim: chinese ? "查看" : "Check")
+                    Text(verbatim: L10n.text("Check", id: "sentry.tile.check", language: language))
                         .desktopUIFont(.callout, weight: .medium)
                         .frame(minHeight: 20).contentShape(.rect)
                 }
@@ -104,67 +104,66 @@ struct SentryTile: View {
         }
     }
 
-    private func details(_ grant: SentryTileFocus, chinese: Bool) -> some View {
+    private func details(_ grant: SentryTileFocus, language: AppLanguage) -> some View {
         let scope = grant.access.resource.components(separatedBy: "/")
         return VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: grant.access.label).desktopUIFont(.headline)
-            Text(verbatim: chinese ? "组织 \(scope[0])" : "Organization \(scope[0])")
-            Text(verbatim: chinese ? "项目 \(scope[1])" : "Project \(scope[1])")
-            Text(verbatim: chinese ? "环境 \(scope[2])" : "Environment \(scope[2])")
-            Text(verbatim: chinese ? "按 UTC 比较最近及此前各 7 天。每段时间统计当时出现且至今仍未解决的不同问题。" :
-                "Last 7 days vs. prior 7 in UTC. Each counts distinct issues seen then that remain unresolved now.")
+            Text(verbatim: L10n.text("Organization \(scope[0])", language: language))
+            Text(verbatim: L10n.text("Project \(scope[1])", language: language))
+            Text(verbatim: L10n.text("Environment \(scope[2])", language: language))
+            Text(verbatim: L10n.text("Last 7 days vs. prior 7 in UTC. Each counts distinct issues seen then that remain unresolved now.", language: language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if !grant.canOpen(client, widget: binding) {
-                Text(verbatim: chinese ? "请在领域设置中为 Sentry 页面选择同一连接、项目和环境。" :
-                    "In Area Settings, use the same connection, project and environment for the Sentry view.")
+                Text(verbatim: L10n.text("In Area Settings, use the same connection, project and environment for the Sentry view.", language: language))
             }
             if case .received(let trend) = session.result(for: grant) {
-                SentryTileSummary(trend: trend, chinese: chinese)
+                SentryTileSummary(trend: trend, language: language)
             }
         }
     }
 
-    static func widgetFace(title: String, size: WidgetGridSize, presentation: WidgetPresentation?, chinese: Bool,
+    static func widgetFace(title: String, size: WidgetGridSize, presentation: WidgetPresentation?, language: AppLanguage,
                            online: Bool, active: Bool, grant: SentryTileFocus?,
                            result: SentryTileSession.State?) -> WidgetFaceModel {
         func status(_ state: WidgetFaceState, _ message: String? = nil) -> WidgetFaceModel {
             WidgetFaceModel(title: title, size: size, state: state,
-                            message: message ?? state.caption(chinese: chinese), presentation: presentation)
+                            message: message, presentation: presentation, language: language)
         }
-        guard online else { return status(.offline, chinese ? "请重新连接工作区。" : "Reconnect the workspace.") }
+        guard online else { return status(.offline, L10n.text("Reconnect the workspace.", language: language)) }
         guard active else { return status(.loading) }
         guard let grant else {
-            return status(.denied, chinese ? "请在领域设置中授权项目、环境与趋势读取。" :
-                            "Allow trend reads for this project and environment in Area Settings.")
+            return status(.denied, L10n.text("Allow trend reads for this project and environment in Area Settings.", language: language))
         }
         // Only the authorized Sentry scope, never an optional linked repository or deployment.
         let scope = grant.access.resource.components(separatedBy: "/")
-        let context = chinese ? "项目 \(scope[1]) / \(scope[2])" : "Project \(scope[1]) / \(scope[2])"
+        let context = L10n.text("Project \(scope[1]) / \(scope[2])", language: language)
         switch result {
         case nil:
-            return status(.empty, (chinese ? "查看每周趋势" : "Check weekly trend") + "\n" + context)
+            return status(.empty, L10n.text("Check weekly trend", language: language) + "\n" + context)
         case .loading: return status(.loading)
         case .failure(let message): return status(.error, message)
         case .received(let trend):
             switch trend.outcome {
             case let .counts(current, previous, delta):
-                let change = (delta > 0 ? "+" : "") + String(delta)
+                let locale = L10n.locale
+                let change = delta.formatted(.number.sign(strategy: .always(includingZero: false)).locale(locale))
                 let rows = [
-                    WidgetFaceRow(title: chinese ? "近 7 天未解决" : "Unresolved (7d)", value: String(current),
-                                  detail: context),
-                    WidgetFaceRow(title: chinese ? "此前 7 天" : "Prior 7 days", value: String(previous)),
-                    WidgetFaceRow(title: chinese ? "变化" : "Change", value: change),
-                    WidgetFaceRow(title: chinese ? "更新于" : "Updated",
+                    WidgetFaceRow(title: L10n.text("Unresolved (7d)", language: language),
+                                  value: current.formatted(.number.locale(locale)), detail: context),
+                    WidgetFaceRow(title: L10n.text("Prior 7 days", language: language),
+                                  value: previous.formatted(.number.locale(locale))),
+                    WidgetFaceRow(title: L10n.text("Change", id: "sentry.trend.delta", language: language), value: change),
+                    WidgetFaceRow(title: L10n.text("Updated", id: "sentry.tile.updated", language: language),
                                   value: String(trend.fetched.ISO8601Format().prefix(16)).replacingOccurrences(of: "T", with: " ") + " UTC")
                 ]
-                return WidgetFaceModel(title: title, size: size, rows: rows, presentation: presentation)
-            case .empty: return status(.empty, chinese ? "暂无可比较的数据。" : "No comparison available.")
-            case .partial: return status(.error, chinese ? "扫描不完整，问题数未知。" : "Incomplete scan. Counts unknown.")
-            case .offline: return status(.offline, chinese ? "Sentry 离线。" : "Sentry offline.")
-            case .forbidden: return status(.denied, chinese ? "请检查事件读取权限。" : "Review event read access.")
+                return WidgetFaceModel(title: title, size: size, rows: rows, presentation: presentation, language: language)
+            case .empty: return status(.empty, L10n.text("No comparison available.", language: language))
+            case .partial: return status(.error, L10n.text("Incomplete scan. Counts unknown.", language: language))
+            case .offline: return status(.offline, L10n.text("Sentry offline.", language: language))
+            case .forbidden: return status(.denied, L10n.text("Review event read access.", language: language))
             case .rateLimited(let seconds):
-                return status(.error, chinese ? "请求受限。\(seconds) 秒后重试。" : "Rate limited. Retry after \(seconds) s.")
-            case .unavailable: return status(.error, chinese ? "趋势暂不可用。" : "Trend unavailable.")
+                return status(.error, L10n.plural("sentry.tile.retry", count: seconds, language: language))
+            case .unavailable: return status(.error, L10n.text("Trend unavailable.", language: language))
             }
         }
     }
@@ -172,10 +171,10 @@ struct SentryTile: View {
 
 struct SentryTileSummary: View {
     let trend: SentryTileTrend
-    let chinese: Bool
+    let language: AppLanguage
 
     private func stamp(_ date: Date) -> String {
-        let locale = Locale(identifier:chinese ? "zh-Hans" : "en")
+        let locale = L10n.locale
         return date.formatted(Date.FormatStyle(date:.numeric,time:.standard,locale:locale,timeZone:.gmt))
     }
 
@@ -183,29 +182,31 @@ struct SentryTileSummary: View {
         VStack(alignment:.leading,spacing:5) {
             switch trend.outcome {
             case let .counts(current,previous,delta):
-                Text(verbatim:String(current)).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
-                    .accessibilityLabel(Text(verbatim:chinese ? "本期 \(current)" : "Current \(current)"))
-                let change = (delta > 0 ? "+" : "") + String(delta)
+                let locale = L10n.locale
+                let currentCount = current.formatted(.number.locale(locale))
+                let previousCount = previous.formatted(.number.locale(locale))
+                Text(verbatim: currentCount).desktopUIFont(.largeTitle,weight:.semibold).monospacedDigit()
+                    .accessibilityLabel(Text(verbatim: L10n.text("Current \(currentCount)", id: "sentry.trend.current", language: language)))
+                let change = delta.formatted(.number.sign(strategy: .always(includingZero: false)).locale(locale))
                 NativeReportLine {
-                    Text(verbatim:chinese ? "上期 \(previous)" : "Previous \(previous)")
-                    Text(verbatim:chinese ? "变化 \(change)" : "Change \(change)")
+                    Text(verbatim: L10n.text("Previous \(previousCount)", id: "sentry.trend.previous", language: language))
+                    Text(verbatim: L10n.text("Change \(change)", id: "sentry.trend.change", language: language))
                 }.desktopUIFont(.callout).monospacedDigit()
             case .partial:
-                Text(verbatim:chinese ? "结果不完整，问题数未知。请在页面中缩短查询时段。" :
-                    "Incomplete scan. Counts unknown. Try a shorter period in the view.")
+                Text(verbatim: L10n.text("Incomplete scan. Counts unknown. Try a shorter period in the view.", language: language))
             case .empty:
-                Text(verbatim:chinese ? "暂无可比较的数据。请检查项目与环境。" : "No comparison. Check the project and environment.")
+                Text(verbatim: L10n.text("No comparison. Check the project and environment.", language: language))
             case .rateLimited(let seconds):
-                Text(verbatim:chinese ? "请求受限。请在 \(seconds) 秒后重试。" : "Rate limit reached. Retry after \(seconds) s.")
+                Text(verbatim: L10n.plural("sentry.summary.retry", count: seconds, language: language))
             case .offline:
-                Text(verbatim:chinese ? "Sentry 离线，请恢复连接后重试。" : "Sentry offline. Reconnect and retry.")
+                Text(verbatim: L10n.text("Sentry offline. Reconnect and retry.", language: language))
             case .forbidden:
-                Text(verbatim:chinese ? "请检查账户的事件读取权限。" : "Review event read access in Accounts.")
+                Text(verbatim: L10n.text("Review event read access in Accounts.", language: language))
             case .unavailable:
-                Text(verbatim:chinese ? "趋势暂不可用，请稍后重试。" : "Trend unavailable. Retry later.")
+                Text(verbatim: L10n.text("Trend unavailable. Retry later.", language: language))
             }
-            Text(verbatim:"\(stamp(trend.start)) – \(stamp(trend.end)) UTC").desktopUIFont(.caption)
-            Text(verbatim:(chinese ? "更新于 " : "Updated ") + stamp(trend.fetched) + " UTC")
+            Text(verbatim: L10n.text("\(stamp(trend.start)) – \(stamp(trend.end)) UTC", language: language)).desktopUIFont(.caption)
+            Text(verbatim: L10n.text("Updated \(stamp(trend.fetched)) UTC", language: language))
                 .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
         }
         .fixedSize(horizontal:false,vertical:true)

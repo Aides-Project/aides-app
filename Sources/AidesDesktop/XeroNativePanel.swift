@@ -18,8 +18,7 @@ struct XeroNativePanel: View {
     @ViewState private var selectedOrganisation: ComponentJSON?
     private var tenant: String { form.fields.text("resource") }
     private var periodValid: Bool { XeroNativePeriod.valid(form.fields) }
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func text(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private var language: AppLanguage { page.copy.controlLanguage }
     private var current: Bool {
         lease.current(client,binding:binding,page:page,
             online:workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition) &&
@@ -30,20 +29,18 @@ struct XeroNativePanel: View {
         VStack(alignment:.leading,spacing:12) {
             Text(verbatim:access.accountLabel).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             if access.allowed.contains("organisations") {
-                Button(text("Organisations","组织列表")) { perform(.read("organisations")) }
+                Button(L10n.text("Organisations", language: language)) { perform(.read("organisations")) }
                     .accessibilityIdentifier("xero-organisations")
             }
             if access.tenants.isEmpty {
                 if access.allowed.contains("organisations") {
-                    Text(text("Load organisations, then review access for the one you want to use.",
-                              "载入组织后，请为要使用的组织复核访问权限。"))
+                    Text(L10n.text("Load organisations, then review access for the one you want to use.", language: language))
                 } else {
-                    Text(text("Check organisation access for this account in Area Settings.",
-                              "请在领域设置中核对此账户的组织访问权限。"))
+                    Text(L10n.text("Check organisation access for this account in Area Settings.", language: language))
                 }
             } else {
-                DesktopPicker(text("Organisation","组织"), selection: selection("resource"), options: [
-                    DesktopOption("", text("Choose an organisation","选择组织"))
+                DesktopPicker(L10n.text("Organisation", language: language), selection: selection("resource"), options: [
+                    DesktopOption("", L10n.text("Choose an organisation", language: language))
                 ] + access.tenants.map { id in
                     let name = selectedOrganisation?.fieldID == id ? selectedOrganisation?.fieldName : nil
                     return DesktopOption(id, name ?? id, detail: name == nil ? nil : id)
@@ -57,12 +54,12 @@ struct XeroNativePanel: View {
                 Divider()
                 if result.operation == "organisations" {
                     if reviewUnavailable {
-                        Text(text("Access has changed. Reload organisations.", "权限已变更，请重新载入组织。"))
+                        Text(L10n.text("Access has changed. Reload organisations.", language: language))
                             .foregroundStyle(DesktopWarning())
                     }
                     organisations(result)
                 }
-                XeroNativeRows(result:result,chinese:chinese,allowed:access.allowed,perform:perform,
+                XeroNativeRows(result:result,language: language,allowed:access.allowed,perform:perform,
                                useWeek:{ selectWeek(result) })
             }
         }
@@ -76,7 +73,7 @@ struct XeroNativePanel: View {
                     item:session.item,entry:session.entry,draft:review.draft)
                     .managementSheetSize()
             } else {
-                Text(text("Access changed. Reload organisations.","访问权限已更改。请重新载入组织。"))
+                Text(L10n.text("Access changed. Reload organisations.", language: language))
                     .modalBackdropDismiss()
             }
         }
@@ -114,45 +111,43 @@ struct XeroNativePanel: View {
     private var controls: some View {
         VStack(alignment:.leading,spacing:10) {
             if !access.allowed.isDisjoint(with:["invoices","payables","profit"]) {
-                Text(text("Inclusive dates (UTC)","起止日期均含当天（UTC）")).desktopUIFont(.headline)
+                Text(L10n.text("Inclusive dates (UTC)", language: language)).desktopUIFont(.headline)
                 VStack(alignment:.leading) {
-                    DatePicker(text("From","开始"),selection:date("from"),displayedComponents:.date)
-                    DatePicker(text("Through","结束"),selection:date("to"),displayedComponents:.date)
+                    DatePicker(L10n.text("From", id: "xero.period.from", language: language),selection:date("from"),displayedComponents:.date)
+                    DatePicker(L10n.text("Through", id: "xero.period.through", language: language),selection:date("to"),displayedComponents:.date)
                 }
                 .environment(\.timeZone,.gmt)
-                .environment(\.locale,Locale(identifier:chinese ? "zh-Hans" : "en"))
-                Button(text("This month","本月")) { replace(XeroNativePeriod.month(form.fields)) }
+                .environment(\.locale, L10n.locale)
+                Button(L10n.text("This month", language: language)) { replace(XeroNativePeriod.month(form.fields)) }
                 if !periodValid {
-                    Text(text("Choose up to 366 days in order.","请选择不超过 366 天的有效起止日期。"))
+                    Text(L10n.text("Choose up to 366 days in order.", language: language))
                         .foregroundStyle(DesktopWarning())
                 }
             }
             if access.allowed.contains("invoices") {
-                Picker(text("Due dates","到期日"),selection:selection("side")) {
-                    Text(text("Payable","应付")).tag("payable")
-                    Text(text("Receivable","应收")).tag("receivable")
+                Picker(L10n.text("Due dates", language: language),selection:selection("side")) {
+                    Text(L10n.text("Payable", language: language)).tag("payable")
+                    Text(L10n.text("Receivable", language: language)).tag("receivable")
                 }.pickerStyle(.segmented)
-                Button(text("View invoices","查看发票")) { perform(.read("invoices")) }.disabled(!periodValid)
+                Button(L10n.text("View invoices", language: language)) { perform(.read("invoices")) }.disabled(!periodValid)
             }
             if access.allowed.contains("payables") {
-                Button(text("Top three outstanding bills per currency","查看各币种前三笔未清应付")) {
+                Button(L10n.text("Top three outstanding bills per currency", language: language)) {
                     perform(.read("payables"))
                 }.disabled(!periodValid)
-                Text(text("Move the start date back to include earlier overdue bills.",
-                          "如需纳入更早逾期的账单，请提前开始日期。")).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Move the start date back to include earlier overdue bills.", language: language)).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
             if access.allowed.contains("week") {
-                Button(text("Bills due this week (Mon–Sun UTC)","本周到期未清应付（UTC 周一至周日）")) { perform(.read("week")) }
+                Button(L10n.text("Bills due this week (Mon–Sun UTC)", language: language)) { perform(.read("week")) }
             }
             if access.allowed.contains("profit") {
-                DesktopPicker(text("Accounting basis","会计口径"), selection: selection("basis"), options: [
-                    .init("accrual", text("Accrual","权责发生制")),
-                    .init("cash", text("Cash","收付实现制"))
+                DesktopPicker(L10n.text("Accounting basis", language: language), selection: selection("basis"), options: [
+                    .init("accrual", L10n.text("Accrual", language: language)),
+                    .init("cash", L10n.text("Cash", language: language))
                 ])
-                Button(text("Profit and loss","损益表")) { perform(.read("profit")) }.disabled(!periodValid)
+                Button(L10n.text("Profit and loss", language: language)) { perform(.read("profit")) }.disabled(!periodValid)
             } else {
-                Text(text("Profit and loss requires separate report access in Xero and Area settings.",
-                          "损益表需在 Xero 和领域设置中单独允许读取报表。"))
+                Text(L10n.text("Profit and loss requires separate report access in Xero and Area settings.", language: language))
                     .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
             }
         }
@@ -172,19 +167,19 @@ struct XeroNativePanel: View {
                 if result.rows.contains(where: { $0.fieldID != row.fieldID && $0.fieldName == row.fieldName }) {
                     Text(verbatim:row.fieldID).desktopUIFont(.caption).foregroundStyle(DesktopSecondary())
                 } else {
-                    DisclosureGroup(text("Organisation ID","组织 ID")) {
+                    DisclosureGroup(L10n.text("Organisation ID", language: language)) {
                         Text(verbatim:row.fieldID).desktopUIFont(.caption).textSelection(.enabled)
                     }
                 }
                 if access.tenants.contains(row.fieldID) {
-                    Button(text("Choose organisation","选择此组织")) {
+                    Button(L10n.text("Choose organisation", language: language)) {
                         guard current, result.value == form.result else { return }
                         selectedOrganisation = row
                         selection("resource").wrappedValue = row.fieldID
                     }
                 }
                 if result.status == "ok", client.chatProject == nil && client.project == nil {
-                    Button(text("Review access","复核访问权限")) {
+                    Button(L10n.text("Review access", id: "xero.organisation.reviewAccess", language: language)) {
                         guard current, result.value == form.result else { return }
                         editing = XeroOrganisationReview(client:client,binding:binding,form:form,row:row)
                         reviewUnavailable = editing == nil

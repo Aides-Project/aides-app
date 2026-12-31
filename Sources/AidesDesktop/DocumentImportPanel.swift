@@ -143,8 +143,8 @@ extension Workspace {
                 let lines = [devices,
                              AreaDataReview.field(L10n.text("Workspace"), String(workspace.uuidString.prefix(8))),
                              AreaDataReview.field(L10n.text("Area"), area),
-                             AreaDataReview.field(library ? ccText("Library", "资料库") : L10n.text("Dataset"), target.fieldName),
-                             AreaDataReview.field(ccText("Target ID", "目标 ID"), String(target.fieldID.prefix(8))),
+                             AreaDataReview.field(library ? L10n.text("Library") : L10n.text("Dataset"), target.fieldName),
+                             AreaDataReview.field(L10n.text("Target ID"), String(target.fieldID.prefix(8))),
                              L10n.text("Copies stay in this workspace. No ongoing access to the originals is granted."),
                              batch.summary, batch.copyImpact(existing: existing)]
                 confirmation.wrappedValue = ComponentConfirmation(

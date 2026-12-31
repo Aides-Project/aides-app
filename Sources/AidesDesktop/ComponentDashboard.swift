@@ -239,7 +239,7 @@ struct AreaDashboard: View {
                   galleryIsCurrent(target) else { return }
             editor = target
         } label: {
-            Label(ccText("Edit widgets", "编辑小组件"), systemImage: "slider.horizontal.3")
+            Label(L10n.text("Edit widgets"), systemImage: "slider.horizontal.3")
         }
         .accessibilityIdentifier("edit-dashboard")
     }
@@ -255,7 +255,7 @@ struct AreaDashboard: View {
                 if hasWidgets { editWidgets }
                 if layout.canUndo {
                     Button { layout.undo() } label: {
-                        Label(ccText("Undo move", "撤销移动"), systemImage: "arrow.uturn.backward")
+                        Label(L10n.text("Undo move"), systemImage: "arrow.uturn.backward")
                     }
                     .accessibilityIdentifier("undo-widget-move")
                 }
@@ -298,7 +298,7 @@ struct AreaDashboard: View {
         switch cards.content(item.id) {
         case .placing:
             WidgetFace(model: .init(title: title, size: item.size, state: .loading,
-                                    message: ccText("Adding widget…", "正在添加小组件…")))
+                                    message: L10n.text("Adding widget…")))
         case .unavailable:
             WidgetFace(model: .init(title: title, size: item.size, state: .denied))
         case .repair(let binding):
@@ -307,15 +307,22 @@ struct AreaDashboard: View {
                     configure(binding.text("installation"))
                 }
         case .live(let binding):
+            let itemCopy = widgetCopy(binding)
             BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil,
                                 scroll: nil, daySelection: $daySelection, show: show, widgetTitle: title)
                 .environment(\.dashboardWidgetSize, item.size)
                 .environment(\.dashboardWidgetTitle, title)
                 .environment(\.dashboardWidgetPresentation, cards.presentation(binding))
+                .environment(\.layoutDirection, itemCopy.direction)
                 .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
                     configure(binding.text("installation"))
                 }
         }
+    }
+
+    private func widgetCopy(_ binding: ComponentJSON) -> ComponentCopy {
+        let package = client.installations.first { $0.fieldID == binding.text("installation") }
+        return ComponentCopy(tables: package?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
     }
 
     @ViewBuilder private func repair(_ binding: ComponentJSON, title: String, size: WidgetGridSize) -> some View {
@@ -365,25 +372,24 @@ struct AreaDashboard: View {
             case .install:
                 Text(L10n.text("Install components to add widgets."))
             case .join:
-                Text(ccText("No components have been added to this Area.", "此领域还没有加入组件。"))
+                Text(L10n.text("No components have been added to this Area."))
             case .hidden:
                 Text(L10n.text("All widgets are hidden."))
             case .layoutUnavailable:
-                Text(ccText("The workspace host did not provide an editable dashboard layout.",
-                            "工作区主机未提供可编辑的仪表板布局。"))
+                Text(L10n.text("The workspace host did not provide an editable dashboard layout."))
             case .unverified:
-                Text(ccText("Could not verify widget settings for this Area.", "暂时无法核实此领域的小组件设置。"))
+                Text(L10n.text("Could not verify widget settings for this Area."))
                 Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
             case .review:
-                Text(ccText("Check widget sources and access in this Area.", "请检查此领域的小组件来源和访问权限。"))
+                Text(L10n.text("Check widget sources and access in this Area."))
             case .disabled:
-                Text(ccText("Widgets are turned off in this Area.", "此领域的小组件已关闭。"))
+                Text(L10n.text("Widgets are turned off in this Area."))
             case .noWidgets:
-                Text(ccText("The components in this Area have no widgets.", "此领域的组件没有提供小组件。"))
+                Text(L10n.text("The components in this Area have no widgets."))
             case .unavailable:
                 Text(L10n.text("Check this package in Components → Installed."))
             case .setup, .open:
-                Text(ccText("No widgets have been set up in this Area.", "此领域尚未设置小组件。"))
+                Text(L10n.text("No widgets have been set up in this Area."))
             }
             if state != .unverified { editWidgets }
         }
@@ -401,8 +407,7 @@ struct AreaDashboard: View {
 
 private extension MailWidget {
     static var setupHint: String {
-        ccText("Check the mail account, message list and background refresh access. Enable its scheduled refresh in Automations.",
-               "请检查邮件账户、邮件列表与后台刷新权限，并在自动化中开启相应的定时刷新。")
+        L10n.text("Check the mail account, message list and background refresh access. Enable its scheduled refresh in Automations.")
     }
 }
 
@@ -866,9 +871,8 @@ struct ComponentPanel: View {
                 .disabled(busy || waiting != nil || work != nil || uncertain)
                 .privacySensitive()
         } else if !busy {
-            Text(page.copy.languages.first == "zh-Hans"
-                 ? "请检查沙箱连接，以及领域设置中的账户和读取权限，然后重新载入。"
-                 : "Check the sandbox connection, account and read access in Area settings, then reload.")
+            Text(L10n.text("Check the sandbox connection, account and read access in Area settings, then reload.",
+                id: "dashboard.stripeAccess", language: page.copy.controlLanguage))
         }
     }
 
@@ -897,9 +901,8 @@ struct ComponentPanel: View {
             }
             .disabled(busy || waiting != nil || work != nil || uncertain)
         } else if !busy {
-            Text(page.copy.languages.first == "zh-Hans"
-                 ? "请重新连接 Xero，在领域设置中允许组织列表与展示用途，然后重新载入。"
-                 : "Reconnect Xero, allow Organisations and display in Area settings, then reload.")
+            Text(L10n.text("Reconnect Xero, allow Organisations and display in Area settings, then reload.",
+                id: "dashboard.xeroAccess", language: page.copy.controlLanguage))
         }
     }
 
@@ -970,7 +973,8 @@ struct ComponentPanel: View {
     }
 
     private func widgetStatus(_ state: WidgetFaceState, _ text: String? = nil) -> some View {
-        WidgetFaceContent(model: .init(title: title, size: widgetSize, state: state, message: text))
+        WidgetFaceContent(model: .init(title: title, size: widgetSize, state: state, message: text,
+                                       language: page?.copy.controlLanguage ?? DesktopLocalization.shared.language))
             .help(text ?? title)
     }
 
@@ -983,7 +987,7 @@ struct ComponentPanel: View {
             widgetStatus(.error, message)
         } else if !canRead {
             if isMetric && workspace.files.board.host == nil {
-                widgetStatus(.loading, ccText("Waiting for the workspace host.", "正在等待工作区主机就绪。"))
+                widgetStatus(.loading, L10n.text("Waiting for the workspace host."))
             } else {
                 widgetStatus(.denied, L10n.text("Check the source and page for this widget."))
             }
@@ -1164,7 +1168,7 @@ struct ComponentPanel: View {
                 let credit = OpenMeteoAttribution(client: client, binding: binding, page: page, data: shown)
                 if let metPreview, form.actionID == "object", let result = form.result,
                    metPreview.detail == MetPreviewDetail(result), metPreview.active() {
-                    MetPreviewPanel(preview: metPreview, chinese: page.copy.languages.first == "zh-Hans")
+                    MetPreviewPanel(preview: metPreview, language: page.copy.controlLanguage)
                         .id(metPreview.scope)
                         .onAppear { scroll?.scrollTo(metPreview.scope, anchor: .top) }
                 }
@@ -1580,7 +1584,7 @@ struct ComponentPanel: View {
                 }
             }
         } else if !navigate(target) {
-            message = ccText("This page changed. Reload to check access.", "页面已变化，请重新加载以核实访问权限。")
+            message = L10n.text("This page changed. Reload to check access.")
         }
     }
 
@@ -2193,8 +2197,7 @@ struct ComponentPanel: View {
         } else if !online {
             message = L10n.text("Could not reach the workspace host. Check the connection and reload.")
         } else {
-            message = ccText("The page or access changed. Reload to check the current status.",
-                             "页面或访问权限已变化，请重新加载以核实当前状态。")
+            message = L10n.text("The page or access changed. Reload to check the current status.")
         }
     }
 
@@ -2422,12 +2425,12 @@ struct ComponentPanel: View {
     }
 
     @ViewBuilder private func hubSpotPanel(_ page: ComponentPage) -> some View {
-        let chinese = page.copy.languages.first == "zh-Hans"
+        let language = page.copy.controlLanguage
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = HubSpotNativeAccess(client,binding:binding,page:page) {
             let previous = form
             let selection = hubSpotReceipt(page)
-            HubSpotNativePanel(access:access,selection:selection,chinese:chinese) { read in
+            HubSpotNativePanel(access:access,selection:selection,language:language) { read in
                 guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
                       read.portal == access.portal, let action = page.action(read.name),
                       let prepared = read.prepare(action) else { return }
@@ -2451,11 +2454,11 @@ struct ComponentPanel: View {
                 guard !Task.isCancelled, previous.submittedRow == form.submittedRow, previous.result == form.result else { return }
                 form.clearSubmission()
                 serviceLinks = nil
-                message = chinese ? "结果已过期。请重新查询。" : "Results expired. Run a new query."
+                message = L10n.text("Results expired. Run a new query.", id: "dashboard.expired", language: language)
             }
         } else if !busy {
-            Text(chinese ? "请检查管理员批准状态，在领域设置中重新连接 HubSpot 并选择一个已授权门户。"
-                : "Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.")
+            Text(L10n.text("Check administrator approval, reconnect HubSpot and choose one authorized portal in Area Settings.",
+                id: "dashboard.hubspotAccess", language: language))
                 .foregroundStyle(DesktopSecondary())
         }
     }
@@ -2486,10 +2489,10 @@ struct ComponentPanel: View {
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) {
             if uncertain {
-                let chinese = page.copy.languages.first == "zh-Hans"
-                Text(chinese ? "请先在 Confluence 核对草稿、版本和发布状态。恢复后需重新预览。" :
-                    "Check drafts, versions and publication status in Confluence. Review again after resuming.")
-                Button(chinese ? "已核对，恢复编辑" : "I checked Confluence. Resume editing") {
+                let language = page.copy.controlLanguage
+                Text(L10n.text("Check drafts, versions and publication status in Confluence. Review again after resuming.",
+                    id: "dashboard.confluenceCheck", language: language))
+                Button(L10n.text("I checked Confluence. Resume editing", id: "dashboard.confluenceResume", language: language)) {
                     guard lease == serviceDraft, lease.current(client,binding:binding,page:page,online:online),
                           !busy, work == nil, waiting == nil else { return }
                     form.clearSubmission()
@@ -2508,7 +2511,7 @@ struct ComponentPanel: View {
                       access == ConfluenceAccess(client,binding:binding,page:page,fields:form.fields) else { return }
                 confluenceBook = updated
             })
-            ConfluencePanel(access:access,selection:ConfluenceSelection(form),chinese:page.copy.languages.first == "zh-Hans",
+            ConfluencePanel(access:access,selection:ConfluenceSelection(form),language: page.copy.controlLanguage,
                             book:book,perform:{ request in
                 performConfluence(request,from:previous,lease:lease,access:access)
             },dismiss:{
@@ -2520,8 +2523,8 @@ struct ComponentPanel: View {
             .id(access.resource)
             .disabled(busy || waiting != nil || work != nil || uncertain)
         } else if !form.fields.text("resource").isEmpty {
-            Text(page.copy.languages.first == "zh-Hans" ? "请核对此账号的根页面授权和连接。" :
-                    "Check the connection and the root authorized for this account.").foregroundStyle(DesktopSecondary())
+            Text(L10n.text("Check the connection and the root authorized for this account.",
+                id: "dashboard.confluenceAccess", language: page.copy.controlLanguage)).foregroundStyle(DesktopSecondary())
         }
     }
 
@@ -2552,12 +2555,12 @@ struct ComponentPanel: View {
     }
 
     @ViewBuilder private func shopPanel(_ page: ComponentPage) -> some View {
-        let chinese = page.copy.languages.first == "zh-Hans"
+        let language = page.copy.controlLanguage
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = ShopNativeAccess(client,binding:binding,page:page) {
             let previous = form
             let selection = ShopNativeSelection(previous,shop:access.shop)
-            ShopNativePanel(access:access,selection:selection,fields:previous.fields,chinese:chinese) { read in
+            ShopNativePanel(access:access,selection:selection,fields:previous.fields,language:language) { read in
                 guard !uncertain, !busy, waiting == nil, online, access.allowed.contains(read.name),
                       read.input.text("resource") == access.shop, let action = page.action(read.name),
                       let prepared = read.prepare(action) else { return }
@@ -2571,8 +2574,8 @@ struct ComponentPanel: View {
             }
             .disabled(busy || waiting != nil || work != nil || uncertain)
         } else if !busy {
-            Text(chinese ? "请在领域设置中重新连接店铺并启用读取权限，然后重新加载。"
-                         : "Reconnect the shop and enable reads in Area Settings, then reload.")
+            Text(L10n.text("Reconnect the shop and enable reads in Area Settings, then reload.",
+                id: "dashboard.shopAccess", language: language))
                 .foregroundStyle(DesktopSecondary())
         }
     }
@@ -2582,7 +2585,7 @@ struct ComponentPanel: View {
            let access = LarkNativeAccess(client,binding:binding,page:page,fields:form.fields),
            let selection = LarkSelection(form,source:access.source), access.allowed.contains(selection.operation) {
             let previous = form
-            LarkNativePanel(access:access,selection:selection,chinese:page.copy.languages.first == "zh-Hans") { request in
+            LarkNativePanel(access:access,selection:selection,language: page.copy.controlLanguage) { request in
                 performLarkAction(request,from:previous,lease:lease,access:access)
             }
             .id(selection.input.text("_selection") + selection.result.text("asOf"))
@@ -2626,7 +2629,7 @@ struct ComponentPanel: View {
         if let lease = serviceDraft, lease.current(client,binding:binding,page:page,online:online),
            let access = BloggerAccess(client,binding:binding,page:page,fields:form.fields) {
             let revision = blogger.revision
-            BloggerPanel(access:access,form:form,editor:$blogger,chinese:page.copy.languages.first == "zh-Hans") { selection in
+            BloggerPanel(access:access,form:form,editor:$blogger,language: page.copy.controlLanguage) { selection in
                 guard !busy, work == nil, waiting == nil, !uncertain, lease == serviceDraft,
                       lease.current(client,binding:binding,page:page,online:online),
                       let next = BloggerEditor.Target(selection), access.blogs.contains(next.blog) else { return }
@@ -2673,7 +2676,8 @@ struct ComponentPanel: View {
                   let read = ConfluenceAccess.read(action,fields:form.fields), access.allowed.contains(id)
             else { message = L10n.text("Permission denied."); return }
             if id == "diff", !ConfluenceAccess.numeric(read.input.text("version")) {
-                message = page.copy.languages.first == "zh-Hans" ? "请填写旧版本号以便比较。" : "Enter an earlier version to compare."
+                message = L10n.text("Enter an earlier version to compare.",
+                    id: "dashboard.earlierVersion", language: page.copy.controlLanguage)
                 return
             }
             performConfluence(read,from:form,lease:lease,access:access)
@@ -2898,9 +2902,8 @@ struct ComponentPanel: View {
                         switch blogger.receive(visible ?? .null,form:&form,approved:approval != nil) {
                         case .ready: break
                         case .readOnly:
-                            message = page.copy.languages.first == "zh-Hans"
-                                ? "预览已过期或文章只读。请重新比较或在 Blogger 中查看。"
-                                : "Preview expired or post is read only. Compare again or check Blogger."
+                            message = L10n.text("Preview expired or post is read only. Compare again or check Blogger.",
+                                id: "dashboard.bloggerExpired", language: page.copy.controlLanguage)
                         case .unknown:
                             uncertain = BloggerAccess.writes.contains(name)
                             message = uncertain ? unconfirmedMessage : L10n.text("Operation unavailable.")
@@ -2914,8 +2917,8 @@ struct ComponentPanel: View {
                             form.clearSubmission()
                             if draftExpired { discardPage() }
                             else {
-                                message = self.page?.copy.languages.first == "zh-Hans"
-                                    ? "结果已过期或无法验证，请重新查询。" : "Result expired or could not be verified. Run a new query."
+                                message = L10n.text("Result expired or could not be verified. Run a new query.",
+                                    id: "dashboard.hubspotExpired", language: self.page?.copy.controlLanguage ?? DesktopLocalization.shared.language)
                             }
                             return
                         }
@@ -3036,18 +3039,16 @@ struct ComponentPanel: View {
             let bloggerWrite = isBlogger && form.actionID.map(BloggerAccess.writes.contains) == true
             if isBlogger { blogger.invalidate(); form.clearSubmission() }
             if isBlogger, case ServerError.response(409,_) = error {
-                message = page?.copy.languages.first == "zh-Hans"
-                    ? "版本冲突或预览过期，本地文字已保留。请重新比较并核对两版。"
-                    : "The post changed or the preview expired. Your local text is intact. Compare both versions again."
+                message = L10n.text("The post changed or the preview expired. Your local text is intact. Compare both versions again.",
+                    id: "dashboard.bloggerConflict", language: page?.copy.controlLanguage ?? DesktopLocalization.shared.language)
                 return
             }
             if case ServerError.response(409,_) = error {
                 if confluenceView {
                     form.clearSubmission()
                     serviceLinks = nil
-                    message = page?.copy.languages.first == "zh-Hans" ?
-                        "版本、权限或草稿已变化，或预览已过期。本地文字仍在本页。请核对原件后重新预览。" :
-                        "The page, permissions or draft changed, or the review expired. Your local writing is still here. Check the original and review again."
+                    message = L10n.text("The page, permissions or draft changed, or the review expired. Your local writing is still here. Check the original and review again.",
+                        id: "dashboard.confluenceConflict", language: page?.copy.controlLanguage ?? DesktopLocalization.shared.language)
                     return
                 }
                 let conflict = isRSS ? page?.copy.message("ui.status.conflict") : nil
@@ -3118,7 +3119,7 @@ private struct ComponentResult: View {
             Text(L10n.text("Result")).desktopUIFont(.headline)
             if output.flag("partial") { Text(L10n.text("Some results are incomplete.")).foregroundStyle(DesktopWarning()) }
             if let code = output["exitCode"]?.intValue, let text = output["output"]?.stringValue {
-                LabeledContent(ccText("Exit code", "退出码"), value: String(code)).foregroundStyle(DesktopSecondary())
+                LabeledContent(L10n.text("Exit code"), value: String(code)).foregroundStyle(DesktopSecondary())
                 ScrollView([.horizontal,.vertical]) {
                     Text(text).desktopCodeFont().textSelection(.enabled)
                 }.frame(maxHeight: 250)
@@ -3146,11 +3147,11 @@ private struct ComponentResult: View {
 
     @ViewBuilder private var proposalSummary: some View {
         if let duplicates = output["duplicates"]?.intValue, duplicates > 0 {
-            LabeledContent(ccText("Skipped duplicates", "已跳过的重复记录"), value: String(duplicates))
+            LabeledContent(L10n.text("Skipped duplicates"), value: String(duplicates))
         }
         let conflicts = output.strings("conflicts")
         if !conflicts.isEmpty {
-            LabeledContent(ccText("Conflicting IDs", "冲突的标识符"), value: conflicts.joined(separator: ", "))
+            LabeledContent(L10n.text("Conflicting IDs"), value: conflicts.joined(separator: ", "))
                 .foregroundStyle(DesktopWarning()).textSelection(.enabled)
         }
     }

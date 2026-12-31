@@ -11,14 +11,31 @@ struct ChatChartContext {
     let zoom: Binding<Double>
     let resetID: Int
     let isExpanded: Bool
-    let chinese: Bool
+    let language: AppLanguage
 
     /// Keep the user-supplied point and series intact. When both are
     /// present the series disambiguates the name, including for VoiceOver.
     func pointName(_ label: String?, series: String?) -> String? {
         guard let label else { return series }
         guard let series, label != series else { return label }
-        return chinese ? "\(label)（\(series)）" : "\(label) (\(series))"
+        return L10n.text("\(label) (\(series))", id: "plot.pointAndSeries", language: language)
+    }
+
+    /// Format only the visible readout. Projected cells, CSV, axis coordinates
+    /// and user labels retain their original values.
+    func number(_ value: Double) -> String {
+        if abs(value) >= 1e12 || (value != 0 && abs(value) < 0.0001) {
+            return value.formatted(.number.locale(language.locale).grouping(.never)
+                .precision(.significantDigits(1...17)).notation(.scientific))
+        }
+        return value.formatted(.number.locale(language.locale).grouping(.never).precision(.significantDigits(1...17)))
+    }
+
+    func joined(_ labels: [String]) -> String {
+        guard let first = labels.first else { return "" }
+        return labels.dropFirst().reduce(first) { left, right in
+            L10n.text("\(left), \(right)", id: "plot.listPair", language: language)
+        }
     }
 
     var axes: String? {
@@ -27,7 +44,7 @@ struct ChatChartContext {
             return name.lowercased() == symbol ? name : "\(symbol) (\(name))"
         }
         let names = [axis("x", chart.xLabel), axis("y", chart.yLabel)].compactMap { $0 }
-        return names.isEmpty ? nil : names.joined(separator: chinese ? "，" : ", ")
+        return names.isEmpty ? nil : joined(names)
     }
 }
 

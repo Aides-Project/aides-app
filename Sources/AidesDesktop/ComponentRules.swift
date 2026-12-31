@@ -26,7 +26,7 @@ enum AreaRulePolicy {
         var parts = [L10n.lookup(mode.capitalized, language: language)]
         if mode == "schedule" {
             var calendar = Calendar(identifier: .gregorian)
-            calendar.locale = language == .system ? .autoupdatingCurrent : Locale(identifier: language.rawValue)
+            calendar.locale = language.locale
             if let weekday = rule["weekday"]?.intValue, (1...7).contains(weekday) {
                 parts.append(calendar.weekdaySymbols[weekday - 1])
             } else if rule["weekday"] == nil {
@@ -62,12 +62,11 @@ enum AreaRulePolicy {
     // Keep rejected values visible until the author changes the selection.
     @MainActor static func inputIssue(_ input: ComponentJSON, schema: ComponentJSON) -> String? {
         guard let bytes = try? JSONEncoder().encode(input), bytes.count <= 16_384 else {
-            return ccText("Shorten the inputs to fit 16 KB.", "请将输入缩短至 16 KB 以内。")
+            return L10n.text("Shorten the inputs to fit 16 KB.")
         }
         if let fields = input.objectValue, schema["properties"] != nil || schema["additionalProperties"] == .bool(false),
            fields.keys.contains(where: { schema["properties"]?[$0] == nil }) {
-            return ccText("This template has outdated fields. Choose another template or reselect the operation.",
-                          "模板中的部分字段已失效，请改用其他模板或重新选择操作。")
+            return L10n.text("This template has outdated fields. Choose another template or reselect the operation.")
         }
         return nil
     }
@@ -137,8 +136,7 @@ struct ComponentRules: View {
         .safeAreaInset(edge: .top) {
             if adding == nil, error != nil || !verified {
                 SettingsPairLayout {
-                    Text(verbatim: error ?? ccText("Couldn’t verify automations with the workspace host.",
-                                                    "无法向工作区主机核实自动化规则。"))
+                    Text(verbatim: error ?? L10n.text("Couldn’t verify automations with the workspace host."))
                         .foregroundStyle(DesktopWarning()).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     Button(L10n.text("Reload")) {
@@ -156,12 +154,11 @@ struct ComponentRules: View {
         let canCreate = !AreaRulePolicy.sources(in: client).isEmpty
         return SettingsPairLayout {
             VStack(alignment: .leading, spacing: 4) {
-                DesktopSectionHeader(ccText("Rules", "规则"))
+                DesktopSectionHeader(L10n.text("Rules"))
                 if !client.areaEnabled || (!canCreate && client.members.contains(where: { client.isPaused($0) })) {
                     Text(verbatim: ComponentClient.hostUpdateHint).foregroundStyle(DesktopSecondary())
                 } else if !canCreate {
-                    Text(ccText("In Components, enable a source that supports automation.",
-                                "请在“组件”中启用支持自动化的来源。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("In Components, enable a source that supports automation.")).foregroundStyle(DesktopSecondary())
                 } else if rules.isEmpty {
                     Text(L10n.text("No automations in this Area.")).foregroundStyle(DesktopSecondary())
                 }
@@ -185,7 +182,7 @@ struct ComponentRules: View {
                 VStack(alignment: .leading, spacing: 4) {
                     summary(display, compact: true)
                     HStack(spacing: 4) {
-                        Text(verbatim: ccText("Results and history", "结果与运行记录"))
+                        Text(verbatim: L10n.text("Results and history"))
                         Image(systemName: "chevron.forward").accessibilityHidden(true)
                     }
                     .desktopUIFont(.callout).foregroundStyle(.tint)
@@ -235,18 +232,17 @@ struct ComponentRules: View {
                 Text(verbatim: warning).foregroundStyle(DesktopWarning())
             }
             if rule.text("status") == "interrupted" {
-                Text(ccText("Check the last result before resuming. Interrupted work won’t be replayed.",
-                            "恢复前请核对上次结果。中断的任务不会补跑。"))
+                Text(L10n.text("Check the last result before resuming. Interrupted work won’t be replayed."))
                     .foregroundStyle(DesktopWarning())
             }
             if let guidance = RecordRuleGuidance.message(rule) {
                 Text(guidance).foregroundStyle(DesktopSecondary())
             } else if !AreaRulePolicy.availableBudget(rule), !["revoked", "running", "queued"].contains(rule.text("status")) {
-                Text(ccText("Run limit reached. Authorize a new rule to continue.", "已用完运行次数。继续运行需授权新规则。"))
+                Text(L10n.text("Run limit reached. Authorize a new rule to continue."))
                     .foregroundStyle(DesktopSecondary())
             }
             if let next = display.next {
-                Text(verbatim: ccText("Next run: ", "下次运行：") + next).monospacedDigit()
+                Text(verbatim: L10n.text("Next run: ") + next).monospacedDigit()
             } else if compact {
                 ComponentSettingText(AreaRulePolicy.schedule(rule), .detail).monospacedDigit()
             }
@@ -306,7 +302,7 @@ struct ComponentRules: View {
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 } header: { DesktopSectionHeader(L10n.text("Background access")) }
                 Section {
-                    Button(ccText("Remove rule…", "移除规则…"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
+                    Button(L10n.text("Remove rule…"), role: .destructive) { manage(rule, "removeRule", L10n.text("Remove")) }
                         .buttonStyle(.desktopFlat)
                         .accessibilityIdentifier("area-automation-remove")
                 }
@@ -324,20 +320,20 @@ struct ComponentRules: View {
         let rule = display.rule
         Section {
             if let delivery = rule["delivery"]?.stringValue {
-                SettingsDetail(ccText("Notification", "通知"), value: L10n.lookup(delivery.capitalized))
+                SettingsDetail(L10n.text("Notification"), value: L10n.lookup(delivery.capitalized))
             }
             if display.blockage == nil, rule.flag("enabled"), let result = rule["result"], result != .null {
                 if let text = result.stringValue, !text.isEmpty {
                     Text(verbatim: text).textSelection(.enabled)
                 } else {
-                    DisclosureGroup(ccText("View raw result", "查看原始结果")) {
+                    DisclosureGroup(L10n.text("View raw result")) {
                         Text(verbatim: result.prettyJSON).desktopCodeFont().textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             if rule.text("trigger") == "record", rule["delivery"] == nil {
-                Text(ccText("No delivery details are available.", "当前无法查看通知投递明细。"))
+                Text(L10n.text("No delivery details are available."))
                     .foregroundStyle(DesktopSecondary())
             }
             let runs = rule.items("recentRuns")
@@ -354,22 +350,22 @@ struct ComponentRules: View {
                         }
                     }
                 } label: {
-                    ComponentDisclosureLabel(ccText("View runs", "查看运行记录"), summary: String(runs.count))
+                    ComponentDisclosureLabel(L10n.text("View runs"), summary: String(runs.count))
                 }
                 .componentDisclosure(identifier: "area-automation-history")
             } else if rule.text("trigger") != "record" {
                 Text(rule["spent"]?.intValue == 0
-                    ? ccText("No runs yet.", "尚未运行。")
-                    : ccText("No detailed run history is available.", "当前无法查看运行明细。"))
+                    ? L10n.text("No runs yet.")
+                    : L10n.text("No detailed run history is available."))
                     .foregroundStyle(DesktopSecondary())
             }
             let diagnostics = BackgroundReadDisclosure.progress(rule)
             if !diagnostics.isEmpty {
-                DisclosureGroup(ccText("View sync details", "查看同步详情")) {
+                DisclosureGroup(L10n.text("View sync details")) {
                     ForEach(diagnostics, id: \.self) { Text(verbatim: $0).textSelection(.enabled) }
                 }
             }
-        } header: { DesktopSectionHeader(ccText("Results and history", "结果与运行记录")) }
+        } header: { DesktopSectionHeader(L10n.text("Results and history")) }
     }
 
     private func budget(_ rule: ComponentJSON) -> String {
@@ -428,22 +424,19 @@ struct ComponentRules: View {
         switch action {
         case "pauseRule" where display.canToggle:
             lines.append(AreaRulePolicy.configured(rule)
-                ? ccText("Pausing keeps the rule and its run count. It clears queued runs and the saved result.",
-                         "暂停会保留规则和已用次数，清除排队任务和已保存的结果。")
+                ? L10n.text("Pausing keeps the rule and its run count. It clears queued runs and the saved result.")
                 : L10n.text("Resuming authorizes background runs again."))
         case "removeRule":
-            lines.append(ccText("This permanently removes this rule, its queue, history and saved result on all devices.",
-                                "所有设备都将永久移除此规则、排队任务、运行记录和已保存的结果。"))
+            lines.append(L10n.text("This permanently removes this rule, its queue, history and saved result on all devices."))
         case "runRule" where display.canRun:
-            lines.append(ccText("Starting this run uses one of the remaining runs, even if it fails.",
-                                "本次任务开始运行后将消耗一次额度，即使运行失败。"))
+            lines.append(L10n.text("Starting this run uses one of the remaining runs, even if it fails."))
         default: return
         }
         if action == "runRule" || (action == "pauseRule" && !AreaRulePolicy.configured(rule)) {
-            lines.append(AreaDataReview.field(ccText("Confirmed by", "本次确认设备"), workspace.deviceLabel(workspace.deviceID)))
+            lines.append(AreaDataReview.field(L10n.text("Confirmed by"), workspace.deviceLabel(workspace.deviceID)))
         }
         if rule.text("status") == "running" {
-            lines.append(ccText("Work already sent can’t be recalled.", "已经发出的操作无法撤回。"))
+            lines.append(L10n.text("Work already sent can’t be recalled."))
         }
         confirmation = .automation(name: AreaDataReview.field(L10n.text("Rule"), title(rule)),
                                    detail: lines.joined(separator: "\n"),
@@ -464,8 +457,7 @@ struct ComponentRules: View {
             } catch {
                 guard scope.session == ChatSession(workspace) else { return }
                 throw ServerError.response(status: 409, message: L10n.error(error.localizedDescription) + "\n" +
-                    ccText("Check the current rule and run history before trying again.",
-                           "请先核对当前规则和运行记录，再决定是否重试。"))
+                    L10n.text("Check the current rule and run history before trying again."))
             }
             guard scope.session == ChatSession(workspace), client.catalog?["rules"]?.arrayValue != nil else {
                 throw ServerError.invalidResponse
@@ -514,7 +506,7 @@ enum RuleDisclosure {
                                ("executor","Run on"), ("target","Notify on")] {
             guard let id = UUID(uuidString:rule.text(field)) else { continue }
             if field == "approvedBy", rule[field] == rule["creator"] { continue }
-            lines.append(text(title) + (language.resolved == .simplifiedChinese ? "：" : ": ") + label(id))
+            lines.append(L10n.text("\(text(title)): \(label(id))", id: "component.rule.device", language: language))
         }
         if rule.text("trigger") == "record" {
             if rule.flag("preview") { lines.append(text("Include record title in notifications")) }
@@ -571,19 +563,22 @@ enum BackgroundReadDisclosure {
 
     static func progress(_ rule: ComponentJSON, language: AppLanguage = DesktopLocalization.shared.language) -> [String] {
         guard rule.flag("network") else { return [] }
-        func label(_ key: String) -> String { L10n.lookup(key, language: language) }
         var fields = [String]()
         if let stamp = rule["lastRefresh"]?.intValue {
-            fields.append(label("Last successful sync") + " " + date(stamp, language))
+            fields.append(L10n.text("Last successful sync \(date(stamp, language))",
+                                    id: "component.rule.lastSync", language: language))
         }
         if let pages = rule["pages"]?.intValue {
-            fields.append(label(rule.flag("rebuilding") ? "Rebuilding snapshot" : "Pages saved") + (language.resolved == .simplifiedChinese ? "：" : ": ") + String(pages))
+            let count = pages.formatted(.number.locale(language.locale))
+            fields.append(rule.flag("rebuilding")
+                ? L10n.text("Rebuilding snapshot: \(count)", id: "component.rule.rebuilding", language: language)
+                : L10n.text("Pages saved: \(count)", id: "component.rule.pages", language: language))
         }
         return fields
     }
 
     private static func date(_ timestamp: Int, _ language: AppLanguage) -> String {
-        let locale = language == .system ? Locale.autoupdatingCurrent : Locale(identifier: language.rawValue)
+        let locale = language.locale
         return AutomationPresentation.timestamp(timestamp, zone: TimeZone.current.identifier, locale: locale)
     }
 
@@ -606,7 +601,8 @@ enum BackgroundReadDisclosure {
         }
         if let issue { fields.append(label(issue)) }
         if let retry = rule["retryAfter"]?.intValue, Double(retry) > now.timeIntervalSince1970 {
-            fields.append(label("Retry after") + " " + date(retry, language))
+            fields.append(L10n.text("Retry after \(date(retry, language))",
+                                    id: "component.rule.retry", language: language))
         }
         return fields
     }
@@ -846,7 +842,7 @@ struct ComponentRuleEditor: View {
                 VStack(alignment: .leading, spacing: 6) {
                     let sources = choices
                     DesktopPicker(L10n.text("Source"), selection: $bindingID,
-                                  options: [DesktopOption("", ccText("Choose…", "请选择…"))] + sources.map {
+                                  options: [DesktopOption("", L10n.text("Choose…", id: "componentConfiguration.choose"))] + sources.map {
                                       DesktopOption($0.fieldID, ComponentConfiguration.choiceLabel($0, in: sources))
                                   })
                         .accessibilityIdentifier("area-automation-source")
@@ -869,7 +865,7 @@ struct ComponentRuleEditor: View {
                             get: { operation }, set: { id in
                                 guard id != operation, id.isEmpty || operations.contains(where: { $0.fieldID == id }) else { return }
                                 selectOperation(id, input: .object([:]))
-                            }), options: [DesktopOption("", ccText("Choose…", "请选择…"))] + operations.map(source.option),
+                            }), options: [DesktopOption("", L10n.text("Choose…", id: "componentConfiguration.choose"))] + operations.map(source.option),
                             showsLabel: false)
                         .accessibilityIdentifier("area-automation-operation")
                         if let details = selected?.permissionDetail, !details.isEmpty {
@@ -913,9 +909,9 @@ struct ComponentRuleEditor: View {
     // Keep the actual limit visible at authorization even if the two-zone
     // preview pushes the rest of the form below the fold.
     @ViewBuilder private var runLimit: some View {
-        let title = ccText("Run limit", "运行上限")
+        let title = L10n.text("Run limit")
         let control = HStack(spacing: 8) {
-            ComponentSettingText(ccText("\(budget)", "\(budget) 次"), .number)
+            ComponentSettingText(L10n.text("\(budget)"), .number)
                 .accessibilityHidden(true)
             Stepper(L10n.text("Run limit \(budget)"), value: $budget, in: 1...100)
                 .labelsHidden()
@@ -962,7 +958,7 @@ struct ComponentRuleEditor: View {
                                   DesktopOption($0.offset + 1, $0.element)
                               })
                 if let preview = scheduleDraft.preview(weekday: weekday), let zone = scheduleDraft.zoneID {
-                    SettingsDetail(ccText("First run if enabled now", "现在启用后的首次运行"),
+                    SettingsDetail(L10n.text("First run if enabled now"),
                                    value: AutomationPresentation.timestamp(Int(preview.timeIntervalSince1970), zone: zone))
                         .monospacedDigit()
                 }
@@ -998,7 +994,7 @@ struct ComponentRuleEditor: View {
                 Button(L10n.text("Retry")) { noticeAttempt += 1 }
                     .buttonStyle(.desktopFlat)
             } else {
-                ProgressView(ccText("Checking notification devices…", "正在核实通知接收设备…")).controlSize(.small)
+                ProgressView(L10n.text("Checking notification devices…")).controlSize(.small)
             }
         }
         .task(id: noticeAttempt) {
@@ -1019,7 +1015,7 @@ struct ComponentRuleEditor: View {
     }
 
     private var clock: some View {
-        SettingsField(ccText("Time", "时间") + " (" + draftClock.zone.identifier + ")") {
+        SettingsField(L10n.text("Time") + " (" + draftClock.zone.identifier + ")") {
             DatePicker(draftClock.zone.identifier, selection: $time, displayedComponents: .hourAndMinute)
                 .environment(\.timeZone, draftClock.zone)
                 .monospacedDigit().labelsHidden().desktopSelectionControl()

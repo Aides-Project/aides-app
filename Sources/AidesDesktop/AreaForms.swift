@@ -136,7 +136,7 @@ struct AreaDetailsFields: View {
                 VStack(spacing: 6) {
                     Text(L10n.text("No matching icons")).foregroundStyle(palette.secondary.color)
                     if category != .all && AreaIconCatalog.hasMatch(in: .all, search: search) {
-                        Button(ccText("Search all categories", "搜索全部分类")) { category = .all }
+                        Button(L10n.text("Search all categories")) { category = .all }
                             .desktopLink()
                     }
                 }
@@ -344,7 +344,7 @@ struct NewProjectSheet: View {
                 if name.trimmed.count > 120 {
                     Text(L10n.text("Use up to 120 characters.")).foregroundStyle(DesktopWarning())
                 } else if !name.isEmpty && name.trimmed.isEmpty {
-                    Text(ccText("Enter a project name.", "请输入项目名称。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("Enter a project name.")).foregroundStyle(DesktopWarning())
                 }
             } else {
                 Text(L10n.text("This Area is no longer available.")).foregroundStyle(DesktopWarning())

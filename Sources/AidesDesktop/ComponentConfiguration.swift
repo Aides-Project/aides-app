@@ -120,10 +120,11 @@ private struct ComponentConfigurationRow: View {
     let field: ComponentConfigurationField
     let references: [String: [ComponentJSON]]
     @Binding var value: ComponentJSON?
+    @Environment(\.locale) private var locale
     @ViewState private var choseOptionalBoolean = false
 
     private var title: String {
-        field.required ? ccText("\(field.title) (required)", "\(field.title)（必填）") : field.title
+        field.required ? L10n.text("\(field.title) (required)") : field.title
     }
 
     var body: some View {
@@ -132,18 +133,18 @@ private struct ComponentConfigurationRow: View {
             if let detail = field.detail, !detail.isEmpty {
                 ComponentSettingText(detail, .detail)
             }
-            if let limits = field.limits, !summarizesMaximum {
+            if let limits = field.limits(locale: locale), !summarizesMaximum {
                 ComponentSettingText(limits, .unit).monospacedDigit()
             }
             if value == nil, let empty = field.explicitEmpty {
-                let label = empty == .array([]) ? ccText("Use empty list", "使用空列表") : ccText("Use empty text", "使用空文本")
+                let label = empty == .array([]) ? L10n.text("Use empty list") : L10n.text("Use empty text")
                 Button(label) { value = empty }
                     .accessibilityLabel(title + ", " + label)
                     .accessibilityIdentifier(field.identifier + "-empty")
             }
             if !field.required && field.kind == .list && value == .array([]) {
-                Button(ccText("Leave unset", "还原为未设置")) { value = nil }
-                    .accessibilityLabel(ccText("Clear \(title)", "清除\(title)"))
+                Button(L10n.text("Leave unset")) { value = nil }
+                    .accessibilityLabel(L10n.text("Clear \(title)"))
                     .accessibilityIdentifier(field.identifier + "-clear")
             }
             if let issue {
@@ -190,14 +191,14 @@ private struct ComponentConfigurationRow: View {
                 .accessibilityIdentifier(field.identifier)
         case .text:
             DesktopEditableField(title, text: Binding(
-                get: { value?.stringValue ?? "" },
-                set: { value = field.textValue($0) }
-            ), displayValue: value == .string("") ? ccText("Empty text", "空文本") : nil,
+                get: { field.displayedText(value, locale: locale) },
+                set: { value = field.textValue($0, locale: locale) }
+            ), displayValue: value == .string("") ? L10n.text("Empty text") : nil,
                onRevert: { [old = value] in value = old })
             .accessibilityIdentifier(field.identifier)
         case .unsupported:
             ComponentSettingText(title).accessibilityIdentifier(field.identifier)
-            ComponentSettingText(ccText("This version can’t edit this field.", "此版本无法编辑此项。"), .detail)
+            ComponentSettingText(L10n.text("This version can’t edit this field."), .detail)
         }
     }
 
@@ -210,8 +211,8 @@ private struct ComponentConfigurationRow: View {
             }
         } else {
             let invalid = value != nil && value?.boolValue == nil
-            let empty = invalid ? ccText("Invalid value", "值无效") :
-                field.required ? ccText("Choose…", "请选择…") : ccText("Not set", "未设置")
+            let empty = invalid ? L10n.text("Invalid value") :
+                field.required ? L10n.text("Choose…", id: "componentConfiguration.choose") : L10n.text("Not set")
             DesktopPicker(title, selection: Binding<Bool?>(
                 get: { value?.boolValue },
                 set: {
@@ -219,7 +220,7 @@ private struct ComponentConfigurationRow: View {
                     value = $0.map(ComponentJSON.bool)
                 }
             ), options: [DesktopOption(nil, empty, disabled: field.required || invalid),
-                         DesktopOption(true, ccText("On", "开")), DesktopOption(false, ccText("Off", "关"))])
+                         DesktopOption(true, L10n.text("On")), DesktopOption(false, L10n.text("Off", id: "canvasLayoutView.off"))])
                 .accessibilityIdentifier(field.identifier)
         }
     }

@@ -81,12 +81,12 @@ struct ComponentResourceSlot: View {
 
     static var documentAccess: KeyValuePairs<String, String> {
         [
-            "list": ccText("List copies", "允许列出副本"),
-            "search": ccText("Search passages", "允许搜索段落"),
-            "read": ccText("Read content", "允许读取内容"),
-            "reference": ccText("Cite content", "允许引用"),
-            "outbound": ccText("Request permission to send content", "允许申请外发"),
-            "manage": ccText("Manage copies", "允许管理副本")
+            "list": L10n.text("List copies"),
+            "search": L10n.text("Search passages"),
+            "read": L10n.text("Read content"),
+            "reference": L10n.text("Cite content"),
+            "outbound": L10n.text("Request permission to send content"),
+            "manage": L10n.text("Manage copies")
         ]
     }
 

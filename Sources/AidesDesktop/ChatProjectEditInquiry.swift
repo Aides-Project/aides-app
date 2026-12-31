@@ -59,8 +59,7 @@ struct ChatProjectEditInquiry: View {
         if let scope = Scope(workspace, turn: turn, source: source) {
             InquiryRows(workspace: workspace, scope: scope, more: $more).id(scope)
         } else {
-            Text(ccText("Can’t access the original record. Check the workspace connection and project access.",
-                        "暂时无法读取原始记录，请检查工作区连接和项目权限。"))
+            Text(L10n.text("Can’t access the original record. Check the workspace connection and project access."))
                 .foregroundStyle(DesktopSecondary())
         }
     }
@@ -87,7 +86,7 @@ private struct InquiryRows: View {
                             Text(verbatim: file.directoryPaths?.joined(separator: "\n") ?? file.name)
                             if let target = file.destination { Text(verbatim: "→ " + target) }
                             if file.undone {
-                                Text(ccText("Undone", "已撤销")).foregroundStyle(DesktopSecondary())
+                                Text(L10n.text("Undone")).foregroundStyle(DesktopSecondary())
                             }
                         }
                     }
@@ -96,20 +95,19 @@ private struct InquiryRows: View {
                 }
                 if reading.files.count > 3 {
                     let count = reading.files.count - 3
-                    Button(more ? ccText("Show fewer", "收起其余项") :
-                        ccText(count == 1 ? "Show 1 more item" : "Show \(count) more items", "展开其余 \(count) 项")) {
+                    Button(more ? L10n.text("Show fewer") :
+                        L10n.plural("chatProjectEditInquiry.showMoreItems", count: count)) {
                         holdPosition?()
                         more.toggle()
                     }.desktopLink()
                 }
             } else if failed {
-                Text(ccText("Can’t verify the record. It may have expired. Check project access and the target device.",
-                            "暂时无法核实记录。记录可能已过期，请检查项目权限与目标设备。"))
-                Button(ccText("Check again", "重新核对")) { reload += 1 }.desktopLink()
+                Text(L10n.text("Can’t verify the record. It may have expired. Check project access and the target device."))
+                Button(L10n.text("Check again", id: "chatProjectEditActionSheet.checkAgain")) { reload += 1 }.desktopLink()
             } else if reading != nil {
-                Text(ccText("No verified changes are available for that request.", "该次请求暂无可查看的已核验更改。"))
+                Text(L10n.text("No verified changes are available for that request."))
             } else {
-                ProgressView(ccText("Checking edit records", "正在核对编辑记录")).controlSize(.small)
+                ProgressView(L10n.text("Checking edit records")).controlSize(.small)
             }
         }
         .font(.system(size: 15.4 * ChatReadingMetrics(type).scale))

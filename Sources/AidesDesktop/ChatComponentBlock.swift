@@ -141,8 +141,7 @@ private struct ChatComponentResult: View {
             } else if completed {
                 Label(L10n.text("Completed"), systemImage: "checkmark.circle")
             } else if failed || !lifetime.visible {
-                Text(ccText("Couldn’t verify this result. Check access and the connection.",
-                            "无法核验这份结果，请检查权限与连接。"))
+                Text(L10n.text("Couldn’t verify this result. Check access and the connection."))
                     .desktopUIFont(.callout).foregroundStyle(.secondary)
                 if !locked && lifetime.visible && current() {
                     Button(L10n.text("Retry")) { retry += 1 }.desktopLink().disabled(busy)
@@ -323,7 +322,7 @@ private struct ChatCardSummary: View {
                     .desktopUIFont(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             if card.page == nil {
-                Text(ccText("Read-only result with no linked view", "只读结果，没有关联页面")).desktopUIFont(.caption).foregroundStyle(.secondary)
+                Text(L10n.text("Read-only result with no linked view")).desktopUIFont(.caption).foregroundStyle(.secondary)
             } else if let open {
                 let focus = card.rows.count == 1 && card.hasRecordLink(0, metadata:labels)
                 Button(focus ? L10n.text("Open in component") : L10n.text("Open default view")) {

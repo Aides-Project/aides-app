@@ -46,7 +46,7 @@ extension StripeTileFocusTests {
                 for scheme in [ColorScheme.light,.dark] {
                     for size in [13,20] {
                         for width in [190,380] {
-                            let view = StripeTileSummary(report:report,chinese:chinese).frame(width:CGFloat(width))
+                            let view = StripeTileSummary(report: report, language: chinese ? .simplifiedChinese : .english).frame(width:CGFloat(width))
                                 .environment(\.desktopTypography,DesktopTypography(ui:size))
                                 .environment(\.colorScheme,scheme)
                             let image = try #require(ImageRenderer(content:view).cgImage)

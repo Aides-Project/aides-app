@@ -4,36 +4,36 @@ enum PlotExportChoice {
     case chat(filtered: Bool, rows: Int)
     case component
 
-    func title(chinese: Bool) -> String {
+    func title(language: AppLanguage) -> String {
         switch self {
         case let .chat(filtered, rows):
-            let series = filtered ? (chinese ? "可见系列" : "Visible series") : (chinese ? "全部数据" : "All data")
-            let count = chinese ? "\(rows) 行" : "\(rows) " + (rows == 1 ? "row" : "rows")
-            return series + " (" + count + ")"
-        case .component: return chinese ? "图表" : "Chart"
+            return filtered
+                ? L10n.plural("plot.visibleSeries", count: rows, language: language)
+                : L10n.plural("plot.allData", count: rows, language: language)
+        case .component: return L10n.text("Chart", id: "plot.chart", language: language)
         }
     }
 
-    func label(png: Bool, chinese: Bool) -> String {
+    func label(png: Bool, language: AppLanguage) -> String {
         switch self {
         case .chat:
-            if png { return chinese ? "完整范围图片（PNG）" : "Full-range image (PNG)" }
-            return chinese ? "原始数据行（CSV）" : "Source rows (CSV)"
+            if png { return L10n.text("Full-range image (PNG)", language: language) }
+            return L10n.text("Source rows (CSV)", language: language)
         case .component:
-            if png { return chinese ? "当前范围图片（PNG）" : "Current range (PNG)" }
-            return chinese ? "所有系列和交点（CSV）" : "All series and intersections (CSV)"
+            if png { return L10n.text("Current range (PNG)", language: language) }
+            return L10n.text("All series and intersections (CSV)", language: language)
         }
     }
 
-    func file(png: Bool, chinese: Bool) -> ReadingExport {
+    func file(png: Bool, language: AppLanguage) -> ReadingExport {
         let basename: String
         switch self {
         case .chat(let filtered, _): basename = filtered ? "Chart-filtered" : "Chart"
         case .component: basename = png ? "Chart" : "Data"
         }
-        let format = label(png: png, chinese: chinese)
+        let format = label(png: png, language: language)
         let scope = switch self {
-        case .chat: title(chinese: chinese) + "\n" + format
+        case .chat: title(language: language) + "\n" + format
         case .component: format
         }
         return ReadingExport(basename: basename, suffix: png ? "png" : "csv", scope: scope)

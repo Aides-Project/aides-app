@@ -166,6 +166,28 @@ struct ChatMathNativeTests {
 
 #if DEBUG
 extension ChatMathNativeTests {
+    @Test func switchingLanguageChangesOnlyTheFormulaDescription() throws {
+        let suite = "test.math." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let local = DesktopLocalization(preferences: preferences)
+        let raw = #"$\bar{x}$"#
+        let metrics = ChatReadingMetrics(bodySize: 16)
+        try DesktopLocalization.$shared.withValue(local) {
+            let cases: [(AppLanguage, String)] = [(.english, "mean of x"), (.simplifiedChinese, "x 的均值")]
+            for (language, expected) in cases {
+                local.language = language
+                let formula = try #require(ChatInlineFormula(raw, metrics: metrics, display: false))
+                let storage = NSMutableAttributedString(string: raw)
+                ChatMathSelection.install(formula.layout, at: NSRange(location: 0, length: storage.length),
+                                          in: storage, color: .labelColor, alternative: formula.alternative)
+                let attachment = try #require(storage.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)
+                #expect(attachment.image?.accessibilityDescription == expected)
+                #expect(ChatMathSelection.expanded(storage, NSRange(location: 0, length: 1)) == raw)
+            }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SELECTION_NATIVE"] == "1"))
     func nativeDisplayPairsAndSourceRecovery() async throws {
         _ = NSApplication.shared
@@ -254,7 +276,7 @@ extension ChatMathNativeTests {
             field.setSelectedRange(NSRange(location: 0, length: 1))
             let source = try #require(SelectionMenu.excerpt(field)?.text)
             let latex = try #require(ChatLaTeX(source))
-            #expect(attachment.image?.accessibilityDescription == latex.spoken(chinese: !narrow))
+            #expect(attachment.image?.accessibilityDescription == latex.spoken(language: narrow ? .english : .simplifiedChinese))
             recovered.insert(source)
             let rect = field.convert(field.bounds, to: host)
             let start: CGFloat = source.hasPrefix("$$") ? 12 : 36 + column

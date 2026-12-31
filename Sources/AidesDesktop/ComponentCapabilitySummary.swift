@@ -19,15 +19,15 @@ struct ComponentCapabilityGroup: Identifiable {
         case "approval": ComponentCapabilityServices.Access.approval.limit ?? ""
         case "serviceUnavailable": ComponentCapabilityServices.Access.unavailable.limit ?? ""
         case "serviceUnknown": ComponentCapabilityServices.Access.unknown.limit ?? ""
-        case "connect": ccText("Connect an account", "需要连接账户")
-        case "tokenOnly": ccText("Connect with a token", "使用令牌连接")
-        case "chooseAccount": ccText("Choose a connected account", "选择已连接的账户")
-        case "pendingApproval": ccText("Waiting for your approval", "等待你审批")
+        case "connect": L10n.text("Connect an account")
+        case "tokenOnly": L10n.text("Connect with a token")
+        case "chooseAccount": L10n.text("Choose a connected account")
+        case "pendingApproval": L10n.text("Waiting for your approval")
         case "review": L10n.text("Review required")
-        case "accountReview": ccText("Check the existing account’s access", "核对原账户的授权")
-        case "dependency": ccText("Paused until the required feature is enabled", "所需功能未启用，已暂停")
-        case "partial": ccText("Some actions are unavailable", "部分操作暂不可用")
-        case "unknown": ccText("Could not verify this feature. Reload to check again.", "无法核实功能状态，请重新载入。")
+        case "accountReview": L10n.text("Check the existing account’s access")
+        case "dependency": L10n.text("Paused until the required feature is enabled")
+        case "partial": L10n.text("Some actions are unavailable")
+        case "unknown": L10n.text("Could not verify this feature. Reload to check again.")
         case "legacyRestriction": ComponentClient.hostUpdateHint
         default: ComponentActivationCopy.reason(id)
         }

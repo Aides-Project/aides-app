@@ -38,11 +38,11 @@ struct DriveReplacementPicker: View {
                     .accessibilityIdentifier("drive-replacement-picker")
                 if let item = selectedTarget.wrappedValue {
                     if targets.contains(where: { $0.id != item.id && $0.name.caseInsensitiveCompare(item.name) == .orderedSame }) {
-                        SettingsDetail(ccText("File ID", "文件编号"), value: item.id)
+                        SettingsDetail(L10n.text("File ID"), value: item.id)
                     }
-                    DisclosureGroup(ccText("Verify file version", "核对文件版本")) {
+                    DisclosureGroup(L10n.text("Verify file version")) {
                         SettingsDetail(L10n.text("Version"), value: item.version)
-                        SettingsDetail(ccText("File ID", "文件编号"), value: item.id)
+                        SettingsDetail(L10n.text("File ID"), value: item.id)
                     }
                     Text(L10n.text("Review the local file with this exact name before replacing it."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopSecondary())

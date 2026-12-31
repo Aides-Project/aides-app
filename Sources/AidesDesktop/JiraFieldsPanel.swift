@@ -21,26 +21,25 @@ struct JiraFieldsPanel: View {
         return JiraFieldsAccess(client, binding: binding, page: page, fields: form.fields)
     }
 
-    private var chinese: Bool { page.copy.languages.first == "zh-Hans" }
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
+    private var language: AppLanguage { page.copy.controlLanguage }
 
     var body: some View {
         let grant = access
         VStack(alignment: .leading, spacing: 10) {
             if let grant {
                 if grant.operations.isSuperset(of: JiraFieldsAccess.create) {
-                    Button(label("New Jira issue…", "新建 Jira 问题…")) { read(.types(grant.resource), grant) }
+                    Button(L10n.text("New Jira issue…", language: language)) { read(.types(grant.resource), grant) }
                         .accessibilityIdentifier("jira-new-issue")
                 } else {
-                    Text(label("Creating issues requires issue types, fields and create access.",
-                               "新建问题需要读取问题类型、字段及创建问题的权限。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Creating issues requires issue types, fields and create access.", language: language))
+                        .foregroundStyle(DesktopSecondary())
                 }
                 if let result = form.result, let action = form.actionID, grant.operations.contains(action) {
                     content(result, action: action, grant: grant)
                 }
             } else {
-                Text(label("Choose an authorized Jira project to use issue forms.",
-                           "请选择已授权的 Jira 项目以使用问题表单。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Choose an authorized Jira project to use issue forms.", language: language))
+                    .foregroundStyle(DesktopSecondary())
             }
         }
         .buttonStyle(.desktopFlat)
@@ -67,26 +66,26 @@ struct JiraFieldsPanel: View {
             let issues = JiraFields.issues(result, resource: grant.resource, detail: action == "detail")
             if !issues.isEmpty {
                 if grant.operations.isSuperset(of: JiraFieldsAccess.transition) {
-                    JiraReadPicker(chinese: chinese, requests: issues.map { .transitions(target, $0) }) {
+                    JiraReadPicker(language: language, requests: issues.map { .transitions(target, $0) }) {
                         read($0, grant)
                     }.id(target.resource + result.text("asOf") + action)
                 } else {
-                    Text(label("Workflow changes require access to transitions, their forms and updates.",
-                               "变更工作流需要读取可用转换、表单及更新问题的权限。")).foregroundStyle(DesktopSecondary())
+                    Text(L10n.text("Workflow changes require access to transitions, their forms and updates.", language: language))
+                        .foregroundStyle(DesktopSecondary())
                 }
             }
         } else if ["create","transition"].contains(action), let submitted = form.submittedRow {
             if let issue = JiraFields.verified(result, action: action, submitted: submitted) {
-                Label(label("Verified in Jira", "已在 Jira 回读核实"), systemImage: "checkmark.circle")
+                Label(L10n.text("Verified in Jira", language: language), systemImage: "checkmark.circle")
                 Text(verbatim: issue.label)
-                NativePanelFact(label("Status","状态"), issue.state)
+                NativePanelFact(L10n.text("Status", language: language), issue.state)
             } else {
-                Text(label("Check Jira before retrying. The result could not be verified.",
-                           "无法核实结果。重试前请先在 Jira 核对。")).foregroundStyle(DesktopWarning())
+                Text(L10n.text("Check Jira before retrying. The result could not be verified.", language: language))
+                    .foregroundStyle(DesktopWarning())
             }
         } else if let pending, pending.grant == grant, pending.request.matches(form) {
             if let screen = JiraFields(result, for: pending.request), grant.operations.contains(screen.action) {
-                JiraScreenEditor(screen: screen, chinese: chinese, account: client.accountLabel(grant.account)) { input in
+                JiraScreenEditor(screen: screen, language: language, account: client.accountLabel(grant.account)) { input in
                     guard self.pending?.id == pending.id, grant == access,
                           pending.request.matches(form), form.result == result else { return }
                     self.pending = nil
@@ -96,14 +95,14 @@ struct JiraFieldsPanel: View {
                 }
                 .id(screen.version + pending.id.uuidString)
             } else if result.text("status") == "empty" {
-                Text(label("Jira returned no available choices.", "Jira 未返回可用选项。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Jira returned no available choices.", language: language)).foregroundStyle(DesktopSecondary())
             } else {
                 let choices = pending.request.choices(result)
                 if !choices.isEmpty {
-                    JiraReadPicker(chinese: chinese, requests: choices) { read($0, grant) }.id(pending.id)
+                    JiraReadPicker(language: language, requests: choices) { read($0, grant) }.id(pending.id)
                 } else {
-                    Text(label("The Jira form is unavailable. Reload the issue or project before continuing.",
-                               "Jira 表单不可用。请重新读取问题或项目后继续。")).foregroundStyle(DesktopWarning())
+                    Text(L10n.text("The Jira form is unavailable. Reload the issue or project before continuing.", language: language))
+                        .foregroundStyle(DesktopWarning())
                 }
             }
         }
@@ -111,12 +110,11 @@ struct JiraFieldsPanel: View {
 }
 
 private struct JiraReadPicker: View {
-    let chinese: Bool
+    let language: AppLanguage
     let requests: [JiraFields.Read]
     let read: (JiraFields.Read) -> Void
     @ViewState private var selection = ""
 
-    private func label(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
     private func id(_ request: JiraFields.Read) -> String {
         switch request {
@@ -148,22 +146,22 @@ private struct JiraReadPicker: View {
     var body: some View {
         let first = requests.first
         let title = switch first {
-        case .transitions: label("Issue to transition", "待转换的问题")
-        case .fields: label("Issue type", "问题类型")
-        default: label("Available transitions", "可用转换")
+        case .transitions: L10n.text("Issue to transition", language: language)
+        case .fields: L10n.text("Issue type", language: language)
+        default: L10n.text("Available transitions", language: language)
         }
         let selected = requests.first(where: { id($0) == selection })
         VStack(alignment: .leading, spacing: 8) {
             if case .form(_, let issue, _, _) = first { Text(verbatim: issue.label) }
             Text(title).desktopUIFont(.callout)
             DesktopPicker(title, selection: $selection, options: [
-                DesktopOption("", label("Choose…", "请选择…"))
+                DesktopOption("", L10n.text("Choose…", id: "component.forms.chooseOption", language: language))
             ] + requests.map { DesktopOption(id($0), name($0), detail: detail($0)) }, showsLabel: false)
             if let selected, let note = detail(selected) {
                 Text(verbatim: note).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
             let workflow = first?.action == "transitions"
-            Button(workflow ? label("Load transitions", "读取可用转换") : label("Load form", "读取表单")) {
+            Button(workflow ? L10n.text("Load transitions", language: language) : L10n.text("Load form", language: language)) {
                 if let selected { read(selected) }
             }.disabled(selected == nil)
         }

@@ -136,6 +136,7 @@ struct DesktopWindowStyle: ViewModifier {
             .font(typography.uiFont(.body))
             .environment(\.desktopTypography, typography)
             .environment(\.locale, L10n.locale)
+            .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)
 
         switch host {
         case .scene:

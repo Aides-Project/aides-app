@@ -56,10 +56,6 @@ struct CanvasLayoutView: View {
     }
 }
 
-@MainActor private func layoutLabel(_ english: String, _ chinese: String) -> String {
-    DesktopLocalization.shared.language.resolved == .simplifiedChinese ? chinese : english
-}
-
 @MainActor private func scalarLabel(_ value: ComponentJSON?) -> String {
     switch value {
     case .number(let number): return number.formatted(.number.locale(L10n.locale).precision(.significantDigits(1...12)))
@@ -68,7 +64,7 @@ struct CanvasLayoutView: View {
         // the same long value. Text is literal and never re-parsed.
         if text.utf8.count <= 2048 { return text }
         return String(decoding: text.utf8.prefix(2048), as: UTF8.self) + "…"
-    case .bool(let enabled): return enabled ? layoutLabel("On", "开") : layoutLabel("Off", "关")
+    case .bool(let enabled): return enabled ? L10n.text("On") : L10n.text("Off", id: "canvasLayoutView.off")
     default: return "—"
     }
 }
@@ -250,10 +246,32 @@ enum CanvasLayoutInput {
         return min(high, low + count * step)
     }
 
+    /// Changing the interface language must not reinterpret unfinished input.
+    /// The user still has to press Apply or Return to send a numeric event.
+    struct NumberDraft {
+        let text: String
+        let locale: Locale
+
+        init(_ text: String, locale: Locale) {
+            self.text = String(decoding: text.utf8.prefix(65), as: UTF8.self)
+            self.locale = locale
+        }
+
+        func value(for control: CanvasControl) -> Double? {
+            CanvasLayoutInput.number(text, for: control, locale: locale)
+        }
+
+        func visible(for control: CanvasControl, in current: Locale) -> String {
+            guard current != locale, value(for: control) != nil else { return text }
+            let ascii = ComponentNumberFormat(locale: locale).canonical(text)
+            return ComponentNumberFormat(locale: current).display(ascii)
+        }
+    }
+
     static func number(_ text: String, for control: CanvasControl, locale: Locale) -> Double? {
         guard text.utf8.count <= 64, let low = control.min, let high = control.max else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        let decimal = trimmed.replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        let decimal = ComponentNumberFormat(locale: locale).canonical(trimmed)
         guard decimal.utf8.allSatisfy({ (48...57).contains($0) || [43, 45, 46, 69, 101].contains($0) }),
               let n = Double(decimal), n.isFinite, (low...high).contains(n) else { return nil }
         if let step = control.step {
@@ -268,15 +286,17 @@ private struct CanvasNumberEntry: View {
     let control: CanvasControl
     let number: Double
     let send: (ComponentJSON) -> Void
-    @ViewState private var draft: String?
+    @ViewState private var draft: CanvasLayoutInput.NumberDraft?
     @Environment(\.locale) private var locale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: control.label)
             HStack {
-                TextField(text: Binding(get: { draft ?? String(number) }, set: {
-                    draft = String(decoding: $0.utf8.prefix(65), as: UTF8.self)
+                TextField(text: Binding(get: {
+                    draft?.visible(for: control, in: locale) ?? ComponentNumberFormat(locale: locale).display(String(number))
+                }, set: {
+                    draft = CanvasLayoutInput.NumberDraft($0, locale: locale)
                 })) { Text(verbatim: control.label) }
                     .labelsHidden().desktopInput().monospacedDigit()
                     .accessibilityLabel(Text(verbatim: control.label))
@@ -284,7 +304,7 @@ private struct CanvasNumberEntry: View {
                     .onSubmit(commit)
                 if draft != nil {
                     Button(action: commit) {
-                        Label(layoutLabel("Apply", "应用"), systemImage: "checkmark")
+                        Label(L10n.text("Apply"), systemImage: "checkmark")
                     }.buttonStyle(.desktopFlat).disabled(parsed == nil)
                         .help(L10n.text("Press Return to apply this value."))
                 }
@@ -292,9 +312,9 @@ private struct CanvasNumberEntry: View {
             if draft != nil, parsed == nil {
                 let range = "\(scalarLabel(control.min.map(ComponentJSON.number))) – \(scalarLabel(control.max.map(ComponentJSON.number)))"
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: layoutLabel("Enter a number in ", "请输入范围内的数值 ") + range)
+                    Text(verbatim: L10n.text("Enter a number in ") + range)
                     if let step = control.step {
-                        Text(verbatim: layoutLabel("Step ", "步长 ") + scalarLabel(.number(step)))
+                        Text(verbatim: L10n.text("Step ") + scalarLabel(.number(step)))
                     }
                 }
                 .foregroundStyle(DesktopWarning()).desktopUIFont(.callout)
@@ -304,8 +324,7 @@ private struct CanvasNumberEntry: View {
     }
 
     private var parsed: Double? {
-        guard let draft else { return nil }
-        return CanvasLayoutInput.number(draft, for: control, locale: locale)
+        draft?.value(for: control)
     }
 
     private func commit() {

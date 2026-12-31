@@ -39,17 +39,16 @@ struct AreaCollection: Identifiable {
             return documents ? nil : L10n.text("No managing component")
         }
         guard let manager, !manager.flag("invalid") else {
-            return ccText("Managing component unavailable. Check installed components.",
-                          "管理组件不可用，请检查已安装的组件。")
+            return L10n.text("Managing component unavailable. Check installed components.")
         }
         let different = manager.componentName != dataset.fieldName
         if client.supportsMembership && !client.isMember(manager) {
             return different
-                ? ccText("\(manager.componentName) hasn’t been added to this Area.", "此领域尚未加入\(manager.componentName)。")
-                : ccText("The managing component hasn’t been added to this Area.", "此领域尚未加入管理组件。")
+                ? L10n.text("\(manager.componentName) hasn’t been added to this Area.")
+                : L10n.text("The managing component hasn’t been added to this Area.")
         }
         guard different else { return nil }
-        return ccText("Managed by \(manager.componentName)", "由\(manager.componentName)管理")
+        return L10n.text("Managed by \(manager.componentName)")
     }
 
     @MainActor static func list(_ client: ComponentClient) -> [Self] {

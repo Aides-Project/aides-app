@@ -292,7 +292,7 @@ struct AppleSourcePicker: View {
         } else if let service, let status {
             let access = profile == WeatherSession.profile ? WeatherSetup.candidate : AppleSourceAvailability.status(service.access)
             Text(verbatim: access).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
-            DisclosureGroup(ccText("System and service versions", "系统与服务版本")) {
+            DisclosureGroup(L10n.text("System and service versions")) {
                 Text(verbatim: [status.capabilities.os, service.version].compactMap { $0 }.joined(separator: "\n"))
                     .desktopUIFont(.callout).textSelection(.enabled)
             }
@@ -321,8 +321,7 @@ struct AppleSourcePicker: View {
             devices = list
         } catch {
             if !Task.isCancelled, identity == retry, session == ChatSession(workspace) {
-                failure = ccText("Couldn’t check device status. Check the workspace connection and refresh devices.",
-                                 "未能核实设备状态。请检查工作区连接，再刷新设备。")
+                failure = L10n.text("Couldn’t check device status. Check the workspace connection and refresh devices.")
             }
         }
     }

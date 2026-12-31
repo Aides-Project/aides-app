@@ -109,7 +109,7 @@ private struct FileCopySheet: View {
                     if let failure {
                         Text(failure).foregroundStyle(DesktopWarning())
                         if let id = reply?.id {
-                            SettingsDetail(ccText("Request ID", "请求编号"), value: String(id.uuidString.prefix(8)))
+                            SettingsDetail(L10n.text("Request ID"), value: String(id.uuidString.prefix(8)))
                             Button(L10n.text("Check copy status")) { send(.status(workspace:reference.workspace,id:id)) }
                         } else {
                             Button(L10n.text("Retry")) { refresh = UUID() }
@@ -117,12 +117,11 @@ private struct FileCopySheet: View {
                     } else if let reply, let id = reply.id {
                         if let review = reply.review { FileCopySummary(workspace:workspace,review:review) }
                         else { Text(FileCopyMessage.text(reply.status)) }
-                        SettingsDetail(ccText("Request ID", "请求编号"), value: String(id.uuidString.prefix(8)))
+                        SettingsDetail(L10n.text("Request ID"), value: String(id.uuidString.prefix(8)))
                         if reply.status.running {
                             ProgressView().controlSize(.small)
                             if reply.status == .writing {
-                                Text(ccText("Cancelling now may leave a copy. Check the destination before retrying.",
-                                            "此时取消可能留下副本。重试前请检查目标位置。"))
+                                Text(L10n.text("Cancelling now may leave a copy. Check the destination before retrying."))
                                     .desktopUIFont(.callout)
                             }
                         } else if reply.status == .unknown {
@@ -257,11 +256,11 @@ private struct FileCopySheet: View {
     private var actions: some View {
         SettingsActions(alignment: .trailing) {
             if original == nil, reply?.id != nil {
-                Button(ccText("Back to requests", "返回请求列表")) { refresh = UUID() }
+                Button(L10n.text("Back to requests")) { refresh = UUID() }
                     .keyboardShortcut(.cancelAction)
             }
             if let id = reply?.id, reply?.status.running == true || reply?.review != nil {
-                Button(ccText("Cancel copy", "取消复制"),role:.destructive) {
+                Button(L10n.text("Cancel copy"),role:.destructive) {
                     send(.cancel(workspace:reference.workspace,id:id))
                 }
                 if let review = reply?.review, failure == nil {
@@ -357,7 +356,7 @@ private struct FileCopySheet: View {
         } else {
             clear()
             failure = original == nil
-                ? ccText("Couldn’t verify copy requests. Check the connection and reload.", "未能核实复制请求。请检查连接后重新加载。")
+                ? L10n.text("Couldn’t verify copy requests. Check the connection and reload.")
                 : FileLocationStatus.unavailable.locationNotice
         }
     }
@@ -433,7 +432,7 @@ private struct FileCopyReceiptRow: View {
     var body: some View {
         Button(action: open) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title ?? ccText("Request \(code)", "请求 \(code)"))
+                Text(verbatim: title ?? L10n.text("Request \(code)"))
                 if let route { Text(verbatim: route).desktopUIFont(.caption) }
                 if let status { Text(verbatim: status).desktopUIFont(.callout) }
                 else { ProgressView().controlSize(.small) }
@@ -455,7 +454,7 @@ private struct FileCopyReceiptRow: View {
                     guard !Task.isCancelled else { return }
                     title = nil
                     route = nil
-                    status = ccText("Status unavailable. Check again.", "暂时无法核实状态，请重新检查。")
+                    status = L10n.text("Status unavailable. Check again.")
                     return
                 }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -482,8 +481,7 @@ extension Workspace {
     func copyRoute(_ review: FileCopyReview) -> String {
         let from = review.source.owner(self)
         let to = review.target.owner(self)
-        return ccText("From \(from)\nTo \(to) / \(review.destination) / \(review.name)",
-                      "来源　\(from)\n目标　\(to) / \(review.destination) / \(review.name)")
+        return L10n.text("From \(from)\nTo \(to) / \(review.destination) / \(review.name)")
     }
 }
 
@@ -496,7 +494,7 @@ struct FileCopySummary: View {
             DesktopSectionHeader(L10n.text("Read and transfer once"))
             Text(verbatim:review.original).desktopUIFont(.headline)
             SettingsDetail(L10n.text("Source"), value: workspace.copyLabel(review.source))
-            SettingsDetail(ccText("File size", "文件大小"), value: "\(review.bytes) B")
+            SettingsDetail(L10n.text("File size"), value: "\(review.bytes) B")
             DesktopSectionHeader(L10n.text("Create a new copy"))
             Text(verbatim:review.name).desktopUIFont(.headline)
             SettingsDetail(L10n.text("Destination"), value: workspace.copyLabel(review.target,saving:true))

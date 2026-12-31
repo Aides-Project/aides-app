@@ -62,7 +62,6 @@ struct CanvasDrawingView: View {
     @GestureState private var magnification: CGFloat = 1
     @FocusState private var focused: Bool
 
-    private var chinese: Bool { locale.language.languageCode?.identifier == "zh" }
     private var running: Bool {
         enabled && !paused && !reduced && phase == .active && controller.playing && controller.renderer?.duration != nil
     }
@@ -84,7 +83,7 @@ struct CanvasDrawingView: View {
                 .controlSize(.small)
                 .desktopUIFont(.callout)
             } else {
-                Text(verbatim: chinese ? "无法显示二维绘图。" : "The 2D drawing is unavailable.")
+                Text(verbatim: L10n.text("The 2D drawing is unavailable.", id: "canvas.drawing.unavailable"))
                     .desktopUIFont(.callout)
             }
         }
@@ -108,7 +107,7 @@ struct CanvasDrawingView: View {
             CGSize(width: offset.width / max(1, size.width), height: offset.height / max(1, size.height))
         }
         let visible = current.moved(zoom: current.zoom * magnification, translation: normalized(drag))
-        let hint = chinese ? "放大后拖动或按方向键平移。" : "Zoom in, then drag or use the arrow keys to pan."
+        let hint = L10n.text("Zoom in, then drag or use the arrow keys to pan.", id: "canvas.drawing.hint")
         return Canvas { context, bounds in
             context.withCGContext { renderer.draw(in: $0, bounds: bounds, viewport: visible) }
         }
@@ -136,7 +135,7 @@ struct CanvasDrawingView: View {
         }
         .help(hint)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: chinese ? "二维绘图" : "2D drawing"))
+        .accessibilityLabel(Text(verbatim: L10n.text("2D drawing", id: "canvas.drawing.title")))
         .accessibilityValue(Text(verbatim: renderer.labels.joined(separator: ", ")))
         .accessibilityHint(Text(verbatim: hint))
         .accessibilityIdentifier("canvas-drawing")
@@ -147,15 +146,15 @@ struct CanvasDrawingView: View {
             HStack(spacing: 6) {
                 if !reduced {
                     control(controller.playing ? "pause" : "play",
-                            controller.playing ? (chinese ? "暂停动画" : "Pause animation")
-                            : (chinese ? "播放动画" : "Play animation"), controller.toggle)
+                            controller.playing ? L10n.text("Pause animation", id: "canvas.drawing.pause")
+                            : L10n.text("Play animation", id: "canvas.drawing.play"), controller.toggle)
                 }
                 let seconds = (duration * controller.viewport.fraction).formatted(.number.locale(locale).precision(.fractionLength(1)))
-                let elapsed = seconds + (chinese ? " 秒" : " s")
+                let elapsed = L10n.text("\(seconds) s", id: "canvas.drawing.elapsed")
                 Slider(value: Binding(get: { controller.viewport.fraction }, set: controller.seek), in: 0...1)
                     .frame(minWidth: 60, idealWidth: 124)
-                    .accessibilityLabel(Text(verbatim: chinese ? "动画时间轴" : "Animation timeline"))
-                    .accessibilityValue(Text(verbatim: seconds + (chinese ? " 秒" : " seconds")))
+                    .accessibilityLabel(Text(verbatim: L10n.text("Animation timeline", id: "canvas.drawing.timeline")))
+                    .accessibilityValue(Text(verbatim: L10n.text("\(seconds) seconds", id: "canvas.drawing.elapsedSpoken")))
                     .accessibilityIdentifier("canvas-drawing-timeline")
                 Text(verbatim: elapsed).monospacedDigit().fixedSize().accessibilityHidden(true)
             }
@@ -165,12 +164,12 @@ struct CanvasDrawingView: View {
     private var zoomControls: some View {
         let level = controller.viewport.zoom
         return HStack(spacing: 6) {
-            control("minus.magnifyingglass", chinese ? "缩小" : "Zoom out") { controller.move(zoom: level / 1.25) }
+            control("minus.magnifyingglass", L10n.text("Zoom out", id: "canvas.drawing.zoomOut")) { controller.move(zoom: level / 1.25) }
                 .disabled(level <= 1)
             Text(verbatim: Double(level).formatted(.percent.locale(locale).precision(.fractionLength(0)))).monospacedDigit()
-            control("plus.magnifyingglass", chinese ? "放大" : "Zoom in") { controller.move(zoom: level * 1.25) }
+            control("plus.magnifyingglass", L10n.text("Zoom in", id: "canvas.drawing.zoomIn")) { controller.move(zoom: level * 1.25) }
                 .disabled(level >= 6)
-            control("arrow.counterclockwise", chinese ? "重置时间和缩放" : "Reset time and zoom", controller.reset)
+            control("arrow.counterclockwise", L10n.text("Reset time and zoom", id: "canvas.drawing.reset"), controller.reset)
         }
     }
 

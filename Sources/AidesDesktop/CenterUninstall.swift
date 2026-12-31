@@ -41,15 +41,15 @@ struct CenterUninstallReview {
         let display = name == package.componentName ? name : package.componentName + " (" + name + ")"
         let version = manifest?.text("version") ?? ""
         let source = package.isOfficial ? L10n.text("Official") :
-            (package.text("source") == "local" ? ccText("Local import", "本地导入") : L10n.text("Community"))
+            (package.text("source") == "local" ? L10n.text("Local import") : L10n.text("Community"))
         var lines = [display + " " + version, L10n.text("Workspace host") + "  " + model.hostName,
-                     ccText("Source  ", "来源  ") + source]
+                     L10n.text("Source  ") + source]
         if !package.isOfficial, package.text("source") == "github" { lines.append(package.text("repository")) }
         let others = model.client.installations.filter { $0.fieldID != package.fieldID }
         if others.contains(where: { $0["manifest"]?.fieldName == name || $0.componentName == package.componentName }) {
             let short = String(package.fieldID.prefix(8))
             let ambiguous = others.contains { $0.fieldID.hasPrefix(short) }
-            lines.append(ccText("Installation  ", "安装实例  ") + (ambiguous ? package.fieldID : short))
+            lines.append(L10n.text("Installation  ") + (ambiguous ? package.fieldID : short))
         }
         // "areas" includes Areas whose datasets are still managed here, even
         // when the component no longer appears in their sidebar.
@@ -60,14 +60,14 @@ struct CenterUninstallReview {
             return duplicate ? area.name + " (" + id + ")" : area.name
         }.sorted()
         if !names.isEmpty {
-            lines.append(ccText("Affected Areas  ", "涉及领域  ") + names.joined(separator: ccText(", ", "、")))
+            lines.append(L10n.text("Affected Areas  ") + names.joined(separator: L10n.text(", ", id: "list.separator")))
         }
         if let count = package["bindingCount"]?.intValue, count > 0 {
-            lines.append(ccText("Configurations to remove  ", "将移除的配置数  ") + String(count))
+            lines.append(L10n.text("Configurations to remove  ") + String(count))
         }
         let connections = model.client.connections.filter { $0.text("installation") == package.fieldID }
         if !connections.isEmpty {
-            lines.append(ccText("Connections to remove  ", "将移除的连接数  ") + String(connections.count))
+            lines.append(L10n.text("Connections to remove  ") + String(connections.count))
         }
         // Use the installed generation, never the website or a replacement offer.
         // Detached account records can still own drafts even after a disconnect.
@@ -85,22 +85,18 @@ struct CenterUninstallReview {
         let mail = entries.union(connections.map { $0.text("entry") }).contains {
             MailConsent(rawValue: $0) != nil || ComponentMailProfile(rawValue: $0) != nil
         }
-        lines.append(ccText("All Areas lose this component, its permissions and automations. Associated caches are deleted.",
-                            "所有领域都将移除此组件及其权限和自动化，并删除关联缓存。"))
+        lines.append(L10n.text("All Areas lose this component, its permissions and automations. Associated caches are deleted."))
         if mail || !complete || connections.contains(where: { $0.text("entry").isEmpty }) {
-            lines.append(ccText("Any local mail drafts linked to this installation will be deleted.",
-                                "如有与此组件关联的本地邮件草稿，也将一并删除。"))
+            lines.append(L10n.text("Any local mail drafts linked to this installation will be deleted."))
         }
         if external || !complete || mail {
-            lines.append(ccText("Any linked connections are removed. If you granted third-party access, revoke it separately with the provider.",
-                                "相关连接将一并移除。如需撤销第三方授权，请另行前往服务商处操作。"))
+            lines.append(L10n.text("Any linked connections are removed. If you granted third-party access, revoke it separately with the provider."))
         }
         if package.isRetiredInstallation {
-            lines.append(ccText("Datasets, imported copies and original files stay.", "保留数据集、导入副本和原始文件。"))
+            lines.append(L10n.text("Datasets, imported copies and original files stay."))
             lines.append(package.retirementUninstallNotice)
         } else {
-            lines.append(ccText("Datasets, imported copies and original files stay. Set up access again after reinstalling.",
-                                "保留数据集、导入副本和原始文件。重新安装后需重新配置访问权限。"))
+            lines.append(L10n.text("Datasets, imported copies and original files stay. Set up access again after reinstalling."))
         }
         return lines.joined(separator: "\n")
     }
@@ -115,14 +111,11 @@ struct CenterUninstallReview {
         guard scope.session == ComponentUpdateHost.current(model.workspace) else { return }
         if let current = model.client.catalog?["workspaceID"], current != scope.workspaceID { return }
         if receipt?.flag("cleanupPending") == true {
-            model.uninstallIssue = ccText("Connection cleanup is pending. Check Settings → Accounts.",
-                                           "连接清理尚未完成。请查看设置 → 账户。")
+            model.uninstallIssue = L10n.text("Connection cleanup is pending. Check Settings → Accounts.")
         } else if model.client.revision == nil || model.client.installations.contains(where: { $0.fieldID == scope.package.fieldID }) {
-            model.uninstallIssue = ccText("Could not confirm the uninstall. Reload Installed before trying again.",
-                                           "无法确认卸载结果。请刷新“已安装”列表，再决定是否重试。")
+            model.uninstallIssue = L10n.text("Could not confirm the uninstall. Reload Installed before trying again.")
         } else if receipt == nil {
-            model.uninstallIssue = ccText("The component is no longer installed. Check Settings → Accounts to verify connection cleanup.",
-                                           "该组件已不在已安装列表中。请到设置 → 账户核对连接清理情况。")
+            model.uninstallIssue = L10n.text("The component is no longer installed. Check Settings → Accounts to verify connection cleanup.")
         }
     }
 }
@@ -135,7 +128,7 @@ struct CenterUninstallButton: View {
 
     var body: some View {
         let list = origin == .installed
-        let full = ccText("Uninstall from Workspace…", "从工作区卸载…")
+        let full = L10n.text("Uninstall from Workspace…")
         Button(role: .destructive) {
             guard let request = CenterUninstallReview(item, from: origin, in: model) else {
                 model.uninstallIssue = L10n.text("This installation changed. Reopen the component to continue.")
@@ -156,7 +149,7 @@ struct CenterUninstallButton: View {
         .onChange(of: item.id) { review = nil }
         .onChange(of: model.client.revision) { review = nil }
         .onChange(of: ComponentUpdateHost.current(model.workspace)) { review = nil }
-        .alert(ccText("Uninstall from the workspace?", "从工作区卸载组件？"),
+        .alert(L10n.text("Uninstall from the workspace?"),
                isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }),
                presenting: review) { request in
             Button(L10n.text("Uninstall"), role: .destructive) { Task { await request.confirm(in: model) } }

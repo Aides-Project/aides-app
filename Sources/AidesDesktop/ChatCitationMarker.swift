@@ -21,7 +21,7 @@ final class ChatCitationBadge: NSButton {
         setButtonType(.momentaryChange)
         wantsLayer = true
         let font = NSFont.monospacedDigitSystemFont(ofSize: max(10, size * 0.74), weight: .medium)
-        attributedTitle = NSAttributedString(string: String(marker.number), attributes: [
+        attributedTitle = NSAttributedString(string: ChatCitation.displayNumber(marker.number), attributes: [
             .font: font, .foregroundColor: ink
         ])
         let height = ceil(size * 1.28)

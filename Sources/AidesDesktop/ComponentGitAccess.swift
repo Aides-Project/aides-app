@@ -104,7 +104,7 @@ struct ComponentGitPicker: View {
         }
         if let directory {
             Label(directory.lastPathComponent, systemImage: "folder")
-            DisclosureGroup(ccText("Full path", "完整路径")) {
+            DisclosureGroup(L10n.text("Full path")) {
                 Text(verbatim: directory.path).textSelection(.enabled).desktopUIFont(.caption)
             }
         } else if let remote {

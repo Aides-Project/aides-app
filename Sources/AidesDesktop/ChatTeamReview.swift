@@ -80,9 +80,7 @@ struct ChatTeamRequest: Identifiable {
 
     func review(chat: Chat, options: ContextOptions) -> Review {
         guard target.supportsSubagents(in: options, continuing: true) else {
-            return .unavailable(ccText(
-                "Draft kept. This host can’t verify read-only subtasks for this message. Update the host and try again.",
-                "草稿已保留。当前主机不支持核对本次只读分工，请更新主机后重试。"))
+            return .unavailable(L10n.text("Draft kept. This host can’t verify read-only subtasks for this message. Update the host and try again."))
         }
         guard matchesSources(options) else { return .unavailable(ChatComparisonReview.changed) }
         guard !original.trimmed.isEmpty, approval.changeChoice == nil, approval.draft == nil,
@@ -114,13 +112,11 @@ struct ChatTeamRequest: Identifiable {
     }
 
     static var invalidPair: String {
-        ccText("Draft kept. Start the originals on separate lines with I1: and I2: and include text after each label.",
-               "草稿已保留。请让两份原文各起一行，分别以 I1: 和 I2: 开头。两个标记后都要有正文。")
+        L10n.text("Draft kept. Start the originals on separate lines with I1: and I2: and include text after each label.")
     }
 
     static var incompatible: String {
-        ccText("Draft kept. Review this message separately from incompatible sources, attachments and actions.",
-               "草稿已保留。请将本次分工与不兼容的来源、附件和操作分开核对。")
+        L10n.text("Draft kept. Review this message separately from incompatible sources, attachments and actions.")
     }
 }
 
@@ -164,9 +160,7 @@ struct ChatTeamReviewSheet: View {
                 review = request.review(chat: chat, options: options)
             } catch {
                 guard !Task.isCancelled else { return }
-                review = .unavailable(ccText(
-                    "Couldn’t verify the host or materials. Your draft was kept. Reconnect and try again.",
-                    "无法核对主机或材料。草稿已保留，请重新连接后再试。"))
+                review = .unavailable(L10n.text("Couldn’t verify the host or materials. Your draft was kept. Reconnect and try again."))
             }
         }
     }
@@ -176,9 +170,9 @@ struct ChatTeamReviewSheet: View {
             if let notice {
                 Text(verbatim: notice).fixedSize(horizontal: false, vertical: true)
             } else {
-                ProgressView(ccText("Checking the host and materials…", "正在核对主机和材料…"))
+                ProgressView(L10n.text("Checking the host and materials…"))
             }
-            Button(ccText("Back to edit", "返回编辑")) { decide(nil) }
+            Button(L10n.text("Back to edit", id: "chatSharedSubagentReview.backToEdit")) { decide(nil) }
                 .keyboardShortcut(.cancelAction)
         }
         .desktopUIFont(.body)

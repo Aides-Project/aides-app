@@ -4,20 +4,17 @@ import SwiftUI
 private extension ProjectEditMode {
     var title: String {
         switch self {
-        case .readOnly: ccText("Read only", "只读")
-        case .ask: ccText("Ask every time", "每次询问")
-        case .direct: ccText("Allow direct edits", "允许直接编辑")
+        case .readOnly: L10n.text("Read only")
+        case .ask: L10n.text("Ask every time")
+        case .direct: L10n.text("Allow direct edits")
         }
     }
 
     var detail: String {
         switch self {
-        case .readOnly: ccText("Aides can read files in scope and suggest changes. It can’t write them.",
-                               "Aides 可读取范围内的文件并提出建议，不能写入。")
-        case .ask: ccText("Review the changes before Aides writes any files.",
-                          "每次写入前，先由你复核具体改动。")
-        case .direct: ccText("If the chat allows it, eligible actions can create or edit ordinary text files without another review. On a weekly reading report, “Save original to project…” requires a new file name and won’t overwrite files. You have at least 24 hours to undo verified changes from the reply. Moves, deletions and risky changes still require review or are blocked.",
-                             "对话权限允许时，符合条件的操作可直接新建或修改普通文本文件。例如，在阅读周报上点“原版存入项目…”须使用新文件名，不会覆盖已有文件。核验成功后至少 24 小时内可在回复中撤销。移动、删除和高风险改动仍需复核或会被阻止。")
+        case .readOnly: L10n.text("Aides can read files in scope and suggest changes. It can’t write them.")
+        case .ask: L10n.text("Review the changes before Aides writes any files.")
+        case .direct: L10n.text("If the chat allows it, eligible actions can create or edit ordinary text files without another review. On a weekly reading report, “Save original to project…” requires a new file name and won’t overwrite files. You have at least 24 hours to undo verified changes from the reply. Moves, deletions and risky changes still require review or are blocked.")
         }
     }
 }
@@ -25,8 +22,7 @@ private extension ProjectEditMode {
 private func folderFailure(_ error: Error) -> String {
     switch error {
     case ServerError.response(404, _), ServerError.response(426, _):
-        ccText("Update the workspace host to manage file access. Older hosts only support previews and individual approvals.",
-               "请更新工作区主机以管理文件权限。旧版主机仅支持预览和逐次确认。")
+        L10n.text("Update the workspace host to manage file access. Older hosts only support previews and individual approvals.")
     default: ResourceNotice.message(error)
     }
 }
@@ -48,11 +44,11 @@ struct ProjectEditFolderEntry: View {
                     SettingsDetail(binding.folder, value: state.available ? binding.access.mode.title : L10n.text("Unavailable"))
                     SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(binding.target))
                 } else {
-                    Text(ccText("No folder authorized for project chats.", "尚未给项目对话授权文件夹。"))
+                    Text(L10n.text("No folder authorized for project chats."))
                         .foregroundStyle(DesktopSecondary())
                 }
             }
-            Button(ccText("Manage project file access…", "管理项目文件权限…")) {
+            Button(L10n.text("Manage project file access…")) {
                 opened = ProjectEditFolderContext(workspace, project: project, area: area)
             }
             .accessibilityIdentifier("project-file-access")
@@ -79,33 +75,29 @@ struct ProjectEditFolderFields: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            DesktopPicker(ccText("Access", "文件权限"), selection: $draft.mode,
+            DesktopPicker(L10n.text("Access", id: "projectEditFolderSheet.access"), selection: $draft.mode,
                           options: ProjectEditMode.allCases.map { DesktopOption($0, $0.title) })
                 .accessibilityIdentifier("project-edit-mode")
             if draft.needsReversibleGrant {
-                Text(ccText("This older grant can’t undo file creation or deletion, so both are blocked. Choose Read only, or revoke access and authorize the folder again.",
-                            "旧授权无法保证撤销新建或删除操作，已阻止这两项操作。可改为只读，或撤销权限后重新授权文件夹。"))
+                Text(L10n.text("This older grant can’t undo file creation or deletion, so both are blocked. Choose Read only, or revoke access and authorize the folder again."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopWarning())
             } else {
                 Text(draft.mode.detail).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 if draft.mode != .readOnly {
-                    Text(ccText("A chat message alone won’t edit files. When available, choose “Suggest file changes” below a project reply. Preview the changes, then confirm separately to write.",
-                                "只发送聊天消息不会改动文件。项目回复下如有“建议文件修改”，可点开后选取文件并预览，另行确认后才会写入。"))
+                    Text(L10n.text("A chat message alone won’t edit files. When available, choose “Suggest file changes” below a project reply. Preview the changes, then confirm separately to write."))
                         .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                 }
             }
-            Toggle(ccText("Include subfolders", "包含子文件夹"), isOn: $draft.recursive)
+            Toggle(L10n.text("Include subfolders"), isOn: $draft.recursive)
                 .toggleStyle(.switch).accessibilityIdentifier("project-edit-recursive")
-            Text(ccText("Exclude files or folders", "排除文件或文件夹"))
-            TextField("", text: $draft.exclusions, prompt: Text(verbatim: ccText("drafts/private", "草稿/内部")), axis: .vertical)
+            Text(L10n.text("Exclude files or folders"))
+            TextField("", text: $draft.exclusions, prompt: Text(verbatim: L10n.text("drafts/private")), axis: .vertical)
                 .lineLimit(1...5).desktopInput(.multiline)
-                .accessibilityLabel(ccText("Excluded paths", "排除路径"))
+                .accessibilityLabel(L10n.text("Excluded paths"))
                 .accessibilityIdentifier("project-edit-exclusions")
             Text(draft.pathsValid
-                 ? ccText("Optional. Enter one relative path per line. Excluded folders and their contents can’t be read or changed.",
-                          "可选。每行填写一个相对路径。排除的文件夹及其内容均不可读取或修改。")
-                 : ccText("Use distinct relative paths without “..” or protected names. Limit 64 entries and 4 KiB.",
-                          "请填写不重复的相对路径，避开“..”和受保护名称。最多 64 项，总计不超过 4 KiB。"))
+                 ? L10n.text("Optional. Enter one relative path per line. Excluded folders and their contents can’t be read or changed.")
+                 : L10n.text("Use distinct relative paths without “..” or protected names. Limit 64 entries and 4 KiB."))
                 .desktopUIFont(.callout)
                 .foregroundStyle(draft.pathsValid ? AnyShapeStyle(DesktopSecondary()) : AnyShapeStyle(DesktopWarning()))
         }.fixedSize(horizontal: false, vertical: true)
@@ -160,7 +152,7 @@ struct ProjectEditFolderSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                DesktopSectionHeader(ccText("Project file access", "项目文件权限"))
+                DesktopSectionHeader(L10n.text("Project file access"))
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button(L10n.text("Close"), action: close)
@@ -170,7 +162,7 @@ struct ProjectEditFolderSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if current {
-                        SettingsDetail(ccText("Project", "项目"), value: projectName)
+                        SettingsDetail(L10n.text("Project"), value: projectName)
                         if let error {
                             Text(error).foregroundStyle(DesktopWarning())
                             Button(L10n.text("Retry")) { refresh = UUID() }
@@ -186,7 +178,7 @@ struct ProjectEditFolderSheet: View {
                 if draft.dirty, let state, error == nil {
                     Button(L10n.text("Discard changes")) { reset(to: state) }.disabled(busy || blocked)
                 }
-                Button(ccText("Save access", "保存权限")) { confirming = change() }
+                Button(L10n.text("Save access")) { confirming = change() }
                     .buttonStyle(.desktopFlatProminent).disabled(change() == nil || blocked)
                     .accessibilityIdentifier("project-edit-save")
             }
@@ -214,10 +206,10 @@ struct ProjectEditFolderSheet: View {
         .onDisappear { if current { workspace.discardResource(draft.selected) } }
         .task(id: discover) { await discoverDevices() }
         .task(id: key) { await read() }
-        .alert(ccText("Change project file access?", "更改项目文件权限？"), isPresented: Binding(
+        .alert(L10n.text("Change project file access?"), isPresented: Binding(
             get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming
         ) { request in
-            Button(request.remove ? ccText("Revoke access", "撤销权限") : ccText("Save access", "保存权限"),
+            Button(request.remove ? L10n.text("Revoke access", id: "projectEditFolderSheet.revokeAccess") : L10n.text("Save access"),
                    role: request.remove ? .destructive : nil) { save(request) }
                 .disabled(change(remove: request.remove) != request)
             Button(L10n.text("Cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
@@ -234,15 +226,14 @@ struct ProjectEditFolderSheet: View {
     @ViewBuilder private func details(_ state: ProjectEditFolderState) -> some View {
         if let binding = state.binding {
             VStack(alignment: .leading, spacing: 6) {
-                SettingsDetail(ccText("Current folder", "当前文件夹"), value: binding.folder)
+                SettingsDetail(L10n.text("Current folder"), value: binding.folder)
                 SettingsDetail(L10n.text("Resource device"), value: workspace.deviceLabel(binding.target))
-                SettingsDetail(ccText("Saved access", "已保存权限"), value: binding.access.mode.title)
+                SettingsDetail(L10n.text("Saved access"), value: binding.access.mode.title)
                 if !state.available {
-                    Text(ccText("Folder unavailable. Restore access on the original Mac, choose another folder or revoke access.",
-                                "当前文件夹不可用。请在原设备恢复访问、重新选择文件夹或撤销权限。"))
+                    Text(L10n.text("Folder unavailable. Restore access on the original Mac, choose another folder or revoke access."))
                         .foregroundStyle(DesktopWarning())
                 }
-                Button(ccText("Revoke file access…", "撤销文件权限…"), role: .destructive) {
+                Button(L10n.text("Revoke file access…"), role: .destructive) {
                     confirming = change(remove: true)
                 }.disabled(change(remove: true) == nil).accessibilityIdentifier("project-edit-revoke")
             }
@@ -254,11 +245,10 @@ struct ProjectEditFolderSheet: View {
         } else {
             devicePicker
             ProjectEditFolderFields(draft: $draft)
-            Text(ccText("Choose only the folder you want to share. File access doesn’t authorize scripts or cloud sharing.",
-                        "只选择需要授权的文件夹。文件权限不包含运行脚本或向云端发送内容。"))
+            Text(L10n.text("Choose only the folder you want to share. File access doesn’t authorize scripts or cloud sharing."))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             ResourceChoiceButton(workspace: workspace,
-                                 title: state.binding == nil ? L10n.text("Choose folder…") : ccText("Choose another folder…", "重新选择文件夹…"),
+                                 title: state.binding == nil ? L10n.text("Choose folder…") : L10n.text("Choose another folder…"),
                                  scope: { draft.scope(host: $0, project: context.project, area: context.area) }) { resource in
                 guard current, !conflict, draft.choose(resource, host: host, project: context.project, area: context.area,
                                                         requester: context.requester, remoteDevices: remoteDevices) else {
@@ -269,10 +259,9 @@ struct ProjectEditFolderSheet: View {
             .disabled(!canChoose || !draft.valid || workspace.isWorking)
             .accessibilityIdentifier("project-edit-folder")
             if let selected = draft.selected {
-                SettingsDetail(ccText("Selected folder", "已选文件夹"), value: selected.name)
+                SettingsDetail(L10n.text("Selected folder"), value: selected.name)
             } else if canChoose, draft.valid, draft.needsPicker(host: host), state.binding != nil || draft.requiresSelection {
-                Text(ccText("Choose the folder on the selected Mac to authorize this scope.",
-                            "请在所选 Mac 上重新选择文件夹，确认此次授权范围。"))
+                Text(L10n.text("Choose the folder on the selected Mac to authorize this scope."))
                     .foregroundStyle(DesktopWarning())
             }
         }
@@ -290,16 +279,14 @@ struct ProjectEditFolderSheet: View {
                           })
                 .accessibilityIdentifier("project-edit-device")
             if !canChoose {
-                Text(ccText("This Mac is unavailable for a new selection. Keep the current target or explicitly choose another Mac.",
-                            "当前设备暂时无法选择文件夹。可保留原设备，或手动选择其他 Mac。"))
+                Text(L10n.text("This Mac is unavailable for a new selection. Keep the current target or explicitly choose another Mac."))
                     .foregroundStyle(DesktopWarning())
             }
             if let discoveryError {
                 Text(discoveryError).foregroundStyle(DesktopWarning())
                 Button(L10n.text("Retry")) { discover = UUID() }
             } else if peers.isEmpty || !canChoose {
-                Text(ccText("To use another Mac, open Aides there and connect it to this workspace.",
-                            "要使用其他 Mac，请在该设备上打开 Aides 并连接到此工作区。"))
+                Text(L10n.text("To use another Mac, open Aides there and connect it to this workspace."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         } else {
@@ -328,7 +315,7 @@ struct ProjectEditFolderSheet: View {
 
     private func summary(_ request: ProjectEditFolderChange) -> String {
         guard change(remove: request.remove) == request else {
-            return ccText("Access changed. Cancel and check again.", "权限已变化，请取消并重新核对。")
+            return L10n.text("Access changed. Cancel and check again.")
         }
         var lines = [projectName, workspace.deviceLabel(request.target)]
         if let folder = request.remove ? state?.binding?.folder : draft.selected?.name ?? state?.binding?.folder {
@@ -337,16 +324,14 @@ struct ProjectEditFolderSheet: View {
         if let access = request.access {
             if let prior = state?.binding, request.ticket != nil {
                 let previous = workspace.deviceLabel(prior.target) + " / " + prior.folder
-                lines.append(ccText("Replaces access to \(previous).", "将替换对 \(previous) 的授权。"))
+                lines.append(L10n.text("Replaces access to \(previous)."))
             }
             lines.append(access.mode.title)
-            lines.append(access.recursive ? ccText("Include subfolders", "包含子文件夹") : ccText("This folder only", "仅此文件夹"))
-            if !access.exclusions.isEmpty { lines.append(ccText("Excluded paths", "排除路径") + " (\(access.exclusions.count))") }
-            lines.append(ccText("Applies to this project on all paired devices. Only new requests can use this access.",
-                                "适用于所有已配对设备上的此项目。仅新请求可使用此权限。"))
+            lines.append(access.recursive ? L10n.text("Include subfolders") : L10n.text("This folder only"))
+            if !access.exclusions.isEmpty { lines.append(L10n.text("Excluded paths") + " (\(access.exclusions.count))") }
+            lines.append(L10n.text("Applies to this project on all paired devices. Only new requests can use this access."))
         } else {
-            lines.append(ccText("Revoke this project’s access on all paired devices. Files and separate check permissions are kept.",
-                                "所有已配对设备上的此项目都将失去这项权限。保留文件和独立的项目检查权限。"))
+            lines.append(L10n.text("Revoke this project’s access on all paired devices. Files and separate check permissions are kept."))
         }
         return lines.joined(separator: "\n")
     }
@@ -387,14 +372,12 @@ struct ProjectEditFolderSheet: View {
                 let next = try await context.request(in: workspace, save: request)
                 guard request.remove || next.binding?.folder == folder else { throw ServerError.invalidResponse }
                 reset(to: next)
-                feedback = request.remove ? ccText("File access revoked.", "文件权限已撤销。") :
-                    ccText("Access saved. Start a new file action from a project reply to use it.",
-                           "权限已保存。请从项目回复中重新发起文件操作，以使用新权限。")
+                feedback = request.remove ? L10n.text("File access revoked.") :
+                    L10n.text("Access saved. Start a new file action from a project reply to use it.")
             } catch {
                 guard current else { return }
                 draft.invalidate()
-                feedback = ccText("Couldn’t verify this change. Check the latest access before trying again.",
-                                  "暂时无法核实此次变更。请先核对最新权限，再决定是否重试。")
+                feedback = L10n.text("Couldn’t verify this change. Check the latest access before trying again.")
                 self.error = folderFailure(error)
             }
         }

@@ -33,30 +33,29 @@ struct CenterCheckSummary {
     }
 
     var title: String {
-        if checking { return ccText("Checking for updates…", "正在检查更新…") }
-        if installations.isEmpty { return ccText("No official components eligible for updates", "没有支持更新的官方组件") }
+        if checking { return L10n.text("Checking for updates…") }
+        if installations.isEmpty { return L10n.text("No official components eligible for updates") }
         if pending > 0 {
-            return ccText(pending == 1 ? "1 component update available" : "\(pending) component updates available",
-                          "有 \(pending) 个组件可更新")
+            return L10n.plural("centerUpdateRow.componentUpdatesAvailable", count: pending)
         }
-        if !supported { return ccText("Update check unavailable", "无法检查更新") }
-        if retry { return ccText("Could not check all components", "未能检查全部组件") }
-        if allCurrent { return ccText("All eligible official components are up to date", "所有支持更新的官方组件均为最新版本") }
-        if rows.isEmpty { return ccText("No recent check", "暂无检查记录") }
-        return ccText("Some results need attention", "部分组件需进一步确认")
+        if !supported { return L10n.text("Update check unavailable") }
+        if retry { return L10n.text("Could not check all components") }
+        if allCurrent { return L10n.text("All eligible official components are up to date") }
+        if rows.isEmpty { return L10n.text("No recent check") }
+        return L10n.text("Some results need attention")
     }
 
     var detail: String {
         if checking || installations.isEmpty { return "" }
-        if !supported { return ccText("Update the App Server to check all components.", "请更新工作区服务器以检查全部组件。") }
+        if !supported { return L10n.text("Update the App Server to check all components.") }
         if let failure { return failure }
-        if retry { return ccText("Some checks failed. Try again.", "部分检查失败，请重试。") }
+        if retry { return L10n.text("Some checks failed. Try again.") }
         return ""
     }
 
     var timeLabel: String? {
         guard !checking, supported, !installations.isEmpty, let checkedAt else { return nil }
-        return ccText("Last checked ", "上次检查 ") + checkedAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale))
+        return L10n.text("Last checked ") + checkedAt.formatted(.dateTime.year().month().day().hour().minute().locale(L10n.locale))
     }
 }
 
@@ -82,9 +81,9 @@ struct CenterUpdateRow: View {
         case "auto": L10n.text("Automatic")
         case "manual": L10n.text("Manual")
         case "notify": L10n.text("Notify")
-        default: ccText("Policy unknown", "策略未知")
+        default: L10n.text("Policy unknown")
         }
-        return ccText("Update policy", "更新策略") + "  " + policy
+        return L10n.text("Update policy") + "  " + policy
     }
 
     var body: some View {
@@ -95,19 +94,19 @@ struct CenterUpdateRow: View {
             CenterRow(item: item, width: width, first: true,
                       subtitle: item.version + " → " + (item.entry?.text("version") ?? "—"),
                       compact: true, small: width <= 600,
-                      actionLabel: review || changes == nil || changes?.isEmpty == false ? ccText("Review", "复核") : ccText("Update", "更新"),
+                      actionLabel: review || changes == nil || changes?.isEmpty == false ? L10n.text("Review", id: "centerUpdateRow.review") : L10n.text("Update"),
                       action: { model.review(item) })
                 .frame(minHeight: 72)
             VStack(alignment: .leading, spacing: 7) {
                 Text(verbatim: policyLabel).desktopUIFont(.callout)
                 if let changes, !changes.isEmpty {
-                    Label(ccText("Permissions or targets will change", "权限或目标将发生变化"),
+                    Label(L10n.text("Permissions or targets will change"),
                           systemImage: "exclamationmark.triangle")
                         .desktopUIFont(.body, weight: .medium).foregroundStyle(DesktopWarning())
                     ForEach(changes.visible, id: \.self) { line in
                         Text(verbatim: line).textSelection(.enabled)
                     }
-                    DisclosureGroup(ccText("Operation details", "操作详情")) {
+                    DisclosureGroup(L10n.text("Operation details")) {
                         ForEach(changes.details, id: \.self) { line in
                             Text(verbatim: line).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
@@ -115,26 +114,26 @@ struct CenterUpdateRow: View {
                     }
                 } else if changes == nil || review {
                     if changes == nil {
-                        Text(ccText("Permission changes could not be verified.", "无法核实权限变化。"))
+                        Text(L10n.text("Permission changes could not be verified."))
                             .foregroundStyle(DesktopWarning())
                     }
-                    Button(ccText("Review operations and destinations", "核对操作权限和目标")) {
+                    Button(L10n.text("Review operations and destinations")) {
                         model.open(item, tab: .permissions)
                     }.desktopLink()
                 }
                 if let (loaded, notes) = release, loaded == request, let notes, !notes.changes.isEmpty {
                     if notes.language != model.locale {
-                        Text(notes.language == "en" ? ccText("English original", "英文原文") : ccText("Chinese original", "中文原文"))
+                        Text(notes.language == "en" ? L10n.text("English original") : L10n.text("Chinese original"))
                             .desktopUIFont(.callout)
                     }
                     Text(verbatim: notes.changes).lineLimit(3)
-                    Button(ccText("View full changelog", "查看完整更新日志")) {
+                    Button(L10n.text("View full changelog")) {
                         model.open(item, tab: .history)
                     }.desktopLink()
                 } else if release?.0 != request && item.copy != nil {
-                    Text(ccText("Loading changes…", "正在载入更新说明…"))
+                    Text(L10n.text("Loading changes…"))
                 } else {
-                    Text(ccText("No release notes for this version.", "此版本暂无更新说明。"))
+                    Text(L10n.text("No release notes for this version."))
                 }
             }
             .desktopUIFont(.body).foregroundStyle(DesktopSecondary())
@@ -171,14 +170,14 @@ enum CenterUpdateImpact {
 
         var summary: String {
             ([adapter] + ComponentImpact.labels(effects) + availability + resources +
-                [connection, program, destination]).filter { !$0.isEmpty }.joined(separator: ccText(", ", "、"))
+                [connection, program, destination]).filter { !$0.isEmpty }.joined(separator: L10n.text(", ", id: "list.separator"))
         }
 
         var impact: String {
             let external = destination.isEmpty && effects.contains("outbound")
-                ? ccText("Check the destination during review", "请在复核时核对外发目标") : destination
+                ? L10n.text("Check the destination during review") : destination
             return (ComponentImpact.labels(effects) + resources + [connection, program, external])
-                .filter { !$0.isEmpty }.joined(separator: ccText(", ", "、"))
+                .filter { !$0.isEmpty }.joined(separator: L10n.text(", ", id: "list.separator"))
         }
     }
 
@@ -219,15 +218,15 @@ enum CenterUpdateImpact {
         var visible = [String]()
         var details = [String]()
         for key in Set(old.keys).union(next.keys).sorted() where old[key] != next[key] {
-            let original = old[key]?.impact ?? ccText("Not declared", "未声明")
-            let proposed = next[key]?.impact ?? ccText("Removed", "已移除")
+            let original = old[key]?.impact ?? L10n.text("Not declared")
+            let proposed = next[key]?.impact ?? L10n.text("Removed", id: "centerUpdateRow.removed")
             if original != proposed {
                 let change = original + " → " + proposed
                 if seen.insert(change).inserted { visible.append(change) }
             }
-            let before = old[key]?.summary ?? ccText("Not declared", "未声明")
-            let after = next[key]?.summary ?? ccText("Removed", "已移除")
-            let lines = [key, ccText("Current", "当前") + "  " + before, ccText("Proposed", "更新后") + "  " + after]
+            let before = old[key]?.summary ?? L10n.text("Not declared")
+            let after = next[key]?.summary ?? L10n.text("Removed", id: "centerUpdateRow.removed")
+            let lines = [key, L10n.text("Current", id: "centerUpdateRow.current") + "  " + before, L10n.text("Proposed", id: "centerUpdateRow.proposed") + "  " + after]
             details.append(lines.joined(separator: "\n"))
         }
         return Comparison(visible: visible, details: details)

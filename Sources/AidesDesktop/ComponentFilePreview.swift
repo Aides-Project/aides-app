@@ -240,8 +240,7 @@ struct ComponentFilePreviewSheet: View {
         case let .transfer(metadata):
             if failed {
                 VStack(alignment:.leading,spacing:8) {
-                    Text(ccText("Preview failed. Close this window and select the file again for a new transfer.",
-                                "预览失败。请关闭此窗口，重新选择文件后再传输。"))
+                    Text(L10n.text("Preview failed. Close this window and select the file again for a new transfer."))
                         .foregroundStyle(DesktopWarning())
                     Button(L10n.text("Close")) { dismiss() }.buttonStyle(.desktopFlat)
                 }

@@ -17,7 +17,7 @@ struct ProjectTrelloDrag {
 
 struct ProjectTrelloColumns: View {
     let board: ProjectTrelloSnapshot
-    let chinese: Bool
+    let language: AppLanguage
     let writable: Bool
     let details: Bool
     let detail: (String) -> Void
@@ -27,18 +27,16 @@ struct ProjectTrelloColumns: View {
     @ViewState private var target: String?
     @Environment(\.desktopPalette) private var palette
     @Environment(\.isEnabled) private var enabled
-    private func text(_ english: String, _ zh: String) -> String { chinese ? zh : english }
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
             Text(verbatim:board.page.text("project")).desktopUIFont(.headline)
             if writable {
-                Text(text("Drag a card onto a position, or select a card and choose a position to preview. Only cards on this page are shown. The preview checks the full list.",
-                      "拖动卡片到目标位置，或选中卡片再选择位置，即可预览。这里只显示本页卡片，预览时会核对完整列表。"))
+                Text(L10n.text("Drag a card onto a position, or select a card and choose a position to preview. Only cards on this page are shown. The preview checks the full list.", language: language))
                 .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal:false,vertical:true)
             } else {
-                Text(text("Read only. Check permission to preview and move cards.",
-                          "当前只读。请检查预览位置与移动卡片的权限。")).foregroundStyle(DesktopSecondary())
+                Text(L10n.text("Read only. Check permission to preview and move cards.", language: language))
+                    .foregroundStyle(DesktopSecondary())
             }
             ScrollView(.horizontal) {
                 // Use the tallest list, including lists initially outside the
@@ -54,7 +52,7 @@ struct ProjectTrelloColumns: View {
                             ForEach(board.cards.filter { $0.text("section") == list.fieldID },id:\.fieldID) { item in
                                 if writable, let token = drag?.token(for:item.fieldID) {
                                     card(item).draggable(token) {
-                                        Label(text("Move card","移动卡片"),systemImage:"rectangle.on.rectangle")
+                                        Label(L10n.text("Move card", language: language),systemImage:"rectangle.on.rectangle")
                                             .padding(8).background(.regularMaterial,in:.rect(cornerRadius:8))
                                     }
                                 } else { card(item) }
@@ -76,8 +74,8 @@ struct ProjectTrelloColumns: View {
         let chosen = selection == item.fieldID
         let due = switch item.text("dueKind") {
         case "time": item.text("due")
-        case "none": text("No due date","未设置期限")
-        default: text("Due date unavailable","无权查看期限")
+        case "none": L10n.text("No due date", language: language)
+        default: L10n.text("Due date unavailable", language: language)
         }
         return VStack(alignment:.leading,spacing:6) {
             if writable {
@@ -86,7 +84,7 @@ struct ProjectTrelloColumns: View {
                         .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(text("Select card ","选择卡片 ") + item.text("title"))
+                .accessibilityLabel(L10n.text("Select card \(item.text("title"))", id: "component.trello.selectCard", language: language))
                 .accessibilityValue(item.fieldID)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             } else { Text(verbatim:item.text("title")).desktopUIFont(.headline) }
@@ -96,10 +94,12 @@ struct ProjectTrelloColumns: View {
             if !item.text("labels").isEmpty { Label(item.text("labels"),systemImage:"tag") }
             if !item.text("memberName").isEmpty { Label(item.text("memberName"),systemImage:"person.2") }
             Label(due,systemImage:"calendar")
-            Text(item.flag("completed") ? text("Due date completed","期限已标为完成") : text("Open","进行中"))
+            Text(item.flag("completed") ? L10n.text("Due date completed", language: language)
+                : L10n.text("Open", id: "component.trello.openState", language: language))
             if details {
-                Button(text("View checklist","查看检查项")) { detail(item.fieldID) }
-                    .accessibilityLabel(text("Checklist for ","查看检查项 ") + item.text("title"))
+                Button(L10n.text("View checklist", language: language)) { detail(item.fieldID) }
+                    .accessibilityLabel(L10n.text("Checklist for \(item.text("title"))",
+                        id: "component.trello.checklist", language: language))
             }
         }
         .desktopUIFont(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(10)
@@ -116,8 +116,10 @@ struct ProjectTrelloColumns: View {
     private func gap(_ list: ComponentJSON, after item: ComponentJSON?) -> some View {
         let after = item?.fieldID ?? "top"
         let key = list.fieldID + "." + after
-        let label = item == nil ? text("Top of list","列表顶部") : text("After this card","放在此卡片后")
-        let title = item.map { text("After ","放在此卡片后 ") + $0.text("title") + " (" + $0.fieldID + ")" } ?? label
+        let label = item == nil ? L10n.text("Top of list", language: language) : L10n.text("After this card", language: language)
+        let title = item.map {
+            L10n.text("After \($0.text("title")) (\($0.fieldID))", id: "component.trello.afterCard", language: language)
+        } ?? label
         // The drop destination remains active before keyboard selection.
         return ZStack {
             Button {

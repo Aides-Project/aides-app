@@ -22,7 +22,7 @@ struct ProjectEditAccessPrompt: View {
     var body: some View {
         if Self.matches(task, reply: reply, chat: chat, workspace: workspace.currentWorkspaceID),
            let project = workspace.project(for: chat), let area = project.areaID {
-            Button(ccText("Review project file access…", "核对项目文件权限…")) {
+            Button(L10n.text("Review project file access…")) {
                 opened = ProjectEditFolderContext(workspace, project: project.id, area: area, chat: chat.id)
             }
             .buttonStyle(.desktopFlat)

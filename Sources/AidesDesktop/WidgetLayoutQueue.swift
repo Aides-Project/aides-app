@@ -52,11 +52,9 @@ final class WidgetLayoutQueue {
         var message: String {
             switch self {
             case .legacyHost:
-                ccText("Update Aides on the workspace host to edit widgets.",
-                       "请更新工作区主机上的 Aides 后再编辑小组件。")
+                L10n.text("Update Aides on the workspace host to edit widgets.")
             case .unverified:
-                ccText("Couldn’t verify the widget layout. Reload to check it before editing.",
-                       "未能核实小组件布局，请重新载入并核对后再编辑。")
+                L10n.text("Couldn’t verify the widget layout. Reload to check it before editing.")
             }
         }
     }
@@ -139,8 +137,7 @@ final class WidgetLayoutQueue {
     }
 
     private static var conflict: String {
-        ccText("The dashboard changed. Check the current layout before editing again.",
-               "仪表板已变化，请核对当前布局后再编辑。")
+        L10n.text("The dashboard changed. Check the current layout before editing again.")
     }
 
     /// Keep the original width of each deliberate edit. Window resizes only
@@ -181,7 +178,7 @@ final class WidgetLayoutQueue {
 
     @discardableResult func rename(_ id: String, to name: String) -> Bool {
         guard WidgetLayoutSnapshot.validName(name) else {
-            editMessage = ccText("Use up to 80 characters without line breaks.", "请输入不超过 80 个字符的单行名称。")
+            editMessage = L10n.text("Use up to 80 characters without line breaks.")
             return false
         }
         return submit(id, .rename(name.trimmed))
@@ -212,8 +209,7 @@ final class WidgetLayoutQueue {
             }
             return true
         } catch {
-            editMessage = ccText("This widget won’t fit there. Try a different position.",
-                                 "这个位置放不下该小组件，请换个位置。")
+            editMessage = L10n.text("This widget won’t fit there. Try a different position.")
             return false
         }
     }
@@ -252,8 +248,7 @@ final class WidgetLayoutQueue {
                     return
                 }
                 snapshot = current
-                editMessage = ccText("Couldn’t confirm a widget change. Check the dashboard before trying again.",
-                                     "未能确认小组件更改，请检查仪表板后再试。")
+                editMessage = L10n.text("Couldn’t confirm a widget change. Check the dashboard before trying again.")
             }
             proposal = nil
             pending.remove(request.id)
@@ -266,16 +261,16 @@ final class WidgetLayoutQueue {
 
     private func announce(_ request: Request, in grid: WidgetGrid) {
         var text = switch request.edit {
-        case .place: ccText("Widget added.", "已添加小组件。")
-        case .resize: ccText("Widget resized.", "已调整小组件大小。")
-        case .hide: ccText("Widget removed from the dashboard.", "已从仪表板移除小组件。")
-        case .rename: ccText("Display name saved.", "已保存显示名称。")
-        case .move: ccText("Widget moved.", "已移动小组件。")
-        case .restore: ccText("Move undone.", "已撤销移动。")
+        case .place: L10n.text("Widget added.")
+        case .resize: L10n.text("Widget resized.")
+        case .hide: L10n.text("Widget removed from the dashboard.")
+        case .rename: L10n.text("Display name saved.")
+        case .move: L10n.text("Widget moved.")
+        case .restore: L10n.text("Move undone.")
         }
         if let item = grid[request.id], !item.hidden, let p = item.position {
             text += " " + WidgetGalleryCard.specification(item.size)
-            text += ccText(", row \(p.row + 1), column \(p.column + 1).", "，第 \(p.row + 1) 行，第 \(p.column + 1) 列。")
+            text += L10n.text(", row \(p.row + 1), column \(p.column + 1).")
         }
         AccessibilityNotification.Announcement(text).post()
     }
@@ -289,7 +284,6 @@ final class WidgetLayoutQueue {
         token = UUID()
         catalogChanged()
         reproject()
-        editMessage = ccText("Couldn’t confirm the saved layout. Review the dashboard before making more changes.",
-                             "未能核实保存结果，请核对仪表板后再继续更改。")
+        editMessage = L10n.text("Couldn’t confirm the saved layout. Review the dashboard before making more changes.")
     }
 }

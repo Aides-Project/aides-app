@@ -73,7 +73,7 @@ struct AreaAddSheet: View {
 
     private var heading: some View {
         HStack(spacing: 12) {
-            let title = ccText("Add components to “\(area.name)”", "将组件添加到「\(area.name)」")
+            let title = L10n.text("Add components to “\(area.name)”")
             Text(verbatim: title)
                 .desktopUIFont(.body, weight: .semibold)
                 .lineLimit(2).truncationMode(.middle).help(title)
@@ -90,8 +90,7 @@ struct AreaAddSheet: View {
 
     @ViewBuilder private var content: some View {
         if !session.valid {
-            Text(ccText("The workspace or Area changed. Close this window and try again.",
-                        "工作区或领域已变化，请关闭此窗口后重试。"))
+            Text(L10n.text("The workspace or Area changed. Close this window and try again."))
         } else if let error = client.message {
             issue(error)
         } else if client.revision == nil || !session.ready && session.refreshing {
@@ -99,8 +98,7 @@ struct AreaAddSheet: View {
         } else if !session.readable {
             issue(ComponentClient.hostUpdateHint)
         } else if client.installations.isEmpty {
-            Text(ccText("No components installed. Install one in Component Center, then return here.",
-                        "工作区还没有已安装的组件。请先前往组件中心安装。"))
+            Text(L10n.text("No components installed. Install one in Component Center, then return here."))
         } else if !client.supportsActivation {
             issue(ComponentClient.hostUpdateHint)
         } else if !session.ready {
@@ -109,12 +107,11 @@ struct AreaAddSheet: View {
             let candidates = session.candidates
             if candidates.isEmpty {
                 if client.members.count == client.installations.count {
-                    Text(ccText("All installed components are in this Area.", "已安装的组件都已加入此领域。"))
+                    Text(L10n.text("All installed components are in this Area."))
                 } else if client.installations.allSatisfy({ $0.isRetiredInstallation || client.isMember($0) }) {
-                    Text(ccText("No other installed components can be added to this Area.", "没有其他可加入此领域的已安装组件。"))
+                    Text(L10n.text("No other installed components can be added to this Area."))
                 } else {
-                    Text(ccText("Installations changed. Reopen this window to see new components.",
-                                "安装列表已变化，重新打开此窗口即可查看新组件。"))
+                    Text(L10n.text("Installations changed. Reopen this window to see new components."))
                 }
             } else {
                 AreaCardGrid(installations: client.installations) {
@@ -151,7 +148,7 @@ struct AreaAddSheet: View {
                     Text(verbatim: failure).desktopUIFont(.callout).foregroundStyle(DesktopWarning())
                 }
                 if pending || (failure != nil && enabled) {
-                    Button(pending ? ccText("Check result", "核实结果") : ccText("Try again", "重试")) {
+                    Button(pending ? L10n.text("Check result", id: "areaAddSheet.checkResult") : L10n.text("Try again")) {
                         session.enqueue(item)
                     }
                     .disabled(session.refreshing)

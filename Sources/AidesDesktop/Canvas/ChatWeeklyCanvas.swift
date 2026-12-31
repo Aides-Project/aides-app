@@ -12,23 +12,23 @@ struct ChatWeeklyCanvas: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            minutes("weekday", ccText("Each weekday", "工作日每天"), plan.weekday, max: 60)
-            minutes("saturday", ccText("Saturday", "周六"), plan.saturday, max: 120)
-            minutes("sunday", ccText("Sunday", "周日"), plan.sunday, max: 120)
+            minutes("weekday", L10n.text("Each weekday"), plan.weekday, max: 60)
+            minutes("saturday", L10n.text("Saturday"), plan.saturday, max: 120)
+            minutes("sunday", L10n.text("Sunday"), plan.sunday, max: 120)
         }
         .privacySensitive()
     }
 
     static func duration(_ value: Int) -> String {
         var parts = [String]()
-        if value >= 60 { parts.append(ccText("\(value / 60) hr", "\(value / 60) 小时")) }
+        if value >= 60 { parts.append(L10n.text("\(value / 60) hr")) }
         let minutes = value % 60
-        if minutes != 0 { parts.append(ccText("\(minutes) min", "\(minutes) 分钟")) }
+        if minutes != 0 { parts.append(L10n.text("\(minutes) min")) }
         return parts.joined(separator: " ")
     }
 
     private func minutes(_ key: String, _ label: String, _ number: Int, max: Int) -> some View {
-        let value = ccText("\(number) min", "\(number) 分钟")
+        let value = L10n.text("\(number) min")
         let labelSize = ChatReadingMetrics(typography).bodySize * 0.92
         let caption = Text(label).font(.system(size: labelSize))
         let amount = Text(value).monospacedDigit().font(.system(size: labelSize))
@@ -66,7 +66,7 @@ struct ChatWeeklyCanvasTitle: View {
 
     var body: some View {
         SettingsPairLayout {
-            Text(ccText("Next week’s reading time", "下周预计用时"))
+            Text(L10n.text("Next week’s reading time"))
                 .font(.system(size: typography.contentSize, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(ChatWeeklyCanvas.duration(plan.total))
                 .monospacedDigit().font(.system(size: typography.contentSize, weight: .medium))
