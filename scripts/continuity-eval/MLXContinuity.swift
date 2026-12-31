@@ -274,6 +274,7 @@ struct OfflineMLXContinuityProbe {
             let kind: String
             let bytes: Int
             let markers: [String]
+            var referenceNumber: Int?
             var original: Int?
             var exactBody: Bool?
             var receipt: UUID?
@@ -372,6 +373,8 @@ struct OfflineMLXContinuityProbe {
             let offered, hasMarker, exactHeader: Bool
             let start: String
             let body: String?
+            var unmarkedObject: String?
+            var mentionsCurrentToken: Bool?
             init(_ output: String, rules: String) {
                 let marker = PresentationHeader.marker
                 let headers = rules.split(whereSeparator: \.isNewline).filter { $0.hasPrefix(marker) }
@@ -380,6 +383,17 @@ struct OfflineMLXContinuityProbe {
                 let answer = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 let line = answer.prefix { !$0.isNewline }
                 exactHeader = offered && line.utf8.elementsEqual(headers[0].utf8)
+                if offered, let token = headers[0].split(separator: " ").last, UUID(uuidString: String(token)) != nil {
+                    mentionsCurrentToken = output.range(of: String(token), options: .caseInsensitive) != nil
+                }
+                if !hasMarker, answer.first == "{" {
+                    if let fields = try? ComponentJSONDocument.decode(Data(answer.utf8), path: "unmarked",
+                        maxDepth: MessagePresentationLimits.maxDepth).objectValue {
+                        if fields["blocks"]?.arrayValue != nil { unmarkedObject = "blocksArray" }
+                        else if fields["summary"] != nil { unmarkedObject = "summary" }
+                        else { unmarkedObject = "other" }
+                    } else { unmarkedObject = "notStrictObject" }
+                }
                 switch answer.first {
                 case nil: start = "empty"
                 case "{": start = "object"
@@ -417,6 +431,8 @@ struct OfflineMLXContinuityProbe {
             var display: Display?
             // Instruction visibility is separate from the independently joined
             // receipts. The text of an original can never set this observation.
+            var hostTableNotice: Bool?
+            var tableNoticeDigest: String?
             var hostDispatchNotice: Bool?
             var noticeType: String?
             var firstFrame: FirstFrame?
@@ -503,6 +519,10 @@ struct OfflineMLXContinuityProbe {
         func block(_ block: ContextBlock) -> Source {
             let text = block.text, bytes = Data(text.utf8)
             var item = Source(kind: block.kind.rawValue, bytes: bytes.count, markers: markers(text))
+            // Numeric positions are safe to retain for these fixtures. They
+            // label progress as well as data and never substitute for receipts.
+            if block.citation.first == "R", let n = Int(block.citation.dropFirst()),
+               (1...999).contains(n), block.citation == "R\(n)" { item.referenceNumber = n }
             if block.kind == .reference {
                 if let n = logsText.firstIndex(where: { bytes.range(of: Data($0.utf8)) != nil }) {
                     item.original = n + 1
@@ -559,6 +579,15 @@ struct OfflineMLXContinuityProbe {
                     markers: markers((try? input.reviewableText()) ?? ""), blocks: input.blocks.map(block)))
                 if frames.count == 1, trial == .ordinary || trial == .documents {
                     frames[0].firstFrame = FirstFrame(input)
+                }
+                if role == "reply", trial == .ordinary {
+                    let notices = rules.split(whereSeparator: \.isNewline)
+                        .filter { $0.hasPrefix("Host table record: ") }
+                    let index = frames.count - 1
+                    frames[index].hostTableNotice = notices.count == 1
+                    if notices.count == 1 {
+                        frames[index].tableNoticeDigest = LocalImport.digest(Data(notices[0].utf8))
+                    }
                 }
                 if role == "reply", trial == .documents {
                     let notices = rules.split(whereSeparator: \.isNewline)
