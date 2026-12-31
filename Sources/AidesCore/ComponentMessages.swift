@@ -4,6 +4,30 @@ import JavaScriptCore
 /// The platform's Intl implementation supplies Unicode tag canonicalization and CLDR
 /// cardinal categories. Only built-in functions are called, with values as data.
 package enum ComponentLanguage {
+    /// Lookup order for canonical application and component tables. The caller
+    /// supplies only the initial language for a workspace, or explicit preview
+    /// preferences. Do not turn a missing Traditional Chinese entry into a
+    /// Simplified Chinese one via a generic "zh" dictionary.
+    package static func order(_ preferred: [String]) -> [String] {
+        var result = [String]()
+        func add(_ value: String) {
+            if !result.contains(value) { result.append(value) }
+        }
+        for raw in preferred {
+            let tag = raw.replacingOccurrences(of: "_", with: "-")
+            guard tag.utf8.count <= 220,
+                  tag.wholeMatch(of: /[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*/) != nil else { continue }
+            let language = Locale.Language(identifier: tag)
+            guard let base = language.languageCode?.identifier else { continue }
+            add(Locale(identifier: tag).identifier(.bcp47))
+            let script = language.script?.identifier
+            if let script { add(base + "-" + script) }
+            if base != "zh" || script != "Hant" { add(base) }
+        }
+        add("en")
+        return result
+    }
+
     package static func canonical(_ raw: String) -> String? {
         guard raw.utf8.count <= 220, raw.wholeMatch(of: /[a-zA-Z0-9-]+/) != nil,
               let context = JSContext(),

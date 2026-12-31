@@ -466,8 +466,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         let state = await service.store.snapshot()
         let catalog = try gateway.options(draft, device: device, in: state)
         let issues = state.unavailableAccountTools(in: catalog.scope)
-        let locale = draft.locale == "zh-Hans" ? "zh-Hans" : "en"
-        let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: locale)
+        let widgets = state.analysisWidgetOptions(in: catalog.scope, locale: draft.locale)
         var options = ContextOptions(revision: catalog.scope.revision, items: catalog.options(),
                                        unavailableAccounts: issues.isEmpty ? nil : issues,
                                        supportsDocumentAnalysis: true,

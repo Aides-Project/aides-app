@@ -4,6 +4,20 @@ import Foundation
 /// A very narrow, display-only widget contract. Recognise the declared,
 /// bounded fields and read graph, never a package name or a binding label.
 struct ChatReadingWidget: Sendable {
+    static func labels(_ definitions: [String: CJ], locale: String?, entry: String)
+        -> (component: String?, widget: String?) {
+        let tables = ComponentLanguage.order([locale ?? "en"]).compactMap { definitions["locales/" + $0 + ".json"] }
+        func value(_ key: String) -> String? {
+            for table in tables {
+                if let text = table[key]?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return text
+                }
+            }
+            return nil
+        }
+        return (value("component.name"), value("widget." + entry + ".name"))
+    }
+
     static let fields = ["title", "language", "progress", "updated"]
     let page: ComponentBinding
     let definition: CJ
@@ -75,10 +89,11 @@ extension ServerState {
         }
         guard widgets.count == 1, let widget = widgets.first,
               let entry = package.manifest.widgets?.first(where: { $0.id == widget.page.entry }) else { throw denied }
-        let tag = locale?.lowercased().hasPrefix("zh") == true ? "zh-Hans" : "en"
-        let copy = package.definitions?["locales/" + tag + ".json"]
-        let component = copy?["component.name"]?.stringValue ?? package.manifest.name
-        let title = copy?["widget." + entry.id + ".name"]?.stringValue ?? entry.name
+        // Display only. Look up validated component dictionaries in memory,
+        // never use the client's locale as a file path or as part of a grant.
+        let names = ChatReadingWidget.labels(package.definitions ?? [:], locale: locale, entry: entry.id)
+        let component = names.component ?? package.manifest.name
+        let title = names.widget ?? entry.name
         let detail = try grantedDataset(binding, execution: widget.list).name
         var parts = [String]()
         for label in [component, title, settings["name"]?.stringValue, detail].compactMap({ $0 }) {
