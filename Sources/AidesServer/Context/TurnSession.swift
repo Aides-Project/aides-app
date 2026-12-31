@@ -600,10 +600,12 @@ struct TurnSession: Sendable {
             if local, ordinary, !namedLists.isEmpty {
                 // Offer only syntax. Never fill a handle, column or predicate
                 // from the question, a previous read or a rejected frame.
-                lines.append("You are the reader. You have read_operation tools here and are working alone. Decide what evidence to retrieve now. A separate step will write the reply.")
+                // Working alone rules out delegation, not a host-checked read.
+                // Neither a visible menu nor the device layout proves access.
+                lines.append("You are working alone. You can request the listed read_operation tools yourself. The host checks each request. Device location does not determine table access.")
                 let first = checked.isEmpty && withdrawn.isEmpty && totalLookups == 1
                 if first {
-                    lines.append("No table has been read in this turn. If the user permits direct checking and needs table values, select requests to get those values. The catalog lists tools, not results.")
+                    lines.append("No table has been read in this turn. If the task needs values missing from the supplied evidence, use requests to fetch them now. Respect any restriction on looking things up.")
                 } else {
                     lines.append("Compare the requested facts with the actual cells returned. Request only missing evidence. A proposal or table name alone proves no value.")
                 }
@@ -653,7 +655,7 @@ struct TurnSession: Sendable {
             if !responses.isSubset(of: ["read_operation", "load_skill", "read_resource", "invoke_operation"]) {
                 lines.append("Other listed operations use requests with their own op and listed parameters.")
             }
-            lines.append(#"To end retrieval with the evidence you have or ask for clarification use {"action":"answer"} alone. This cannot fetch data."#)
+            lines.append(#"If no lookup is needed or allowed, or you must ask for clarification, use {"action":"answer"} alone. This ends retrieval. The reply step cannot read tables."#)
             lines.append(namedReadExample)
         } else if !mappedDocuments.isEmpty, !subagentMenu.isEmpty {
             if !responses.isEmpty {
