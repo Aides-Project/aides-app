@@ -418,6 +418,8 @@ struct OfflineMLXContinuityProbe {
             // Instruction visibility is separate from the independently joined
             // receipts. The text of an original can never set this observation.
             var hostDispatchNotice: Bool?
+            var noticeType: String?
+            var firstFrame: FirstFrame?
             var actionEnvelope: Envelope?
             var verifiedFinding: String?
             var replyBytes: Int?
@@ -442,6 +444,38 @@ struct OfflineMLXContinuityProbe {
             let outcome: String
         }
         var validation = [Validation]()
+        /// Compare only disposable, synthetic first frames. Normalize handles
+        /// on a diagnostic string copy, never on the request or the returned action.
+        struct FirstFrame: Encodable, Sendable {
+            struct Handle: Encodable, Sendable {
+                let digest: String
+                let bytes, occurrences: Int
+            }
+            let bytes: Int
+            let requestDigest, instructionDigest, questionDigest, replacingOffersDigest: String
+            let handles: [Handle]
+
+            init?(_ input: ModelContext) {
+                guard let text = try? input.reviewableText() else { return nil }
+                func fingerprint(_ value: String) -> String { LocalImport.digest(Data(value.utf8)) }
+                bytes = text.utf8.count
+                requestDigest = fingerprint(text)
+                instructionDigest = fingerprint(input.applicationInstructions)
+                questionDigest = fingerprint(input.currentMessage.text)
+                let tokens = input.blocks.flatMap { $0.offers ?? [] }.map(\.handle)
+                handles = tokens.map {
+                    Handle(digest: fingerprint($0), bytes: $0.utf8.count, occurrences:
+                        $0.isEmpty ? 0 : text.components(separatedBy: $0).count - 1)
+                }
+                var copy = text
+                for i in tokens.indices.sorted(by: { tokens[$0].utf8.count > tokens[$1].utf8.count })
+                    where !tokens[i].isEmpty {
+                    copy = copy.replacingOccurrences(of: tokens[i], with: "<slot\(i)>", options: .literal)
+                }
+                replacingOffersDigest = fingerprint(copy)
+            }
+        }
+
         var operations = [Operation]()
         var frames = [Detail]()
         var menu = [String: String]()
@@ -513,9 +547,27 @@ struct OfflineMLXContinuityProbe {
                     questionExact: input.currentMessage.text.utf8.elementsEqual(trial.question.utf8),
                     instructionBytes: rules.utf8.count, historyCount: input.history.count, menu: names,
                     markers: markers((try? input.reviewableText()) ?? ""), blocks: input.blocks.map(block)))
+                if frames.count == 1, trial == .ordinary || trial == .documents {
+                    frames[0].firstFrame = FirstFrame(input)
+                }
                 if role == "reply", trial == .documents {
-                    frames[frames.count - 1].hostDispatchNotice = rules.split(whereSeparator: \.isNewline)
-                        .contains { $0.hasPrefix("Host dispatch record: ") }
+                    let notices = rules.split(whereSeparator: \.isNewline)
+                        .filter { $0.hasPrefix("Host dispatch record: ") || $0.hasPrefix("Host report record: ") }
+                    let index = frames.count - 1
+                    frames[index].hostDispatchNotice = notices.contains { $0.hasPrefix("Host dispatch record: ") }
+                    if notices.count == 1, let notice = notices.first {
+                        if notice.hasPrefix("Host dispatch record: No assistant was started.") {
+                            frames[index].noticeType = "noneStarted"
+                        } else if notice.contains("independent document checks already ran") {
+                            frames[index].noticeType = "checked"
+                        } else if notice.hasPrefix("Host report record: 0 of 2 ") {
+                            frames[index].noticeType = "noCurrentReports"
+                        } else if notice.hasPrefix("Host report record: 1 of 2 ") {
+                            frames[index].noticeType = "oneCurrentReport"
+                        } else { frames[index].noticeType = "other" }
+                    } else if !notices.isEmpty {
+                        frames[index].noticeType = "multiple"
+                    }
                 }
                 return
             }
@@ -632,6 +684,19 @@ struct OfflineMLXContinuityProbe {
                 }
                 if texts.contains(where: { $0.contains(quote.replacingOccurrences(of: "’", with: "'")) }) {
                     return "apostrophe " + summary
+                }
+                // Only a rejected string and one of the two fixture originals.
+                // Keep byte counts at each end, never its wording. This measures
+                // against the full body, not an inferred intended quotation.
+                if texts.count == 1, let original = texts.first,
+                   logsText.prefix(2).contains(where: { $0.utf8.elementsEqual(original.utf8) }) {
+                    let body = Data(original.utf8)
+                    let prefix = zip(body, bytes).prefix { $0.0 == $0.1 }.count
+                    let back = zip(body.dropFirst(prefix).reversed(), bytes.dropFirst(prefix).reversed())
+                    let suffix = back.prefix { $0.0 == $0.1 }.count
+                    let unmatched = bytes.count - prefix - suffix
+                    let delta = "prefix=\(prefix) suffix=\(suffix) bodyGap=\(body.count - prefix - suffix) quoteGap=\(unmatched)"
+                    return "noLiteral " + summary + " " + delta
                 }
                 return "noLiteral " + summary
             }
