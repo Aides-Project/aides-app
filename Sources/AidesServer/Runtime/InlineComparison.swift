@@ -129,7 +129,7 @@ extension SubagentSession {
                 do {
                     let policy = try inlinePolicy(.coordinate(live), in: await store.snapshot())
                     command = try await coordinationCommand(policy, round: 1)
-                } catch let error where error is ApprovalExpired || error is SteeringChanged || error is ObsoleteAttempt {
+                } catch let error where Self.mustStop(error) {
                     throw error
                 } catch {
                     // A late, invalid or timed-out coordinator cannot discard

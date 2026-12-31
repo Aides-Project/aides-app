@@ -77,8 +77,8 @@ struct ChatTurnTarget: Equatable {
         return selection
     }
 
-    func supportsSubagents(in options: ContextOptions) -> Bool {
-        guard options.subagentVersion == 1, options.sharedSubagentVersion == 1 else { return false }
+    func supportsSubagents(in options: ContextOptions, continuing: Bool = false) -> Bool {
+        guard options.subagentVersion == 1, options.sharedSubagentVersion == (continuing ? 2 : 1) else { return false }
         if route.kind.isLocal {
             return route.kind == .mlx && route.connectionID == nil &&
                 route.credentialRevision == nil && route.method == nil
@@ -86,7 +86,7 @@ struct ChatTurnTarget: Equatable {
         return route.connectionID != nil && route.credentialRevision != nil && route.method?.kind == route.kind
     }
 
-    func accepts(_ selection: TurnSelection, in options: ContextOptions) -> Bool {
+    func accepts(_ selection: TurnSelection, in options: ContextOptions, continuing: Bool = false) -> Bool {
         // A final review belongs to one submission. Never restore its approved
         // message or audience projection in the source editor.
         guard selection.preferredName == nil, selection.isEditableSubagentSelection else { return false }
@@ -101,7 +101,7 @@ struct ChatTurnTarget: Equatable {
         let documents = Set(allowed.filter { $0.kind == .reference }.map(\.id))
         guard route.kind.isLocal || selection.lookup || !selection.requiresCloudLookup(in: options) else { return false }
         if selection.subagents == true {
-            guard supportsSubagents(in: options), selection.lookup,
+            guard supportsSubagents(in: options, continuing: continuing), selection.lookup,
                   selection.permitsSubagents(local: route.kind.isLocal) else { return false }
         }
         guard selection.selectedOnly != true || (options.supportsSelectedOnly == true &&
@@ -519,7 +519,7 @@ struct ChatTurnBar: View {
                         .privacySensitive()
                 }
                 if target?.route.kind == .mlx && selection.lookup && !selection.stagesHostTools && selection.subagents != true {
-                    Text(ccText("Up to 3 local model lookups", "本机模型可额外检索，最多 3 次"))
+                    Text(ccText("Local lookup allowed for this message", "本次允许本地检索"))
                         .accessibilityIdentifier("chat-local-lookup-review")
                 }
                 if target?.route.kind.isLocal == false && selection.chatBrowse == nil && selection.subagents != true && (selection.lookup || selection.approvePreference == true) {

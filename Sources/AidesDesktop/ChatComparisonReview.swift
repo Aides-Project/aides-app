@@ -25,6 +25,7 @@ struct ChatComparisonReview: Identifiable {
     let selection: ChatReviewBaseline
     let originalDigest: Data
     var localHost = false
+    var team: ChatTeamChoice? = nil
 
     static func supported(by options: ContextOptions?, separate: Bool = false) -> Bool {
         options?.comparisonVersion == ComparisonDelivery.reviewVersion &&
@@ -53,6 +54,8 @@ struct ChatComparisonGrant: Equatable {
     private let baseline: ChatReviewBaseline
     private let version: UUID?
     private let draftApproval: ApprovalMode?
+    private let team: ChatTeamChoice?
+    var reviewedSelection: TurnSelection? { team?.selection }
     let originalDigest: Data
     let delivery: ComparisonDelivery
     let withheldIndices: [Int]
@@ -65,6 +68,7 @@ struct ChatComparisonGrant: Equatable {
 
     init?(_ review: ChatComparisonReview, edited: ComparisonDraft) {
         guard review.draft.mode == .inline, edited.mode == .inline,
+              review.team.map({ $0.selection.isolatedComparison && review.selection.matches($0.selection) }) != false,
               review.approval.comparison == nil, review.approval.whole == nil, review.approval.shared == nil,
               review.approval.version == nil, review.approval.draft == nil,
               edited.question.utf8.elementsEqual(review.draft.question.utf8),
@@ -72,6 +76,7 @@ struct ChatComparisonGrant: Equatable {
               let result = edited.delivery, result.hasCopyReview,
               !result.separateChecks || review.supportsSeparateChecks else { return nil }
         reviewID = review.id
+        team = review.team
         localHost = review.localHost
         version = review.approval.version
         draftApproval = review.approval.draft
@@ -94,8 +99,8 @@ struct ChatComparisonGrant: Equatable {
     func permits(_ message: String, in workspace: Workspace, source: UUID, chat: UUID,
                  route: ChatModelRoute, attached: Bool) -> Bool {
         target.permitsReadOnlyChecks(in: workspace, source: source, chat: chat, route: route,
-                                     attached: attached, baseline: baseline, localHost: localHost) &&
-            workspace.turnSelections[source]?.isolatedComparison == true &&
+                                     attached: attached, baseline: baseline, localHost: localHost, team: team) &&
+            (reviewedSelection ?? workspace.turnSelections[source])?.isolatedComparison == true &&
             message.utf8.elementsEqual(text.utf8) && !message.trimmed.isEmpty
     }
 }

@@ -42,6 +42,15 @@ public struct RunSummary: Identifiable, Codable, Sendable {
     package var agentTerminal: Bool?
     /// Enables the host's review monitor. Grants no action by itself.
     package var agentActionReview: Bool?
+    /// Only a complete host ledger can confirm that a reviewed team turn
+    /// finished without dispatching a child. Absence proves nothing.
+    package var noSubtasksDispatched: Bool?
+    /// Display-only outcome of an interrupted host step. Never a permission.
+    package enum HostRecovery: String, Codable, Sendable {
+        case approvalExpired, resultUnknown, receiptSaved
+    }
+    package var hostRecovery: HostRecovery?
+    package var hostExitCode: Int32?
     package var followUpModes: [ChatFollowUpMode]?
     /// A waiting pre-authorization reply cannot be resumed by changing its model.
     /// Older hosts omit this display hint. It never authorizes another attempt.
@@ -69,7 +78,7 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         case id, title, chatID = "threadID", inputMessageID, modelID, hasOperations, status, error, createdAt, updatedAt, kind
         case projectEditAccessNeeded, projectEditReview, hasOperationDetails, projectEditHistory
         case followUpAttemptID, followUpModes, agentWeb, agentTerminal, agentActionReview, chatBrowse
-        case reselectForNewMessage
+        case reselectForNewMessage, hostRecovery, hostExitCode, noSubtasksDispatched
         case parentID, scheduledAt, scheduleID, computerObservationID, toolkitGrant, toolkitMailGrant, toolkitReceipt
         case toolkitLocalSelection, toolkitMailSuggestion, toolkitSuggestion, toolkitSuggestionMessageID
         case toolkitLocalDeviceID, sharedMemories
@@ -87,6 +96,8 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         agentWeb = try box.decodeIfPresent(Bool.self, forKey: .agentWeb)
         agentTerminal = try box.decodeIfPresent(Bool.self, forKey: .agentTerminal)
         agentActionReview = try box.decodeIfPresent(Bool.self, forKey: .agentActionReview)
+        hostRecovery = try box.decodeIfPresent(HostRecovery.self, forKey: .hostRecovery)
+        hostExitCode = try box.decodeIfPresent(Int32.self, forKey: .hostExitCode)
         followUpModes = try box.decodeIfPresent([ChatFollowUpMode].self, forKey: .followUpModes)
         reselectForNewMessage = try box.decodeIfPresent(Bool.self, forKey: .reselectForNewMessage)
         projectEditReview = try box.decodeIfPresent(Bool.self, forKey: .projectEditReview)
@@ -109,6 +120,10 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         let kind = try box.decode(String.self, forKey: .kind)
         isChatReply = chatID != nil && kind == "conversation" && !legacy && shared?.isEmpty != false &&
             status != .scheduled && status != .waitingApproval
+        if isChatReply, status == .completed, inputMessageID != nil,
+           try box.decodeIfPresent(Bool.self, forKey: .noSubtasksDispatched) == true {
+            noSubtasksDispatched = true
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -123,6 +138,11 @@ public struct RunSummary: Identifiable, Codable, Sendable {
         try box.encodeIfPresent(agentWeb, forKey: .agentWeb)
         try box.encodeIfPresent(agentTerminal, forKey: .agentTerminal)
         try box.encodeIfPresent(agentActionReview, forKey: .agentActionReview)
+        if isChatReply, status == .completed, inputMessageID != nil, noSubtasksDispatched == true {
+            try box.encode(true, forKey: .noSubtasksDispatched)
+        }
+        try box.encodeIfPresent(hostRecovery, forKey: .hostRecovery)
+        try box.encodeIfPresent(hostExitCode, forKey: .hostExitCode)
         try box.encodeIfPresent(followUpModes, forKey: .followUpModes)
         try box.encodeIfPresent(reselectForNewMessage, forKey: .reselectForNewMessage)
         try box.encodeIfPresent(projectEditReview, forKey: .projectEditReview)

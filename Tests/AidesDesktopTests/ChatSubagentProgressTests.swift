@@ -109,6 +109,35 @@ struct ChatSubagentProgressTests {
         #expect(next.cancellation(of: one, displayed: next, task: parent, workspace: workspaceID)?.round == 2)
     }
 
+    @Test func correctedReportKeepsItsDocumentAndUsageButNeedsANewStop() throws {
+        let parent = task(.running)
+        var item = SubagentProgress(id: UUID(), ordinal: 1, local: true, source: .document,
+                                    sourceOrdinal: 2, continuing: true)
+        item.start(at: now)
+        item.account(modelCalls: 1, inputTokens: 367, outputTokens: 80)
+        let original = item
+        let first = event(2, [original])
+        let pending = PendingSubagentStop(workspaceID: workspaceID, taskID: taskID, attemptID: attempt,
+                                          childID: item.id, round: item.round)
+        #expect(pending.isCurrent(in: first))
+        item.finish(.failed, at: now, failure: .unverified)
+        let failed = event(3, [item])
+        #expect(failed.validatedSubagents(for: parent)?.first?.failure == .unverified)
+        #expect(!pending.isCurrent(in: failed))
+        item.correct()
+        let queue = event(4, [item])
+        let queued = try #require(queue.validatedSubagents(for: parent)?.first)
+        #expect(queued.stage == .queued && queued.failure == nil && queued.round == 2)
+        #expect(queued.id == original.id && queued.ordinal == 1 && queued.sourceOrdinal == 2)
+        #expect(queued.modelCalls == 1 && queued.inputTokens == 367 && queued.outputTokens == 80)
+        #expect(ChatSubagentProgress.title(queued) == ChatSubagentProgress.title(original))
+        item.start(at: now)
+        let active = event(5, [item])
+        #expect(!pending.isCurrent(in: active))
+        #expect(active.cancellation(of: original, displayed: first, task: parent, workspace: workspaceID) == nil)
+        #expect(active.cancellation(of: queued, displayed: queue, task: parent, workspace: workspaceID)?.round == 2)
+    }
+
     @Test func aPendingStopSurvivesSiblingProgressUntilTheHostReportsTheOutcome() {
         var one = SubagentProgress(id: UUID(), ordinal: 1, local: false, source: .tasks)
         var two = SubagentProgress(id: UUID(), ordinal: 2, local: false, source: .notes)

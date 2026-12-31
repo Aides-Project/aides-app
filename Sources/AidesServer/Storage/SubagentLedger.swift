@@ -10,9 +10,11 @@ enum SubagentEvent: Sendable {
     case finish(UUID, SubagentProgress.Stage, round: Int = 1)
     case failure(UUID, SubagentProgress.Failure, round: Int)
     case followUp(UUID)
+    case correct(UUID)
     case nextPage(UUID)
 
-    func advancing(_ old: [SubagentProgress], at now: Date, sentToCloud: Bool = false) throws -> [SubagentProgress] {
+    func advancing(_ old: [SubagentProgress], at now: Date, sentToCloud: Bool = false,
+                   continuing: Bool = false) throws -> [SubagentProgress] {
         var next = old
         switch self {
         case .spawn(let items):
@@ -36,16 +38,20 @@ enum SubagentEvent: Sendable {
             }
             next[index].finish(.failed, at: now, failure: detail)
         case .nextPage(let id):
-            guard let index = old.firstIndex(where: { $0.id == id && $0.stage == .running && $0.round == 1 })
+            guard let index = old.firstIndex(where: { $0.id == id && $0.stage == .running && (continuing || $0.round == 1) })
             else { throw ObsoleteAttempt() }
-            // Transition directly to the second inference. Only the next
+            // Transition directly to the next inference. Only the next
             // queued state is visible, never an intermediate success.
             next[index].continueReading()
         case .followUp(let id):
             guard let index = old.firstIndex(where: { $0.id == id }) else { throw ObsoleteAttempt() }
             next[index].followUp()
+        case .correct(let id):
+            guard continuing, let index = old.firstIndex(where: { $0.id == id }) else { throw ObsoleteAttempt() }
+            next[index].correct()
         }
-        guard next != old, SubagentProgress.valid(next, status: .running) else { throw ObsoleteAttempt() }
+        guard next != old, next.first?.continuing == continuing,
+              SubagentProgress.valid(next, status: .running) else { throw ObsoleteAttempt() }
         return next
     }
 }
@@ -67,6 +73,7 @@ extension TaskLedger {
               previous.display.workers == nil, previous.display.operation == nil else { throw ObsoleteAttempt() }
         if let children = previous.display.subagents {
             guard previous.subagentAttempt == claim.owner.attemptID,
+                  children.first?.continuing == (state.context.requests[run.id]?.continuingTeam == true),
                   state.context.requests[run.id]?.selection?.delivery == nil || Self.inlinePair(children),
                   SubagentProgress.valid(children, status: .running) else { throw ObsoleteAttempt() }
         }
@@ -95,15 +102,26 @@ extension TaskLedger {
 
     @discardableResult
     fileprivate func record(_ change: SubagentEvent, after previous: TaskSummary, in state: ServerState,
-                            now: Date = .now) throws -> [SubagentProgress] {
+                            job: SubagentJob? = nil, now: Date = .now) throws -> [SubagentProgress] {
         let last = previous.display
         let dispatched: Bool
         if case let .finish(id, .cancelled, round) = change {
             dispatched = state.context.sentSubagent(last.taskID, attempt: last.attemptID, id: id, round: round)
         } else { dispatched = false }
-        let children = try change.advancing(last.subagents ?? [], at: now, sentToCloud: dispatched)
+        let continuing = state.context.requests[last.taskID]?.continuingTeam == true
+        let next = try change.advancing(last.subagents ?? [], at: now, sentToCloud: dispatched,
+                                        continuing: continuing)
+        let children = state.context.meteredChildren(next, task: last.taskID)
+        let digest = try transitionTeam(change, job: job, children: children, after: previous, state: state)
+        try publishTeam(children, after: previous, teamDigest: digest, now: now)
+        return children
+    }
+
+    func publishTeam(_ children: [SubagentProgress], after previous: TaskSummary, teamDigest: String?,
+                     now: Date = .now) throws {
+        let last = previous.display
         let head = try head()
-        guard last.workspaceID == head.workspaceID else { throw ObsoleteAttempt() }
+        guard last.workspaceID == head.workspaceID, last.sequence < Int.max else { throw ObsoleteAttempt() }
         var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
         // A child's report does not itself verify a source or close a gap.
         // Only the parent's ordinary evidence loop may change these counts.
@@ -112,9 +130,9 @@ extension TaskLedger {
             status: .running, phase: .searching, stepID: UUID(), verified: last.verified, missing: last.missing,
             reason: last.reason, date: now)
         event.subagents = children
-        try append(event, to: &entry, step: previous.step, checkpointStep: previous.checkpointStep)
+        try append(event, to: &entry, step: previous.step, checkpointStep: previous.checkpointStep,
+                   teamDigest: teamDigest)
         try commit(entry, after: head)
-        return children
     }
 }
 
@@ -144,7 +162,7 @@ extension StateStore where State == ServerState {
     }
 
     @discardableResult
-    func updateSubagent(_ claim: ClaimedReply, event: SubagentEvent) throws -> [SubagentProgress] {
+    func updateSubagent(_ claim: ClaimedReply, event: SubagentEvent, job: SubagentJob? = nil) throws -> [SubagentProgress] {
         try auxiliary { state, tx in
             try Task.checkCancellation()
             let ledger = TaskLedger(tx)
@@ -187,7 +205,7 @@ extension StateStore where State == ServerState {
                         $0.purpose == .lookup && $0.subagent?.id == id && $0.subagent?.round == round &&
                         $0.receivedAt != nil && $0.inlineResultDigest != nil
                     }) else { throw ObsoleteAttempt() }
-                case .nextPage, .followUp: throw ObsoleteAttempt()
+                case .nextPage, .followUp, .correct: throw ObsoleteAttempt()
                 default: break
                 }
             }
@@ -218,14 +236,14 @@ extension StateStore where State == ServerState {
                               $0.subagent?.researchSource == row.sourceOrdinal && $0.subagent?.round == round &&
                               $0.dispatchedAt != nil && $0.receivedAt != nil && $0.researchResultDigest != nil
                           }) else { throw ObsoleteAttempt() }
-                case .nextPage, .followUp: throw ObsoleteAttempt()
+                case .nextPage, .followUp, .correct: throw ObsoleteAttempt()
                 default: break
                 }
             }
             if case let .spawn(items) = event {
                 guard items.allSatisfy({ $0.local == model.kind.isLocal }) else { throw ObsoleteAttempt() }
             }
-            return try ledger.record(event, after: previous, in: state)
+            return try ledger.record(event, after: previous, in: state, job: job)
         }
     }
 

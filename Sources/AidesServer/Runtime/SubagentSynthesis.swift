@@ -9,7 +9,7 @@ extension TurnSession {
               root["spawn"] != nil else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
-            return try SubagentProtocol.spawn(text, local: local)
+            return try SubagentProtocol.spawn(text, local: local, continuing: request.continuingTeam)
         } catch { throw SubagentProtocol.Invalid() }
     }
 
@@ -23,6 +23,76 @@ extension TurnSession {
                            scope: .chat(request.scope.chatID), label: "Independent checks • untrusted",
                            text: text, required: true, localOnly: local))
     }
+
+    /// All fits are local, and only a complete job and its checked references
+    /// can survive one. Do not sacrifice approved originals for a report.
+    fileprivate mutating func mergeChecks(_ jobs: [SubagentJob], source: ContextPlan, model: ModelProfile,
+                                          localBudget: ContextBudget?) throws {
+        var candidates = jobs
+        var compacted = false
+        while !candidates.isEmpty {
+            try Task.checkCancellation()
+            var staged = self
+            do {
+                let kept = candidates.filter { $0.result != nil || $0.previous != nil }
+                let cited = Set(kept.flatMap(\.locations))
+                for index in staged.items.indices where cited.contains(staged.items[index].source) {
+                    staged.items[index].required = true
+                }
+                let missing = jobs.count - candidates.count
+                var text = try SubagentProtocol.json(candidates.map(\.update))
+                if missing > 0 {
+                    // Non-completed jobs were already counted by collaborate.
+                    staged.analysisGaps += jobs.filter { $0.progress.stage == .completed }.count -
+                        candidates.filter { $0.progress.stage == .completed }.count
+                    text = "Partial results. \(missing) checks omitted to fit. Do not claim full coverage.\n" + text
+                }
+                staged.recordTeam(text)
+                let fitted = try staged.plan(.reply, model: model)
+                if let budget = localBudget {
+                    // MLX normally trims only when rendering. Reports are
+                    // mandatory once attached, so first check whether even
+                    // its smallest legal frame would still be too large.
+                    var preview = fitted
+                    while !budget.accommodates(preview.input) {
+                        try Task.checkCancellation()
+                        guard try preview.trimOptional() else { throw ModelExecutionError.inputLimit }
+                    }
+                }
+                for job in kept {
+                    guard try job.references(in: fitted) == job.references(in: source)
+                    else { throw SubagentProtocol.Invalid() }
+                    if request.continuingTeam { try job.verifyQuotes(in: fitted) }
+                }
+                self = staged
+                return
+            } catch let error where error is ModelExecutionError || error is SubagentProtocol.Invalid {
+                guard request.continuingTeam else { break }
+                if !compacted {
+                    compacted = true
+                    // An earlier finding is superseded only if the same
+                    // worker actually returned a verified replacement.
+                    let stale = candidates.indices.filter {
+                        candidates[$0].result != nil && candidates[$0].previous != nil
+                    }
+                    for index in stale { candidates[index].previous = nil }
+                    if !stale.isEmpty { continue }
+                }
+                // Never split a report or a quotation. Keep new completed
+                // checks in preference to old checks and status-only rows.
+                let removed = candidates.indices.min { left, right in
+                    let a = candidates[left], b = candidates[right]
+                    let hasA = a.result != nil || a.previous != nil
+                    let hasB = b.result != nil || b.previous != nil
+                    if hasA != hasB { return !hasA }
+                    return (a.progress.ended ?? .distantPast) < (b.progress.ended ?? .distantPast)
+                }
+                guard let removed else { break }
+                candidates.remove(at: removed)
+            }
+        }
+        noteInterruptedTeam()
+    }
 }
 
 extension TurnPreparation {
@@ -30,33 +100,16 @@ extension TurnPreparation {
         let original = try turn.plan(.reply, model: model)
         let parent = DispatchPolicy(claim: claim, model: model, plan: original, registry: registry)
         let session = SubagentSession(runtime: self, model: model, parent: original,
-                                      deadline: clock.now() + .seconds(90))
+                                      deadline: turn.request.continuingTeam ? nil : clock.now() + .seconds(90))
         do {
             try parent.validate(await gateway.store.snapshot())
             let results = try await session.run(jobs, turn: &turn, step: step)
+            let budget = session.continuing && model.kind.isLocal ? ContextBudget(model: model, purpose: .reply) : nil
             let updated = try turn.plan(.reply, model: model)
-            try parent.validate(await gateway.store.snapshot())
+            try DispatchPolicy(claim: claim, model: model, plan: updated, registry: registry)
+                .validate(await gateway.store.snapshot())
             turn.analysisGaps += results.filter { $0.progress.stage != .completed }.count
-            var staged = turn
-            do {
-                // A later model template retry may discard optional content.
-                // Originals that support an included report must remain pinned.
-                let cited = Set(results.filter { $0.result != nil || $0.previous != nil }.flatMap(\.locations))
-                for index in staged.items.indices where cited.contains(staged.items[index].source) {
-                    staged.items[index].required = true
-                }
-                staged.recordTeam(try SubagentProtocol.json(results.map(\.update)))
-                let fitted = try staged.plan(.reply, model: model)
-                // Never retain a report when its evidence was trimmed or its
-                // citation changed during the second fit.
-                for job in results where job.result != nil || job.previous != nil {
-                    guard try job.references(in: fitted) == job.references(in: updated)
-                    else { throw SubagentProtocol.Invalid() }
-                }
-                turn = staged
-            } catch let error where error is ModelExecutionError || error is SubagentProtocol.Invalid {
-                turn.noteInterruptedTeam()
-            }
+            try turn.mergeChecks(results, source: updated, model: model, localBudget: budget)
         } catch is SteeringChanged {
             // A new instruction can narrow any source. Close the old inbox
             // and rebuild from original evidence only under the new limits.

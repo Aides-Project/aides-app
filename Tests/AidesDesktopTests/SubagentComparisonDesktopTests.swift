@@ -27,8 +27,9 @@ struct SubagentComparisonDesktopTests {
     I2: 30 seats, total 510.
     """
 
-    private func isolated(newChat: Bool = false, local: Bool = false, hostLocal: Bool? = nil,
-                          _ body: @MainActor (ComparisonDesktopPeer) async throws -> Void) async throws {
+    func isolated(newChat: Bool = false, local: Bool = false, hostLocal: Bool? = nil, window: Bool = false,
+                  archivedProgress: [UUID: UUID]? = nil,
+                  _ body: @MainActor (ComparisonDesktopPeer) async throws -> Void) async throws {
         let peer = try ComparisonDesktopPeer(newChat: newChat, local: local)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ComparisonDesktopTransport.self]
@@ -38,33 +39,43 @@ struct SubagentComparisonDesktopTests {
         defer {
             peer.workspace.stopTestPeer()
             session.invalidateAndCancel()
+            if window { ComparisonDesktopTransport.windowDevice = nil }
             ComparisonDesktopTransport.peers[peer.device] = nil
         }
         try await ServerClient.$testSession.withValue(session) {
             let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-            try peer.workspace.activateTestPeer(.init(state: peer.state, cursor: cursor, progress: []), device: peer.device,
-                                                local: hostLocal ?? local)
+            let initial = SyncBootstrap(state: peer.state, cursor: cursor, progress: [], archivedProgress: archivedProgress)
+            if window {
+                try #require(ComparisonDesktopTransport.windowDevice == nil)
+                ComparisonDesktopTransport.windowDevice = peer.device
+                // SwiftUI can start a task outside the task-local scope. The
+                // loopback fixture keeps this in-memory protocol on the client.
+                let client = try ServerClient(endpoint: ServerEndpoint(ComparisonDesktopTransport.windowURL),
+                    credential: .init(token: "synthetic", deviceID: peer.device))
+                try peer.workspace.activateLoopbackPeer(initial, using: client, local: hostLocal ?? local)
+            } else {
+                try peer.workspace.activateTestPeer(initial, device: peer.device, local: hostLocal ?? local)
+            }
             peer.workspace.files.stop()
             try await body(peer)
         }
     }
 
-    @Test(arguments: [false, true])
-    func sharedMessageLocationUsesTheSelectedHostAndDeviceSwitch(_ here: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func sharedMessageKeepsTheReviewedModel(_ here: Bool, local: Bool) async throws {
         for text in ["只在这台 Mac 上处理。请核实两项金额。", "Process this only on this Mac. Check these totals.",
                      "不上传云端。核实两项金额。", "Do not send this to the cloud. Compare the dates.",
                      "把「只在本机」四字翻译成英文。", "Check these totals."] {
-            try await isolated(local: true, hostLocal: here) { peer in
+            try await isolated(local: local, hostLocal: here) { peer in
                 let review = try #require(try peer.prepareShared(text))
-                #expect(peer.bodies.isEmpty)
-                if !here {
-                    #expect(await !peer.sendShared(review, thisMacOnly: true))
-                    #expect(peer.bodies.isEmpty && peer.probes.isEmpty)
-                }
-                try #require(await peer.sendShared(review, thisMacOnly: here))
+                #expect(review.localHost == here && peer.bodies.isEmpty)
+                #expect(await !peer.sendShared(review, text: text + " Changed."))
+                #expect(peer.bodies.isEmpty && peer.probes.isEmpty)
+                try #require(await peer.sendShared(review))
                 let input = try #require(peer.submissions.first)
                 #expect(peer.bodies.count == 1 && input.text.utf8.elementsEqual(text.utf8))
-                #expect(!input.approveCloud && input.expectedRoute.kind == .mlx)
+                #expect(input.expectedRoute == review.target.route && input.approveCloud == !local)
+                #expect(input.expectedRoute.kind == (local ? .mlx : .chatGPT))
                 #expect(input.selection.sharedSubagentInput?.matches(text) == true)
             }
         }
@@ -281,9 +292,8 @@ struct SubagentComparisonDesktopTests {
                                      draftID: newChat ? chat : nil, approval: approval)
             }
             #expect(await !send(original + " changed", seen))
-            var deviceOnly = seen
-            deviceOnly.thisMacOnly = true
-            #expect(await !send(original, deviceOnly))
+            #expect(await !workspace.send(original, in: chat, modelID: peer.model.id, approveCloud: false,
+                                          draftID: newChat ? chat : nil, approval: seen))
             let otherHost = try #require(ChatWholeReview(guardID: marker.id, original: original, target: review.target,
                 approval: review.approval, selection: workspace.turnSelections[chat], recipient: review.recipient,
                 localHost: true))
@@ -415,7 +425,7 @@ struct SubagentComparisonDesktopTests {
     }
 }
 
-@MainActor private final class ComparisonDesktopPeer {
+@MainActor final class ComparisonDesktopPeer {
     enum Outcome { case ok, unsupported, drop, lostReceipt, timeout }
     struct Submission: Decodable {
         let requestID: UUID
@@ -440,6 +450,8 @@ struct SubagentComparisonDesktopTests {
     var submissions = [Submission]()
     var opening: String?
     var messagePaths = [String]()
+    var restoredProgress: TaskProgressPage?
+    var progressRequests = [String]()
     var bodies = [String]()
 
     init(newChat: Bool, local: Bool) throws {
@@ -507,10 +519,8 @@ struct SubagentComparisonDesktopTests {
             localHost: hostLocal ?? workspace.isLocalMode, protection: guardState)
     }
 
-    func sendShared(_ review: ChatSharedSubagentReview, text: String? = nil, first: Bool = false,
-                    thisMacOnly: Bool = false) async -> Bool {
+    func sendShared(_ review: ChatSharedSubagentReview, text: String? = nil, first: Bool = false) async -> Bool {
         var approval = review.approval
-        if thisMacOnly { approval.thisMacOnly = true }
         approval.shared = ChatSharedSubagentGrant(review)
         acceptShared = true
         return await workspace.send(text ?? review.original.trimmed, in: chat.id, modelID: model.id,
@@ -558,6 +568,8 @@ struct SubagentComparisonDesktopTests {
 }
 
 private final class ComparisonDesktopTransport: URLProtocol, @unchecked Sendable {
+    static let windowURL = "https://127.0.0.1:52068"
+    @MainActor static var windowDevice: UUID?
     @MainActor static var peers = [UUID: ComparisonDesktopPeer]()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -577,12 +589,30 @@ private final class ComparisonDesktopTransport: URLProtocol, @unchecked Sendable
     }
 
     @MainActor private func deliver() throws {
-        guard let url = request.url, let host = url.host, host.hasSuffix(".example.invalid"),
-              let id = UUID(uuidString: String(host.prefix(36))), let peer = Self.peers[id]
-        else { throw ServerError.invalidAddress }
+        guard let url = request.url, let host = url.host else { throw ServerError.invalidAddress }
+        let peer: ComparisonDesktopPeer
+        if url.absoluteString.hasPrefix(Self.windowURL + "/api/v1/"),
+           let id = Self.windowDevice, let window = Self.peers[id] {
+            peer = window
+        } else {
+            guard host.hasSuffix(".example.invalid"), let id = UUID(uuidString: String(host.prefix(36))),
+                  let match = Self.peers[id] else { throw ServerError.invalidAddress }
+            peer = match
+        }
         let status: Int
+        var progressData: Data?
         if request.httpMethod == "POST", url.path.hasPrefix("/api/v1/chats") || url.path.hasPrefix("/api/v1/threads") {
             status = try peer.receive(url.path, body())
+        } else if url.path.hasPrefix("/api/v1/tasks/"), url.path.hasSuffix("/progress") {
+            peer.progressRequests.append("\(request.httpMethod ?? "") \(url.path)?\(url.query ?? "")")
+            guard let page = peer.restoredProgress else { return }
+            guard let summary = page.summary, request.httpMethod == "GET",
+                  url.path == "/api/v1/tasks/\(summary.taskID.uuidString)/progress",
+                  url.query == "after=0", peer.progressRequests.count == 1 else {
+                throw ServerError.invalidResponse
+            }
+            progressData = try AppJSON.encoder().encode(page)
+            status = 200
         } else if url.path == "/api/v1/context/options" {
             peer.probes.append(try body())
             status = peer.legacyOptions == nil ? 404 : 200
@@ -591,7 +621,9 @@ private final class ComparisonDesktopTransport: URLProtocol, @unchecked Sendable
             status = 200
         } else { return } // Unrelated subscription polls remain pending until teardown.
         let data: Data
-        if url.path == "/api/v1/context/options", let options = peer.legacyOptions {
+        if let progressData {
+            data = progressData
+        } else if url.path == "/api/v1/context/options", let options = peer.legacyOptions {
             data = try AppJSON.encoder().encode(options)
         } else {
             data = try status == 200 ? AppJSON.encoder().encode(peer.state) : AppJSON.encoder().encode(["reason":"Unknown route"])

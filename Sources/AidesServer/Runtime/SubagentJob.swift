@@ -2,8 +2,8 @@ import AidesCore
 import AidesExecution
 import Foundation
 
-struct SubagentJob: Sendable {
-    enum Material: Equatable, Sendable {
+struct SubagentJob: Codable, Sendable {
+    enum Material: Codable, Equatable, Sendable {
         case message
         case document(UUID)
         case operation(SourceLocation, Int?, String)
@@ -18,6 +18,31 @@ struct SubagentJob: Sendable {
     var requestedPage = false
     var previous: SubagentProtocol.Report?
     var result: SubagentProtocol.Report?
+    // Private checkpoint only. A report never authorizes a new recipient or
+    // source. The call and its literal evidence must survive independent checks.
+    var resultCall: UUID?
+    var previousCall: UUID?
+    var priorChecks = Set<String>()
+    // Only the settled call identity survives a rejected worker report.
+    // Neither its text nor new instructions enter a correction.
+    var invalidReportCall: UUID?
+    var correctionRound: Int?
+
+    var canCorrect: Bool {
+        progress.continuing && progress.stage == .failed && progress.failure == .unverified &&
+            invalidReportCall != nil && correctionRound == nil && result == nil && resultCall == nil &&
+            !requestedPage && progress.round < Int.max
+    }
+
+    var correctingReport: Bool { correctionRound == progress.round }
+
+    /// Ignore harmless formatting changes when detecting repeats. Reading a
+    /// new page changes the assignment and can justify the same question.
+    func checkKey(_ proposed: String) throws -> String {
+        let task = proposed.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return try TaskBasis.fingerprint([task] + locations.map { try TaskBasis.fingerprint($0) }.sorted())
+    }
 
     /// Project only blocks the final recipient can actually see. For instance,
     /// a titles-only answer must never delegate a full private row.
@@ -41,7 +66,8 @@ struct SubagentJob: Sendable {
         return blocks
     }
 
-    func permitsGoal(_ candidate: String, in parent: ContextPlan, otherReports: [String] = []) -> Bool {
+    func permitsGoal(_ candidate: String, in parent: ContextPlan, otherReports: [String] = [],
+                     initialGoal: String? = nil) -> Bool {
         let input = SubagentMessage(parent.input.currentMessage.text)
         guard input.allows(goal: candidate, source: messageSource),
               let message = try? input.project(source: messageSource),
@@ -52,7 +78,12 @@ struct SubagentJob: Sendable {
         // Only a completed task has actually received its original goal.
         // A correction may repeat that task's own terminology, even when
         // the coordinator used the same check for a second source.
-        if result != nil, progress.stage == .completed { visible.append(goal) }
+        if result != nil, progress.stage == .completed {
+            visible.append(goal)
+            // The caller can attest to its own first completed assignment
+            // in this session. Never copy the earlier text into a new frame.
+            if progress.continuing, previousCall != nil, let initialGoal { visible.append(initialGoal) }
+        }
         var other = otherReports
         for block in parent.input.blocks where !citations.contains(block.citation) && block.kind != .progress {
             other.append(block.label)
@@ -74,11 +105,12 @@ struct SubagentJob: Sendable {
         let sourceOrdinal: Int?
         let result: SubagentProtocol.Report?
         let previous: SubagentProtocol.Report?
+        let canCorrect: Bool?
     }
     var update: Update {
         .init(id: progress.ordinal, round: progress.round, goal: goal, status: progress.stage.rawValue,
               reason: progress.failure, source: progress.source, sourceOrdinal: progress.sourceOrdinal,
-              result: result, previous: previous)
+              result: result, previous: previous, canCorrect: canCorrect ? true : nil)
     }
 }
 
@@ -86,14 +118,29 @@ struct SubagentSession: Sendable {
     let runtime: TurnPreparation
     let model: ModelProfile
     let parent: ContextPlan
-    let deadline: ContinuousClock.Instant
+    // Bounded legacy comparisons keep their original deadline. A continuing
+    // team has no elapsed-time budget across workers, follow-ups or recovery.
+    let legacyDeadline: ContinuousClock.Instant?
+    var continuing: Bool { legacyDeadline == nil }
+    var deadline: ContinuousClock.Instant {
+        // Only the individual provider handoff has a watchdog in v2.
+        legacyDeadline ?? runtime.clock.now() + .seconds(35)
+    }
     var comparison: HomeComparison?
+
+    init(runtime: TurnPreparation, model: ModelProfile, parent: ContextPlan, deadline: ContinuousClock.Instant?) {
+        self.runtime = runtime
+        self.model = model
+        self.parent = parent
+        legacyDeadline = deadline
+    }
 
     var claim: ClaimedReply { runtime.claim }
     var store: StateStore<ServerState> { runtime.gateway.store }
 
     func policy(job: SubagentJob?, round: Int, instructions: String, packet: String,
-                references: [ContextBlock]) throws -> DispatchPolicy {
+                references: [ContextBlock]) async throws -> DispatchPolicy {
+        guard model.id == claim.run.modelID, round > 0 else { throw ObsoleteAttempt() }
         var deps = PlanDependencies(local: model.kind.isLocal, scopeRevision: parent.dependencies.scopeRevision,
                                     taskID: claim.run.id, attemptID: claim.owner.attemptID)
         // Include all parent dependencies in the private authorization check.
@@ -119,12 +166,15 @@ struct SubagentSession: Sendable {
         try deps.fit(fitted, trace: &trace)
         let plan = ContextPlan(purpose: .lookup, input: fitted, trace: trace, dependencies: deps)
         var policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: runtime.registry)
+        // The same immutable frame must be reviewed, billed and sent. Include
+        // the optional task-level meter before binding the dispatch digest.
+        if continuing { policy = try policy.metered(in: await store.snapshot()) }
         let digest = try TaskBasis.fingerprint([TaskBasis.fingerprint(parent.trace.sources),
-                                               LocalImport.digest(Data(try fitted.reviewableText().utf8))])
+                                               LocalImport.digest(Data(try policy.plan.input.reviewableText().utf8))])
         policy.subagent = .init(id: job?.progress.id, round: round, digest: digest)
         policy.subagentSource = job?.messageSource
-        policy.clock = runtime.clock
-        policy.lookupDeadline = min(deadline, runtime.clock.now() + .seconds(35))
+        let until = continuing ? deadline : min(deadline, runtime.clock.now() + .seconds(35))
+        policy.timeLookup(until: until, clock: runtime.clock, continuing: continuing)
         return policy
     }
 }

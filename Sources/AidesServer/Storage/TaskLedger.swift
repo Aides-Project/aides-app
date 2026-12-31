@@ -30,6 +30,9 @@ struct TaskSummary: Codable {
     var checkpointDigest: String?
     /// Survives retry even when old journal entries have been compacted.
     var subagentAttempt: UUID?
+    /// Only the digest is retained here. The temporary assignment inbox
+    /// is never part of a public progress event or a sync response.
+    var teamDigest: String?
 }
 
 struct TaskLedger {
@@ -60,6 +63,7 @@ struct TaskLedger {
         try tx.write("CREATE INDEX IF NOT EXISTS sync_v1_pos ON sync_v1_events(pos)")
         try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_summary (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
         try tx.write("CREATE TABLE IF NOT EXISTS sync_v1_checkpoint (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+        try tx.write("CREATE TABLE IF NOT EXISTS subagent_v2 (task TEXT PRIMARY KEY, payload BLOB NOT NULL)")
     }
 
     func head() throws -> Head {
@@ -79,7 +83,8 @@ struct TaskLedger {
         }
     }
 
-    func append(_ event: TaskProgress, to entry: inout JournalEntry, step: Int, checkpointStep: Int?) throws {
+    func append(_ event: TaskProgress, to entry: inout JournalEntry, step: Int, checkpointStep: Int?,
+                teamDigest: String? = nil, checkpointDigest: String? = nil) throws {
         let key = event.stepID?.uuidString ?? "revision-\(entry.revision)-\(event.phase.rawValue)"
         try tx.write("INSERT INTO sync_v1_events VALUES (?,?,?,?,?)",
                      [.id(event.taskID), .number(Int64(event.sequence)), .number(entry.position), .text(key),
@@ -88,17 +93,22 @@ struct TaskLedger {
         var summary = TaskSummary(display: event, step: step, checkpointStep: checkpointStep)
         summary.waits = (old?.waits ?? 0) + (event.status == .waiting ? 1 : 0)
         summary.subagentAttempt = old?.subagentAttempt ?? (event.subagents == nil ? nil : event.attemptID)
-        if checkpointStep != nil {
-            // A concurrent child updates the public sequence only. Never
-            // sign an existing private checkpoint again on such an edge.
-            if event.stepID != nil, checkpointStep == step, old?.step != step {
-                guard let data = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(event.taskID)]).first
-                else { throw CheckpointError() }
-                summary.checkpointDigest = LocalImport.digest(data)
-            } else {
-                summary.checkpointDigest = old?.checkpointDigest
-            }
+        if let teamDigest {
+            guard event.subagents?.first?.continuing == true, event.attemptID != nil,
+                  event.status == .running else { throw CheckpointError() }
+            summary.subagentAttempt = event.attemptID
+            summary.teamDigest = teamDigest
+        } else {
+            summary.teamDigest = old?.teamDigest
         }
+        if summary.teamDigest != nil,
+           event.status.isTerminal || event.reason == .approvalChanged || event.reason == .invalidCheckpoint {
+            summary.teamDigest = nil
+            try tx.write("DELETE FROM subagent_v2 WHERE task=?", [.id(event.taskID)])
+        }
+        // Only the writer of fresh checkpoint bytes can supply a new digest.
+        // Retrying a task can pass through the previous step number again.
+        if checkpointStep != nil { summary.checkpointDigest = checkpointDigest ?? old?.checkpointDigest }
         try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
                      [.id(event.taskID), .blob(try encoder.encode(summary))])
         if event.status.isTerminal {
@@ -154,6 +164,7 @@ struct TaskLedger {
         } else { priorWorkspace = nil }
         if let priorWorkspace, priorWorkspace != workspace {
             for table in ["summary", "checkpoint"] { try tx.write("DELETE FROM sync_v1_\(table)") }
+            try tx.write("DELETE FROM subagent_v2")
         }
         let head = Head(workspaceID: workspace, generation: UUID(), position: 0, revision: state.app.revision, floor: 0)
         try save(head)
@@ -164,7 +175,8 @@ struct TaskLedger {
             guard let event = state.transition(task, previous: old?.display, workspace: workspace) else { continue }
             let summary = TaskSummary(display: event, step: old?.step ?? 0, checkpointStep: old?.checkpointStep,
                                       waits: old?.waits ?? (event.status == .waiting ? 1 : 0),
-                                      checkpointDigest: old?.checkpointDigest, subagentAttempt: old?.subagentAttempt)
+                                      checkpointDigest: old?.checkpointDigest, subagentAttempt: old?.subagentAttempt,
+                                      teamDigest: old?.teamDigest)
             try tx.write("INSERT OR REPLACE INTO sync_v1_summary VALUES (?,?)",
                          [.id(task.id), .blob(try encoder.encode(summary))])
         }
@@ -257,6 +269,10 @@ extension ServerState: WorkspaceLedger {
         if app.revision != previous.app.revision {
             try ledger.business(self, previous: previous, workspace: workspaceID)
         }
+        if let call = context.teamCharge, call != previous.context.teamCharge,
+           let record = context.calls[call], record.dispatchedAt != nil {
+            try ledger.recordTeamDispatch(record, state: self)
+        }
     }
 
     fileprivate func transition(_ task: Run, previous: TaskProgress?, workspace: UUID) -> TaskProgress? {
@@ -273,9 +289,11 @@ extension ServerState: WorkspaceLedger {
             else if context.checkpointFailure == task.id { reason = .invalidCheckpoint }
             else if context.requests[task.id]?.needsNewApproval == true { reason = .approvalChanged }
             else if context.calls.values.contains(where: {
-                $0.taskID == task.id && $0.attemptID == attemptID(for: task.id) &&
+                $0.taskID == task.id && ($0.attemptID == attemptID(for: task.id) ||
+                    context.requests[task.id]?.continuingTeam == true) &&
                     $0.dispatchedAt != nil && $0.receivedAt == nil
             }) { reason = .deliveryUnknown }
+            else if task.error == ExecutionBudgetExceeded.notice { reason = .limit }
             else { reason = .interrupted }
         case .completed: phase = .completed
         case .failed: phase = .failed; reason = researchFailureReason(for: task) ?? .unavailable
@@ -284,13 +302,16 @@ extension ServerState: WorkspaceLedger {
         }
         let final = phase == .completed && context.finalCoverage?.task == task.id ? context.finalCoverage : nil
         if let final, final.missing > 0 { reason = .insufficientEvidence }
+        // Stopping, revoking a device or losing the host after handoff does
+        // not establish whether the approved operation took effect.
+        if task.hostReview?.status == .unknown { reason = .deliveryUnknown }
         var progress = TaskProgress(workspaceID: workspace, taskID: task.id, chatID: chat, originMessageID: origin,
                             attemptID: task.status == .queued ? nil : attemptID(for: task.id),
                             sequence: (previous?.sequence ?? 0) + 1, status: task.status, phase: phase,
                             verified: final?.verified ?? previous?.verified ?? 0, missing: final?.missing ?? previous?.missing ?? 0,
                             reason: reason, date: task.updatedAt)
-        // Interrupting a parent also ends every outstanding worker. A retry
-        // has a new attempt and must not inherit the previous workers.
+        // This closes the *attempt*. Only a separate, verified private
+        // checkpoint can carry a continuing team into a new attempt.
         if task.status.isTerminal || task.status == .waiting, let workers = previous?.workers {
             progress.workers = workers.map { worker in
                 var snapshot = worker
@@ -299,7 +320,7 @@ extension ServerState: WorkspaceLedger {
             }
         }
         if task.status.isTerminal || task.status == .waiting, let children = previous?.subagents {
-            progress.subagents = children.map { child in
+            progress.subagents = context.meteredChildren(children, task: task.id).map { child in
                 var snapshot = child
                 let sent = context.sentSubagent(task.id, attempt: previous?.attemptID, id: child.id, round: child.round)
                 snapshot.finish(.cancelled, at: task.updatedAt, sentToCloud: sent)

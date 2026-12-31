@@ -13,6 +13,7 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
     public enum Continuation: String, Codable, Sendable { case page, followUp }
     public enum Failure: String, Codable, Sendable { case unverified, missingSource, request }
 
+    // Compatibility limits of the original, non-resumable protocol.
     package static let maximumCount = 3
     package static let maximumRounds = 2
 
@@ -28,13 +29,23 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
     public private(set) var stage: Stage
     public private(set) var started: Date?
     public private(set) var ended: Date?
+    /// Cumulative dispatched calls for this worker, including reviews. Missing
+    /// token counts mean the provider has not confirmed the whole amount.
+    public private(set) var modelCalls: Int?
+    public private(set) var inputTokens: Int?
+    public private(set) var outputTokens: Int?
+    private let version: Int?
+    package var continuing: Bool { version == 2 }
 
-    package init(id: UUID, ordinal: Int, local: Bool, source: Source, sourceOrdinal: Int? = nil) {
+    package init(id: UUID, ordinal: Int, local: Bool, source: Source, sourceOrdinal: Int? = nil,
+                 continuing: Bool = false) {
         self.id = id
         self.ordinal = ordinal
         self.local = local
         self.source = source
         self.sourceOrdinal = sourceOrdinal
+        version = continuing ? 2 : nil
+        modelCalls = continuing ? 0 : nil
         round = 1
         stage = .queued
     }
@@ -67,29 +78,63 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
         enqueueNextRound(after: .completed)
     }
 
+    /// The private receipt ledger, not the display row, attests to the
+    /// failed handoff and enforces the single correction for this worker.
+    package mutating func correct() {
+        guard continuing, failure == .unverified else { return }
+        enqueueNextRound(after: .failed)
+    }
+
     package mutating func continueReading() {
         enqueueNextRound(after: .running)
     }
 
     private mutating func enqueueNextRound(after expected: Stage) {
-        guard stage == expected, round < Self.maximumRounds else { return }
+        guard stage == expected, round < Int.max, continuing || round < Self.maximumRounds else { return }
         continuation = expected == .running ? .page : .followUp
         round += 1
         stage = .queued
+        failure = nil
         started = nil
         ended = nil
     }
 
+    package mutating func account(modelCalls: Int, inputTokens: Int?, outputTokens: Int?) {
+        guard continuing else { return }
+        self.modelCalls = modelCalls
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+    }
+
+    /// The server may only invoke this after checking that no handoff for
+    /// this round exists. An explicit stop or a completion stays terminal.
+    package mutating func requeueUndispatched() {
+        guard continuing, stage == .running else { return }
+        stage = .queued
+        started = nil
+    }
+
     /// Assignment order is fixed. Dispatch and completion order are independent.
     package static func valid(_ items: [Self], status: WorkStatus) -> Bool {
-        guard (1...maximumCount).contains(items.count), Set(items.map(\.id)).count == items.count,
+        guard let first = items.first, first.continuing || items.count <= maximumCount,
+              Set(items.map(\.id)).count == items.count,
               status == .running || status == .waiting || status.isTerminal else { return false }
         for (index, item) in items.enumerated() {
-            guard item.ordinal == index + 1, (1...maximumRounds).contains(item.round),
-                  item.local == items.first?.local, item.failure == nil || item.stage == .failed,
-                  item.continuation == nil || item.round == 2,
+            guard item.ordinal == index + 1, item.round >= 1, item.version == first.version,
+                  item.local == first.local, item.failure == nil || item.stage == .failed,
+                  item.continuation == nil || item.round > 1,
                   item.sentToCloud == nil || (item.stage == .cancelled && !item.local && item.started != nil)
             else { return false }
+            if item.continuing {
+                guard let calls = item.modelCalls, calls >= 0,
+                      (item.round == 1) == (item.continuation == nil),
+                      (item.inputTokens ?? 0) >= 0, (item.outputTokens ?? 0) >= 0,
+                      calls > 0 || (item.inputTokens == nil && item.outputTokens == nil) else { return false }
+            } else {
+                guard item.version == nil, item.round <= maximumRounds,
+                      item.modelCalls == nil, item.inputTokens == nil, item.outputTokens == nil
+                else { return false }
+            }
             if let index = item.sourceOrdinal {
                 guard item.source == .document || item.source == .message, (1...64).contains(index) else { return false }
             }

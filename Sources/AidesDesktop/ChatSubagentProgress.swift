@@ -143,6 +143,18 @@ struct ChatSubagentProgress: View {
                  : ccText("Stop #\(agent.ordinal)", "停止第 \(agent.ordinal) 项")
     }
 
+    /// Per-worker totals come from the host ledger. They do not include
+    /// other workers, planning or the main reply. A missing count is not 0.
+    static func usage(_ agent: SubagentProgress) -> String? {
+        guard agent.continuing, let calls = agent.modelCalls else { return nil }
+        let input = agent.inputTokens.map(String.init) ?? ccText("unknown", "未知")
+        let output = agent.outputTokens.map(String.init) ?? ccText("unknown", "未知")
+        let count = ccText(calls == 1 ? "1 model request" : "\(calls) model requests", "累计请求模型 \(calls) 次")
+        let usage = count + "\n" + ccText("Tokens in \(input), out \(output)", "词元输入 \(input)，输出 \(output)")
+        guard !agent.local, calls > 0 else { return usage }
+        return usage + "\n" + ccText("Actual charges or plan usage unknown", "实际费用或额度扣减未知")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(agents) { agent in
@@ -157,7 +169,7 @@ struct ChatSubagentProgress: View {
                         details(agent)
                         stop
                     }
-                    if originalMessages {
+                    if originalMessages || agent.continuing {
                         stacked
                     } else {
                         ViewThatFits(in: .horizontal) {
@@ -195,6 +207,13 @@ struct ChatSubagentProgress: View {
                 }
             }
             .desktopUIFont(.caption)
+            if let usage = Self.usage(agent) {
+                Text(verbatim: usage)
+                    .desktopUIFont(.caption)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("subagent-usage-\(agent.ordinal)")
+            }
             if let notice = Self.stopNotice(agent, subscriptionOnly: originalMessages) {
                 Text(verbatim: notice)
                     .desktopUIFont(.caption)

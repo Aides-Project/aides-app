@@ -3,10 +3,24 @@ import AidesExecution
 import Foundation
 
 extension SubagentSession {
+    /// Every branch shares its parent's authority and budget. Throwing out
+    /// of the task group cancels remaining work; a quota stop must never
+    /// become an invitation to pay for a coordinator or a final reply.
+    static func mustStop(_ error: any Error) -> Bool {
+        (error as? ModelExecutionError) == .rateLimited || error is ExecutionBudgetExceeded ||
+            error is ApprovalExpired || error is SteeringChanged || error is ObsoleteAttempt ||
+            error is CheckpointError || error is UnconfirmedEffect
+    }
+
     /// Charge returned usage even if cancellation, expiry or a later amendment
     /// makes the body unusable. A result can only satisfy its own reservation.
     func receive(_ policy: DispatchPolicy) async throws -> String {
-        guard let until = policy.lookupDeadline else { throw ObsoleteAttempt() }
+        try await receivedCall(policy).output.text
+    }
+
+    private func receivedCall(_ policy: DispatchPolicy) async throws -> CallResult {
+        guard let until = policy.lookupDeadline, TaskBasis.Model(policy.model) == TaskBasis.Model(model),
+              model.id == claim.run.modelID else { throw ObsoleteAttempt() }
         try policy.checkDeadline()
         let result = try await runtime.lookup(policy, deadline: until)
         try await runtime.gateway.account(result, owner: claim.owner)
@@ -15,14 +29,15 @@ extension SubagentSession {
         try policy.checkDeadline()
         guard let record = live.context.calls[result.id], record.attemptID == claim.owner.attemptID,
               record.taskID == claim.run.id, record.purpose == .lookup, record.subagent == policy.subagent,
-              record.modelID == model.id, record.receivedAt != nil else { throw ObsoleteAttempt() }
-        return result.output.text
+              record.modelID == model.id, record.dispatchedAt != nil, record.receivedAt != nil else { throw ObsoleteAttempt() }
+        return result
     }
 
     private struct Unverified: Error {}
     private enum Outcome: Sendable {
-        case report(SubagentProtocol.Report)
+        case report(SubagentProtocol.Report, call: UUID? = nil)
         case next
+        case invalidReport(UUID)
     }
 
     private func check(_ job: SubagentJob) async throws -> Outcome {
@@ -53,28 +68,43 @@ extension SubagentSession {
         Copy 1-3 short verbatim fragments from the reference (or the user message when no reference).
         No invented citations, extra fields or Markdown. Keep report under 300 characters.
         """
-        if job.mayReadNext {
+        if job.correctingReport {
+            guard continuing, !job.mayReadNext else { throw CheckpointError() }
             instructions += """
+
+            Your last report was rejected. Submit one strict JSON object with exactly report (a short string) and quotes (an array of 1–3 distinct, nonempty strings).
+            For each quote copy a short, continuous, unchanged substring of the assigned original. Keep its exact punctuation and spacing. Do not include labels or use the goal or a previous report as evidence. No page request is available.
+            """
+        } else if job.mayReadNext {
+            instructions += continuing ? """
+
+            More rows are available. Return exactly {"read":"next"} to read the next page when needed.
+            Finish when the evidence is sufficient. No other tool is available.
+            """ : """
 
             This list has more rows. Only if needed and within the user's limits, you can instead
             request its next page once by returning exactly {"read":"next"}. No other tool is available.
             """
         }
-        let plan = try policy(job: job, round: job.progress.round, instructions: instructions,
-                              packet: SubagentProtocol.json(job.update), references: references)
-        let output = try await receive(plan)
-        if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] { return .next }
+        let plan = try await policy(job: job, round: job.progress.round, instructions: instructions,
+                                    packet: SubagentProtocol.json(job.update), references: references)
+        let call = try await receivedCall(plan)
+        let output = call.output.text
+        let sources = try references.isEmpty
+            ? SubagentMessage(parent.input.currentMessage.text).quoteSources(job.messageSource ?? "message")
+            : references.map { ($0.citation, $0.text) }
         do {
-            let sources = try references.isEmpty
-                ? SubagentMessage(parent.input.currentMessage.text).quoteSources(job.messageSource ?? "message")
-                : references.map { ($0.citation, $0.text) }
+            if job.mayReadNext, try SubagentProtocol.object(output) == ["read": .string("next")] { return .next }
             let report = try SubagentProtocol.report(output, sources: sources, local: model.kind.isLocal)
             if let section = job.messageSource, !report.quotes.contains(where: { $0.citation == section }) {
-                throw Unverified()
+                throw SubagentProtocol.Invalid()
             }
-            return .report(report)
-        }
-        catch { throw Unverified() }
+            return .report(report, call: continuing ? call.id : nil)
+        } catch is SubagentProtocol.Invalid where continuing && job.invalidReportCall == nil && job.correctionRound == nil {
+            // Only a settled, revalidated return with a format or quotation
+            // failure qualifies. A provider failure never reaches this path.
+            return .invalidReport(call.id)
+        } catch { throw Unverified() }
     }
 
     private func monitored(_ job: SubagentJob) async throws -> Outcome? {
@@ -104,14 +134,19 @@ extension SubagentSession {
                 case .next:
                     job.requestedPage = true
                     return job
-                case .report(let value):
+                case .invalidReport(let call):
+                    job.invalidReportCall = call
+                    stage = .failed
+                    issue = .unverified
+                case .report(let value, let call):
                     job.result = value
+                    job.resultCall = call
                     stage = .completed
                 case nil: stage = .cancelled
                 }
             } catch is LookupTimedOut {
                 stage = .timedOut
-            } catch let error where error is ApprovalExpired || error is SteeringChanged || error is ObsoleteAttempt {
+            } catch let error where Self.mustStop(error) {
                 throw error
             } catch {
                 try Task.checkCancellation()
@@ -121,7 +156,9 @@ extension SubagentSession {
                 else { issue = .request }
             }
             let event = issue.map { SubagentEvent.failure(id, $0, round: round) } ?? .finish(id, stage, round: round)
-            let finished = try await store.updateSubagent(claim, event: event)
+            let record = continuing && (stage == .completed ||
+                (stage == .failed && issue == .unverified && job.invalidReportCall != nil && job.correctionRound == nil))
+            let finished = try await store.updateSubagent(claim, event: event, job: record ? job : nil)
             guard let progress = finished.first(where: { $0.id == id }) else { throw ObsoleteAttempt() }
             job.progress = progress
         } catch is ObsoleteAttempt {
@@ -131,7 +168,9 @@ extension SubagentSession {
                 $0.id == id && $0.round == round && $0.stage == .cancelled
             }) else { throw ObsoleteAttempt() }
             job.progress = stopped
+            job.invalidReportCall = initial.invalidReportCall
             job.result = nil
+            job.resultCall = nil
         }
         return job
     }

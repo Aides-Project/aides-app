@@ -6,10 +6,12 @@ import Foundation
 /// child identifies a coordinator turn. The digest commits to the task and
 /// versions, without storing instructions, evidence or generated reports.
 struct SubagentDispatch: Codable, Equatable, Sendable {
+    /// Only the one-shot v1 approval and the inline pair carry a call cap.
     static let callsPerRun = 6
 
-    static func fits(_ input: ModelContext, model: ModelProfile) throws -> Bool {
-        let limit = min(16_000, ContextBudget(model: model, purpose: .lookup).limit)
+    static func fits(_ input: ModelContext, model: ModelProfile, continuing: Bool = false) throws -> Bool {
+        let budget = ContextBudget(model: model, purpose: .lookup).limit
+        let limit = continuing ? budget : min(16_000, budget)
         return try ContextPurpose.estimatedCost(input.reviewableText()) <= limit
     }
 
@@ -19,8 +21,8 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
     /// Zero is the Home comparison planner, one and two are reviewed originals.
     var researchSource: Int?
 
-    private var valid: Bool {
-        (1...(id == nil ? 3 : SubagentProgress.maximumRounds)).contains(round) &&
+    private func valid(for pin: ContextRequest) -> Bool {
+        round > 0 && (pin.continuingTeam || round <= (id == nil ? 3 : SubagentProgress.maximumRounds)) &&
             OperationReviewRules.validDigest(digest)
     }
 
@@ -34,7 +36,7 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
                   (id == nil) == (policy.subagentSource == nil) else { throw ObsoleteAttempt() }
         }
         guard pin.steering.sequence == 0, pin.pendingQuestion == nil else { throw SteeringChanged() }
-        guard valid, SubagentGrant.available, pin.permitsSubagents,
+        guard valid(for: pin), SubagentGrant.available, pin.permitsSubagents,
               state.context.mail[task] == nil, policy.lookupDeadline != nil,
               plan.purpose == .lookup, plan.sideQuestionID == nil, plan.canvasInput == nil,
               !plan.dependencies.mail, !plan.dependencies.deviceOperation, plan.dependencies.projectTool == nil,
@@ -43,6 +45,10 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
                   block.offers == nil && (block.kind == .progress ||
                       (block.kind == .reference && plan.dependencies.blocks[block.citation]?.isEmpty == false))
               }) else { throw StorageError("The delegated lookup is outside the approved scope.") }
+        // Only the host's own frozen ticket can select the continuing budget.
+        guard try Self.fits(input, model: policy.model, continuing: pin.continuingTeam) else {
+            throw ModelExecutionError.inputLimit
+        }
         // DispatchPolicy also checks the original message, excludes history,
         // preferences and attachments, and revalidates each source dependency.
     }
@@ -56,6 +62,16 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
                 record.taskID.uuidString, record.attemptID.uuidString, record.modelID.uuidString,
                 record.purpose.rawValue, basis.originDigest, basis.selectionDigest,
                 id?.uuidString ?? "plan", String(round), String(researchSource), digest
+            ])
+        }
+        if pin.continuingTeam {
+            return try TaskBasis.fingerprint([
+                "subagent/2", call.uuidString, pin.deviceID.uuidString, TaskBasis.fingerprint(pin.scope),
+                record.taskID.uuidString, record.attemptID.uuidString, record.modelID.uuidString,
+                record.purpose.rawValue, basis.originDigest, basis.selectionDigest,
+                TaskBasis.fingerprint(basis.target), TaskBasis.fingerprint(basis.method),
+                TaskBasis.fingerprint(pin.credentialRevision), TaskBasis.fingerprint(basis.reviewer),
+                id?.uuidString ?? "coordinate", String(round), digest
             ])
         }
         return try TaskBasis.fingerprint([
@@ -75,28 +91,44 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
         let target = purpose == .lookup && modelID == pin.modelID
         let review = purpose == .review && reviewer?.id == modelID && reviewer?.provider.isLocal == true &&
             pin.basis?.target.provider.isLocal == false
-        var children = Set(previous.compactMap { $0.subagent?.id })
-        if let id { children.insert(id) }
-        guard valid, target || review, previous.lazy.filter({ $0.purpose == purpose }).count < Self.callsPerRun,
-              children.count <= SubagentProgress.maximumCount,
+        if !pin.continuingTeam {
+            var children = Set(previous.compactMap { $0.subagent?.id })
+            if let id { children.insert(id) }
+            guard previous.lazy.filter({ $0.purpose == purpose }).count < Self.callsPerRun,
+                  children.count <= SubagentProgress.maximumCount else {
+                throw StorageError("The approved delegated lookup limit was reached.")
+            }
+        }
+        guard valid(for: pin), target || review,
               !previous.contains(where: { call in
                   guard let job = call.subagent, job.id == id, job.round == round else { return false }
                   return call.purpose == purpose || job.digest != digest
-              }) else { throw StorageError("Invalid or repeated delegated lookup, or the call limit was reached.") }
+              }) else { throw StorageError("Invalid or repeated delegated lookup.") }
     }
 }
 
 extension DispatchPolicy {
     func checkSubagentBudget() throws {
+        // Home uses a separate research envelope and bypasses
+        // SubagentDispatch.validate(_:in:), which checks all other grants.
+        guard claim.isHomeResearch else { return }
         guard try SubagentDispatch.fits(plan.input, model: model) else {
             throw ModelExecutionError.inputLimit
         }
     }
 }
 
+private extension ModelCallRecord {
+    func receivedParentPlan(for pin: ContextRequest) -> Bool {
+        taskID == pin.taskID && modelID == pin.modelID && purpose == .lookup &&
+            format == 1 && subagent == nil && operationReview == nil &&
+            dispatchedAt != nil && receivedAt != nil
+    }
+}
+
 extension ServerState {
     /// Includes uncertain dispatches, cancelled children and prior attempts.
-    /// Ordinary discovery retains its existing, independent three-call limit.
+    /// Parent discovery and any local reviews have independent receipts.
     func subagentCalls(_ task: UUID) -> Int {
         context.calls.values.lazy.filter { $0.taskID == task && $0.purpose == .lookup && $0.subagent != nil }.count
     }
@@ -107,11 +139,15 @@ extension ServerState {
         guard let pin = context.requests[task], pin.selection?.delivery == nil, pin.permitsSubagents,
               dispatch.researchSource == nil,
               pin.steering.sequence == 0, pin.pendingQuestion == nil, context.mail[task] == nil,
+              pin.scope.workspaceID == claim.owner.workspaceID, pin.taskID == claim.owner.taskID,
+              pin.reviewModelID == claim.reviewModelID,
               pin.modelID == claim.run.modelID, pin.attemptID == claim.owner.attemptID,
               (purpose == .lookup && reviewing == nil) || (purpose == .review && reviewing == .lookup),
+              // Only v2 can carry a received parent plan across attempts.
+              // The gateway also fences each child/coordinator against the
+              // journal in this same reservation transaction.
               context.calls.values.contains(where: {
-                  $0.taskID == task && $0.attemptID == claim.owner.attemptID && $0.modelID == pin.modelID &&
-                      $0.purpose == .lookup && $0.subagent == nil && $0.receivedAt != nil
+                  $0.receivedParentPlan(for: pin) && (pin.continuingTeam || $0.attemptID == claim.owner.attemptID)
               }) else { throw ObsoleteAttempt() }
 
         let previous = context.calls.values.filter { $0.taskID == task && $0.subagent != nil }
@@ -125,6 +161,7 @@ extension ServerState {
         var call = ModelCallRecord(owner: claim.owner, purpose: purpose, modelID: modelID)
         try call.bindSubagent(dispatch, id: id, pin: pin)
         context.calls[id] = call
+        if pin.continuingTeam && dispatch.id != nil { context.teamCharge = id }
     }
 
     /// Check the immutable grant and receipts, never live source availability.
@@ -132,6 +169,8 @@ extension ServerState {
     func validateSubagentCalls() throws {
         try validateComparisonCalls()
         var prior = [UUID: [ModelCallRecord]]()
+        var continuing = [ContinuingSlot: [ModelCallRecord]]()
+        var parentPlans = Set<UUID>()
         var inline = [UUID: [ModelCallRecord]]()
         for (id, call) in context.calls {
             if let seal = call.inlineCapacitySeal {
@@ -144,21 +183,53 @@ extension ServerState {
             } else if call.inlineResultDigest != nil || call.inlineReviewFor != nil {
                 throw StorageError("Missing inline delivery authorization.")
             }
-            guard call.subagent != nil || call.subagentSeal != nil else { continue }
+            guard call.subagent != nil || call.subagentSeal != nil else {
+                if call.purpose == .lookup, let pin = context.requests[call.taskID],
+                   pin.continuingTeam, call.receivedParentPlan(for: pin) {
+                    parentPlans.insert(call.taskID)
+                }
+                continue
+            }
             if call.subagent?.researchSource != nil { continue }
             guard let job = call.subagent, call.dispatchedAt != nil, call.format == 1, call.operationReview == nil,
                   let pin = context.requests[call.taskID], pin.basis?.subagentVersion == SubagentGrant.version,
                   try job.seal(id: id, record: call, pin: pin) == call.subagentSeal else {
                 throw StorageError("Invalid delegated lookup receipt.")
             }
-            try job.checkSlot(call.purpose, modelID: call.modelID, pin: pin, previous: prior[call.taskID] ?? [])
-            prior[call.taskID, default: []].append(call)
+            if pin.continuingTeam {
+                // Index once per slot, rather than rescanning a long team's
+                // entire history for every receipt. The attempt is not a
+                // key: restarting cannot pay to repeat an already sent job.
+                let slot = ContinuingSlot(task: call.taskID, worker: job.id, round: job.round)
+                try job.checkSlot(call.purpose, modelID: call.modelID, pin: pin, previous: continuing[slot] ?? [])
+                continuing[slot, default: []].append(call)
+            } else {
+                try job.checkSlot(call.purpose, modelID: call.modelID, pin: pin, previous: prior[call.taskID] ?? [])
+                prior[call.taskID, default: []].append(call)
+            }
+        }
+        for (slot, rows) in continuing {
+            guard parentPlans.contains(slot.task), let pin = context.requests[slot.task]
+            else { throw StorageError("Missing delegated lookup plan.") }
+            if pin.basis?.target.provider.isLocal == false, let reviewer = pin.reviewModelID,
+               let sent = rows.first(where: { $0.purpose == .lookup }) {
+                guard rows.contains(where: {
+                    $0.purpose == .review && $0.modelID == reviewer && $0.receivedAt != nil &&
+                        $0.attemptID == sent.attemptID && $0.subagent == sent.subagent
+                }) else { throw StorageError("Missing delegated lookup review.") }
+            }
         }
         for (task, rows) in inline {
             guard let pin = context.requests[task] else { throw ObsoleteAttempt() }
             try validateInlineCalls(rows, pin: pin)
         }
     }
+}
+
+private struct ContinuingSlot: Hashable {
+    let task: UUID
+    let worker: UUID?
+    let round: Int
 }
 
 private enum InlineCallSlot: Hashable {

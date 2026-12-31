@@ -56,6 +56,7 @@ enum EditInterruption: Equatable {
 struct ChatReplyRows {
     private(set) var byOrigin: [UUID: RunSummary] = [:]
     private(set) var byAnswer: [UUID: RunSummary] = [:]
+    private(set) var confirmedNoSubtasks = Set<UUID>()
     private(set) var legacyErrors = [RunSummary]()
     private(set) var hasDetachedPending = false
 
@@ -64,13 +65,13 @@ struct ChatReplyRows {
         // Route a task once, never by proximity or message text. Legacy
         // replies have no host-projected turn and keep the original row.
         var users = Set<UUID>()
-        var turns = [UUID: ChatTurnIdentity]()
+        var answers = [UUID: Int]()
         if workspaceID != nil {
-            for message in chat.messages {
+            for (index, message) in chat.messages.enumerated() {
                 guard message.handoff == nil, message.privateReplyExpiry == nil else { continue }
                 if message.role == .user { users.insert(message.id) }
-                if message.role == .assistant, let turn = message.turnIdentity {
-                    turns[message.id] = turn
+                if message.role == .assistant, message.turnIdentity != nil {
+                    answers[message.id] = index
                 }
             }
         }
@@ -79,8 +80,12 @@ struct ChatReplyRows {
                 (origins == nil && task.status != .completed)
             let origin = origins?[task.id] ?? (needsOrigin ? task.inputMessageID : nil)
             guard task.isReply(in: chat.id, to: origin) else { continue }
-            if task.status == .completed, origins?[task.id] != nil, let turn = turns[task.id] {
-                guard let origin, users.contains(origin), task.inputMessageID == origin,
+            // A short completed reply may have no progress row. Its host
+            // receipt still binds the original and answer independently.
+            let attested = task.noSubtasksDispatched == true && chat.archivedAt == nil
+            if task.status == .completed, origins?[task.id] != nil || attested,
+               let index = answers[task.id], let turn = chat.messages[index].turnIdentity {
+                guard let origin = origin ?? task.inputMessageID, users.contains(origin), task.inputMessageID == origin,
                       turn.originMessageID == origin, turn.taskID == task.id,
                       turn.chatID == chat.id, turn.workspaceID == workspaceID,
                       turn.projectID == chat.projectID else { continue }
@@ -88,7 +93,13 @@ struct ChatReplyRows {
                     guard let project, project.id == projectID, project.areaID == turn.areaID,
                           chat.areaID == nil || chat.areaID == project.areaID else { continue }
                 } else if turn.areaID != chat.areaID { continue }
-                byAnswer[task.id] = task
+                if origins?[task.id] != nil { byAnswer[task.id] = task }
+                else if needsOrigin { byOrigin[origin] = task }
+                if attested, ChatReplyResultSlot.confirmsNoSubtasks(
+                    task, message: chat.messages[index], chat: chat.id, workspaceID: workspaceID
+                ) {
+                    confirmedNoSubtasks.insert(task.id)
+                }
             } else if let origin {
                 byOrigin[origin] = task
             } else if task.isPendingReply {

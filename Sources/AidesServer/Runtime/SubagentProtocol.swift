@@ -14,6 +14,16 @@ enum SubagentProtocol {
         return fields
     }
 
+    /// Check framing before either parser can collapse duplicate members.
+    /// A structured request still needs the original per-channel checks.
+    static func invalidChoiceEnvelope(_ text: String) -> Bool {
+        guard text.utf8.count <= 4096,
+              let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "choice").objectValue
+        else { return true }
+        return fields["action"] != nil && fields["requests"] == nil && fields["spawn"] == nil &&
+            fields != ["action": .string("answer")]
+    }
+
     private static func text(_ value: CJ?, bytes: Int = 360, local: Bool) throws -> String {
         guard let string = value?.stringValue, string.utf8.count <= bytes,
               !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -31,10 +41,13 @@ enum SubagentProtocol {
         let source: String?
     }
 
-    static func spawn(_ output: String, local: Bool) throws -> [Assignment]? {
+    static func spawn(_ output: String, local: Bool, continuing: Bool = false) throws -> [Assignment]? {
         let fields = try object(output)
         guard let value = fields["spawn"] else { return nil }
-        guard fields.count == 1, let list = value.arrayValue, (1...SubagentProgress.maximumCount).contains(list.count)
+        // Both formats have the same bounded, single JSON frame. Only the
+        // original approval promised a fixed number of workers.
+        guard fields.count == 1, let list = value.arrayValue, !list.isEmpty,
+              continuing || list.count <= SubagentProgress.maximumCount
         else { throw Invalid() }
         // A model cannot round a fractional page boundary into an approved
         // integer. Leave unrelated fields and ordinary lookups untouched.
@@ -69,10 +82,11 @@ enum SubagentProtocol {
     enum Instruction {
         case wait, review, answer
         case cancel([Int])
+        case correct([Int])
         case follow([(Int, String)])
     }
 
-    static func instruction(_ output: String, local: Bool) throws -> Instruction {
+    static func instruction(_ output: String, local: Bool, continuing: Bool = false) throws -> Instruction {
         // Validate before Double conversion can round an invalid ordinal into a valid one.
         let fields = try object(output, unsignedIntegersOnly: true)
         guard fields.count == 1 else { throw Invalid() }
@@ -81,11 +95,16 @@ enum SubagentProtocol {
         if fields["action"] == .string("answer") { return .answer }
         var seen = Set<Int>()
         func id(_ value: CJ?) throws -> Int {
-            guard let n = value?.intValue, (1...SubagentProgress.maximumCount).contains(n),
+            // The coordinator resolves each positive ordinal against the
+            // exact inbox it received, before applying any part of the set.
+            guard let n = value?.intValue, n > 0, continuing || n <= SubagentProgress.maximumCount,
                   seen.insert(n).inserted else { throw Invalid() }
             return n
         }
         if let list = fields["cancel"]?.arrayValue, !list.isEmpty { return .cancel(try list.map { try id($0) }) }
+        if continuing, let list = fields["correct"]?.arrayValue, !list.isEmpty {
+            return .correct(try list.map { try id($0) })
+        }
         if let list = fields["follow"]?.arrayValue, !list.isEmpty {
             return .follow(try list.map { item in
                 guard item.objectValue?.count == 2 else { throw Invalid() }
@@ -95,13 +114,21 @@ enum SubagentProtocol {
         throw Invalid()
     }
 
-    struct Report: Encodable, Sendable {
-        struct Quote: Encodable, Sendable {
+    struct Report: Codable, Equatable, Sendable {
+        struct Quote: Codable, Equatable, Sendable {
             let citation: String
             let text: String
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.citation == rhs.citation && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+            }
         }
         let report: String
         let quotes: [Quote]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.quotes == rhs.quotes && lhs.report.utf8.elementsEqual(rhs.report.utf8)
+        }
     }
 
     /// Only the literal and its origin can be verified here. Interpretation
