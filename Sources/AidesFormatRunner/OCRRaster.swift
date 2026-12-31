@@ -1,4 +1,4 @@
-import AidesCore
+import AidesFormatSupport
 import CoreGraphics
 import Foundation
 import PDFKit

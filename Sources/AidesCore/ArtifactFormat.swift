@@ -27,7 +27,8 @@ public enum ArtifactFormat: String, Codable, Sendable, CaseIterable {
         switch self {
         case .text, .markdown, .csv, .json, .chart: 2 << 20
         case .canvas: 4 << 20
-        case .png, .jpeg, .pdf: 8 << 20
+        case .png, .jpeg: 8 << 20
+        case .pdf: PDFFormatSafety.maximumBytes
         }
     }
 

@@ -16,7 +16,8 @@ swift=(swiftc -module-cache-path "$tmp/cache" -swift-version 6 -package-name Aid
 # revision storage belong to the full server suite.
 "${swift[@]}" -module-name AidesCore -emit-module -emit-library -static -o "$tmp/libAidesCore.a" \
     -emit-module-path "$tmp/AidesCore.swiftmodule" \
-    Sources/AidesCore/{ComponentJSON,ComponentJSONDocument,Storage,StoreTransaction,WorkspaceRows}.swift \
+    Sources/AidesCore/FormatSupport/{ComponentJSON,ComponentJSONDocument,StorageError}.swift \
+    Sources/AidesCore/{Storage,StoreTransaction,WorkspaceRows}.swift \
     Sources/AidesCore/Canvas{Work,Validation,Standard,Layout,Markup,Drawing,Scene}.swift
 "${swift[@]}" -I "$tmp" -L "$tmp" -lAidesCore Sources/AidesServer/Canvas/CanvasRunner{,Identity}.swift \
     Tests/Fixtures/CanvasRunner/Isolation.swift -o "$server"

@@ -37,6 +37,7 @@ done
 bash "$(dirname "$0")/canvas-runner.sh" verify "$app/Contents"
 codesign --verify --deep --strict "$app"
 python3 -I "$(dirname "$0")/test-data.py" "$helper_dir/AidesFormatRunner"
+python3 -I "$(dirname "$0")/test-chat-pdf.py" "$helper_dir/AidesFormatRunner"
 # Exercise the packaged JS runtime without giving the helper a broker or any credentials.
 component_result="$(env -i "$helper_dir/AidesComponentRunner" <<'JSON'
 {"source":"function main(input, sdk) { return input.value + sdk.runtime.version; }","input":{"value":41}}

@@ -1,5 +1,5 @@
 import Foundation
-import AidesCore
+import AidesFormatSupport
 
 enum DataFormat {
     static func run(_ job: FormatJob) throws -> FormatResult {

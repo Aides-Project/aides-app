@@ -1,4 +1,4 @@
-import AidesCore
+import AidesFormatSupport
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -60,7 +60,7 @@ enum PreviewFormat {
     /// The larger raster belongs in the binary body, not the JSON header.
     static func chatPage(_ job: FormatJob) throws -> FormatResult {
         guard job.action == "inspect", job.hasSource, job.files.count == 1,
-              job.files[0].count <= ArtifactFormat.pdf.maximumBytes,
+              job.files[0].count <= PDFFormatSafety.maximumBytes,
               job.params.objectValue?.count == 1, let number = job.params["page"]?.intValue,
               number > 0, job.extensionName == nil else { throw FormatFailure.invalid }
         let safety = PDFFormatSafety()

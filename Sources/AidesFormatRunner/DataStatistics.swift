@@ -1,4 +1,4 @@
-import AidesCore
+import AidesFormatSupport
 import Foundation
 
 /// Exact signed decimal addition and ordering. Limit the exponent and

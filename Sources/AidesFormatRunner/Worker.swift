@@ -1,7 +1,7 @@
-import AidesCore
+import AidesFormatSupport
 import Foundation
 
-typealias FormatFailure = AidesCore.FormatFailure
+typealias FormatFailure = AidesFormatSupport.FormatFailure
 
 struct FormatResult {
     let result: ComponentJSON

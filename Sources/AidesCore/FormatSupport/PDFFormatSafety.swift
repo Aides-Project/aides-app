@@ -8,6 +8,7 @@ package enum FormatFailure: String, Error {
 /// The catalog check follows resolved objects, including compressed ones.
 /// Do not infer signature or action status solely from unparsed file bytes.
 package final class PDFFormatSafety {
+    package static let maximumBytes = 8 << 20
     package init() {}
     private var dictionaries = Set<CGPDFDictionaryRef>()
     private var arrays = Set<CGPDFArrayRef>()

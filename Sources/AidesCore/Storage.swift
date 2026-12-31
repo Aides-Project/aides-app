@@ -2,11 +2,6 @@ import Darwin
 import Foundation
 import SQLite3
 
-public struct StorageError: Error, LocalizedError {
-    public let errorDescription: String?
-    public init(_ message: String) { errorDescription = message }
-}
-
 public enum AppJSON {
     public static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
