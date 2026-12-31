@@ -18,7 +18,12 @@ struct ModelCallRecord: Codable, Sendable {
     var inputTokens: Int?
     var outputTokens: Int?
     var networkBytes: Int?
+    // The complete model window reserved at admission to this handoff. The
+    // original reservation remains auditable even once usage is known.
+    var executionTokenReservation: Int?
     var researchResultDigest: String?
+    // A continuing child report can only bind to this exact received object.
+    var teamResultDigest: String?
     // Inline delivery only. A local review of the planner must never
     // double as the review of a later answer. No generated text is saved.
     var inlineReviewFor: ContextPurpose?

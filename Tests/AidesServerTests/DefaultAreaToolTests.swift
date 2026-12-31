@@ -55,7 +55,7 @@ struct DefaultAreaToolTests {
         selection.lookup = false
         if choice == .approveA { selection.approved = [a] }
         if choice == .messageOnly { selection.messageOnly = true }
-        let input = NewMessage(inputPolicyVersion: 3, text: "Review these cards.", modelID: f.model.id,
+        let input = NewMessage(inputPolicyVersion: AppState.currentInputPolicy, text: "Review these cards.", modelID: f.model.id,
             approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice == .none ? nil : selection,
             expectedRoute: ChatModelRoute(f.model, in: before.app), requestID: UUID())
@@ -64,7 +64,7 @@ struct DefaultAreaToolTests {
         let state = await live()
         let pin = try #require(state.context.requests[claim.run.id])
         let basis = try #require(pin.basis)
-        #expect(basis.selectionPolicy == 3 && basis.defaultTools == (choice != .messageOnly))
+        #expect(basis.selectionPolicy == AppState.currentInputPolicy && basis.defaultTools == (choice != .messageOnly))
         #expect((pin.selection == nil) == (choice == .none))
         #expect(pin.selection?.lookup != true)
         #expect((pin.selection?.approved ?? []) == (choice == .approveA ? [a] : []))

@@ -59,7 +59,7 @@ struct FileAgentTests {
         let (connector,skill) = try await store.update { state in
             var devices = DeviceBoard()
             devices.host = f.owner
-            devices.profiles = [DeviceProfile(f.owner, alias:"Isolated Mac", enabled:true)]
+            devices.profiles = [DeviceProfile(f.owner, alias:"Isolated Mac")]
             state.devices = devices
             state.contextRevision = 0
             try registry.install(package,state:&state)
@@ -118,7 +118,9 @@ struct FileAgentTests {
                 }
                 func result(_ title:String) throws -> CJ {
                     let prefix = try tool(title).handle + " result "
-                    let row = try #require(lines.first { $0.hasPrefix(prefix) })
+                    let sizes = lines.filter { $0.contains(" result ") }.map { $0.utf8.count }
+                    let row = try #require(lines.first { $0.hasPrefix(prefix) },
+                        "Missing \(title) at step \(call). File result bytes \(sizes). Folded \(text.contains("lookup details folded")).")
                     return try JSONDecoder().decode(CJ.self,from:Data(row.dropFirst(prefix.count).utf8))
                 }
                 let ops: [CJ]
@@ -140,6 +142,11 @@ struct FileAgentTests {
                     let preview = try result("Preview a rename rule")
                     #expect(preview["items"]?.list.compactMap { $0["name"]?.stringValue } == renamed)
                     ops = [try invoke("Propose moves",.object(["items":try #require(preview["proposals"])]),change:true)]
+                case 4:
+                    // Approval resumes planning. Only the answer frame carries the full receipt.
+                    let catalog = try #require(request.context.blocks.first { $0.label.contains("catalog") })
+                    #expect(catalog.text.contains("Verified receipt") && catalog.text.contains("Propose moves"))
+                    return ModelOutput(text:#"{"action":"answer"}"#,inputTokens:10,outputTokens:1)
                 default:
                     let receipt = try #require(request.context.blocks.first { $0.label.contains("Verified receipt") })
                     let value = try JSONDecoder().decode(CJ.self,from:Data(receipt.text.utf8))
@@ -209,7 +216,7 @@ struct FileAgentTests {
             return
         }
         try #require(done == .completed,"\(final.runs.first?.error ?? "unknown")")
-        #expect(calls.withLock { $0 } == 4)
+        #expect(calls.withLock { $0 } == 5)
         #expect(try await store.claimQueuedReply() == nil)
         let moves = final.agentReceipts(claim.run.id).filter { $0.1["approver"] != nil }
         try #require(moves.count == 1 && moves.first?.0 == decision.id)

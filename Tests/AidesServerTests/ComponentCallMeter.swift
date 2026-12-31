@@ -104,9 +104,9 @@ final class ComponentCallMeter: Sendable {
     }
     struct Report: Codable, Sendable {
         let callLimitMs: Int
-        let attemptLimitMs: Int
-        let maxLookups: Int
-        let maxReads: Int
+        let attemptLimitMs: Int?
+        let maxLookups: Int?
+        let maxReads: Int?
         let timers: [Timer]
         let calls: [Call]
         let host: [Accounting]
@@ -179,8 +179,11 @@ final class ComponentCallMeter: Sendable {
             .sorted { ($0.dispatchedAt ?? .distantPast) < ($1.dispatchedAt ?? .distantPast) }
             .map { Accounting(purpose:$0.purpose.rawValue,received:$0.receivedAt != nil,
                               inputTokens:$0.inputTokens,outputTokens:$0.outputTokens) }
-        return Report(callLimitMs:Self.ms(LookupLimits.callDuration),attemptLimitMs:Self.ms(LookupLimits.attemptDuration),
-            maxLookups:LookupLimits.callsPerRun,maxReads:LookupLimits.readsPerAttempt,
+        let continuing = state.context.requests[task]?.permitsContinuedPlanning == true
+        return Report(callLimitMs:Self.ms(LookupLimits.callDuration),
+            attemptLimitMs:continuing ? nil : Self.ms(LookupLimits.attemptDuration),
+            maxLookups:continuing ? nil : LookupLimits.callsPerRun,
+            maxReads:continuing ? nil : LookupLimits.readsPerAttempt,
             timers:timers.withLock { $0 },calls:calls.withLock { $0 },host:host)
     }
 

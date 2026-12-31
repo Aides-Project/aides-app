@@ -59,12 +59,11 @@ private struct DocumentWorker: Sendable {
     }
 
     func run(using preparation: TurnPreparation, model: ModelProfile,
-             deadline: ContinuousClock.Instant, bind: (UUID) throws -> Void) async throws -> Result {
+             bind: (UUID) throws -> Void) async throws -> Result {
         var policy = DispatchPolicy(claim: preparation.claim, model: model, plan: plan, registry: preparation.registry)
-        let until = min(deadline, preparation.clock.now() + LookupLimits.callDuration)
+        let until = preparation.clock.now() + LookupLimits.callDuration
         policy.documentJob = job
-        policy.lookupDeadline = until
-        policy.clock = preparation.clock
+        policy.timeLookup(until: until, clock: preparation.clock, continuing: true)
         do {
             try policy.checkDeadline()
             // An optional locator must fit independently. Do not trim either
@@ -165,9 +164,7 @@ extension TurnPreparation {
               pin.handoffDigest == nil, pin.sensitiveReply == nil,
               state.context.mail[pin.taskID] == nil, state.agentReceipts(pin.taskID).isEmpty,
               let selection = pin.selection, let ids = selection.analysisDocuments,
-              selection.acceptsAnalysis(local: model.kind.isLocal),
-              state.consumedLookups(for: pin.taskID) <= LookupLimits.callsPerRun - ids.count,
-              ids.count <= LookupLimits.readsPerAttempt else {
+              selection.acceptsAnalysis(local: model.kind.isLocal), pin.permitsContinuedPlanning else {
             throw ApprovalExpired(StorageError("Review your sources and send a new message to continue."))
         }
         return ids
@@ -175,7 +172,7 @@ extension TurnPreparation {
 
     /// No operation result, image or sibling note enters a worker request.
     /// The parent validates its actual project observation before starting
-    /// either worker. Retrying still consumes the original run's call budget.
+    /// any worker. Each retry has its own receipts under the original request.
     func analyzeMixed(_ turn: inout TurnSession, model: ModelProfile, observation: String?,
                       step: inout Int, lookups: inout Int, inputTokens: inout Int) async throws -> DocumentReview {
         let pin = turn.request
@@ -204,7 +201,7 @@ extension TurnPreparation {
             try await publish(.searching)
             let result: DocumentWorker.Result
             do {
-                result = try await worker.run(using: self, model: model, deadline: turn.deadline) { call in
+                result = try await worker.run(using: self, model: model) { call in
                     try review.bind(call, to: worker.job)
                 }
             } catch let error where error is ModelExecutionError || error is URLError {

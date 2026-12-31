@@ -238,13 +238,6 @@ extension OperationGateway {
     }
 }
 
-private func analysisWorkerLimit(project: UUID?) -> Int {
-    // In project chats reserve a lookup for the project edit proposal.
-    // Never start an edit with an impossible delegation budget.
-    min(AnalysisWorkerProgress.supportedCounts.upperBound, LookupLimits.readsPerAttempt,
-        LookupLimits.callsPerRun - (project == nil ? 0 : 1))
-}
-
 extension ServerState {
     func reviewInterval(_ draft: OptionsRequest, device: UUID) throws -> [WorkspaceSource] {
         guard let range = draft.reviewInterval, draft.id == range.chat,
@@ -291,8 +284,15 @@ extension ServerState {
 
     func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
         let connection = app.cloudConnection(for: model)
+        if let limit = selection.executionTokenLimit {
+            guard limit > 0, chat.role == .task, !selection.limitedToMessage, selection.selectedOnly != true,
+                  selection.delivery == nil, selection.chatBrowse == nil, selection.agentTools == nil,
+                  selection.subagents != true || selection.sharedSubagentInput?.continuing == true
+            else { throw Abort(.badRequest, reason: "Invalid execution budget for this turn.") }
+        }
         if selection.subagents == true {
             guard SubagentGrant.available, selection.lookup, selection.permitsSubagents(local: model.kind.isLocal),
+                  selection.sharedSubagentInput?.continuing != true || chat.role == .task,
                   model.kind.supportsChat, selection.preferenceRevision == app.settings.preferenceRevision
             else { throw Abort(.conflict, reason: "Review the model and sources for these read-only checks.") }
         }
@@ -306,7 +306,6 @@ extension ServerState {
         }
         guard selection.revision == contextRevision, selection.documents.count <= 8,
               selection.acceptsAnalysis(local: model.kind.isLocal),
-              (selection.analysisDocuments?.count ?? 0) <= analysisWorkerLimit(project: chat.projectID),
               selection.acceptsReport(local: model.kind.isLocal),
               selection.reportCanvas == nil || hasReportCanvasSelection(selection, chat: chat, model: model),
               selection.canvasSummary == nil || hasCanvasSelection(selection, chat: chat, model: model),
@@ -475,7 +474,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
                                        supportsWorkspaceSearch: state.workspaceSourceKey?.count == 32,
                                        supportsReportCanvas: ChatProjection.available,
                                        analysisWidgets: widgets,
-                                       analysisWorkerLimit: analysisWorkerLimit(project: catalog.scope.projectID),
+                                       analysisWorkerLimit: AnalysisWorkerProgress.supportedCounts.upperBound,
                                        supportsSelectedOnly: true, supportsMessageOnly: true)
         if options.supportsWorkspaceSearch == true, ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1" {
             options.areaChangeVersion = 1
@@ -483,7 +482,7 @@ func registerTurnRoutes(_ api: RoutesBuilder, service: AidesService) {
         options.supportsReviewedInterval = options.supportsWorkspaceSearch
         if SubagentGrant.available {
             options.subagentVersion = SubagentGrant.version
-            options.sharedSubagentVersion = 1
+            options.sharedSubagentVersion = 2
             options.comparisonVersion = ComparisonDelivery.reviewVersion
             options.supportsSeparateChecks = true
         }

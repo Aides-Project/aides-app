@@ -158,7 +158,7 @@ public struct ModelClient: Sendable {
                 $0.kind == .progress && $0.label.hasPrefix("Lookup ") && $0.label.hasSuffix(" · catalog")
             }) {
                 var reads: [String] = []
-                if catalog.label.contains("1/3") {
+                if catalog.label == "Lookup 1 · catalog" {
                     if catalog.text.contains("s1 ") { reads.append(#"{"op":"load_skill","handle":"s1"}"#) }
                     if catalog.text.contains("r1 ") {
                         reads.append(#"{"op":"search_resources","handle":"r1","query":"验收标准"}"#)
@@ -216,7 +216,7 @@ public struct ModelClient: Sendable {
             ModelOutput(text: text, inputTokens: nil, outputTokens: nil)
         }
         if let catalog = context.blocks.first(where: { $0.kind == .progress && $0.label.hasPrefix("Lookup ") &&
-            $0.label.contains("/3") }) {
+            $0.label.hasSuffix(" · catalog") }) {
             func handle(_ name: String) throws -> String {
                 guard let line = catalog.text.split(separator: "\n").first(where: { $0.hasSuffix(" " + name) }),
                       let token = line.split(separator: " ").first, token.hasPrefix("r") else {
@@ -228,13 +228,13 @@ public struct ModelClient: Sendable {
             let record = try handle("report.md")
             // A restored attempt gets new handles and one remaining delivery.
             let restored = interrupt && spec.contains("-") && record.contains("-")
-            if !restored && catalog.label.contains("1/3") {
+            if !restored && catalog.label == "Lookup 1 · catalog" {
                 return output("""
                 {"requests":[{"op":"search_resources","handle":"\(spec)","query":"断网恢复"},
                 {"op":"search_resources","handle":"\(record)","query":"断网恢复"}]}
                 """)
             }
-            if restored || catalog.label.contains("2/3") {
+            if restored || catalog.label == "Lookup 2 · catalog" {
                 // An unconditional second canned lookup would let a lost observation pass.
                 guard catalog.text.contains("search_resources \(spec): hit"),
                       catalog.text.contains("search_resources \(record): noMatch"),

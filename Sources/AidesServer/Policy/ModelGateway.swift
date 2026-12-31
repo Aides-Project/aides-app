@@ -22,9 +22,6 @@ struct ModelGateway: Sendable {
         if policy.subagent != nil { try policy.checkSubagentBudget() }
         try policy.validateMaterial(snapshot)
         let plan = policy.plan
-        if plan.steering.sequence > 0 && !snapshot.hasReplySlot(policy.claim.run.id) {
-            throw SteeringLimit()
-        }
         let model = policy.model
         if !model.kind.isLocal {
             let text = try plan.input.reviewableText()
@@ -84,7 +81,6 @@ struct ModelGateway: Sendable {
                 try policy.checkDeadline()
                 let revision = state.app.revision
                 if policy.plan.steering.sequence > 0 && purpose != .review {
-                    guard state.hasReplySlot(policy.claim.run.id) else { throw SteeringLimit() }
                     try state.applySteering(policy.plan.steering, to: policy.claim.run.id)
                 }
                 try state.reserveCall(id, for: policy.claim, purpose: purpose, modelID: model.id,

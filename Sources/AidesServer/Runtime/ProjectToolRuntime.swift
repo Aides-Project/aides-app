@@ -50,10 +50,9 @@ extension TurnPreparation {
     /// Called once per running claim, before independent checks and ordinary
     /// evidence lookups. The operation journal, not a prompt or checkpoint,
     /// determines what survives cancellation, approval and reconnect.
-    func projectEdits(_ pin: ContextRequest, model: ModelProfile, message: ModelMessage,
-                      deadline: ContinuousClock.Instant) async throws -> ProjectToolResult? {
+    func projectEdits(_ pin: ContextRequest, model: ModelProfile, message: ModelMessage) async throws -> ProjectToolResult? {
         guard let intent = pin.editIntent else { return nil }
-        guard useLoop, pin.basis != nil, pin.handoffDigest == nil, pin.sensitiveReply == nil,
+        guard useLoop, pin.permitsContinuedPlanning, pin.handoffDigest == nil, pin.sensitiveReply == nil,
               pin.selection?.canvasSummary == nil, pin.selection?.canvasRevision == nil else {
             throw ApprovalExpired(StorageError("Review the current project edit request and send it again."))
         }
@@ -95,12 +94,11 @@ extension TurnPreparation {
             if local { existing.observation += " Report only recorded edits. Unrecorded steps were not resumed." }
             return existing
         }
-        return try await planProjectEdits(pin, intent: intent, model: model, message: message,
-                                          deadline: deadline, result: existing)
+        return try await planProjectEdits(pin, intent: intent, model: model, message: message, result: existing)
     }
 
     func planProjectEdits(_ pin: ContextRequest, intent: ProjectEditIntent, model: ModelProfile, message: ModelMessage,
-                          deadline: ContinuousClock.Instant, result initial: ProjectToolResult) async throws -> ProjectToolResult {
+                          result initial: ProjectToolResult) async throws -> ProjectToolResult {
         var result = initial
         let local = model.kind.isLocal
         let planned = await gateway.store.snapshot().context.requests[pin.taskID]?.steering ?? .init()
@@ -112,8 +110,7 @@ extension TurnPreparation {
         let operation = try ProjectToolEdit.operation(run: claim.run.id, step: result.nextStep)
         let loop = AgentLoop()
         let spent = await gateway.store.snapshot().consumedLookups(for: pin.taskID)
-        guard LookupLimits.permitsProjectLookup(after: spent, for: pin),
-              case .lookup = loop.next(eligible: true, consumed: spent, reads: result.reads, now: clock.now(), deadline: deadline) else {
+        guard LookupLimits.permitsProjectLookup(after: spent, for: pin) else {
             throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
         }
         let offer: ProjectToolOffer
@@ -130,7 +127,6 @@ extension TurnPreparation {
         }
         if let directory = try intent.reviewingDirectory(planned).directoryPath {
             try Task.checkCancellation()
-            guard clock.now() < deadline else { throw CancellationError() }
             let command = try offer.directoryCommand(directory, operation: operation)
             guard let plan = try await operations.runProjectEdits(claim: claim, model: model, store: gateway.store,
                                                                   operation: operation, commands: [command],
@@ -140,6 +136,7 @@ extension TurnPreparation {
             return ProjectToolResult(observation: ProjectToolResult.receipt(plan, local: local))
         }
         var offsets = [String: Int]()
+        var progress = ProjectToolWindow.Progress()
         let proposal: ProjectToolSteps
         let proposedWith: SteeringSnapshot
         do {
@@ -147,9 +144,10 @@ extension TurnPreparation {
                 try Task.checkCancellation()
                 let current = await gateway.store.snapshot()
                 let consumed = current.consumedLookups(for: pin.taskID)
+                let now = clock.now()
                 guard LookupLimits.permitsProjectLookup(after: consumed, for: pin),
                       case .lookup(let until) = loop.next(eligible: true, consumed: consumed, reads: result.reads,
-                                                          now: clock.now(), deadline: deadline) else {
+                                                          now: now, deadline: now + LookupLimits.callDuration) else {
                     throw StorageError(ProjectEditPlanningIssue.limit.rawValue)
                 }
                 let updates = current.context.requests[pin.taskID]?.steering ?? .init()
@@ -159,9 +157,11 @@ extension TurnPreparation {
                 }
                 let planning = try offer.planning(message, pin: pin, model: model, state: current, offsets: offsets).incorporating(updates, model: model)
                 guard let dispatch = planning.dependencies.projectTool else { throw UnconfirmedEffect() }
+                if let window = dispatch.window {
+                    try progress.observe(window, offer: offer, sequence: updates.sequence)
+                }
                 var policy = DispatchPolicy(claim: claim, model: model, plan: planning, registry: registry)
-                policy.clock = clock
-                policy.lookupDeadline = until
+                policy.timeLookup(until: until, clock: clock, continuing: pin.permitsContinuedPlanning)
                 try policy.checkDeadline()
                 let response: CallResult
                 do { response = try await lookup(policy, deadline: until) }
@@ -175,12 +175,11 @@ extension TurnPreparation {
                 try policy.checkDeadline()
                 let output = response.output.text
                 if let requested = try dispatch.window?.request(output, offer: offer) {
-                    result.reads += requested.count
-                    let next = offsets.merging(requested) { _, center in center }
-                    guard local, offsets != next, result.reads <= LookupLimits.readsPerAttempt else {
+                    guard local, result.reads <= Int.max - requested.count else {
                         throw ProjectToolProposal.Invalid()
                     }
-                    offsets = next
+                    result.reads += requested.count
+                    offsets.merge(requested) { _, center in center }
                     continue
                 }
                 let grant = try intent.validate(request: pin, run: claim.run, state: state, workspace: registry.workspace)
@@ -203,9 +202,10 @@ extension TurnPreparation {
         while result.nextStep < steps.count {
             try Task.checkCancellation()
             let index = result.nextStep
+            let now = clock.now()
             let ready = loop.next(eligible: false, consumed: spent, reads: result.reads,
-                now: clock.now(), deadline: deadline, steps: steps, completed: Set(ids.prefix(index)))
-            guard clock.now() < deadline, case .perform(let id) = ready, id == ids[index] else {
+                now: now, deadline: now + LookupLimits.callDuration, steps: steps, completed: Set(ids.prefix(index)))
+            guard case .perform(let id) = ready, id == ids[index] else {
                 throw UnconfirmedEffect()
             }
             let commands: [ProjectToolEdit]
@@ -223,7 +223,6 @@ extension TurnPreparation {
                 commands = try ProjectToolSteps.commands(batch, from: current)
             }
             try Task.checkCancellation()
-            guard clock.now() < deadline else { throw CancellationError() }
             // A review request throws ApprovalWait after its journal entry and
             // wait state are durable. A new attempt only reads recorded steps.
             do {

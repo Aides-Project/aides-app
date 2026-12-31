@@ -8,7 +8,7 @@ import Testing
 
 /// Plain chat, with only the test's ten in-memory storage connectors installed.
 /// The transport hands off the real Responses request body after host dispatch.
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_OPERATION_DIRECTORY"] == "synthetic-v3"))
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["AIDES_OPERATION_DIRECTORY"] == "synthetic-v4"))
 struct AgentDirectoryReplayTests {
     private struct DirectoryReport: Encodable {
         let policy: Int
@@ -85,7 +85,7 @@ struct AgentDirectoryReplayTests {
         choice.lookup = false
         if messageOnly { choice.messageOnly = true }
         choice.approved = approved
-        let input = NewMessage(inputPolicyVersion: 3, text: session.question, modelID: model.id, approveCloud: true,
+        let input = NewMessage(inputPolicyVersion: AppState.currentInputPolicy, text: session.question, modelID: model.id, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: mode == "nil" ? nil : choice,
             expectedRoute: route, requestID: UUID())
@@ -104,7 +104,8 @@ struct AgentDirectoryReplayTests {
         try #require(claim.chatID == chat && pin.selection?.agentTools == nil && !pin.permitsSubagents)
         try #require(pin.projectWork == nil && pin.selection?.chatBrowse == nil && pin.deviceID == peer)
         let basis = try #require(pin.basis)
-        try #require(basis.selectionPolicy == 3 && basis.defaultTools == !messageOnly)
+        try #require(basis.selectionPolicy == AppState.currentInputPolicy && basis.defaultTools == !messageOnly)
+        try #require(pin.permitsContinuedPlanning == !messageOnly)
         try #require(basis.hostToolOffer == nil && (pin.selection == nil) == (mode == "nil"))
         try #require(pin.selection?.lookup != true && (pin.selection?.messageOnly == true) == messageOnly)
         try #require(Set(basis.selectedConnectors ?? []) == Set(approved))
@@ -175,7 +176,9 @@ struct AgentDirectoryReplayTests {
             $0.attemptID == claim.owner.attemptID && $0.modelID == model.id && $0.subagent == nil &&
                 ($0.purpose == .lookup || $0.purpose == .reply)
         })
-        try #require(calls.filter { $0.purpose == .lookup }.count <= LookupLimits.callsPerRun)
+        let plans = calls.filter { $0.purpose == .lookup }.count
+        try #require(plans == end.consumedLookups(for: task))
+        if messageOnly { try #require(plans == 0) }
         try #require(calls.filter { $0.purpose == .reply }.count <= 1)
         let rows = observed.withLock { seen in
             for (id, row) in end.agentReceipts(task) { seen[id] = row }
@@ -189,7 +192,6 @@ struct AgentDirectoryReplayTests {
             try #require(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
             return SubagentFixture.Receipt(id: id, package: "Catalog \(index)", status: "excerpt")
         }
-        try #require(receipts.count <= LookupLimits.readsPerAttempt)
         for (key, original) in before.components.datasets {
             let data = try #require(end.components.datasets[key])
             try #require(data.records == original.records && data.revision == original.revision)
@@ -206,6 +208,8 @@ struct AgentDirectoryReplayTests {
             return op.id
         }
         let reads = counts.withLock { $0 }
+        try #require(receipts.count <= reads.returned && reads.returned <= reads.attempted)
+        try #require(reads.attempted <= plans * LookupLimits.batchSize.upperBound)
         if event != "none" {
             let binding = try #require(end.bindings?.first { $0.id == catalogIDs[7] })
             let applied = changed.withLock { $0 }
@@ -220,7 +224,7 @@ struct AgentDirectoryReplayTests {
             try #require(reads.attempted == 0 && reads.returned == 0)
             try #require(receipts.isEmpty && delivered.isEmpty)
         }
-        let directory = DirectoryReport(policy: 3, mode: mode, hints: selected, defaultTools: basis.defaultTools,
+        let directory = DirectoryReport(policy: AppState.currentInputPolicy, mode: mode, hints: selected, defaultTools: basis.defaultTools,
                                         event: event, invocations: reads.attempted, returned: reads.returned,
                                         available: catalog.operations.count, deliveredOperations: delivered)
         try JSONEncoder().encode(directory).write(to: root.appending(path: "directory.json"), options: .withoutOverwriting)

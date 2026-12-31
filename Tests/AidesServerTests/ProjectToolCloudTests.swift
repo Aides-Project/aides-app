@@ -58,8 +58,11 @@ struct ProjectToolCloudTests {
                 let old = scenario == "guess" ? "PrivateMarker" : "Monday"
                 reply = #"{"offer":"\#(nonce)","edits":[{"op":"modify","ref":"F1","old":"\#(old)","new":"Tuesday"}]}"#
             }
+            // Without an edit grant the ordinary Responses path still offers
+            // tools. Both the envelope and the direct answer must be complete.
             let response: [String:Any] = ["status":"completed", "output":[
-                ["type":"message", "role":"assistant", "content":[["type":"output_text","text":reply]]]
+                ["type":"message", "role":"assistant", "status":"completed",
+                 "content":[["type":"output_text","text":reply]]]
             ], "usage":["input_tokens":24, "output_tokens":12]]
             return HTTPPayload(statusCode: 200, body: try JSONSerialization.data(withJSONObject: response))
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable })

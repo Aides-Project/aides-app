@@ -18,20 +18,19 @@ struct LookupLimitsTests {
         }
     }
 
-    @Test func fixedReadCeilingAllowsTwoFullBatches() {
-        #expect(LookupLimits.readsPerAttempt == 6)
-        #expect(LookupLimits.batchSize.upperBound * 2 == LookupLimits.readsPerAttempt)
+    @Test func batchSizeDoesNotLimitTheRunningTotal() {
+        #expect(LookupLimits.batchSize == 1...3)
         #expect(!LookupLimits.permitsCall(after: -1))
         #expect(!LookupLimits.permitsRead(after: -1))
+        #expect(!LookupLimits.permitsCall(after: .max))
+        #expect(!LookupLimits.permitsRead(after: .max))
         let now = ContinuousClock.now
-        let end = now + LookupLimits.attemptDuration
-        #expect(end == now + .seconds(35))
+        let end = now + .seconds(35)
         let loop = AgentLoop()
-        for calls in 0...3 {
-            for reads in 0...6 {
+        for calls in [0, 1, 2, 3, 4, 24, 25, 1024] {
+            for reads in [0, 1, 5, 6, 7, 18, 19, 3072] {
                 let action = loop.next(eligible: true, consumed: calls, reads: reads, now: now, deadline: end)
-                let expected: AgentLoop.Action = calls < 3 && reads < 6 ? .lookup(until: now + .seconds(12)) : .answer
-                #expect(action == expected)
+                #expect(action == .lookup(until: now + .seconds(12)))
             }
         }
     }

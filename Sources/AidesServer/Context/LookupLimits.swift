@@ -1,7 +1,7 @@
 import AidesCore
 
-/// Planning and handoff use the same limits, but handoff always recomputes
-/// spent calls from durable state. Reads and elapsed time reset per attempt.
+/// Historic and explicitly bounded protocols retain their original ceilings.
+/// Current ordinary turns budget each request at dispatch, not by lifetime count.
 enum LookupLimits {
     static let callsPerRun = 3
     static let readsPerAttempt = 6
@@ -9,13 +9,10 @@ enum LookupLimits {
     static let attemptDuration = Duration.seconds(35)
     static let callDuration = Duration.seconds(12)
 
-    static func permitsCall(after count: Int) -> Bool { (0..<callsPerRun).contains(count) }
-    static func permitsRead(after count: Int) -> Bool { (0..<readsPerAttempt).contains(count) }
+    static func permitsCall(after count: Int) -> Bool { count >= 0 && count < Int.max }
+    static func permitsRead(after count: Int) -> Bool { count >= 0 && count < Int.max }
 
-    /// Each selected analyst runs after project planning and needs one call.
-    /// Use the durable count on every fragment request, including retries.
     static func permitsProjectLookup(after consumed: Int, for pin: ContextRequest) -> Bool {
-        let workers = pin.selection?.analysisDocuments?.count ?? 0
-        return permitsCall(after: consumed) && consumed < callsPerRun - workers
+        pin.permitsContinuedPlanning && permitsCall(after: consumed)
     }
 }

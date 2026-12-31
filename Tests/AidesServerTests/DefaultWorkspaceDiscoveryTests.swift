@@ -40,7 +40,7 @@ struct DefaultWorkspaceDiscoveryTests {
             return note.id
         }
         let start = await store.snapshot()
-        let input = NewMessage(inputPolicyVersion: 3, text: "Review the plan.", modelID: model.id,
+        let input = NewMessage(inputPolicyVersion: AppState.currentInputPolicy, text: "Review the plan.", modelID: model.id,
             approveCloud: cloud, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil,
             expectedRoute: try #require(ChatModelRoute(model, in: start.app)), requestID: UUID())

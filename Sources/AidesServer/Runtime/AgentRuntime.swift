@@ -46,12 +46,7 @@ actor AgentRuntime {
                   state.app.canUse(model, interactively: true) else { throw ModelExecutionError.unavailable }
             do { try claim.validate(in: state, model: model) }
             catch let error as StorageError { throw ApprovalExpired(error) }
-            // Recovery must not repeat tools when an interrupted generation
-            // already used the last possible reply reservation.
             let request = state.context.requests[claim.run.id]
-            if claim.run.operationSeal != nil || (request?.steering.sequence ?? 0) > 0 || request?.hasQuestion == true {
-                guard state.hasReplySlot(claim.run.id) else { throw SteeringLimit() }
-            }
             let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
                                               clock: clock, useLoop: useLoop)
             if request?.selection?.areaChange != nil {
@@ -88,8 +83,17 @@ actor AgentRuntime {
                 #if DEBUG
                 if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
                 #endif
-                let plan = try await preparation.prepare(model, state: state)
-                try await reply(model, plan: plan)
+                var ceiling: ContextBudget.LocalCeiling?
+                if model.kind == .mlx, model.contextLength == nil,
+                   request?.basis?.defaultTools == true || request?.continuingTeam == true,
+                   let variant = await gateway.localModels.variant(for: model.model) {
+                    ceiling = .init(id: model.id, variant: model.model, window: variant.defaultContextLength)
+                }
+                try await ContextBudget.$localCeiling.withValue(ceiling) {
+                    var continuation: TurnPreparation.Continuation?
+                    let plan = try await preparation.prepare(model, state: state, continuation: &continuation)
+                    try await reply(model, plan: plan, continuation: continuation)
+                }
                 outcome = .completed
             }
         } catch is ApprovalWait {
@@ -168,16 +172,26 @@ actor AgentRuntime {
         }
     }
 
-    private func reply(_ model: ModelProfile, plan initial: ContextPlan) async throws {
+    private func reply(_ model: ModelProfile, plan initial: ContextPlan,
+                       continuation: TurnPreparation.Continuation? = nil) async throws {
         var plan = initial
         // A private operation can leave a turn even if no excerpt survived
         // fitting. Do not infer preview access from the fitted excerpts alone.
         let snapshot = await gateway.store.snapshot()
         if useLoop, let pin = snapshot.context.requests[claim.run.id], pin.ordinaryHostOffer != nil {
             let loop = AgentToolLoop(claim: claim, model: model, gateway: gateway, registry: registry)
-            if let (result, policy) = try await loop.ordinary(pin, base: initial, web: web, terminal: terminal ?? HostTerminal()) {
-                try await finish(result, policy: policy)
-                return
+            do {
+                let current = try initial.incorporating(pin.steering, model: model)
+                if let (result, policy) = try await loop.ordinary(pin, base: current, web: web,
+                                                                 terminal: terminal ?? HostTerminal(),
+                                                                 continuation: continuation) {
+                    try await finish(result, policy: policy)
+                    return
+                }
+            } catch is SteeringChanged {
+                // The live session has been closed. Never replay a previously
+                // proposed command while incorporating the new instruction.
+                firstText = nil
             }
         }
         // A preview is readable by paired devices without reopening its
@@ -193,7 +207,8 @@ actor AgentRuntime {
         }
         while true {
             try Task.checkCancellation()
-            let pin = await gateway.store.snapshot().context.requests[claim.run.id]
+            let current = await gateway.store.snapshot()
+            let pin = current.context.requests[claim.run.id]
             let updates = pin?.steering ?? .init()
             if plan.steering != updates {
                 firstText = nil
@@ -201,7 +216,7 @@ actor AgentRuntime {
                 if updates.excludesHistory { try base.removePriorContext() }
                 plan = try base.incorporating(updates, model: model)
             }
-            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            let policy = try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).metered(in: current)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
             let previewsText = !privateTurn && !plan.dependencies.mail && plan.presentationOffer?.allowsTextPreview != false
@@ -231,7 +246,7 @@ actor AgentRuntime {
                 return
             } catch is SteeringChanged {
                 // No restart of the tool loop. The new generation reuses
-                // the same verified receipts and consumes a reply slot.
+                // the same verified receipts. Every new delivery is metered.
                 firstText = nil
                 continue
             } catch MLXRuntimeError.contextExceeded {
@@ -262,9 +277,16 @@ actor AgentRuntime {
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                 var finalTrace = saved
                 if policy.plan.steering.sequence > 0 {
-                    // The timer or the post-handoff clock check may have
-                    // discarded a known reply. Count the receipt exactly once,
-                    // never an unreturned reservation or a previous attempt.
+                    // A host loop already counted its preceding reply calls.
+                    // Replace that contribution using the actual receipts,
+                    // including superseded replies from this attempt only.
+                    if let steps = policy.plan.ordinaryToolStep {
+                        finalTrace.calls -= steps
+                        finalTrace.inputTokens = state.context.calls.values.lazy.filter {
+                            $0.taskID == policy.claim.run.id && $0.attemptID == policy.claim.owner.attemptID &&
+                                $0.purpose == .lookup && $0.receivedAt != nil
+                        }.reduce(0) { $0 + ($1.inputTokens ?? 0) }
+                    }
                     for (id, call) in state.context.calls where id != result.id &&
                         call.taskID == policy.claim.run.id && call.attemptID == policy.claim.owner.attemptID &&
                         call.purpose == .reply && call.modelID == policy.model.id && call.receivedAt != nil {
@@ -303,9 +325,9 @@ actor AgentRuntime {
     private func fail(_ error: any Error) async -> WorkStatus {
         let status: WorkStatus
         let message: String
-        if error is SteeringLimit {
-            status = .failed
-            message = "The reply limit was reached. Check completed actions before sending any remaining work as a new message."
+        if error is ExecutionBudgetExceeded {
+            status = .waiting
+            message = ExecutionBudgetExceeded.notice
         } else if error is ProjectIO || error is UnconfirmedEffect {
             status = .waiting
             message = "The operation cannot be confirmed. Check the host before starting a new request."
@@ -328,7 +350,7 @@ actor AgentRuntime {
         let invalid = error is CheckpointError
         do {
             let openedPair: Bool
-            if await gateway.store.snapshot().context.requests[claim.run.id]?.hasReviewedTeamInput == true {
+            if await gateway.store.snapshot().context.requests[claim.run.id]?.requiresFreshTeamReview == true {
                 openedPair = try await gateway.store.inspect { _, tx in
                     try TaskLedger(tx).summary(self.claim.run.id)?.subagentAttempt != nil
                 }

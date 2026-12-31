@@ -33,7 +33,7 @@ struct DocumentAnalysisTests {
 
     enum Scenario: CaseIterable {
         case swappedLines, disconnectBeforeSecond, disconnectBeforeReply
-        case complete, local, partial, timeout, cancel, revoke, retry, exhausted, ordinary
+        case complete, local, partial, timeout, cancel, revoke, retry, retryAfterReplyFailure, ordinary
         case failedProvider, cancelSecond, solo, triple
         case localDirect, localSpoof, localSiblingLine, localUnrelated, localChanged, localCancel, localLimit
         case localWindow, localEmpty, localRevokeReply, localPreflight, localAttachment, localTruncated
@@ -181,7 +181,7 @@ struct DocumentAnalysisTests {
                 _ = try await service.cancelTask(claim.run.id, deviceID: viewer)
             }
             if n == 2 && scenario == .timeout { throw LookupTimedOut() }
-            if n == 3 && scenario == .exhausted { throw ModelExecutionError.unavailable }
+            if n == 3 && scenario == .retryAfterReplyFailure { throw ModelExecutionError.unavailable }
             if n == 2 && scenario == .partial { throw ModelExecutionError.unexpectedResponse }
             var text = scenario == .ordinary && n == 1 ? #"{"action":"answer"}"# : "Final synthesis"
             if wire.contains("read-only document analyst") {
@@ -292,16 +292,24 @@ struct DocumentAnalysisTests {
             await AgentRuntime(owner, gateway: gateway, notifications: notifications, registry: audit.registry, useLoop: true).run()
         }
         let first = await run(claim)
-        if scenario == .exhausted {
+        if scenario == .retryAfterReplyFailure {
             #expect(first == .waiting)
             let waiting = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
+            let previous = try #require(waiting.summary?.workers)
+            #expect(previous.map(\.stage) == [.completed, .completed])
             _ = try await service.resumeTask(claim.run.id, after: waiting.summary?.sequence, deviceID: viewer)
             let retry = try #require(try await service.store.claimQueuedReply())
-            #expect(await run(retry) == .waiting)
-            #expect(bodies.withLock { $0.count } == 3)
-            let blocked = try await service.taskProgress(claim.run.id, after: 0, deviceID: viewer)
-            #expect(blocked.summary?.reason == .approvalChanged && blocked.summary?.workers == nil)
-            return
+            #expect(retry.owner.attemptID != claim.owner.attemptID)
+            #expect(await run(retry) == .completed)
+            let current = await service.store.snapshot()
+            let calls = current.context.calls.values.filter { $0.taskID == claim.run.id }
+            for owner in [claim.owner, retry.owner] {
+                let attempt = calls.filter { $0.attemptID == owner.attemptID }
+                #expect(attempt.filter { $0.purpose == .lookup && $0.receivedAt != nil }.count == 2)
+                #expect(attempt.filter { $0.purpose == .reply && $0.dispatchedAt != nil }.count == 1)
+            }
+            #expect(current.context.traces[claim.run.id]?.calls == 3)
+            #expect(current.context.traces[claim.run.id]?.inputTokens == 60)
         }
         if scenario == .retry {
             #expect(first == .cancelled)
@@ -494,7 +502,7 @@ struct DocumentAnalysisTests {
             else { #expect(summary.status == .waiting && summary.reason == .approvalChanged) }
             return
         }
-        let offset = scenario == .retry ? 1 : 0
+        let offset = scenario == .retry ? 1 : scenario == .retryAfterReplyFailure ? 3 : 0
         // The previous attempt has a receipt but did not contribute to this answer.
         if scenario == .retry {
             #expect(result.app.metrics.inputTokens == 80)
@@ -511,13 +519,13 @@ struct DocumentAnalysisTests {
             #expect(sent[offset+2].contains(key + " line 1") == located)
         }
         #expect(!sent[offset+2].contains("PrivateNote"))
-        #expect(result.consumedLookups(for: claim.run.id) == 2 + offset)
+        #expect(result.consumedLookups(for: claim.run.id) == (scenario == .retryAfterReplyFailure ? 4 : 2 + offset))
         let second: AnalysisWorkerProgress.Stage = scenario == .partial ? .failed : scenario == .timeout ? .timedOut : .completed
         #expect(workers.map(\.stage) == [.completed, second])
         #expect(workers.allSatisfy { $0.started != nil && $0.ended != nil })
         #expect(result.app.chats.first?.messages.last?.text == "Final synthesis")
         #expect(Set(audit.opened) == Set(documents.prefix(2)))
-        if scenario == .retry {
+        if scenario == .retry || scenario == .retryAfterReplyFailure {
             let old = try #require(page.events.first(where: { $0.status == .waiting })?.workers)
             #expect(Set(old.map(\.id)).isDisjoint(with: workers.map(\.id)))
             #expect(!sent[offset+2].contains("PrivateNote1"))

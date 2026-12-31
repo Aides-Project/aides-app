@@ -42,6 +42,7 @@ extension ServerState {
             guard call.format == 2, let workspaceID, let review = call.operationReview,
                   try review.valid(id: id, workspace: workspaceID, call: call),
                   operations[call.attemptID, default: []].insert(review.operationID).inserted,
+                  context.requests[call.taskID]?.recordsContinuedPlanning == true ||
                   totals[call.taskID, default: 0] < OperationLimits.reviews else {
                 throw StorageError("Invalid operation review receipt.")
             }
@@ -55,11 +56,10 @@ extension ServerState {
     mutating func reserveOperationReview(_ id: UUID, owner: ClaimedReply, model: UUID,
                                          binding: OperationReviewCall) throws {
         let spent = context.calls.values.lazy.filter { $0.taskID == owner.run.id && $0.operationReview != nil }
-        guard spent.count < OperationLimits.reviews,
+        guard context.requests[owner.run.id]?.permitsContinuedPlanning == true || spent.count < OperationLimits.reviews,
               !spent.contains(where: { $0.attemptID == owner.owner.attemptID &&
                   $0.operationReview?.operationID == binding.operationID }) else { throw OperationReviewError.quota }
-        try reserveCall(id, for: owner, purpose: .review, modelID: model)
-        context.calls[id]?.bindReview(binding)
+        try reserveCall(id, for: owner, purpose: .review, modelID: model, operationReview: binding)
         context.calls[id]?.dispatchedAt = .now
     }
 }

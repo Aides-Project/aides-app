@@ -29,6 +29,10 @@ struct VerifiedEvidence: Codable, Sendable {
         // The legacy key also binds exact ID and order predicates to this
         // request. Old broad results cannot satisfy a narrowed request.
         var titleRestriction: String?
+        // A byte position in a verified original, never an attempt's cursor or handle.
+        var workspaceStart: Int?
+        // Issued only for an exact checked list page in a continuing team.
+        var nextTeamOffset: Int?
 
         /// The two requests have distinct receipt identities. Both prove a
         /// plain prefix; a predicate, projection or sort cannot stand in for it.
@@ -149,33 +153,51 @@ struct VerifiedEvidence: Codable, Sendable {
     private let digest: String
 
     init(_ request: ContextRequest, consulted: Set<SourceUse>, operations: [Read]) throws {
-        record = Record(version: 1, task: request.taskID, origin: request.origin,
+        record = Record(version: request.permitsContinuedPlanning ? 2 : 1, task: request.taskID, origin: request.origin,
                         ceiling: try TaskBasis.fingerprint(request.basis),
                         dependencies: try consulted.map(Dependency.init), operations: operations)
         digest = try TaskBasis.fingerprint(record)
-        try checkWorkspace(for: request)
+        try checkReads(for: request)
     }
 
     func checked(for request: ContextRequest) throws -> Record {
-        guard record.version == 1, record.task == request.taskID, record.origin == request.origin,
+        guard record.version == (request.permitsContinuedPlanning ? 2 : 1),
+              record.task == request.taskID, record.origin == request.origin,
               record.ceiling == (try TaskBasis.fingerprint(request.basis)),
-              digest == (try TaskBasis.fingerprint(record)), record.dependencies.count <= 256,
-              record.operations.count <= 18, Set(record.operations.map(\.fingerprint)).count == record.operations.count,
-              record.operations.allSatisfy({ $0.points.count <= 8 }) else { throw CheckpointError() }
-        try checkWorkspace(for: request)
+              digest == (try TaskBasis.fingerprint(record)) else { throw CheckpointError() }
+        try checkReads(for: request)
         return record
     }
 
     /// Reopening a point must never add a workspace dependency that was
     /// absent from the original read set, even on a legacy checkpoint.
-    private func checkWorkspace(for request: ContextRequest) throws {
+    private func checkReads(for request: ContextRequest) throws {
+        // Keep the complete dependency set, including sources no longer
+        // visible in a shortened prompt. Only old pins have a lifetime cap.
+        guard record.version == 2 || (record.dependencies.count <= 256 && record.operations.count <= 18)
+        else { throw CheckpointError() }
         var sources = Set<WorkspaceSource>()
         for dependency in record.dependencies {
             guard case let .workspace(source) = dependency else { continue }
             guard request.basis?.workspaceRead != nil, source.workspace == request.scope.workspaceID,
                   !source.signature.isEmpty, sources.insert(source).inserted else { throw CheckpointError() }
         }
+        var fingerprints = Set<String>()
         for read in record.operations {
+            guard read.points.count <= 8, fingerprints.insert(read.fingerprint).inserted else { throw CheckpointError() }
+            if let next = read.nextTeamOffset {
+                guard record.version == 2, request.continuingTeam, read.operation == .read_operation,
+                      read.outcome == .hit, read.points.count == 1, (1..<RecordRestriction.maximumRows).contains(next)
+                else { throw CheckpointError() }
+            }
+            if let offset = read.workspaceStart {
+                guard record.version == 2, offset >= 0, read.operation == .read_workspace,
+                      read.outcome == .expanded || read.outcome == .partial,
+                      let target = read.target, target.workspaceSource != nil,
+                      read.points.count == 1, read.points.first?.location == target,
+                      try Read.key(Lookup(op: .read_workspace, handle: nil, query: nil, filter: nil, offset: offset),
+                                   target: target) == read.fingerprint else { throw CheckpointError() }
+            }
             for location in [read.target].compactMap({ $0 }) + read.points.map(\.location) {
                 guard let source = location.workspaceSource else { continue }
                 guard location == source.location, sources.contains(source) else { throw CheckpointError() }

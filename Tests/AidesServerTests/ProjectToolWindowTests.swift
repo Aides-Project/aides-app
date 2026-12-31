@@ -30,6 +30,16 @@ struct ProjectToolWindowTests {
         let read = #"{"offer":"\#(nonce)","read":[{"ref":"F1","offset":"69999"}]}"#
         let offsets = try #require(try initial.request(read, offer: offer))
         let tail = ProjectToolWindow(width: 256, offsets: offsets)
+        // A return to the first window after new evidence is legitimate.
+        // Cycling to the same bytes without further progress is not.
+        var progress = ProjectToolWindow.Progress()
+        try progress.observe(initial, offer: offer, sequence: 0)
+        try progress.observe(tail, offer: offer, sequence: 0)
+        try progress.observe(initial, offer: offer, sequence: 0)
+        #expect(throws: ProjectToolProposal.Invalid.self) {
+            try progress.observe(tail, offer: offer, sequence: 0)
+        }
+        try progress.observe(tail, offer: offer, sequence: 1)
         for window in [initial, tail] {
             let excerpt = try #require(try window.excerpt(file))
             #expect(Data(content.utf8)[excerpt.range] == Data(excerpt.text.utf8))

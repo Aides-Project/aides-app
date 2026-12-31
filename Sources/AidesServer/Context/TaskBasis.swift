@@ -81,10 +81,11 @@ struct TaskBasis: Codable, Sendable {
     var agentVersion: Int?
     // Only new, interactive, ordinary admissions create these pins. Neither
     // an older selection nor the mere presence of a connector is a grant.
+    static let continuousTools = 2
     var ordinaryToolsVersion: Int?
     var hostToolOffer: AgentToolOffer?
     var defaultTools: Bool {
-        selectionPolicy == AppState.currentInputPolicy && ordinaryToolsVersion == 1 && agentVersion == 1
+        selectionPolicy == AppState.currentInputPolicy && ordinaryToolsVersion == Self.continuousTools && agentVersion == 1
     }
     // Absent on previously admitted tasks, even if their lookup flag was on.
     var subagentVersion: Int?
@@ -337,7 +338,7 @@ extension ContextRequest {
             basis?.displayWidgetStamp = stamp
         }
         if ordinary {
-            basis?.ordinaryToolsVersion = 1
+            basis?.ordinaryToolsVersion = TaskBasis.continuousTools
             let offer = state.agentToolOffer(for: deviceID)
             basis?.hostToolOffer = offer
         }
@@ -361,7 +362,8 @@ extension ContextRequest {
             let read = try WorkspaceReadBasis(in: state, scope: scope, local: local,
                 cloudLookup: work.approvedCloud && discover, recall: !recall.excludesHistory,
                 selectedKinds: discover ? nil : Set(sources.map(\.kind)),
-                selectedSources: sources, automaticDocuments: discover || sources.contains(where: { $0.kind == .document }))
+                selectedSources: sources, automaticDocuments: discover || sources.contains(where: { $0.kind == .document }),
+                activeRequest: self)
             basis?.workspaceRead = read
         }
         for source in selection?.workspaceSources ?? [] {
@@ -384,6 +386,7 @@ extension ContextRequest {
     }
 
     func validateFormat() throws {
+        try validateExecutionTokenLimit()
         try checkChatBrowseFormat()
         try checkAgentToolFormat()
         try validateSubagentGrant()
@@ -466,7 +469,8 @@ extension ContextRequest {
                 throw StorageError("Invalid device scope.")
             }
         }
-        guard (0...LookupLimits.callsPerRun).contains(lookupCount ?? 0) else {
+        let charged = lookupCount ?? 0
+        guard charged >= 0, charged <= LookupLimits.callsPerRun || recordsContinuedPlanning else {
             throw StorageError("Invalid lookup count.")
         }
         if let projectWork {
@@ -475,7 +479,7 @@ extension ContextRequest {
         } else if basisVersion == 2 { throw CheckpointError() }
         switch (basisVersion, basis) {
         case (nil, nil): return // The old format has no task-specific source ceiling.
-        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?), (8, let basis?), (9, let basis?), (10, let basis?), (11, let basis?), (12, let basis?), (13, let basis?):
+        case (1, let basis?), (2, let basis?), (3, let basis?), (4, let basis?), (5, let basis?), (6, let basis?), (7, let basis?), (8, let basis?), (9, let basis?), (10, let basis?), (11, let basis?), (12, let basis?), (13, let basis?), (14, let basis?):
             guard basis.target.id == modelID, basis.reviewer?.id == reviewModelID,
                   basis.target.window == contextLength, basis.automaticEpochs.count == scope.path.count,
                   basis.selectionDigest == (try TaskBasis.fingerprint(selection)),

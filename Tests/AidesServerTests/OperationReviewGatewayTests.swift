@@ -18,7 +18,8 @@ struct OperationReviewGatewayTests {
         let claim: ClaimedReply
         let counters = Counts()
 
-        init(root: URL, output: String = OperationReviewGatewayTests.allow, switchDuringCall: Bool = false) async throws {
+        init(root: URL, output: String = OperationReviewGatewayTests.allow, switchDuringCall: Bool = false,
+             tokenLimit: Int? = nil) async throws {
             let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
             let service = try await AidesService(host: host)
             let device = try await service.pair(code: host.createInvite(), name: "Testing").deviceID
@@ -35,9 +36,16 @@ struct OperationReviewGatewayTests {
             }
             let warmed = try await library.apply(choice, revision: 1)
             try #require(warmed == .ready)
+            var selection: TurnSelection?
+            if let tokenLimit {
+                let state = await service.store.snapshot()
+                selection = TurnSelection(revision: state.contextRevision ?? 0)
+                selection?.modelID = main.id
+                selection?.executionTokenLimit = tokenLimit
+            }
             let message = NewMessage(text: "Create Reports/a.md. Never overwrite it.", modelID: main.id, approveCloud: false,
                 cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
-                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil)
+                toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selection)
             _ = try await service.message(in: chat.id, input: message, deviceID: device)
             claim = try #require(try await service.store.claimQueuedReply())
             let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
@@ -98,11 +106,28 @@ struct OperationReviewGatewayTests {
     @Test func malformedRepliesStillConsumeTheRunBudget() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let test = try await Fixture(root: root, output: "allow")
+        // The sixth handoff just fits after five 122+17 token receipts.
+        let window = OperationReviewRules.inputTokens + OperationReviewRules.outputTokens
+        let test = try await Fixture(root: root, output: "allow", tokenLimit: window + 5 * (122 + 17))
         for _ in 0..<6 { #expect(try await test.run().reason == .malformed) }
-        #expect(try await test.run().reason == .quota)
+        await #expect(throws: ExecutionBudgetExceeded.self) { try await test.run() }
         #expect(test.counters.calls.withLock { $0.count } == 6)
-        #expect(await test.gateway.store.snapshot().app.metrics.requests == 6)
+        let state = await test.gateway.store.snapshot()
+        #expect(state.app.metrics.requests == 6 && state.context.calls.count == 6)
+        #expect(state.context.calls.values.allSatisfy { $0.executionTokenReservation == window && $0.receivedAt != nil })
+    }
+
+    @Test func repeatedMalformedReviewsNeverBecomePermissionWithoutALimit() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root, output: "allow")
+        let count = OperationReviewRules.callsPerRun + 2
+        for _ in 0..<count {
+            let result = try await test.run()
+            #expect(result.decision == .ask && result.reason == .malformed)
+        }
+        #expect(test.counters.calls.withLock { $0.count } == count)
+        #expect(await test.gateway.store.snapshot().app.metrics.requests == count)
     }
 
     @Test func selectionChangedDuringInferenceCannotCommitAnAllow() async throws {

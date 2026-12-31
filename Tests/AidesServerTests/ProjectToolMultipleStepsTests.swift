@@ -89,6 +89,22 @@ struct ProjectToolMultipleStepsTests {
                                       registry: .init(workspace: service.host.directory), useLoop: true).run()
         }
 
+        // On failure, report only the authorized receipt state, never script output or paths.
+        func checkDiagnostic(_ status: WorkStatus) async -> String {
+            guard status != .completed else { return "" }
+            guard let plan = try? await f.service.operationDetails(task, device: f.owner, summaryOnly: true).plan,
+                  let check = plan.steps.first(where: { $0.action == .validate }) else {
+                return "No check plan available"
+            }
+            let phase = plan.steps.map { "\($0.action.rawValue)=\($0.status?.rawValue ?? "absent")" }
+                .joined(separator: ", ")
+            let request = CommandDisplayRequest(chatID: f.chat.id, operationID: check.id, purpose: .summary)
+            guard let row = try? await f.service.commandDisplays(task, request: request, device: f.owner).first else {
+                return "\(phase), no check summary available"
+            }
+            return "\(phase), \(row.outcome.rawValue) after \(row.milliseconds) ms, exit=\(String(describing: row.exitCode))"
+        }
+
         func batches() throws -> [ProjectEditBatch] {
             let result = try ProjectEditJournal.access(directory: f.service.host.directory,
                 workspace: claim.owner.workspaceID, create: false) { journal in
@@ -391,32 +407,36 @@ extension ProjectToolMultipleStepsTests {
         try #require(turn.claim.run.operationSeal != nil)
         let note = "Give a brief summary of what succeeded."
         let later = "Use the final result in a short heading."
-        let refused = "Also mention the full file path."
+        let finalNote = "Also mention whether the check passed."
         let result = await turn.run(reply:{ request in
             let body = try request.context.reviewableText()
-            #expect(!body.contains(later) && !body.contains(refused))
+            #expect(!body.contains(later))
             if !body.contains(note) {
                 try await f.sendFollowUp(to:turn.claim,mode:.steer,note)
                 try await f.sendFollowUp(to:turn.claim,mode:.queue,later)
                 return "Obsolete draft"
             }
-            try await f.expectFinalSlotConflict(turn.claim,refused)
+            if !body.contains(finalNote) {
+                try await f.sendFollowUp(to:turn.claim,mode:.steer,finalNote)
+                return "Another obsolete draft"
+            }
             return "Updated one digit and verified the change."
         }) { request in
             try Self.proposal(request,edits:[("one","1")])
         }
-        try #require(result == .completed)
+        let diagnostic = await turn.checkDiagnostic(result)
+        try #require(result == .completed, "\(diagnostic)")
         let final = await f.service.store.snapshot()
         let items = final.chatState(for:f.peer).chatFollowUps
-        #expect(items.map(\.text) == [note,later])
-        #expect(items.map(\.status) == [.applied,.queued])
+        #expect(items.map(\.text) == [note,later,finalNote])
+        #expect(items.map(\.status) == [.applied,.queued,.applied])
         #expect(final.app.chats.first?.messages.first { $0.id == turn.task }?.text == "Updated one digit and verified the change.")
         let commands = try await f.service.operationDetails(turn.task,device:f.owner)
         #expect(commands.entries.filter { $0.action == .validate }.compactMap(\.exitCode) == [0])
         #expect(try turn.batches().flatMap { $0.receipts.values }.count == 1)
         #expect(try Data(contentsOf:turn.file) == Self.bytes("1 two three"))
         let next = try #require(try await f.service.store.claimQueuedReply())
-        #expect(next.run.id == items.last?.queuedTaskID)
+        #expect(next.run.id == items.first { $0.mode == .queue }?.queuedTaskID)
         _ = try await f.service.cancelTask(next.run.id,deviceID:f.owner)
     }
 
@@ -442,7 +462,8 @@ extension ProjectToolMultipleStepsTests {
             #expect(!request.context.applicationInstructions.contains("Project check failed"))
             return try Self.proposal(request, edits: [("one", "1")])
         }
-        try #require(status == .completed)
+        let diagnostic = await turn.checkDiagnostic(status)
+        try #require(status == .completed, "\(diagnostic)")
         if scenario == "revoked" { try await Self.revoke(f) }
         let state = await f.service.store.snapshot()
         let operations = try await f.service.operationDetails(turn.task, device: f.owner)
@@ -474,7 +495,8 @@ extension ProjectToolMultipleStepsTests {
             let whole = String(decoding: Self.bytes("1 two three").dropFirst(3), as: UTF8.self)
             return try Self.proposal(request, from: "1 two three", edits: [(whole, "replacement")])
         }
-        try #require(status == .completed)
+        let diagnostic = await turn.checkDiagnostic(status)
+        try #require(status == .completed, "\(diagnostic)")
         let store = f.service.store
         let pending = try await store.routedEditResult(turn.task, device: f.owner).summary
         let previous = try #require(pending.files.first { $0.status == .verified })

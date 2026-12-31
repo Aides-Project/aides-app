@@ -49,6 +49,9 @@ struct ContextRows: Sendable {
     var fileLocationTickets = FileLocationTickets()
     var copyApprovals = [UUID:FileCopyGrant]()
     var finalCoverage: (task: UUID, verified: Int, missing: Int)?
+    // A transient hint for projecting this transaction's child usage.
+    // The authoritative call and its stamps remain in the private ledger.
+    var teamCharge: UUID?
     var operationChange: (revision: Int, run: UUID, action: ProjectAction)?
     var checkpointFailure: UUID?
     var taskStorage = TaskStorageFence()
@@ -241,9 +244,39 @@ extension ServerState: WorkspaceRowDelta {
             throw StorageError("The protected task history is missing. The workspace was preserved.")
         }
         var consumed: [UUID: Int] = [:]
+        var reservations: [UUID: Int] = [:]
         try validateSubagentCalls()
-        for record in context.calls.values where record.purpose == .lookup && record.subagent == nil {
-            consumed[record.taskID, default: 0] += 1
+        for record in context.calls.values {
+            let request = context.requests[record.taskID]
+            if let request, request.selection?.executionTokenLimit != nil {
+                let window = try request.executionWindow(modelID: record.modelID, purpose: record.purpose,
+                                                          operationReview: record.operationReview != nil)
+                let input = record.inputTokens ?? 0
+                let output = record.outputTokens ?? 0
+                guard record.executionTokenReservation == window, input >= 0, output >= 0,
+                      input <= Int.max - output,
+                      record.receivedAt != nil || (record.inputTokens == nil && record.outputTokens == nil) else {
+                    throw StorageError("Missing or invalid task token reservation.")
+                }
+                reservations[record.taskID, default: 0] += 1
+            } else if record.executionTokenReservation != nil {
+                throw StorageError("Missing task token budget.")
+            }
+            if let digest = record.teamResultDigest {
+                guard record.purpose == .lookup, record.subagent?.id != nil, record.receivedAt != nil,
+                      context.requests[record.taskID]?.continuingTeam == true,
+                      OperationReviewRules.validDigest(digest) else {
+                    throw StorageError("Invalid delegated result receipt.")
+                }
+            }
+            if record.purpose == .lookup && record.subagent == nil {
+                consumed[record.taskID, default: 0] += 1
+            }
+        }
+        for request in context.requests.values where request.selection?.executionTokenLimit != nil {
+            guard (request.executionReservationCount ?? 0) == reservations[request.taskID, default: 0] else {
+                throw StorageError("Incomplete task token ledger.")
+            }
         }
         for (id, count) in consumed {
             guard let request = context.requests[id], count <= (request.lookupCount ?? 0) else {

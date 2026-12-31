@@ -343,7 +343,7 @@ public struct AppState: Codable, Sendable {
     package var supportsLocalSolo = false
     /// Only v3 advertises default tool discovery. Older queued inputs
     /// carry a different ceiling even when their visible text is identical.
-    package static let currentInputPolicy = 3
+    package static let currentInputPolicy = 4
     package var inputPolicyVersion: Int?
     package var supportsChatFollowUps = false
     package var chatFollowUps: [ChatFollowUp] = []

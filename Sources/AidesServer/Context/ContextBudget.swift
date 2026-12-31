@@ -5,13 +5,27 @@ import Foundation
 /// Soft shares apply only to optional inputs. A turn may borrow all unused space.
 /// MLX still measures the final rendered template, including images.
 struct ContextBudget {
+    /// Narrow fitting only, never the approved recipient or the price ledger.
+    /// Child planning tasks inherit this value for this exact model instance.
+    struct LocalCeiling: Sendable {
+        let id: UUID
+        let variant: String
+        let window: Int
+    }
+    @TaskLocal static var localCeiling: LocalCeiling?
+
     let limit: Int
     let local: Bool
     private let optionalLimit: Int
 
     init(model: ModelProfile, purpose: ContextPurpose, projectProposal: Bool = false) {
         local = model.kind.isLocal
-        let standard = purpose.inputLimit(contextLength: model.contextLength, local: local)
+        var length = model.contextLength
+        if model.kind == .mlx, length == nil, let ceiling = Self.localCeiling,
+           ceiling.id == model.id, ceiling.variant == model.model {
+            length = min(65_536, ceiling.window)
+        }
+        let standard = purpose.inputLimit(contextLength: length, local: local)
         guard model.kind == .chatGPT, model.hasCredential, model.connectionID != nil,
               model.endpoint == ChatGPTPlan.resource, let confirmed = model.contextLength else {
             limit = standard
@@ -51,6 +65,7 @@ struct ContextBudget {
 
     func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int],
              evidence: Set<String> = [], messages: Set<UUID> = [], lowerPriority: Set<UUID> = [],
+             readOrder: [String: Int] = [:],
              comparisonSources: [String: Set<SourceUse>] = [:]) throws -> ModelContext {
         let required = blocks.filter { scores[$0.citation] == nil }
         let fixed = ModelContext(applicationInstructions: input.applicationInstructions, preference: input.preference,
@@ -67,7 +82,10 @@ struct ContextBudget {
         var keep = Set<String>()
         var overflow = [(ContextBlock, Int)]()
         let optional = blocks.filter { scores[$0.citation] != nil }.sorted {
-            (scores[$0.citation] ?? 0) > (scores[$1.citation] ?? 0)
+            let left = readOrder[$0.citation] ?? 0
+            let right = readOrder[$1.citation] ?? 0
+            if left != right { return left > right }
+            return (scores[$0.citation] ?? 0) > (scores[$1.citation] ?? 0)
         }
         var priority = evidence
         if local, !comparisonSources.isEmpty, priority.isEmpty, messages.isEmpty, lowerPriority.isEmpty {
@@ -76,6 +94,15 @@ struct ContextBudget {
             if !sides.isEmpty, accommodates(fixed.including(required + sides, localOnly: true, removalOrder: [])) {
                 priority.formUnion(sides.map(\.citation))
             }
+        }
+        // A new page can exceed its soft share. When several readings
+        // compete, keep its leading block ahead of older optional material
+        // if it fits on its own beside all mandatory originals.
+        if priority.isEmpty, messages.isEmpty, lowerPriority.isEmpty,
+           let newest = optional.first, let rank = readOrder[newest.citation],
+           readOrder.values.contains(where: { $0 < rank }),
+           accommodates(fixed.including(required + [newest], localOnly: local, removalOrder: [])) {
+            priority.insert(newest.citation)
         }
         for block in optional {
             let bucket: Bucket = switch block.kind {

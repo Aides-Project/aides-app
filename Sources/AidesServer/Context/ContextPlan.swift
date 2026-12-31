@@ -41,6 +41,11 @@ struct ContextRequest: Codable, Sendable {
     let cutoff: Int
     var selection: TurnSelection?
     var lookupCount: Int?
+    // Private count of all handoffs under an explicit task budget. A lost
+    // pending row must not refund a reservation after a restart.
+    var executionReservationCount: Int?
+    // Projection only. A missing count cannot prove an empty worker ledger.
+    var teamCallCount: Int?
     // A reviewed external action is never resumable. Persist only the
     // attempt marker, never the command, input or external request.
     var hostActionAttempt: UUID?
@@ -81,7 +86,7 @@ struct ContextRequest: Codable, Sendable {
         if homeResearch?.subagents != nil { return 6 }
         if let homeResearch { return homeResearch.sourceEpoch == nil ? 3 : 4 }
         if let delivery = selection?.delivery { return delivery.separateChecks ? 9 : 8 }
-        if selection?.sharedSubagentInput != nil { return 11 }
+        if let shared = selection?.sharedSubagentInput { return shared.continuing ? 14 : 11 }
         if selection?.subagents == true { return 5 }
         return projectWork == nil ? 1 : 2
     }
@@ -114,6 +119,60 @@ struct ContextPlan: Sendable {
     var trace: ContextTrace
     private(set) var dependencies: PlanDependencies
     private(set) var ordinaryToolStep: Int?
+
+    /// This optional snapshot helps the selected model decide whether another
+    /// request is worth its cost. Authorization is checked atomically later.
+    /// Never remove an approved source or quote to make room for the meter.
+    func metered(_ usage: ExecutionTokenUsage, model: ModelProfile, previous: HostActionRecord?) throws -> Self {
+        guard usage.calls > 0 || usage.limit != nil else { return self }
+        let budget = ContextBudget(model: model, purpose: purpose)
+        let cost = ContextPurpose.estimatedCost(try input.reviewableText()) +
+            input.history.count * 16 + input.images.count * 1024
+        let allowance = usage.remaining.map {
+            " Before this call: \($0) tokens left after reservations. Each further call needs a free window (this one: \(usage.window))."
+        } ?? ""
+        let totals = "Task usage before this call: \(usage.calls) sent, \(usage.inputTokens) input + \(usage.outputTokens) output tokens reported, \(usage.pendingCalls) costs unknown." + allowance
+        let prior = previous.map { receipt in
+            let exit = receipt.exitCode.map { " Exit code: \($0)." } ?? ""
+            return " Earlier attempt, last approved host action: \(receipt.action.rawValue), \(receipt.status.rawValue).\(exit) Its output and session are unavailable. Do not infer success or replay prior effects."
+        } ?? ""
+        let direction = prior + " Respect the user's budget. Continue only for useful new evidence, otherwise answer or explain gaps."
+        let marker = " Approximate input space left in this frame: "
+        let overhead = ContextPurpose.estimatedCost(totals + marker + "000000000 tokens." + direction)
+        let available = max(0, budget.limit - cost - overhead)
+        let text = totals + marker + "\(available) tokens." + direction
+        let candidate: ModelContext
+        if let full = try? input.appendingInstructions(text), budget.accommodates(full) {
+            candidate = full
+        } else if previous != nil {
+            // Optional usage hints may give way to evidence. A resumed
+            // attempt must never look like a fresh, not-yet-executed task.
+            let receipt = try input.appendingInstructions(prior)
+            guard budget.accommodates(receipt) else { throw ModelExecutionError.inputLimit }
+            candidate = receipt
+        } else { return self }
+        var result = self
+        result.input = candidate
+        result.trace.estimatedBytes = try candidate.reviewableText().utf8.count
+        return result
+    }
+
+    /// Only host receipts already visible to this same recipient and attempt
+    /// can return to planning. Keep the catalog and original question intact.
+    func includingFeedback(_ receipts: [ContextBlock], model: ModelProfile) throws -> Self {
+        guard !receipts.isEmpty else { return self }
+        guard purpose == .lookup else { throw ObsoleteAttempt() }
+        let budget = ContextBudget(model: model, purpose: purpose)
+        var result = self
+        // Prefer the latest complete receipts. Never send partial JSON.
+        for start in receipts.indices.reversed() {
+            let candidate = input.including(input.blocks + receipts[start...], localOnly: input.localOnly, removalOrder: [])
+            guard budget.accommodates(candidate) else { break }
+            result.input = candidate
+        }
+        result.trace.estimatedBytes = try result.input.reviewableText().utf8.count
+        return result
+    }
 
     func withHostTools(_ context: ModelContext, step: Int, inputTokens: Int) throws -> Self {
         guard purpose == .reply, ordinaryToolStep == nil, context.blocks.count == input.blocks.count + step,

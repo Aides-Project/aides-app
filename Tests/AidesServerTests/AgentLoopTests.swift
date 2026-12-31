@@ -20,7 +20,7 @@ struct AgentLoopTests {
         #expect(decide([UUID()]) == .wait)
     }
 
-    @Test func timeAndQuotaAreIndependentOfSavedProgress() throws {
+    @Test func aLiveDeadlineAndProgressSurviveTheOldCounters() throws {
         let start = ContinuousClock.now
         let end = start + .seconds(35)
         var loop = AgentLoop()
@@ -30,15 +30,15 @@ struct AgentLoopTests {
         #expect(next(0) == .lookup(until: start + .seconds(12)))
         #expect(next(32, calls: 2, reads: 5) == .lookup(until: end))
         #expect(next(35) == .answer)
-        #expect(next(0, calls: 3) == .answer)
-        #expect(next(0, reads: 6) == .answer)
+        #expect(next(0, calls: 3) == .lookup(until: start + .seconds(12)))
+        #expect(next(0, reads: 6) == .lookup(until: start + .seconds(12)))
         #expect(loop.next(eligible: false, consumed: 0, reads: 0, now: start, deadline: end) == .answer)
         let partial = BatchObservation(answer: false, duplicateOnly: false, gained: true,
                                        adjusted: false, verified: 1, missing: 1)
         let phase = loop.observe(partial)
         #expect(phase == .gap)
         loop = try AppJSON.decoder().decode(AgentLoop.self, from: AppJSON.encoder().encode(loop))
-        #expect(next(2, calls: 3) == .answer)
+        #expect(next(2, calls: 3, reads: 6) == .lookup(until: start + .seconds(14)))
         let adjusted = loop.observe(.init(answer: false, duplicateOnly: false, gained: true,
                                           adjusted: true, verified: 2, missing: 0))
         #expect(adjusted == .adjusted)
@@ -56,7 +56,8 @@ struct AgentLoopTests {
         let now = ContinuousClock.now
         #expect(loop.next(eligible: true, consumed: 2, reads: 2, now: now, deadline: now + .seconds(1)) ==
                 .lookup(until: now + .seconds(1)))
-        #expect(loop.next(eligible: true, consumed: 3, reads: 2, now: now, deadline: now + .seconds(1)) == .answer)
+        #expect(loop.next(eligible: true, consumed: 3, reads: 2, now: now, deadline: now + .seconds(1)) ==
+                .lookup(until: now + .seconds(1)))
         _ = loop.observe(.init(answer: true, duplicateOnly: false, gained: false,
                                adjusted: false, verified: 1, missing: 0, openDiscovery: true))
         #expect(loop.finished)

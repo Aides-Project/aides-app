@@ -12,6 +12,32 @@ struct ProjectToolWindow: Sendable {
         let text: String
     }
 
+    /// Bound to a single offer. Compare actual UTF-8 windows, since distinct
+    /// offsets (or a literal search) can resolve to the very same fragment.
+    /// New bytes or a steering update permit a return to an earlier window.
+    struct Progress {
+        private var sequence: Int?
+        private var covered = [String: IndexSet]()
+        private var views = Set<[String: Range<Int>]>()
+
+        mutating func observe(_ window: ProjectToolWindow, offer: ProjectToolOffer, sequence: Int) throws {
+            var ranges = [String: Range<Int>]()
+            for file in offer.files {
+                guard let range = try window.excerpt(file)?.range else { continue }
+                ranges[file.reference] = range
+                if covered[file.reference]?.contains(integersIn: range) != true {
+                    covered[file.reference, default: IndexSet()].insert(integersIn: range)
+                    views.removeAll(keepingCapacity: true)
+                }
+            }
+            if self.sequence != sequence {
+                self.sequence = sequence
+                views.removeAll(keepingCapacity: true)
+            }
+            guard views.insert(ranges).inserted else { throw ProjectToolProposal.Invalid() }
+        }
+    }
+
     func excerpt(_ file: ProjectToolOffer.File) throws -> Excerpt? {
         guard let original = file.original, original.utf8.count > width else { return nil }
         let bytes = Data(original.utf8)

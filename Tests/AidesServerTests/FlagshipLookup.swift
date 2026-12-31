@@ -255,7 +255,8 @@ enum Flagship {
                 }
                 guard !state.report.interrupted, calls.count == 1, let (id,call) = calls.first,
                       [.lookup,.reply].contains(call.purpose), state.answer == nil,
-                      state.report.steps.count <= LookupLimits.callsPerRun else { throw Failure.dispatch }
+                      state.report.steps.count == state.dispatched.count,
+                      state.report.steps.last?.purpose != ContextPurpose.reply.rawValue else { throw Failure.dispatch }
                 state.dispatched.insert(id)
                 state.report.steps.append(Step(purpose:call.purpose.rawValue,
                     guidance:frame.blocks.contains { $0.text.contains(marker) },

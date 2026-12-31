@@ -89,6 +89,10 @@ package enum AreaChange: Codable, Equatable, Sendable {
 
 public struct TurnSelection: Codable, Sendable {
     public var revision: Int
+    /// Optional per-task allowance for a v4 ordinary or continuing team turn.
+    /// Reserve a complete model window before dispatch, then settle known usage.
+    /// A missing value preserves the encoded selection and has no token ceiling.
+    package var executionTokenLimit: Int?
     public var skill: UUID?
     public var reference: UUID?
     public var workspaceSources: [WorkspaceSource]?

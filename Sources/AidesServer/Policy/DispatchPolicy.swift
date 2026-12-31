@@ -15,7 +15,7 @@ struct ApprovalExpired: LocalizedError {
 struct DispatchPolicy: Sendable {
     let claim: ClaimedReply
     let model: ModelProfile
-    let plan: ContextPlan
+    private(set) var plan: ContextPlan
     let registry: ComponentRegistry
     var agentToolStep: Int?
     var documentJob: DocumentReview.Job?
@@ -26,6 +26,14 @@ struct DispatchPolicy: Sendable {
     var checkSyntheticWalk: (@Sendable (ServerState) throws -> Void)?
     #endif
     var lookupDeadline: ContinuousClock.Instant?
+    private(set) var localLookupWatch: LocalLookupWatch?
+
+    mutating func timeLookup(until deadline: ContinuousClock.Instant, clock: LookupClock, continuing: Bool) {
+        self.clock = clock
+        lookupDeadline = deadline
+        localLookupWatch = continuing && model.kind == .mlx && plan.purpose == .lookup
+            ? LocalLookupWatch(clock: clock) : nil
+    }
     var clock = LookupClock()
     var subagent: SubagentDispatch?
     var comparison: HomeComparisonStep?
@@ -33,8 +41,26 @@ struct DispatchPolicy: Sendable {
     // every authorization check. The planner cannot supply replacement text.
     var subagentSource: String?
 
+    func metered(in state: ServerState) throws -> Self {
+        guard let pin = state.context.requests[claim.owner.taskID],
+              pin.basis?.defaultTools == true || pin.continuingTeam,
+              plan.purpose == .lookup || agentToolStep != nil || pin.selection?.executionTokenLimit != nil else { return self }
+        let usage = try state.executionTokenUsage(for: pin.taskID, modelID: model.id, purpose: plan.purpose)
+        guard usage.fits else { throw ExecutionBudgetExceeded() }
+        if usage.limit != nil { _ = try claim.reserveFinalAnswer(in: state, for: model) }
+        var result = self
+        let previous: HostActionRecord? = claim.run.hostReview.flatMap { action in
+            guard pin.basis?.defaultTools == true, action.attempt != claim.owner.attemptID,
+                  action.status == .returned || action.status == .failed,
+                  action.resultDigest != nil, action.running != true else { return nil }
+            return action
+        }
+        result.plan = try plan.metered(usage, model: model, previous: previous)
+        return result
+    }
+
     func checkDeadline() throws {
-        if let lookupDeadline, clock.now() >= lookupDeadline { throw LookupTimedOut() }
+        if let end = localLookupWatch?.deadline ?? lookupDeadline, clock.now() >= end { throw LookupTimedOut() }
     }
 
     /// A project proposal must fit as one complete batch. Use the existing
@@ -73,7 +99,7 @@ struct DispatchPolicy: Sendable {
                 else { throw ObsoleteAttempt() }
                 try browseCheck(state, committingBrowseReply)
             } else if let pin = state.context.requests[claim.run.id], let tools = pin.selection?.agentTools {
-                guard tools.validToolVersion, let step = agentToolStep, (0...tools.maxSteps).contains(step), plan.trace.restricted,
+                guard tools.validToolVersion, let step = agentToolStep, step >= 0, tools.maxSteps.map({ step <= $0 }) ?? true, plan.trace.restricted,
                       plan.input.history.isEmpty, plan.input.excerpts.isEmpty, plan.input.preference == nil,
                       plan.input.attachments.isEmpty, plan.input.userUpdates.isEmpty,
                       plan.input.blocks.allSatisfy({ $0.kind == .progress }),
@@ -85,9 +111,9 @@ struct DispatchPolicy: Sendable {
                 guard plan.ordinaryToolStep == step, !claim.isHomeResearch,
                       let pin = state.context.requests[claim.run.id], let offer = pin.ordinaryHostOffer,
                       offer == state.agentToolOffer(for: pin.deviceID), let access = AgentToolAccess(ordinary: offer),
-                      (0...access.stepLimit).contains(step), plan.purpose == .reply,
+                      step >= 0, access.stepLimit.map({ step <= $0 }) ?? true, plan.purpose == .reply,
                       plan.sideQuestionID == nil, subagent == nil, comparison == nil,
-                      plan.steering.sequence == 0, plan.inlineComparison == nil,
+                      !plan.steering.noLookup, plan.inlineComparison == nil,
                       claim.run.operationSeal == nil, claim.run.editSeal == nil, claim.run.handoffID == nil,
                       (plan.input.responseFunctions != nil) == (model.kind == .openAI)
                 else { throw ObsoleteAttempt() }
@@ -193,6 +219,7 @@ struct DispatchPolicy: Sendable {
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }
         catch is SteeringChanged { throw SteeringChanged() }
+        catch ModelExecutionError.inputLimit { throw ModelExecutionError.inputLimit }
         catch { throw ApprovalExpired(error) }
     }
 
@@ -309,8 +336,10 @@ struct DispatchPolicy: Sendable {
             } else if let pin, let turn = pin.deviceTurn, pin.basis?.deviceDigest != nil {
                 let blocks = input.blocks.filter { $0.citation == DeviceTurn.citation }
                 let available = model.kind.isLocal && turn.hasFileAccess(in: state, scope: pin.scope)
+                let team = pin.continuingTeam && documentJob == nil
                 guard blocks.count == 1, let text = blocks.first?.text,
-                      text == turn.modelFacts(available: false) || (available && text == turn.modelFacts(available: true))
+                      text == turn.modelFacts(available: false, team: team) ||
+                        (available && text == turn.modelFacts(available: true, team: team))
                 else { throw invalid }
             }
             // Lookup accounting is shared with two narrowly scoped calls.

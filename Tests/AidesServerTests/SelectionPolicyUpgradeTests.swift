@@ -31,7 +31,7 @@ struct SelectionPolicyUpgradeTests {
             let workspace = try #require(paired.workspaceID)
             if mode == .tools {
                 var registration = DeviceCall(.register, workspace: workspace)
-                registration.profile = .init(owner, alias: "Fixture", enabled: false, description: host.deviceDescription)
+                registration.profile = .init(owner, alias: "Fixture", description: host.deviceDescription)
                 registration.localProof = try host.createDesktopProof(workspace: workspace, device: owner)
                 _ = try await service.deviceCall(registration, device: owner)
             }
@@ -71,7 +71,7 @@ struct SelectionPolicyUpgradeTests {
             }
             try #require(state.chatState(for: owner).inputPolicyVersion == AppState.currentInputPolicy)
             var previous = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])
-            try #require(input.inputPolicyVersion == 3)
+            try #require(input.inputPolicyVersion == 4)
             for version in [nil, 1, 2] as [Int?] {
                 previous.removeValue(forKey: "inputPolicyVersion")
                 if let version { previous["inputPolicyVersion"] = version }
@@ -214,7 +214,7 @@ struct SelectionPolicyUpgradeTests {
         #expect(try f.readBack(policyVersion: policyVersion).context.calls.isEmpty)
     }
 
-    @Test(arguments: [Mode.local, .cloud], [nil, 1, 2, AppState.currentInputPolicy] as [Int?])
+    @Test(arguments: [Mode.local, .cloud], [nil, 1, 2, 3, AppState.currentInputPolicy] as [Int?])
     func interruptedRetryNeedsCurrentPolicy(_ mode: Mode, policyVersion: Int?) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

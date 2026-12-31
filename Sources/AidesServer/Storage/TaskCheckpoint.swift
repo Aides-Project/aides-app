@@ -1,8 +1,9 @@
 import AidesCore
 import Foundation
 
-/// Private, versioned and bounded. Opaque handles are attempt-local.
+/// Private and versioned. Opaque handles are attempt-local.
 struct TaskCheckpoint: Codable, Sendable {
+    static let legacyByteLimit = 65_536
     let format: Int
     let workspace: UUID
     let task: UUID
@@ -16,6 +17,14 @@ struct TaskCheckpoint: Codable, Sendable {
     var accounted: Int?
     var device: UUID?
     var continuation: Continuation?
+
+    // Transaction input only. The independent assignment ledger commits its
+    // own projection, never a serialized job in the evidence checkpoint.
+    var teamJobs: [SubagentJob]?
+    private enum CodingKeys: String, CodingKey {
+        case format, workspace, task, origin, attempt, step, model
+        case evidence, operationSeal, decision, accounted, device, continuation
+    }
 
     /// Locations in the sealed plan and operation book, never their contents
     /// or an approval. Earlier hosts wrote checkpoints without this binding.
@@ -56,7 +65,7 @@ struct TaskCheckpoint: Codable, Sendable {
                                                            TaskBasis.fingerprint(sent.goalSequence)])
                 } else { reconcile = nil }
             } else {
-                executionDevice = pin.deviceTurn?.host
+                executionDevice = pin.deviceTurn?.host ?? (basis.defaultTools ? basis.hostToolOffer?.host : nil)
                 verified = []
                 remaining = []
                 receiptDigest = nil
@@ -89,21 +98,25 @@ extension TaskLedger {
     /// Cross-check the saved prefix at both resume admission and execution.
     /// Later amendments remain in the live request and are rechecked there.
     func resumeCheckpoint(_ claim: ClaimedReply, in state: ServerState) throws -> TaskCheckpoint? {
-        let saved = try checkpoint(claim)
+        let pin = state.context.requests[claim.run.id]
+        let saved = try checkpoint(claim, continuing: pin?.permitsContinuedPlanning == true)
         guard let point = saved?.continuation else { return saved }
-        guard let pin = state.context.requests[claim.run.id] else { throw CheckpointError() }
+        guard let pin else { throw CheckpointError() }
         let book = try pin.projectWork.map { _ in try operations(claim.run, in: state) }
         guard try point == TaskCheckpoint.Continuation(pin, in: state, book: book, through: point.goalSequence)
         else { throw CheckpointError() }
         return saved
     }
 
-    func checkpoint(_ claim: ClaimedReply) throws -> TaskCheckpoint? {
+    func checkpoint(_ claim: ClaimedReply, continuing: Bool = false) throws -> TaskCheckpoint? {
         let record = try summary(claim.run.id)
         let step = record?.checkpointStep
         let bytes = try tx.rows("SELECT payload FROM sync_v1_checkpoint WHERE task=?", [.id(claim.run.id)]).first
         if step == nil && bytes == nil { return nil }
-        guard let step, let bytes, bytes.count <= 65_536, record?.checkpointDigest == LocalImport.digest(bytes),
+        // The private digest must match the entire committed payload before
+        // decoding. Never truncate a proof to fit a prior contract's limit.
+        guard let step, let bytes, continuing || bytes.count <= TaskCheckpoint.legacyByteLimit,
+              record?.checkpointDigest == LocalImport.digest(bytes),
               let checkpoint = try? decoder.decode(TaskCheckpoint.self, from: bytes) else { throw CheckpointError() }
         try checkpoint.validate(claim, step: step)
         return checkpoint
@@ -146,9 +159,11 @@ extension StateStore where State == ServerState {
                 guard event.attemptID == claim.owner.attemptID else { throw ObsoleteAttempt() }
                 return event
             }
-            guard expectedStep == previous.step, (0..<128).contains(expectedStep),
+            guard expectedStep == previous.step, expectedStep >= 0, expectedStep < Int.max,
+                  previous.display.sequence < Int.max, verified >= 0, missing >= 0,
                   [.searching, .verified, .adjusted, .gap, .ready].contains(phase),
-                  (0...1024).contains(verified), (0...1024).contains(missing) else { throw ObsoleteAttempt() }
+                  pin.permitsContinuedPlanning || (expectedStep < 128 && verified <= 1024 && missing <= 1024)
+            else { throw ObsoleteAttempt() }
             let step = expectedStep + 1
             var progressBook: OperationBook?
             if var operation {
@@ -161,15 +176,20 @@ extension StateStore where State == ServerState {
                 try ledger.saveOperations(book)
                 progressBook = book
             }
+            var checkpointDigest: String?
             if var checkpoint {
+                checkpoint.teamJobs = nil
                 try checkpoint.validate(claim, step: step)
                 if progressBook == nil, pin.projectWork != nil {
                     progressBook = try ledger.operations(task, in: state)
                 }
                 checkpoint.continuation = try .init(pin, in: state, book: progressBook)
                 let bytes = try ledger.encoder.encode(checkpoint)
-                guard checkpoint.attempt == claim.owner.attemptID, bytes.count <= 65_536 else { throw CheckpointError() }
+                guard checkpoint.attempt == claim.owner.attemptID, Int32(exactly: bytes.count) != nil,
+                      pin.permitsContinuedPlanning || bytes.count <= TaskCheckpoint.legacyByteLimit
+                else { throw CheckpointError() }
                 try tx.write("INSERT OR REPLACE INTO sync_v1_checkpoint VALUES (?,?)", [.id(id), .blob(bytes)])
+                checkpointDigest = LocalImport.digest(bytes)
             }
             let head = try ledger.head()
             var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
@@ -185,8 +205,9 @@ extension StateStore where State == ServerState {
                     guard pin.permitsSubagents, checkpoint != nil else { throw ObsoleteAttempt() }
                     // Losing a race to stop must roll back both the checkpoint
                     // and the next round in the same transaction.
-                    event.subagents = try SubagentEvent.nextPage(id).advancing(children, at: now)
+                    event.subagents = try SubagentEvent.nextPage(id).advancing(children, at: now, continuing: pin.continuingTeam)
                 } else { event.subagents = children }
+                if let rows = event.subagents { event.subagents = state.context.meteredChildren(rows, task: id) }
             } else if continuingSubagent != nil { throw ObsoleteAttempt() }
             if let workers {
                 // A verified project operation may precede delegation. The
@@ -202,7 +223,9 @@ extension StateStore where State == ServerState {
                 guard previous.allSatisfy(\.isFinished) else { throw ObsoleteAttempt() }
                 event.workers = previous
             }
-            try ledger.append(event, to: &entry, step: step, checkpointStep: checkpoint?.step ?? previous.checkpointStep)
+            let teamDigest = try ledger.saveTeamJobs(checkpoint?.teamJobs, event: event, state: state)
+            try ledger.append(event, to: &entry, step: step, checkpointStep: checkpoint?.step ?? previous.checkpointStep,
+                              teamDigest: teamDigest, checkpointDigest: checkpointDigest)
             try ledger.commit(entry, after: head)
             return event
         }

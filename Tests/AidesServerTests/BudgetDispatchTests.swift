@@ -71,28 +71,20 @@ struct BudgetDispatchTests {
         let calls = Mutex(0)
         let received = Mutex<[String]>([])
         let textTime = Mutex<ContinuousClock.Instant?>(nil)
-        let expired = Mutex(false)
-        // Advance the monotonic test clock after verified operations. The almost
-        // and late cases differ only in whether the result beats the shared cutoff.
+        let elapsed = Mutex(Duration.zero)
+        // Move only the monotonic test clock. The planner consumes 11 seconds
+        // per call. The second document itself can also miss that call's deadline.
         let clock = LookupClock(now: {
-            if expired.withLock({ $0 }) { return start + LookupLimits.attemptDuration }
-            switch audit.opened.count {
-            case 0: return start
-            case 1: return start + .seconds(11)
-            default:
-                switch scenario {
-                case .expired: return start + LookupLimits.attemptDuration
-                case .late, .almost: return start + LookupLimits.attemptDuration - .milliseconds(5)
-                default: return start + .seconds(22)
-                }
-            }
+            // A completed local generation starts a separate I/O deadline.
+            let io: Duration = scenario == .expired && audit.opened.count >= 2 ? LookupLimits.callDuration : .zero
+            return start + elapsed.withLock { $0 } + io
         })
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, emit in
                 if request.maxOutputTokens == ContextPurpose.lookup.outputLimit {
                     let n = calls.withLock { $0 += 1; return $0 }
-                    try #require((1...3).contains(n))
+                    try #require((1...4).contains(n))
                     if n == 1 {
                         let offers = request.context.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "search_resources" }
                         #expect(Set(offers.map(\.name)) == ["Amber.md", "Birch.md", "Cedar.md"])
@@ -101,16 +93,24 @@ struct BudgetDispatchTests {
                     }
                     // A normal model can see the directory and decline all
                     // reads. Never send three search proposals for this case.
-                    if scenario.direct {
+                    let duration: Duration
+                    if scenario == .firstLate || (scenario == .late && n == 3) {
+                        duration = LocalLookupWatch.idle
+                    } else if scenario == .almost, n == 3 {
+                        duration = LocalLookupWatch.idle - .milliseconds(5)
+                    } else {
+                        duration = .seconds(11)
+                    }
+                    elapsed.withLock { $0 += duration }
+                    if scenario.direct || n == 4 || (scenario == .expired && n == 3) {
                         return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
                     }
                     if scenario == .truncated, n == 3 {
                         throw StoppedLocalDraft(inputTokens: 17, outputTokens: 3, reachedLimit: true)
                     }
-                    if scenario == .firstLate || (scenario == .late && n == 3) {
-                        expired.withLock { $0 = true }
-                    }
-                    let text = #"{"requests":[{"op":"search_resources","handle":"r\#(n)","query":"Obsidian"}]}"#
+                    let handle = try #require(request.context.blocks.flatMap { $0.offers ?? [] }
+                        .filter { $0.op == "search_resources" }.dropFirst(n - 1).first?.handle)
+                    let text = #"{"requests":[{"op":"search_resources","handle":"\#(handle)","query":"Obsidian"}]}"#
                     return ModelOutput(text: text, inputTokens: 17, outputTokens: 3)
                 }
                 let refs = request.context.blocks.filter { $0.kind == .reference }.map(\.text)
@@ -146,11 +146,12 @@ struct BudgetDispatchTests {
         // separate. Even an ignored late result consumes its dispatch.
         let expected: (plans: Int, opened: Int, delivered: Int) = switch scenario {
         case .english, .chinese, .firstLate: (1, 0, 0)
-        case .expired: (2, 2, 1)
+        case .expired: (3, 2, 1)
         case .late, .truncated: (3, 2, 2)
-        case .full, .almost: (3, 3, 3)
+        case .full, .almost: (4, 3, 3)
         }
         #expect(planned == expected.plans)
+        if planned == 4 { #expect(elapsed.withLock { $0 } > .seconds(35)) }
         #expect(audit.opened.count == expected.opened)
         #expect(selected.count == expected.delivered && used.count == expected.delivered)
         #expect(Set(selected) == Set(audit.opened.prefix(expected.delivered)))

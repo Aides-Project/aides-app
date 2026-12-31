@@ -416,7 +416,16 @@ extension LookupTests {
         }
         let evidence = try AppJSON.decoder().decode(VerifiedEvidence.self, from: archive)
         var resumed = try await f.retry(from: evidence, consumed: 3)
-        #expect(!resumed.needsLookup && resumed.reads == 2)
+        #expect(resumed.needsLookup && resumed.reads == 2)
+        var active = f.state
+        active.context.requests[f.work.id] = resumed.request
+        _ = try resumed.plan(.lookup, model: f.model)
+        let handle = try #require(resumed.offers.first { $0.op == "search_resources" && $0.name == "Standard.md" })
+        let beforeRetry = f.audit.opened
+        await #expect(throws: LookupFailure.self) { try await resumed.evaluate(match, latest: fixedState(active)) }
+        let repeated = try await resumed.evaluate(match.replacingOccurrences(of: "r1", with: handle.handle),
+                                                   latest: fixedState(active))
+        #expect(repeated.duplicateOnly && resumed.reads == 2 && f.audit.opened == beforeRetry)
         let final = try resumed.plan(.reply, model: f.model)
         #expect(try final.input.reviewableText().contains("Offline evidence"))
         #expect(final.dependencies.uses.contains(.document(f.missing.id, 1, .directory)))
@@ -516,7 +525,7 @@ extension LookupTests {
         #expect(f.audit.opened == [f.first.id])
     }
 
-    @Test func deadlineElapsedDuringReadDiscardsLateHitsAndDisallowsMoreWork() async throws {
+    @Test func lateReadDiscardsItsHitAndStopsItsBatchOnly() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root)
@@ -528,14 +537,19 @@ extension LookupTests {
         let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
         let observed = try await turn.evaluate(batch, latest: fixedState(f.state))
         #expect(!observed.gained && observed.missing == 2 && observed.verified == 0)
-        #expect(!turn.needsLookup && turn.reads == 1 && f.audit.opened == [f.first.id])
+        #expect(turn.needsLookup && turn.reads == 1 && f.audit.opened == [f.first.id])
         let final = try turn.plan(.reply, model: f.model)
         #expect(try !final.input.reviewableText().contains("Offline evidence"))
+        _ = try turn.plan(.lookup, model: f.model)
+        let corrected = #"{"requests":[{"op":"search_resources","handle":"r1","query":"evidence"}]}"#
+        let fresh = try await turn.evaluate(corrected, latest: fixedState(f.state))
+        #expect(fresh.gained && fresh.verified == 1 && fresh.missing == 1)
+        #expect(f.audit.opened == [f.first.id, f.first.id])
     }
 }
 
 extension LookupTests {
-    @Test func onlySubmittedReadsConsumeTheSixReadLimit() async throws {
+    @Test func twoFullBatchesKeepTheirReceiptsAndPermitASeventhRead() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root, question: "Review Standard")
@@ -551,11 +565,19 @@ extension LookupTests {
             _ = try await turn.evaluate(batch, latest: latest)
         }
         try await turn.fallback(latest: latest)
-        #expect(!turn.needsLookup && turn.reads == 6)
+        #expect(turn.needsLookup && turn.reads == 6)
         #expect(f.audit.opened == Array(repeating: f.first.id, count: 6))
         #expect(turn.missingCount > 0)
-        let recovered = try await f.retry(from: turn.evidence(), consumed: 2)
-        #expect(!recovered.needsLookup && recovered.reads == 6)
+        var recovered = try await f.retry(from: turn.evidence(), consumed: 2)
+        #expect(recovered.needsLookup && recovered.reads == 6)
+        var active = f.state
+        active.context.requests[f.work.id] = recovered.request
+        _ = try recovered.plan(.lookup, model: f.model)
+        let offer = try #require(recovered.offers.first { $0.op == "search_resources" && $0.name == "Standard.md" })
+        let next = #"{"requests":[{"op":"search_resources","handle":"\#(offer.handle)","query":"Offline"}]}"#
+        let hit = try await recovered.evaluate(next, latest: fixedState(active))
+        #expect(hit.gained && hit.adjusted && recovered.reads == 7)
+        #expect(try recovered.evidence().checked(for: recovered.request).operations.count == 7)
     }
 }
 

@@ -21,7 +21,7 @@ struct ReplyLifecycleTests {
         return (service, model, try #require(queued.tasks.first?.id))
     }
 
-    @Test func twoLookupsThenRestartLeavesOneAndRejectsEveryOldResult() async throws {
+    @Test func restartKeepsLookupChargesAndRejectsEveryOldResult() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let (service, model, id) = try await fixture(root)
@@ -54,10 +54,17 @@ struct ReplyLifecycleTests {
         let duplicate = latest.receive(late, for: old.owner)
         #expect(accounted && !duplicate && latest.app.metrics.requests == 1)
         try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id)
-        #expect(throws: StorageError.self) { try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id) }
         #expect(latest.context.requests[id]?.lookupCount == 3)
         // The third reservation still counts before a transport timestamp exists.
         #expect(latest.consumedLookups(for: id) == 3)
+        var legacy = latest
+        legacy.context.requests[id]?.basis?.selectionPolicy = 3
+        legacy.context.requests[id]?.basis?.ordinaryToolsVersion = 1
+        #expect(throws: StorageError.self) { try active.validate(in: legacy, model: model) }
+        #expect(throws: StorageError.self) { try legacy.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id) }
+        #expect(legacy.consumedLookups(for: id) == 3)
+        try latest.reserveCall(UUID(), for: active, purpose: .lookup, modelID: model.id)
+        #expect(latest.consumedLookups(for: id) == 4)
         var corrupt = latest
         corrupt.context.requests[id]?.lookupCount = nil
         // Losing the counter must not release the two prior dispatched calls.
