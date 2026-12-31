@@ -61,12 +61,14 @@ struct OfflineMLXContinuityProbe {
         let input, output: Int?
     }
     struct Worker: Encodable {
+        let id: UUID
         let ordinal, round: Int
         let source, stage: String
         let sourceOrdinal, modelCalls: Int?
         let failure: String?
 
         init(_ item: SubagentProgress) {
+            id = item.id
             ordinal = item.ordinal
             round = item.round
             source = item.source.rawValue
@@ -108,15 +110,17 @@ struct OfflineMLXContinuityProbe {
     }
     struct Shape: Encodable {
         struct Assignment: Encodable {
-            let keys: [String]
             let source: String?
-            let goalBytes: Int?
+            let goalBytes: Int
+            let mentions: [String]
         }
         let advertised: [String]
         let envelope: String
         let keys: [String]
         let spawnCheck: String
-        let assignments: [Assignment]?
+        let mapOffered, displayOffered: Bool
+        var spawnFormat: String?
+        var assignments: [Assignment]?
         var strictFailure: String?
         var structure: String?
 
@@ -128,18 +132,28 @@ struct OfflineMLXContinuityProbe {
                 return (fields ?? [:]).keys.map { allowed.contains($0) ? $0 : "<other>" }.sorted()
             }
             let docs = rules.split(separator: "\n").first { $0.contains("Document sources") }
-            advertised = ["D1", "D2", "D3"].filter { docs?.contains($0) == true }
+            let selectors = docs?.split(whereSeparator: { $0 == " " || $0 == "," }) ?? []
+            advertised = selectors.compactMap { ["D1", "D2", "D3"].contains(String($0)) ? String($0) : nil }
+            mapOffered = !advertised.isEmpty && rules.contains(#"{"spawn":{"#)
+            displayOffered = mapOffered && rules.contains(#"{"action":"display"}"#)
             envelope = object == nil ? "notSingleObject" : "singleObject"
             keys = safeKeys(object)
             do {
-                _ = try SubagentProtocol.object(output)
-                if object?["spawn"] == nil {
-                    spawnCheck = "absent"
-                } else if (try? SubagentProtocol.spawn(output, local: true, continuing: true)) != nil {
-                    spawnCheck = "validSyntax"
-                } else {
-                    spawnCheck = "invalidSyntax"
-                }
+                let root = try SubagentProtocol.object(output)
+                if let spawn = root["spawn"] {
+                    spawnFormat = spawn.objectValue != nil ? "map" : spawn.arrayValue != nil ? "array" : "other"
+                    // The production decoder rejects duplicated keys and keeps the
+                    // selected document order even if JSON members arrive reversed.
+                    if let jobs = try? SubagentProtocol.spawn(output, local: true, continuing: true,
+                                                             documents: mapOffered ? advertised : []) {
+                        spawnCheck = "validSyntax"
+                        assignments = jobs.map { job in
+                            let safe = job.source.map { ["D1","D2","D3","message"].contains($0) ? $0 : "other" }
+                            let mentions = ["D1","D2","D3"].filter(job.goal.contains) + markers(job.goal)
+                            return Assignment(source: safe, goalBytes: job.goal.utf8.count, mentions: mentions)
+                        }
+                    } else { spawnCheck = "invalidSyntax" }
+                } else { spawnCheck = "absent" }
             } catch {
                 spawnCheck = "invalidEnvelope"
                 do {
@@ -173,14 +187,6 @@ struct OfflineMLXContinuityProbe {
                     }
                     structure = String(parts.prefix(384))
                 }
-            }
-            assignments = (object?["spawn"] as? [Any])?.map { item in
-                let row = item as? [String: Any]
-                let source = (row?["source"] as? String).map {
-                    ["D1", "D2", "D3", "message"].contains($0) ? $0 : "<other>"
-                }
-                return Assignment(keys: safeKeys(row), source: source,
-                                  goalBytes: (row?["goal"] as? String)?.utf8.count)
             }
         }
     }
@@ -241,6 +247,29 @@ struct OfflineMLXContinuityProbe {
     }
 
     struct Audit: Sendable {
+        // This is a projection of the host's update, not evidence of dispatch.
+        // A cancelled assignment can exist with no model call whatsoever.
+        struct Job: Encodable, Sendable {
+            let id, round: Int
+            let status, source: String
+            let sourceOrdinal: Int?
+            let goalBytes: Int?
+            let canCorrect: Bool
+            init?(_ row: [String:Any]) {
+                guard let id = row["id"] as? Int, let round = row["round"] as? Int,
+                      let stage = row["status"] as? String, SubagentProgress.Stage(rawValue: stage) != nil,
+                      let kind = row["source"] as? String, SubagentProgress.Source(rawValue: kind) != nil
+                else { return nil }
+                self.id = id
+                self.round = round
+                status = stage
+                source = kind
+                sourceOrdinal = row["sourceOrdinal"] as? Int
+                goalBytes = (row["goal"] as? String)?.utf8.count
+                canCorrect = row["canCorrect"] as? Bool == true
+            }
+        }
+
         struct Source: Encodable, Sendable {
             let kind: String
             let bytes: Int
@@ -248,6 +277,7 @@ struct OfflineMLXContinuityProbe {
             var original: Int?
             var exactBody: Bool?
             var receipt: UUID?
+            var jobs: [Job]?
             var checked: [Int]?
             var verifiedCalls: [UUID]?
             var previousCalls: [UUID]?
@@ -278,7 +308,7 @@ struct OfflineMLXContinuityProbe {
                                "id","assignment","document","status","read","evidence","result","worker",
                                "citation","title","text","summary","role","data","answer","ordinal","round",
                                "requests","op","handle","column","input","filter","where","limit","offset",
-                               "spawn","follow","cancel","correct","body","name","fields","query"]
+                               "spawn","follow","cancel","correct","body","name","fields","query","D1","D2","D3"]
                 keys = parsed?.keys.map { allowed.contains($0) ? $0 : "other" }.sorted()
                 lines = output.utf8.filter { $0 == 10 }.count + 1
                 let chars = Array(output.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
@@ -402,6 +432,12 @@ struct OfflineMLXContinuityProbe {
             var quoteChecks: [String]?
         }
 
+        struct Validation: Encodable, Sendable {
+            let workerID: UUID
+            let ordinal, round: Int
+            let outcome: String
+        }
+        var validation = [Validation]()
         var operations = [Operation]()
         var frames = [Detail]()
         var menu = [String: String]()
@@ -431,7 +467,11 @@ struct OfflineMLXContinuityProbe {
             }
             if block.citation == "checks" || block.citation == "inbox" || block.citation == "job" {
                 let last = text.split(separator: "\n").last.map(String.init) ?? text
-                if let packet = try? JSONSerialization.jsonObject(with: Data(last.utf8)) as? [[String:Any]] {
+                let data = try? JSONSerialization.jsonObject(with: Data(last.utf8))
+                if let row = data as? [String:Any], let job = Job(row) {
+                    item.jobs = [job]
+                } else if let packet = data as? [[String:Any]] {
+                    item.jobs = packet.compactMap(Job.init)
                     item.checked = packet.compactMap { $0["id"] as? Int }
                     item.canCorrect = packet.compactMap { row in
                         row["canCorrect"] as? Bool == true ? row["id"] as? Int : nil
@@ -492,7 +532,9 @@ struct OfflineMLXContinuityProbe {
                 frames[n].proposal = Shape(text, object: object, rules: rules)
                 frames[n].reads = try? OfflineMLXContinuityProbe.reads(object?["requests"])
                 if parsed?["spawn"] != nil {
-                    frames[n].lookupShape = "delegation"
+                    frames[n].lookupShape = frames[n].proposal?.spawnCheck == "validSyntax" ? "delegation" : "invalidSpawn"
+                } else if frames[n].proposal?.displayOffered == true, parsed == ["action": .string("display")] {
+                    frames[n].lookupShape = "display"
                 } else if let lookups = try? Lookup.parse(text) {
                     frames[n].lookupShape = lookups.isEmpty ? "answer" : "valid"
                     for (index, op) in lookups.enumerated() where op.op == .read_operation {
@@ -610,6 +652,9 @@ struct OfflineMLXContinuityProbe {
         let timeline: [Timing]
         let progress: [String]
         let workers: [Worker]
+        let workerCallIDs: [UUID]
+        let validation: [Audit.Validation]
+        let originalOrder: [Int]
         let receipts: [Receipt]
         let elapsedMS: Int
         let answer: String?
@@ -687,7 +732,15 @@ struct OfflineMLXContinuityProbe {
                                 data.frames[i].stop = stop
                             }
                         }) {
-                            try await run()
+                            try await SubagentProtocol.$observeValidation.withValue({ id, worker, round, decision in
+                                let allowed = ["accepted", "alreadyCancelled", "sourceInvalid", "goalDenied"]
+                                audit.data.withLock {
+                                    $0.validation.append(.init(workerID: id, ordinal: worker, round: round,
+                                        outcome: allowed.contains(decision) ? decision : "unknown"))
+                                }
+                            }) {
+                                try await run()
+                            }
                         }
                     }
                 }
@@ -1112,6 +1165,10 @@ struct OfflineMLXContinuityProbe {
             let workers = progress.summary?.subagents ?? []
             try #require(workers.allSatisfy { $0.local && $0.sentToCloud != true })
             let captured = audit.data.withLock { $0 }
+            for check in captured.validation {
+                try #require(workers.contains { $0.id == check.workerID && $0.ordinal == check.ordinal &&
+                                               $0.round >= check.round })
+            }
             let booked = end.context.calls.filter { $0.value.taskID == task && $0.value.dispatchedAt != nil }
             let dispatchIDs = captured.frames.map(\.id).filter { booked[$0] != nil }
             try #require(!captured.irregular && dispatchIDs.count == booked.count && Set(dispatchIDs) == Set(booked.keys))
@@ -1239,7 +1296,11 @@ struct OfflineMLXContinuityProbe {
                 continuingTeam: pin.continuingTeam, listAccess: admitted.values.map(\.rawValue).sorted(),
                 status: status, calls: calls, timeline: timeline.withLock { $0 },
                 progress: progress.events.map { $0.phase.rawValue + ($0.reason.map { "/" + $0.rawValue } ?? "") },
-                workers: workers.map(Worker.init), receipts: receipts, elapsedMS: elapsed, answer: owner.answer,
+                workers: workers.map(Worker.init),
+                workerCallIDs: calls.filter { $0.worker != nil }.map(\.id),
+                validation: captured.validation,
+                originalOrder: options.variant == "reverse" ? [2, 1] : documents.indices.map { $0 + 1 },
+                receipts: receipts, elapsedMS: elapsed, answer: owner.answer,
                 noSubtasksDispatched: both, negotiated: true,
                 inspected: options.inspect ? frames.withLock { $0 } : nil, audit: captured.frames, variant: options.variant,
                 operations: captured.operations)
