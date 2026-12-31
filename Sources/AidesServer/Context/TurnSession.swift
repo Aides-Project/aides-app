@@ -596,13 +596,24 @@ struct TurnSession: Sendable {
             let lists = catalog.operations.filter { ReadConditions.list($0) && advertised.contains($0.handle + actionSuffix) }
             let searchable = lists.filter { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }
             let ordinary = !request.permitsSubagents && request.basis?.defaultTools == true
-            if local, ordinary, searchable.contains(where: { $0.workspaceSafeList && $0.canMatchTitle }) {
+            let namedLists = searchable.filter { $0.workspaceSafeList && $0.canMatchTitle }
+            if local, ordinary, !namedLists.isEmpty {
                 // Offer only syntax. Never fill a handle, column or predicate
                 // from the question, a previous read or a rejected frame.
-                lines.append("You are working alone. If the user allows direct checks, look up missing table facts before answering. Only returned rows establish values. A menu or proposal is not a result.")
+                lines.append("You are the reader. You have read_operation tools here and are working alone. Decide what evidence to retrieve now. A separate step will write the reply.")
+                let first = checked.isEmpty && withdrawn.isEmpty && totalLookups == 1
+                if first {
+                    lines.append("No table has been read in this turn. If the user permits direct checking and needs table values, select requests to get those values. The catalog lists tools, not results.")
+                } else {
+                    lines.append("Compare the requested facts with the actual cells returned. Request only missing evidence. A proposal or table name alone proves no value.")
+                }
                 lines.append(#"Set column to the field the user wants to know. Choose title only to return a title. Separately, match a named row by input.filter.title where listed, or filter on the field the user specifies."#)
                 lines.append("Copy listed fields for that handle. Preserve all filters or ids. Include required inputs (? means optional). Paged lists need input.limit, page end at most \(RecordRestriction.maximumRows). Check total and returned cells.")
-                namedReadExample = #"For a named row use {"requests":[{"op":"read_operation","handle":"<copy>","column":"<field to return>","input":{"limit":1,"filter":{"title":"<row name>"}}}]}. For several reads, put separate objects in this array. Do not mix requests with action."#
+                let single = #"{"op":"read_operation","handle":"<copy>","column":"<field to return>","input":{"limit":1,"filter":{"title":"<row name>"}}}"#
+                let other = #"{"op":"read_operation","handle":"<other handle>","column":"<other field>","input":{"limit":1,"filter":{"title":"<other name>"}}}"#
+                let examples = first && namedLists.count > 1 ? [single, other] : [single]
+                namedReadExample = "For named rows put one object per needed lookup in a single array. Use just one for a single lookup. Example shape only.\n" +
+                    #"{"requests":[\#(examples.joined(separator: ","))]}"#
             } else {
                 if !lists.isEmpty, ordinary {
                     lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
@@ -640,7 +651,7 @@ struct TurnSession: Sendable {
             if !responses.isSubset(of: ["read_operation", "load_skill", "read_resource", "invoke_operation"]) {
                 lines.append("Other listed operations use requests with their own op and listed parameters.")
             }
-            lines.append(#"To finish lookup and answer or ask for clarification, return {"action":"answer"} alone."#)
+            lines.append(#"To end retrieval with the evidence you have or ask for clarification use {"action":"answer"} alone. This cannot fetch data."#)
             lines.append(namedReadExample)
         } else if !mappedDocuments.isEmpty, !subagentMenu.isEmpty {
             if !responses.isEmpty {

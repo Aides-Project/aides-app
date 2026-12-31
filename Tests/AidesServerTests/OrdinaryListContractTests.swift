@@ -125,16 +125,22 @@ struct OrdinaryListContractTests {
             return
         }
         let rules = plan.input.applicationInstructions
+        #expect(rules.contains("No table has been read in this turn"))
         #expect(rules.contains("Set column to the field the user wants to know"))
         #expect(rules.contains("ask for clarification") && rules.contains(#"{"action":"answer"}"#))
         #expect(!rules.contains(question) && !rules.contains("North"))
         let start = try #require(rules.range(of: #"{"requests":[{"op":"read_operation""#)?.lowerBound)
         let end = try #require(rules[start...].range(of: "}]}")?.upperBound)
-        let example = try #require(Lookup.parse(String(rules[start..<end])).first)
+        let examples = try Lookup.parse(String(rules[start..<end]))
+        let example = try #require(examples.first)
+        #expect(examples.count == 2)
         #expect(example.column == "<field to return>" && example.input?["column"] == nil)
         #expect(example.input?["filter"]?["title"] == .string("<row name>"))
-        #expect(!turn.offers.contains { $0.handle == example.handle })
+        let displayed = Set(turn.offers.map(\.handle))
+        #expect(displayed.isDisjoint(with: examples.compactMap(\.handle)))
         var folded = turn
+        folded.retainOffers(Array(turn.offers.filter { $0.op == "read_operation" }.prefix(1)))
+        #expect(folded.lookupFormat.contains("<field to return>") && !folded.lookupFormat.contains("<other handle>"))
         folded.retainOffers([])
         #expect(!folded.lookupFormat.contains("input.filter.title"))
         let ended = try await turn.evaluate(#"{"action":"answer"}"#, latest: { await store.snapshot() },
@@ -201,6 +207,7 @@ struct OrdinaryListContractTests {
         }
         let frame = try plan.input.reviewableText()
         #expect(frame.contains("zero total"))
+        #expect(!frame.contains("No table has been read") && !frame.contains("<other handle>"))
         // The wire encodes a progress block as JSON, including any literal
         // quotes and list brackets inside the receipt string.
         let blocks = frame.split(separator: "\n").compactMap {
