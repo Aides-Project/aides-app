@@ -14,12 +14,15 @@ A saved workspace remains in its original location and is not a backup.
 On 0.6.1 and older builds, switching can permanently delete local data.
 Back up the stopped workspace first.
 
-Settings → Devices manages pairing, aliases and file execution. In a chat,
-use + → Device files on the target Mac to select a private folder for this
-area and project. + → Target device sets a one-turn preference. All paired
-devices represent one owner. A specific file plan can be approved from
-either device. Device access, operation approval and sending data to a
-model are separate decisions. Report transfers support Markdown up to
+Settings → Devices manages pairing and aliases. Every paired Mac supports
+system monitoring and file actions. Pairing alone starts no sampling, shares
+no readings and selects no folder. Choose an online target in the monitoring
+component and review its data sharing scope. In a chat, use + → Device files
+to request a folder or choose it on the target Mac for this area and project.
+**+ → Target device** sets a one-turn preference. All paired devices represent
+one owner. You can approve a specific file plan from either device. Choosing
+a folder, approving a file plan and sharing data with a model are separate
+decisions. Report transfers support Markdown up to
 64 KiB. Organizing moves matching files only within the selected folder
 and skips existing destinations. Check uncertain results before retrying.
 
@@ -36,9 +39,12 @@ on another Mac.
 - Use **+** for attachments, **@** to reference a specific item and **/** to
   name a Skill. References include the chosen material. They leave other
   eligible tools in the Area available for the model to discover.
-- On the workspace host, an ordinary chat can propose a web search, a
-  public HTTPS page or a terminal action. Review the exact request before
-  allowing it. Shell commands can read files, make changes and use the network.
+- Choose the chat model in the lower-right corner. From any paired device,
+  the model can propose a web search, opening a public HTTPS page or a
+  built-in terminal action. The App Server runs approved actions on the
+  workspace host. Check the host, account, receiving model and exact request
+  before approving. Shell commands can read files, make changes and use the
+  network. Old component permissions grant no shell access.
 - In a project bound to a trusted Mac, request a file change. If the
   model returns a compatible draft, choose **Suggest file changes**
   under the completed reply. Select the files on the workspace host and
@@ -81,7 +87,7 @@ To remove a member from one Area, choose **Remove** on its card and review the a
 
 New installations, updates and repairs require the official signed catalog. Previously installed local and community packages retain their own identities and data. You can turn off individual features or remove these packages. An official component with a matching name cannot adopt their access. Developers can validate and package their checkouts with the [component CLI](https://github.com/Aides-Project/components).
 
-See the [Writing template](https://github.com/Aides-Project/template-comp-repo) and the source projects for [Library](https://github.com/Aides-Project/comp-library), [GitHub](https://github.com/Aides-Project/comp-github), [Finance](https://github.com/Aides-Project/comp-finance), [Terminal](https://github.com/Aides-Project/comp-terminal) and [Calendar](https://github.com/Aides-Project/comp-calendar).
+See the [Writing template](https://github.com/Aides-Project/template-comp-repo) and the source projects for [Library](https://github.com/Aides-Project/comp-library), [GitHub](https://github.com/Aides-Project/comp-github), [Finance](https://github.com/Aides-Project/comp-finance) and [Calendar](https://github.com/Aides-Project/comp-calendar).
 
 ## Build and test
 
@@ -105,7 +111,7 @@ fi
 swift test --no-parallel
 ```
 
-Set `AIDES_TERMINAL_ZIP` and `AIDES_GITHUB_ZIP` to absolute paths to include the two archive-specific tests. They use temporary folders and simulated service responses.
+Set `AIDES_GITHUB_ZIP` to an absolute archive path to include the GitHub component tests. They use temporary folders and simulated service responses. The [built-in tool replay](scripts/continuity-eval/AgentTools.md) uses synthetic inputs and needs no terminal component archive.
 
 The regular suite uses temporary databases and shared [legacy](Tests/Fixtures/Registry/vectors.json) and [channel](Tests/Fixtures/Registry/channels.json) signature vectors from the MIT-licensed [component project](https://github.com/Aides-Project/components/tree/main/conformance/registry). The v2 catalog can include existing packages. Packages using the host adapter require at least Aides 0.8.0 and matching host capabilities on the client and server.
 
