@@ -23,8 +23,8 @@ struct NativeBooleanDisplayTests {
     @Test func usesMatchedComponentLanguageOnlyForBooleans() throws {
         for version in [3,4] {
             for (preferences,yes,no) in [(["zh-CN"],"是","否"),(["de","zh-Hans"],"是","否"),
-                                         (["en"],"Yes","No"),(["zh-TW"],"Yes","No"),
-                                         (["fr-CA"],"Yes","No"),(["de"],"Yes","No")] {
+                                         (["en"],"Yes","No"),(["zh-TW"],"是","否"),
+                                         (["fr-CA"],"Oui","Non"),(["de"],"Yes","No")] {
                 let field = try column(preferences,version:version)
                 #expect(field.display(.bool(true),locale:Locale(identifier:"en")) == yes)
                 #expect(field.display(.bool(false),locale:Locale(identifier:"zh-Hans")) == no)
