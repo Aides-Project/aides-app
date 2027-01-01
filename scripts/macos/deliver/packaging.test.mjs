@@ -13,7 +13,7 @@ const run=(file,args,env,cwd)=>spawnSync('bash',[join(scripts,file),...args],{
 })
 
 test('a missing signing identity, changed key or disabled notarization cannot start a production build',()=>{
-  const args=['Aides-Project/aides-app','0.9.2','27','/no-test-products']
+  const args=['Aides-Project/aides-app','0.9.3','28','/no-test-products']
   const fake={
     AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
     AIDES_CODESIGN_IDENTITY:'Developer ID Application: Test',
@@ -28,10 +28,10 @@ test('a missing signing identity, changed key or disabled notarization cannot st
     assert.match(result.stderr,/Production requires|configuration is missing/)
     assert.doesNotMatch(result.stdout+result.stderr,/test-secret/)
   }
-  for (const tag of ['0.9.2','v0.9.2']) {
-    const stale=run('release.sh',[args[0],tag,'26',args[3]],fake)
+  for (const tag of ['0.9.3','v0.9.3']) {
+    const stale=run('release.sh',[args[0],tag,'27',args[3]],fake)
     assert.equal(stale.status,64)
-    assert.match(stale.stderr,/newer than 0\.9\.1/)
+    assert.match(stale.stderr,/newer than 0\.9\.2/)
   }
   const accepted=run('release.sh',args,fake)
   assert.equal(accepted.status,1)
@@ -89,13 +89,13 @@ esac
   assert.notEqual(restore().status,0)
 })
 
-test('GitHub signing requires the existing Sparkle pair and only accepts 0.9.2 after build 26',()=>{
+test('GitHub signing requires the existing Sparkle pair and only accepts 0.9.3 after build 27',()=>{
   const env={AIDES_RELEASE_CHANNEL:'github',AIDES_UPDATE_PUBLIC_KEY:'coNeb5xea8czBpJQH8QKpH24RrR60wJlcLfPEjySKss=',
     AIDES_SPARKLE_PRIVATE_KEY:'test-secret'}
   const check=(tag,build,patch={})=>run('release.sh',['Aides-Project/aides-app',tag,build,'/no-test-products'],{...env,...patch})
-  for (const tag of ['0.9.2','v0.9.2']) assert.match(check(tag,'27').stderr,/Missing tested release products/)
-  for (const result of [check('0.9.1','27'),check('0.9.2','26'),check('0.9.3','27'),check('0.9.2','27',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
-    check('0.9.2','27',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
+  for (const tag of ['0.9.3','v0.9.3']) assert.match(check(tag,'28').stderr,/Missing tested release products/)
+  for (const result of [check('0.9.2','28'),check('0.9.3','27'),check('0.9.4','28'),check('0.9.3','28',{AIDES_UPDATE_PUBLIC_KEY:'changed'}),
+    check('0.9.3','28',{AIDES_SPARKLE_PRIVATE_KEY:''})]) {
     assert.equal(result.status,1)
     assert.doesNotMatch(result.stderr,/Missing tested release products|test-secret/)
   }

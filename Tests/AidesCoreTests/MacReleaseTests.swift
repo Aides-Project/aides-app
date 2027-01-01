@@ -6,7 +6,7 @@ struct MacReleaseTests {
     @Test func manualGitHubChecksOnlyOfferCompleteStableUpgrades() throws {
         let channel = MacRelease.Channel.github
         #expect(channel.latestURL.absoluteString == "https://api.github.com/repos/Aides-Project/aides-app/releases/latest")
-        #expect(AidesVersion.current == "0.9.2")
+        #expect(AidesVersion.current == "0.9.3")
         #expect(MacRelease.Channel.current == channel)
         func check(_ tag: String, installed: String = "0.5.0", dmgVersion: String = "0.8.0", arch: String = "arm64",
                    draft: Bool = false, preview: Bool = false, state: String = "uploaded") throws -> MacRelease.Available? {
@@ -19,11 +19,11 @@ struct MacReleaseTests {
             return try channel.update(from: data, after: installed, build: 10, architecture: arch,
                                       system: .init(majorVersion: 15, minorVersion: 0, patchVersion: 0))
         }
-        for tag in ["0.9.2", "v0.9.2"] {
-            let update = try check(tag, installed: "0.9.1", dmgVersion: AidesVersion.current)
+        for tag in ["0.9.3", "v0.9.3"] {
+            let update = try check(tag, installed: "0.9.2", dmgVersion: AidesVersion.current)
             #expect(update?.version == AidesVersion.current)
             #expect(try check(tag, installed: AidesVersion.current, dmgVersion: AidesVersion.current) == nil)
-            #expect(throws: (any Error).self) { try check(tag, installed: "0.9.1", dmgVersion: "0.9.1") }
+            #expect(throws: (any Error).self) { try check(tag, installed: "0.9.2", dmgVersion: "0.9.2") }
         }
         for tag in ["0.8.0", "v0.8.0"] {
             let result = try check(tag, installed: "0.7.4")

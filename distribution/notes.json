@@ -1076,5 +1076,42 @@
         "正式安装包已去除应用和原生辅助程序中多余的调试符号。"
       ]
     }
+  },
+  {
+    "version": "0.9.3",
+    "en": {
+      "added": [
+        "Choose from seven interface languages in Settings → General. Traditional Chinese, Arabic, Spanish, French and Japanese join English and Simplified Chinese.",
+        "Search Settings using a language’s own name and switch languages without restarting Aides.",
+        "Translators can use a single JSON file for an interface language and check it for missing translations and mismatched placeholders."
+      ],
+      "improved": [
+        "The first time you connect to a workspace, Aides saves the language that matches your Mac’s primary language, or English if there’s no match. Each Mac remembers its own choice.",
+        "Component settings group connectors, skills, views and widgets by source. Choices, dates and lists use the same controls during setup and when you edit them later.",
+        "Before authorizing an automation, you can review the selected operation and its run limit."
+      ],
+      "fixed": [
+        "Reapplying the same automation template after editing a draft now restores the template’s starting values.",
+        "Navigation arrows and sidebar icons follow the reading direction in right-to-left layouts. Keyboard shortcuts keep their key combinations in the correct order.",
+        "Missing Traditional Chinese labels fall back to English without mixing in Simplified Chinese."
+      ]
+    },
+    "zh": {
+      "added": [
+        "在「设置 → 通用」中可选择七种界面语言。除英语和简体中文外，新增繁体中文、阿拉伯语、西班牙语、法语和日语。",
+        "在设置中用语言的本地名称搜索，即可切换界面语言，无需重启 Aides。",
+        "翻译者可以用一份 JSON 文件维护一种界面语言，检查缺失的译文和不匹配的占位符。"
+      ],
+      "improved": [
+        "首次连接工作区时，Aides 会保存与这台 Mac 首选语言匹配的界面语言。没有匹配项时使用英语。每台 Mac 单独记住自己的选择。",
+        "组件设置按来源分组展示连接器、技能、视图和小组件。首次设置和后续编辑使用一致的选项、日期和列表控件。",
+        "授权自动化规则前，可以核对所选操作和运行次数上限。"
+      ],
+      "fixed": [
+        "编辑草稿后，再次选择同一自动化模板即可恢复模板初始值。",
+        "在从右向左的界面中，导航箭头和侧栏图标按阅读方向显示，快捷键的按键顺序保持正确。",
+        "缺少繁体中文译文时会回退到英文，避免混入简体中文。"
+      ]
+    }
   }
 ]

@@ -98,7 +98,7 @@ export async function deliver(input,{store,github,commit,save,key=publicKey,note
 
 export async function deliverGitHub(input,{github,commit,notesRoot}) {
   const {m,tag,xml}=input
-  requireValid(m.version==='0.9.2' && m.build>26,'GitHub delivery is limited to 0.9.2 after build 26')
+  requireValid(m.version==='0.9.3' && m.build>27,'GitHub delivery is limited to 0.9.3 after build 27')
   await github.validateTag(tag,commit)
   const old=await github.latest(true)
   const summary={version:m.version,build:m.build,sha256:m.sha256,commit,tag}

@@ -45,17 +45,17 @@ const account='0'.repeat(32)
 const origin='https://'+account+'.r2.cloudflarestorage.com/aides-downloads/macos/'
 const json=(x,status=200)=>Response.json(x,{status})
 
-function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.9.1',26,true):fixture(t,'0.5.0',9,true)) {
+function environment(t,githubOnly=false,old=githubOnly?fixture(t,'0.9.2',27,true):fixture(t,'0.5.0',9,true)) {
   const notesRoot=mkdtempSync(join(tmpdir(),'delivery-copy-'))
   t.after(()=>rmSync(notesRoot,{recursive:true,force:true}))
   const copy=version=>({version,
     en:{added:['New in '+version],improved:['Faster search.'],fixed:['Fixed scrolling.']},
     zh:{added:['新增功能 '+version],improved:['加快搜索。'],fixed:['修复滚动问题。']}
   })
-  writeFileSync(join(notesRoot,'notes.json'),JSON.stringify([copy(githubOnly?'0.9.2':'0.5.0')]))
+  writeFileSync(join(notesRoot,'notes.json'),JSON.stringify([copy(githubOnly?'0.9.3':'0.5.0')]))
   if (!githubOnly) {
     mkdirSync(join(notesRoot,'upcoming'))
-    for (const v of ['0.6.0','0.7.0','0.8.0','0.8.1','0.8.2','0.8.3','0.8.4','0.8.5','0.8.6','0.9.0','0.9.1','0.9.2','0.9.3'])
+    for (const v of ['0.6.0','0.7.0','0.8.0','0.8.1','0.8.2','0.8.3','0.8.4','0.8.5','0.8.6','0.9.0','0.9.1','0.9.2','0.9.3','0.9.4'])
       writeFileSync(join(notesRoot,'upcoming',v+'.json'),JSON.stringify(copy(v)))
   }
   const assets=new Map()
@@ -314,21 +314,21 @@ test('a workflow number reset cannot lower the signed build or repeat an existin
   await assert.rejects(nextBuild('0.8.0',24,bridge,async()=>new Response(null,{status:503}),key))
 })
 
-test('0.9.1 (26) updates from GitHub alone, retries preserve signed assets',async t=>{
-  for (const tag of ['0.9.2','v0.9.2']) {
-    const state=environment(t,true),{input,directory}=fixture(t,tag,27,true)
+test('0.9.2 (27) updates from GitHub alone, retries preserve signed assets',async t=>{
+  for (const tag of ['0.9.3','v0.9.3']) {
+    const state=environment(t,true),{input,directory}=fixture(t,tag,28,true)
     assert.throws(()=>bundle(directory,tag,key))
     assert.throws(()=>bundle(directory,tag,key,'invalid'))
-    assert.throws(()=>bundle(directory,tag==='0.9.2'?'v0.9.2':'0.9.2',key,'github'))
+    assert.throws(()=>bundle(directory,tag==='0.9.3'?'v0.9.3':'0.9.3',key,'github'))
     assert.throws(()=>bundle(directory,tag,undefined,'github'))
-    await assert.rejects(state.publishGitHub(fixture(t,tag,26,true).input))
-    await assert.rejects(state.publishGitHub(fixture(t,'0.9.3',27,true).input))
-    const stale=environment(t,true,fixture(t,'0.9.1',18,true))
-    await assert.rejects(stale.publishGitHub(input),/0.9.1/)
+    await assert.rejects(state.publishGitHub(fixture(t,tag,27,true).input))
+    await assert.rejects(state.publishGitHub(fixture(t,'0.9.4',28,true).input))
+    const stale=environment(t,true,fixture(t,'0.9.2',18,true))
+    await assert.rejects(stale.publishGitHub(input),/0.9.2/)
     assert.deepEqual(stale.writes,[])
     state.interrupt=url=>url.endsWith('assets?name=appcast.xml')
     await assert.rejects(state.publishGitHub(input),/interruption/)
-    assert.equal(state.live.tag_name,'0.9.1')
+    assert.equal(state.live.tag_name,'0.9.2')
     state.interrupt=null
     assert.equal((await state.publishGitHub(input)).changed,true)
     assert.equal(state.live.tag_name,tag)
@@ -337,39 +337,39 @@ test('0.9.1 (26) updates from GitHub alone, retries preserve signed assets',asyn
     assert.doesNotMatch(state.live.body, /\p{Script=Han}/u)
     assert.doesNotMatch(state.live.body, /https:/)
     assert.ok(state.live.body.endsWith('<!-- aides-bridge '+commit+' '+input.m.sha256+' -->'))
-    assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.9.2-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
+    assert.deepEqual(state.live.assets.map(a=>a.name),['Aides-0.9.3-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
     assert.equal((await state.publishGitHub(input)).changed,false)
-    await assert.rejects(state.publishGitHub(fixture(t,tag,28,true).input),/Conflicting/)
+    await assert.rejects(state.publishGitHub(fixture(t,tag,29,true).input),/Conflicting/)
     assert.deepEqual(state.writes,['GitHub latest'])
     assert.ok(state.requests.every(url=>['github.com','api.github.com','uploads.github.com',
       'release-assets.githubusercontent.com'].includes(new URL(url).hostname)))
   }
 })
 
-test('0.9.2 requires the signed 0.9.1 (26) predecessor in planning and at promotion',async t=>{
+test('0.9.3 requires the signed 0.9.2 (27) predecessor in planning and at promotion',async t=>{
   const {nextBuild}=await import('./plan.mjs')
-  const prior={version:'0.9.1',build:26,bridge:false}
-  for (const tag of ['0.9.2','v0.9.2']) {
-    assert.equal(await nextBuild(tag,1,prior),27)
-    assert.equal(await nextBuild(tag,28,prior),28)
-    const {input}=fixture(t,tag,27)
-    for (const [version,build] of [['0.7.4',16],['0.9.1',18],['0.9.1',27]]) {
-      await assert.rejects(nextBuild(tag,27,{version,build,bridge:false}),/0.9.1/)
+  const prior={version:'0.9.2',build:27,bridge:false}
+  for (const tag of ['0.9.3','v0.9.3']) {
+    assert.equal(await nextBuild(tag,1,prior),28)
+    assert.equal(await nextBuild(tag,29,prior),29)
+    const {input}=fixture(t,tag,28)
+    for (const [version,build] of [['0.7.4',16],['0.9.2',18],['0.9.2',28]]) {
+      await assert.rejects(nextBuild(tag,28,{version,build,bridge:false}),/0.9.2/)
       const env=environment(t,false,fixture(t,version,build,true))
-      await assert.rejects(env.run(input),/0.9.1/)
+      await assert.rejects(env.run(input),/0.9.2/)
       assert.deepEqual(env.writes,[])
       assert.equal(env.draft,null)
     }
-    await assert.rejects(nextBuild(tag,27,{...prior,bridge:true},async()=>assert.fail('wrong channel')),/0.9.1/)
-    const env=environment(t,false,fixture(t,'0.9.1',26,true))
-    await assert.rejects(env.run(fixture(t,tag,26).input),/increase/)
+    await assert.rejects(nextBuild(tag,28,{...prior,bridge:true},async()=>assert.fail('wrong channel')),/0.9.2/)
+    const env=environment(t,false,fixture(t,'0.9.2',27,true))
+    await assert.rejects(env.run(fixture(t,tag,27).input),/increase/)
     assert.equal((await env.run(input)).bridge,tag)
     assert.equal((await env.run(input)).changed,false)
     const legacy=structuredClone(env.live)
     assert.equal(legacy.tag_name,tag)
-    assert.deepEqual(legacy.assets.map(a=>a.name),['Aides-0.9.2-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
+    assert.deepEqual(legacy.assets.map(a=>a.name),['Aides-0.9.3-arm64.dmg','appcast.xml','SHA256SUMS.txt'])
     assert.equal(legacy.assets[0].digest,'sha256:'+input.m.sha256)
-    const next=fixture(t,'0.9.3',28).input
+    const next=fixture(t,'0.9.4',29).input
     assert.equal((await env.run(next)).bridge,tag)
     assert.deepEqual(env.live,legacy)
     assert.deepEqual(env.saved.at(-1).map(x=>x.bytes),[input.xml,input.record])
@@ -379,15 +379,15 @@ test('0.9.2 requires the signed 0.9.1 (26) predecessor in planning and at promot
 })
 
 test('both matching localized changelogs must be public before production writes',async t=>{
-  const {input}=fixture(t,'0.9.2',27)
+  const {input}=fixture(t,'0.9.3',28)
   for (const patch of [
     (html,lang)=>lang==='zh-Hans'?'unavailable':html,
     html=>html.replace('lang="en"','lang="zh-Hans"'),
-    html=>html.replace('Aides 0.9.2','Aides 0.9.20'),
-    html=>html.replace('Aides 0.9.2','Aides 0.9.1'),
-    html=>html.replace('changelog/0.9.2','changelog/0.9.1')
+    html=>html.replace('Aides 0.9.3','Aides 0.9.30'),
+    html=>html.replace('Aides 0.9.3','Aides 0.9.2'),
+    html=>html.replace('changelog/0.9.3','changelog/0.9.2')
   ]) {
-    const env=environment(t,false,fixture(t,'0.9.1',26,true))
+    const env=environment(t,false,fixture(t,'0.9.2',27,true))
     env.notes=patch
     await assert.rejects(env.run(input),/release notes/)
     assert.deepEqual(env.writes,[])
@@ -396,8 +396,8 @@ test('both matching localized changelogs must be public before production writes
 })
 
 test('recover a half-promoted second update without replacing the first bridge or immutable downloads',async t=>{
-  const env=environment(t,false,fixture(t,'0.9.1',26,true))
-  const bridge=fixture(t,'0.9.2',27).input,next=fixture(t,'0.9.3',28).input
+  const env=environment(t,false,fixture(t,'0.9.2',27,true))
+  const bridge=fixture(t,'0.9.3',28).input,next=fixture(t,'0.9.4',29).input
   await env.run(bridge)
   const savedGitHub=structuredClone(env.live)
   env.interrupt=(url,o)=>url===origin+'latest.json' && o.method==='PUT'
@@ -424,10 +424,10 @@ test('recover a half-promoted second update without replacing the first bridge o
 
 test('missing source copy prevents writes on either channel even with a live preview',async t=>{
   for (const githubOnly of [true,false]) {
-    const env=environment(t,githubOnly,fixture(t,'0.9.1',26,true))
-    const {input}=fixture(t,'0.9.2',27,githubOnly)
+    const env=environment(t,githubOnly,fixture(t,'0.9.2',27,true))
+    const {input}=fixture(t,'0.9.3',28,githubOnly)
     if (githubOnly) writeFileSync(join(env.notesRoot,'notes.json'),'[]')
-    else rmSync(join(env.notesRoot,'upcoming','0.9.2.json'))
+    else rmSync(join(env.notesRoot,'upcoming','0.9.3.json'))
     await assert.rejects(githubOnly ? env.publishGitHub(input) : env.run(input),/Missing/)
     assert.deepEqual(env.writes,[])
     assert.equal(env.draft,null)
@@ -436,7 +436,7 @@ test('missing source copy prevents writes on either channel even with a live pre
 })
 
 test('a modified draft is never overwritten or promoted by an interrupted release retry',async t=>{
-  const env=environment(t,true),{input}=fixture(t,'0.9.2',27,true)
+  const env=environment(t,true),{input}=fixture(t,'0.9.3',28,true)
   env.interrupt=url=>url.includes('uploads.github.com')
   await assert.rejects(env.publishGitHub(input),/interruption/)
   env.interrupt=null
@@ -444,5 +444,5 @@ test('a modified draft is never overwritten or promoted by an interrupted releas
   await assert.rejects(env.publishGitHub(input),/different release/)
   assert.equal(env.draft.body,'hand-edited copy')
   assert.deepEqual(env.writes,[])
-  assert.equal(env.live.tag_name,'0.9.1')
+  assert.equal(env.live.tag_name,'0.9.2')
 })
