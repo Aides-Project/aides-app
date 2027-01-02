@@ -136,7 +136,7 @@ struct WorkspaceBasisAreaReadTests {
         #expect(plan.keepsReference(in: fitted))
         try plan.fit(fitted, trace: &trace)
         #expect(trace.sources.map(\.location) == [visible.location])
-        #expect(trace.restricted && trace.localReplayRevision == nil)
+        #expect(trace.restricted)
         #expect(plan.blocks["R2"] == nil && plan.uses.contains(.workspace(trimmed)))
         try plan.validate(pin, state: f.state, registry: f.gateway.registry)
         f.state.context.notes[trimmed.id]?.generation = UUID()
@@ -214,7 +214,7 @@ struct WorkspaceBasisAreaReadTests {
         #expect(throws: (any Error).self) { try plan.validate(pin, state: f.state, registry: f.gateway.registry) }
     }
 
-    @Test func fullyTrimmedLookupStillBlocksHistoryReplayAndAutomaticSummaries() async throws {
+    @Test func fullyTrimmedLookupStillValidatesEvidenceButDoesNotEraseTheSavedAnswer() async throws {
         var f = Fixture()
         let pin = try f.run(lookup: true)
         let sources = try await f.search(for: pin)
@@ -226,18 +226,19 @@ struct WorkspaceBasisAreaReadTests {
         trace.sources = [.init(id: "R1", kind: .reference, location: source.location, label: "Expense")]
         let empty = ModelContext(applicationInstructions: "", currentMessage: .init(role: .user, text: "Trip"))
         try dependencies.fit(empty, trace: &trace)
-        #expect(trace.sources.isEmpty && trace.restricted && trace.localReplayRevision == nil)
+        #expect(trace.sources.isEmpty && trace.restricted)
         #expect(dependencies.uses == [.workspace(source)])
         try dependencies.validate(pin, state: f.state, registry: f.gateway.registry)
         trace.completedAtRevision = 0
         f.state.context.traces[pin.taskID] = trace
         f.state.runs[0].status = .completed
         let prior = f.state.runs[0]
-        let next = ContextRequest(scope: pin.scope, deviceID: pin.deviceID, taskID: UUID(), origin: UUID(),
-            modelID: pin.modelID, connectionID: nil, credentialRevision: nil, preferenceRevision: 0, cutoff: 1)
-        #expect(!f.state.canReplay(prior, for: next, local: true))
-        #expect(f.state.context.summaries[prior.id] == nil)
-        f.state.context.traces[prior.id]?.restricted = false
-        #expect(f.state.canReplay(prior, for: next, local: true))
+        f.state.app.chats[0].messages.append(Message("Train", role: .assistant, id: prior.id))
+        for marker in [true, false] {
+            f.state.context.traces[prior.id]?.restricted = marker
+            let turns = f.state.savedChatTurns(in: f.state.app.chats[0], device: pin.deviceID, through: 1)
+            #expect(turns.map(\.reply.id) == [prior.id])
+            #expect(f.state.context.summaries[prior.id] == nil)
+        }
     }
 }

@@ -11,7 +11,7 @@ import Vapor
 struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
         case browse, wide, tooWide, constrained, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
-        case editQuestion, editSource, revoke, disableSource, excludeSource
+        case editQuestion, editSource, revoke, disableSource
         case searchBatch, searchAll, searchDuplicate, searchUnknown, searchRepeated, searchRevoked
 
         case chain, folded, corrected, braces, oversized, lateRevocation, oldOffer
@@ -339,11 +339,10 @@ struct ChatBrowseReplayTests {
             #expect(throws: StorageError.self) { try older.checkChatBrowseFormat() }
         case .revoke, .searchRevoked, .lateRevocation:
             await receiver.beforeRead { _ = try await service.revoke(owner, deviceID: peer) }
-        case .disableSource, .excludeSource:
+        case .disableSource:
             await receiver.beforeRead {
                 try await service.store.update { state in
-                    let edit = MemoryEdit(state.contextRevision ?? 0, scenario == .excludeSource
-                                          ? .exclude(chat.messages[0].id, true) : .automatic(.chat(source), false))
+                    let edit = MemoryEdit(state.contextRevision ?? 0, .automatic(.chat(source), false))
                     try state.editMemory(edit, device: owner)
                 }
             }
@@ -792,7 +791,7 @@ struct ChatBrowseReplayTests {
         #expect(result.rejected && result.frames.isEmpty && result.status == nil)
     }
 
-    @Test(arguments: [Scenario.editQuestion, .editSource, .revoke, .disableSource, .excludeSource])
+    @Test(arguments: [Scenario.editQuestion, .editSource, .revoke, .disableSource])
     func staleProposalStopsBeforeSendingOriginals(_ scenario: Scenario) async throws {
         let result = try await Self.run(scenario)
         try #require(result.changed && result.frames.count == 2, "\(result.error ?? "Not interrupted")")

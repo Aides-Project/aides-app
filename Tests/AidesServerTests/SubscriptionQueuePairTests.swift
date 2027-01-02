@@ -15,11 +15,11 @@ struct SubscriptionQueuePairTests {
         let hasParent, hasReply, hasBothValues, hasNewText, emptyHistory: Bool
     }
 
-    @Test(arguments: [false, true], [
+    @Test(arguments: [
         "Compare the original and revised widths for this drawing. State both values and the difference.",
         "Compare the two widths for this drawing. State both values and the difference."
     ])
-    func originalEvidenceThenExplicitResupply(_ excludeParent: Bool, _ question: String) async throws {
+    func originalEvidenceThenExplicitResupply(_ question: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path,
@@ -129,11 +129,6 @@ struct SubscriptionQueuePairTests {
         let offered = try await queue(parent)
         let queued = try #require(offered.chatFollowUps.first { $0.taskID == parent.run.id }?.queuedTaskID)
         try await run(parent, expecting: receipt)
-        if excludeParent {
-            try await store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(parent.origin, true)), device: owner)
-            }
-        }
         let child = try #require(try await store.claimQueuedReply())
         try #require(child.run.id == queued)
         let snapshot = await store.snapshot()
@@ -143,10 +138,10 @@ struct SubscriptionQueuePairTests {
         let room = try #require(snapshot.app.chats.first { $0.id == chat })
         let index = try #require(room.messages.firstIndex { $0.id == child.origin })
         let history = ChatHistory(snapshot, chat: room, before: index, work: child.run, local: false)
-        #expect(history.previousUnavailable == excludeParent)
-        try await run(child, expecting: excludeParent ? missing : comparison)
+        #expect(!history.previousUnavailable)
+        try await run(child, expecting: comparison)
         let trace = try #require(await store.snapshot().context.traces[queued])
-        #expect(trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") } == excludeParent)
+        #expect(!trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") })
         #expect(trace.sources.isEmpty)
 
         // This route cannot upload local files. The user supplies the values
@@ -176,13 +171,12 @@ struct SubscriptionQueuePairTests {
         try await run(next, expecting: comparison)
         let records = observed.withLock { $0 }
         try #require(records.count == 3)
-        #expect(records[1].hasParent == !excludeParent && records[1].hasReply == !excludeParent)
-        #expect(records[1].hasBothValues == !excludeParent)
-        #expect(records[1].emptyHistory == excludeParent)
+        #expect(records[1].hasParent && records[1].hasReply)
+        #expect(records[1].hasBothValues)
+        #expect(!records[1].emptyHistory)
         #expect(records[2].hasNewText)
         let final = await store.snapshot()
         #expect(final.runs.count == 3 && final.chatState(for: peer).chatFollowUps.count == 1)
-        if excludeParent { #expect(final.contextVisibility?[parent.origin] == 0) }
     }
 }
 #endif

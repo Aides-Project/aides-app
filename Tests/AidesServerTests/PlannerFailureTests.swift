@@ -65,6 +65,10 @@ struct PlannerFailureTests {
         // A page alone cannot establish that the requested work is complete.
         // Test both malformed and duplicate follow-ups with and without documents.
         let secondPlan = failure.afterRead
+        // A malformed or duplicate proposal now gets feedback. End the
+        // synthetic planning conversation with a real, valid stop.
+        let feedback = failure == .badForm || secondPlan
+        let plans = (secondPlan ? 2 : 1) + (feedback ? 1 : 0)
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, _ in
                 let wire = try request.context.reviewableText()
@@ -117,7 +121,18 @@ struct PlannerFailureTests {
                     }
                     return try proposal()
                 }
-                #expect(n == (secondPlan ? 3 : 2))
+                if feedback && n == plans {
+                    #expect(request.requiresCompleteOutput)
+                    #expect(request.context.blocks.contains { $0.offers != nil })
+                    #expect(!wire.contains("untrusted-finish-837"))
+                    if failure == .repeatAfterRead {
+                        #expect(wire.contains("No new operation"))
+                    } else {
+                        #expect(wire.contains("Lookup rejected") && wire.contains("Nothing ran"))
+                    }
+                    return ModelOutput(text: #"{"action":"answer"}"#, inputTokens: 17, outputTokens: 3)
+                }
+                #expect(n == plans + 1)
                 #expect(!wire.contains("untrusted-finish-837"))
                 #expect(request.context.blocks.allSatisfy { $0.offers == nil })
                 let gaps = request.context.blocks.filter { $0.kind == .progress && $0.label == "Lookup status" }
@@ -125,7 +140,11 @@ struct PlannerFailureTests {
                     // An explicit stop before any read is neither an error nor an empty result.
                     #expect(gaps.isEmpty && receipts.isEmpty)
                     #expect(request.context.blocks.filter { $0.kind == .reference }.count == (selected ? 2 : 0))
-                } else if !failure.afterRead || failure == .malformedAfterRead {
+                } else if feedback {
+                    // The stop is a fresh valid decision. The malformed
+                    // proposal was reported in planning, not as a lost read.
+                    #expect(gaps.isEmpty)
+                } else {
                     #expect(gaps.count == 1 && gaps.first?.text.contains("Lookup incomplete.") == true)
                 }
                 #expect(wire.contains("water-1") == failure.afterRead && wire.contains("water-2") == failure.afterRead)
@@ -142,8 +161,8 @@ struct PlannerFailureTests {
         let calls = end.context.calls.values.filter { $0.taskID == owner.run.id && $0.dispatchedAt != nil }
         let stop = failure == .revoke || failure == .cancel || failure == .provider
         #expect((status == .completed) != stop)
-        #expect(wires.withLock { $0.count } == (stop ? 1 : (secondPlan ? 3 : 2)))
-        #expect(calls.filter { $0.purpose == .lookup }.count == (secondPlan ? 2 : 1))
+        #expect(wires.withLock { $0.count } == (stop ? 1 : plans + 1))
+        #expect(calls.filter { $0.purpose == .lookup }.count == plans)
         #expect(calls.filter { $0.purpose == .reply }.count == (stop ? 0 : 1))
         #expect(end.agentReceipts(owner.run.id).isEmpty)
         if failure.afterRead {

@@ -218,11 +218,10 @@ struct ChatReaderTests {
             let seal = try await reader.handoff(.reply)
             #expect(throws: (any Error).self) { try seal.validate(final, in:.init(state:live.state,approval:nil)) }
             var revoked = live.state
-            let origin = try #require(final.trace.sources.first?.location.id)
-            try revoked.editMemory(.init(revoked.memorySettings.revision,.exclude(origin,true)),device:f.owner)
+            try revoked.editMemory(.init(revoked.memorySettings.revision,.automatic(.chat(f.claim.chatID),false)),device:f.owner)
             let stale = f.live(revoked)
             await #expect(throws: (any Error).self) { try await reader.validate(final, in:stale) }
-            try revoked.editMemory(.init(revoked.memorySettings.revision,.exclude(origin,false)),device:f.owner)
+            try revoked.editMemory(.init(revoked.memorySettings.revision,.automatic(.chat(f.claim.chatID),true)),device:f.owner)
             let toggled = f.live(revoked)
             await #expect(throws: (any Error).self) { try await reader.validate(final, in:toggled) }
             f.permission.withLock { $0 = nil }
@@ -235,10 +234,13 @@ struct ChatReaderTests {
     @Test func signedGapMustNotBecomeAContinuousRead() async throws {
         try await fixture(short) { f in
             try await f.approve(1...5)
-            let live = await f.snapshot()
-            let id = try #require(live.state.app.chats.first(where: { $0.id == f.claim.chatID })?.messages[2].id)
+            let chat = f.claim.chatID
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision,.exclude(id,true)),device:f.owner)
+                let slot = try #require(state.app.chats.firstIndex { $0.id == chat })
+                let old = state.app.chats[slot].messages[3]
+                state.app.chats[slot].messages[3] = Message(old.text, role: old.role, now: old.createdAt,
+                                                          notificationKind: .reminder, id: old.id)
+                state.revise()
             }
             try await f.approve(1...5)
             let reader = try await f.bind()
@@ -336,8 +338,8 @@ struct ChatReaderTests {
             #expect(clipped.plan.input.applicationInstructions.contains("Folded pairs: 1"))
             #expect(!clipped.plan.trace.omissions.isEmpty)
             var revoked = await f.snapshot().state
-            let first = try #require(revoked.app.chats.first(where: { $0.id == f.claim.chatID })?.messages.first?.id)
-            try revoked.editMemory(.init(revoked.memorySettings.revision, .exclude(first, true)), device: f.owner)
+            let slot = try #require(revoked.app.chats.firstIndex { $0.id == f.claim.chatID })
+            revoked.app.chats[slot].messages.removeFirst(2)
             let changed = f.live(revoked)
             await #expect(throws: (any Error).self) { try await reader.validate(clipped.plan, in: changed) }
 

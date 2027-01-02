@@ -87,13 +87,13 @@ struct CurrentChatBatchTests {
             case .unchanged, .differentWording: break
             case .revoke, .revokeAndRestore:
                 // Two committed edits. A restored source is eligible for a
-                // new request, but never for this request's earlier cutoff.
+                // new request, but never under its former authorization.
                 try await service.store.update { live in
-                    try live.editMemory(.init(live.memorySettings.revision, .exclude(ids[0], true)), device: peer)
+                    try live.editMemory(.init(live.memorySettings.revision, .automatic(.chat(id), false)), device: peer)
                 }
                 if change == .revokeAndRestore {
                     try await service.store.update { live in
-                        try live.editMemory(.init(live.memorySettings.revision, .exclude(ids[0], false)), device: peer)
+                        try live.editMemory(.init(live.memorySettings.revision, .automatic(.chat(id), true)), device: peer)
                     }
                 }
             case .cancel:
@@ -152,8 +152,8 @@ struct CurrentChatBatchTests {
             if change == .cancel {
                 #expect(end.runs.first { $0.id == task }?.status == .cancelled)
             } else {
-                #expect(!end.includesOriginal(ids[0], through: pin.cutoff))
-                #expect(end.includesOriginal(ids[0], through: end.app.revision) == (change == .revokeAndRestore))
+                #expect((end.disabledMemory ?? []).contains(.chat(id)) == (change == .revoke))
+                #expect(end.automaticEpochs?[.chat(id)] != live.automaticEpochs?[.chat(id)])
             }
         }
     }

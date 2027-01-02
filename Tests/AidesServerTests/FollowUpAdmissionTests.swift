@@ -336,7 +336,7 @@ struct FollowUpAdmissionTests {
         #expect(try await reopened.store.claimQueuedReply() == nil)
     }
 
-    @Test func localQueueCanReplayPlainSteeredResultWhileDevicesRemainPaired() async throws {
+    @Test func unpairingAnEarlierAuthorDoesNotEraseTheOwnersSavedConversation() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -353,18 +353,23 @@ struct FollowUpAdmissionTests {
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let active = await f.service.store.snapshot()
         let trace = try #require(active.context.traces[parent.run.id])
-        #expect(trace.restricted && trace.localHistory?.isEmpty == true)
+        #expect(trace.restricted)
         #expect(active.chatState(for: f.owner).chatFollowUps.map(\.status) == [.applied, .started])
         let plan = try await chat.plan(claim)
         #expect(plan.input.history.contains { $0.sourceMessageID == parent.run.id && $0.role == .assistant })
         #expect(plan.input.history.contains { $0.sourceMessageID == parent.origin && $0.role == .user &&
-            $0.text.contains(steer.text) && $0.localOnly == true })
+            $0.text.contains(steer.text) && $0.localOnly == nil })
         _ = try await f.service.revoke(f.peer, deviceID: f.owner)
         let after = try await chat.plan(claim)
-        #expect(!after.input.history.contains { $0.sourceMessageID == parent.run.id })
+        #expect(after.input.history.map(\.text) == plan.input.history.map(\.text))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         let revoked = await f.service.store.snapshot()
-        #expect(throws: (any Error).self) { try policy.validate(revoked, verifyFiles: false) }
+        try policy.validate(revoked, verifyFiles: false)
+        let owner = try revoked.currentChatDocument(chatID: f.chat.id, device: f.owner)
+        #expect(owner.entries.contains { $0.text == steer.text })
+        #expect(throws: (any Error).self) {
+            try revoked.currentChatDocument(chatID: f.chat.id, device: f.peer)
+        }
     }
 
     @Test(arguments: [4096, 8192])
@@ -408,18 +413,23 @@ struct FollowUpAdmissionTests {
         let history = plan.input.history
         #expect(history.map(\.sourceMessageID) == [parent.origin, parent.run.id])
         let entry = try #require(history.first)
-        #expect(entry.role == .user && entry.localOnly == true)
+        #expect(entry.role == .user && entry.localOnly == nil)
         let a = try #require(entry.text.range(of: original))
         let b = try #require(entry.text.range(of: first.text))
         let c = try #require(entry.text.range(of: final.text))
         #expect(a.upperBound < b.lowerBound && b.upperBound < c.lowerBound)
         #expect(history.last?.role == .assistant && plan.input.currentMessage.text == question)
-        #expect(session.history.planningTurns.isEmpty && session.history.search("RV35").isEmpty)
+        #expect(session.history.planningTurns.map { $0.map(\.text) } == [history.map(\.text)])
+        #expect(session.history.search("RV35").isEmpty) // Included in recent history.
         let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: chat.registry)
         try policy.validate(state, verifyFiles: false)
-        var corrupt = state
-        corrupt.context.requests[parent.run.id]?.steeredReplyID = UUID()
-        #expect(throws: (any Error).self) { try policy.validate(corrupt, verifyFiles: false) }
+        var missingReceipt = state
+        missingReceipt.context.requests[parent.run.id]?.steeredReplyID = nil
+        try policy.validate(missingReceipt, verifyFiles: false)
+        var withdrawn = state
+        let slot = try #require(withdrawn.app.chats.firstIndex { $0.id == f.chat.id })
+        withdrawn.app.chats[slot].messages.removeAll { $0.id == parent.origin || $0.id == parent.run.id }
+        #expect(throws: (any Error).self) { try policy.validate(withdrawn, verifyFiles: false) }
     }
 
     @Test func unstartedHeadIsWithdrawableEvenWhenAnotherChatHasTheWorker() async throws {
@@ -463,6 +473,7 @@ struct FollowUpAdmissionTests {
         _ = try await f.service.cancelTask(parent.run.id, deviceID: f.owner)
         let queue = try #require(try await f.service.store.claimQueuedReply())
         let plan = try await chat.plan(queue)
-        #expect(!plan.input.history.contains { $0.sourceMessageID == older.claim.run.id })
+        #expect(plan.input.history.map(\.sourceMessageID) == [older.claim.origin, older.claim.run.id])
+        #expect(plan.input.history.last?.text == "Olive BL83.")
     }
 }

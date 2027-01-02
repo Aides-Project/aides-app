@@ -58,24 +58,21 @@ struct ToolContextDocumentTests {
             let ids = try state.contextDocumentCalls(for: task, device: peer.deviceID)
             try #require(ids.count == 4)
             let call = ids[2]
-            let path = "/api/v1/threads/\(chat.id)/context-document?task=\(task)&call=\(call)"
+            let query = FrameInspectionQuery(task: task, call: call)
             let before = try state.contextDocument(for: task, device: peer.deviceID, call: call)
             try #require(before.expiresAt == expires)
             let sender = try state.contextDocument(for: task, device: owner.deviceID, call: call)
             #expect(sender.expiresAt == expires)
             #expect(sender.sections.contains { $0.kind == .memory && $0.text == value && $0.loaded })
             let remaining = Int((expires.timeIntervalSinceNow * 1000).rounded(.down))
-            let first = try await WorkspaceSessionTests.send(app, .GET, path, token: peer.token)
-            try #require(first.status == .ok)
-            let firstBody = try #require(first.body.data)
-            let document = try AppJSON.decoder().decode(ChatContextDocument.self, from: firstBody)
+            let document = try await service.inspectFrame(in: chat.id, client: peer, query: query)
             let lifetime = try #require(document.validForMilliseconds)
             #expect(lifetime > 0 && lifetime <= remaining)
             #expect(document.revision == before.revision)
             #expect(document.sections.contains {
                 $0.state == .retained && $0.kind == .memory && $0.detail == .toolResult && $0.text == value
             })
-            // Keep the same snapshot as well as the same URL. The only
+            // Keep the same snapshot as well as the same call. The only
             // change is the passage of the original note's wall-clock expiry.
             try await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow) + 0.02))
             let after = try state.contextDocument(for: task, device: peer.deviceID, call: call)
@@ -84,13 +81,12 @@ struct ToolContextDocumentTests {
             let withdrawn = try state.contextDocument(for: task, device: owner.deviceID, call: call)
             #expect(withdrawn.expiresAt == nil && withdrawn.revision != sender.revision)
             #expect(!withdrawn.sections.contains { $0.text?.contains("Orchid302") == true })
-            let cursor = path + "&revision=\(before.revision)&page=0"
-            let stale = try await WorkspaceSessionTests.send(app, .GET, cursor, token: peer.token)
-            #expect(stale.status == .conflict)
-            let current = try await WorkspaceSessionTests.send(app, .GET, path, token: peer.token)
-            try #require(current.status == .ok)
-            let currentBody = try #require(current.body.data)
-            let page = try AppJSON.decoder().decode(ChatContextDocument.self, from: currentBody)
+            let cursor = FrameInspectionQuery(task: task, call: call, revision: before.revision)
+            let stale = await #expect(throws: Abort.self) {
+                try await service.inspectFrame(in: chat.id, client: peer, query: cursor)
+            }
+            #expect(stale?.status == .conflict)
+            let page = try await service.inspectFrame(in: chat.id, client: peer, query: query)
             #expect(page.revision == after.revision && page.validForMilliseconds == nil)
             #expect(page.sections.contains { $0.kind == .memory && $0.state == .unavailable && $0.text == nil })
             #expect(!page.sections.contains { $0.text?.contains("Orchid302") == true })

@@ -1,10 +1,22 @@
 import AidesCore
-import AidesExecution
+@testable import AidesExecution
 import Foundation
 import Testing
 @testable import AidesServer
 
 struct WorkspaceMessagePermissionTests {
+    /// A stale signed locator must not resolve to the next surviving pair.
+    private func removePair(containing id: UUID, from state: inout ServerState) throws {
+        let slot = try #require(state.app.chats.firstIndex { $0.messages.contains { $0.id == id } })
+        let rows = state.app.chats[slot].messages
+        let index = try #require(rows.firstIndex { $0.id == id })
+        let start = rows[index].role == .user ? index : index - 1
+        try #require(start >= 0 && start + 1 < rows.count)
+        try #require(rows[start].role == .user && rows[start + 1].role == .assistant)
+        state.app.chats[slot].messages.removeSubrange(start...(start + 1))
+        state.revise()
+    }
+
     private func seed(_ f: OperationFixture) async throws -> Chat {
         let chat = ContinuityConversation(fixture: f)
         try await chat.reply("The Stonehaven stage is painted cedar red.", answer: "Independent reply: DUSK53.")
@@ -17,8 +29,9 @@ struct WorkspaceMessagePermissionTests {
     }
 
     private func submit(_ f: OperationFixture, in chat: Chat, selected: WorkspaceSource? = nil,
-                        lookup: Bool = false, isolated: Bool = false) async throws -> ClaimedReply {
-        let state = await f.service.store.snapshot()
+                        lookup: Bool = false, isolated: Bool = false, reopened: AidesService? = nil) async throws -> ClaimedReply {
+        let service = reopened ?? f.service
+        let state = await service.store.snapshot()
         var choice = TurnSelection(revision: try #require(state.contextRevision))
         choice.modelID = f.model.id
         choice.preferenceRevision = state.app.settings.preferenceRevision
@@ -29,8 +42,8 @@ struct WorkspaceMessagePermissionTests {
             modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil, selection: selected == nil && !lookup && !isolated ? nil : choice,
             expectedRoute: try #require(ChatModelRoute(f.model, in: state.app)), requestID: UUID())
-        _ = try await f.service.message(in: chat.id, input: message, deviceID: f.peer)
-        return try #require(try await f.service.store.claimQueuedReply())
+        _ = try await service.message(in: chat.id, input: message, deviceID: f.peer)
+        return try #require(try await service.store.claimQueuedReply())
     }
 
     @Test func workspaceLookupCarriesEarlierOpenPagesAcrossDifferentSearches() async throws {
@@ -126,8 +139,7 @@ struct WorkspaceMessagePermissionTests {
         let sourceChat = try #require(state.app.chats.first { $0.id == f.chat.id })
         let origin = try #require(sourceChat.messages.firstIndex { $0.id == record.location.id })
         try #require(origin > 0 && sourceChat.messages[origin - 1].role == .user)
-        try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(sourceChat.messages[origin - 1].id, true)),
-                               device: f.owner)
+        try removePair(containing: sourceChat.messages[origin - 1].id, from: &changed)
         #expect(throws: (any Error).self) {
             try full.dependencies.validate(pin, state: changed, registry: conversation.registry)
         }
@@ -205,13 +217,129 @@ struct WorkspaceMessagePermissionTests {
         let delivered = try resumed.plan(.reply, model: f.model).input.reviewableText()
         #expect(delivered.contains(answer) && delivered.contains(question))
         let origin = try #require(originals.first { $0.position == "user" })
-        try reopened.editMemory(.init(reopened.contextRevision ?? 0, .exclude(origin.id, true)), device: f.owner)
+        try removePair(containing: origin.id, from: &reopened)
         for source in originals {
             #expect(throws: (any Error).self) { try reopened.validateWorkspaceSource(source, for: pin) }
         }
         var stale = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
                                            registry: chat.registry, base: base, recovering: true)
         await #expect(throws: (any Error).self) { try await stale.restore(evidence, latest: fixedState(reopened)) }
+    }
+
+    @Test func savedCorrectionsMatchTheOriginalAndTheFinalInstructionAfterReopen() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let conversation = ContinuityConversation(fixture: f)
+        let parent = try await submit(f, in: f.chat)
+        let initial = "Find Stonehaven in the workspace."
+        let changes = ["Switch to AbbeyPier.", "Use ValleySquare instead."]
+        for change in changes { try await f.sendFollowUp(to: parent, mode: .steer, change) }
+        let transport = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
+                                    exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
+        let gateway = ModelGateway(host: f.service.host, store: f.service.store, chatGPT: f.service.chatGPT,
+                                   localModels: f.service.localModels, client: transport)
+        let runtime = AgentRuntime(parent, gateway: gateway, notifications: ReplyNotifications(),
+                                   registry: conversation.registry, useLoop: true)
+        let status = await ModelClient.$stubReceiver.withValue({ request in
+            let planning = Flagship.Frame.isLookup(request.context.applicationInstructions)
+            return ModelOutput(text: planning ? #"{"action":"answer"}"# : "Received.", inputTokens: 9, outputTokens: 3)
+        }) { await runtime.run() }
+        try #require(status == .completed)
+        let expected = try ModelContext.priorUserText(initial, updates: changes)
+        let next = try await conversation.reply("Next note.", answer: "OK.")
+        #expect(next.plan.input.history.first { $0.sourceMessageID == parent.origin }?.text == expected)
+        // Move the edited exchange beyond the local rolling byte window.
+        for index in 1...8 {
+            try await conversation.reply("Separate note \(index)", answer: String(repeating: "leaf ", count: 720))
+        }
+        let engine = OperationGateway(registry: conversation.registry)
+        for restart in [false, true] {
+            // Never borrow a running attempt from the preceding process.
+            let service = restart ? try await AidesService(host: f.service.host) : f.service
+            let current = try await submit(f, in: f.chat, lookup: true, reopened: service)
+            let state = await service.store.snapshot()
+            let view = try state.currentChatDocument(chatID: f.chat.id, device: f.owner)
+            #expect(view.entries.prefix(4).map(\.text) == [initial] + changes + ["Received."])
+            let pin = try #require(state.context.requests[current.run.id])
+            let draft = OptionsRequest(f.chat)
+            let chat = try #require(state.app.chats.first { $0.id == f.chat.id })
+            let history = ChatHistory(state, chat: chat, before: chat.messages.count - 1, work: current.run, local: true)
+            try #require(history.earlier.contains { $0.id == parent.origin })
+            for query in ["Stonehaven", "AbbeyPier", "ValleySquare"] {
+                let found = history.search(query)
+                #expect(found.contains { $0.id == parent.origin && $0.text == expected })
+                let search = WorkspaceSearchRequest(workspace: pin.scope.workspaceID, draft: draft,
+                                                    query: query, kind: .message)
+                for caller in [WorkspaceCaller.page(device: f.owner, draft: draft), .run(pin)] {
+                    let page = try await engine.searchWorkspace(search, caller: caller, in: state)
+                    let hit = try #require(page.hits.first { $0.source.id == parent.origin })
+                    let body = try await engine.readWorkspace(hit.source, caller: caller, in: state)
+                    #expect(body.utf8.elementsEqual(expected.utf8))
+                }
+            }
+            if !restart {
+                let plan = try await conversation.plan(current)
+                try await conversation.complete(current, plan, answer: "All right.")
+            }
+        }
+    }
+
+    @Test func sameChatLookupReadsSavedTextOnlyAndKeepsWithdrawalsSeparate() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let conversation = ContinuityConversation(fixture: f)
+        let user = "Where is the marigold crate?"
+        let answer = "Inside the north greenhouse."
+        let first = try await conversation.reply(user, answer: answer)
+        for number in 1...8 {
+            try await conversation.reply("Other note \(number)", answer: "Receipt \(number)")
+        }
+        let claim = try await submit(f, in: f.chat, lookup: true)
+        let snapshot = await f.service.store.snapshot()
+        let pin = try #require(snapshot.context.requests[claim.run.id])
+        let gateway = OperationGateway(registry: conversation.registry)
+        let search = WorkspaceSearchRequest(workspace: pin.scope.workspaceID, draft: OptionsRequest(f.chat),
+                                             query: "marigold", kind: .message)
+        for old in [false, true] {
+            var state = snapshot
+            let task = first.claim.run.id
+            let origin = first.claim.origin
+            if old {
+                state.context.requests[task] = nil
+                state.context.traces[task] = nil
+                state.runs.removeAll { $0.id == task }
+            } else {
+                state.context.traces[task]?.restricted = true
+            }
+            // Remove the separate remembered fact, leaving the chat intact.
+            state.context.forgotten[origin] = true
+            state.context.forgotten[task] = true
+            let calls = Set(state.context.calls.keys)
+            let result = try await gateway.searchWorkspace(search, caller: .run(pin), in: state,
+                                                           conversationPairs: true)
+            try #require(Set(result.hits.map(\.source.id)) == [origin, task])
+            for hit in result.hits {
+                let text = try await gateway.readWorkspace(hit.source, caller: .run(pin), in: state)
+                #expect(text == (hit.source.id == origin ? user : answer))
+                // A signed hit in this turn cannot serve as a different
+                // chat's source grant, or reopen an unavailable reference.
+                #expect(throws: (any Error).self) { try state.validateWorkspaceSource(hit.source) }
+            }
+            #expect(Set(state.context.calls.keys) == calls)
+            let document = try state.currentChatDocument(chatID: f.chat.id, device: f.peer)
+            #expect(document.entries.prefix(2).map(\.text) == [user, answer])
+            let saved = try state.liveDocument(pin)
+            #expect(saved.pairs.first?.reply.id == task)
+            try removePair(containing: origin, from: &state)
+            for hit in result.hits {
+                await #expect(throws: (any Error).self) {
+                    try await gateway.readWorkspace(hit.source, caller: .run(pin), in: state)
+                }
+            }
+            let after = try state.currentChatDocument(chatID: f.chat.id, device: f.peer)
+            #expect(!after.entries.contains { $0.text == user || $0.text == answer })
+            #expect(after.entries.count == 16)
+        }
     }
 
     @Test func aRejectedPreviewCannotMakeItsUnmatchedPartnerDiscoverable() async throws {
@@ -302,7 +430,7 @@ struct WorkspaceMessagePermissionTests {
         #expect(throws: (any Error).self) { try reopened.validateWorkspaceSource(sibling, for: restored) }
 
         var revoked = state
-        try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(chosen.id, true)), device: f.owner)
+        try removePair(containing: chosen.id, from: &revoked)
         #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
         try await chat.complete(claim, plan)
         let completed = await f.service.store.snapshot()
@@ -420,7 +548,7 @@ struct WorkspaceMessagePermissionTests {
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         var live = await f.service.store.snapshot()
         try policy.validate(live)
-        try live.editMemory(.init(live.contextRevision ?? 0, .exclude(right[0].id, true)), device: f.owner)
+        try removePair(containing: right[0].id, from: &live)
         #expect(throws: ApprovalExpired.self) { try policy.validate(live) }
     }
 
@@ -498,7 +626,7 @@ struct WorkspaceMessagePermissionTests {
         reordered.app.chats[owner].messages = Array(original.suffix(2)) + original.dropLast(2)
         #expect(throws: ApprovalExpired.self) { try policy.validate(reordered) }
         var changed = accepted
-        try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(picks[1].id, true)), device: f.owner)
+        try removePair(containing: picks[1].id, from: &changed)
         try changed.validateWorkspaceSource(picks[0], for: pin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
         await #expect(throws: (any Error).self) {

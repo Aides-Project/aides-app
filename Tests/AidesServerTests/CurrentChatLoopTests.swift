@@ -178,7 +178,7 @@ struct CurrentChatLoopTests {
             if (scenario == .revokeDuringLookup && step == 0) || (scenario == .revokeDuringReply && step == commands.count) ||
                 (scenario == .lateRevoke && step == commands.count - 1) {
                 try await service.store.update { live in
-                    try live.editMemory(.init(live.memorySettings.revision, .exclude(approved.firstUser, true)), device: peer)
+                    try live.editMemory(.init(live.memorySettings.revision, .automatic(.chat(id), false)), device: peer)
                 }
             }
             let text = step < commands.count ? commands[step] : answer

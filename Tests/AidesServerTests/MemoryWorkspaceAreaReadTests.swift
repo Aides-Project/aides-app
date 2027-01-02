@@ -81,23 +81,17 @@ struct MemoryWorkspaceAreaReadTests {
         #expect(try await f.search(.message).count == 2)
         try f.state.editMemory(.init(1,.automatic(change,true)),device:f.owner.id)
         #expect(try eligible(f.state))
-        try f.state.editMemory(.init(2,.exclude(f.user.id,true)),device:f.owner.id)
-        #expect(try !eligible(f.state))
     }
 
-    @Test func excludingAndRestoringAnExchangeInvalidatesOldSearchResults() async throws {
+    @Test func removedMessagesInvalidateOldSearchResultsAndManualSelection() async throws {
         var f = Fixture()
         let hits = try await f.search(.message)
         let old = try #require(hits.first?.source)
-        try f.state.editMemory(.init(0,.exclude(f.user.id,true)), device: f.owner.id)
+        #expect(MemoryWorkspaceAdapter.canReference(f.user.id, in: f.state))
+        f.state.app.chats[0].messages.removeFirst(2)
         #expect(try await f.search(.message).isEmpty)
         await #expect(throws: (any Error).self) { try await f.read(old) }
-        #expect(MemoryWorkspaceAdapter.canReference(f.user.id, in: f.state))
-        try f.state.editMemory(.init(f.state.contextRevision ?? 0,.exclude(f.user.id,false)), device: f.second.id)
-        await #expect(throws: (any Error).self) { try await f.read(old) }
-        let restored = try await f.search(.message)
-        #expect(restored.count == hits.count)
-        #expect(try await f.read(#require(restored.first?.source)).contains("例会"))
+        #expect(!MemoryWorkspaceAdapter.canReference(f.user.id, in: f.state))
     }
 
     @Test func homeReadsOnlyConfirmedLiveNotesAndTracksRealProject() async throws {
@@ -177,12 +171,14 @@ struct MemoryWorkspaceAreaReadTests {
         #expect(try await f.search(.message).count == 2)
     }
 
-    @Test func freezeLimitsAgentWithoutGrantingHistoryReplay() async throws {
+    @Test func freezeLimitsAgentWithoutAddingOtherChatsToTheConversation() async throws {
         var f = Fixture()
         let adapter = MemoryWorkspaceAdapter()
         let pin = try f.request()
         let frozen = try adapter.freeze(in: f.state)
-        #expect(!f.state.canReplay(f.task, for: pin, local: true))
+        #expect(f.task.chatID != pin.scope.chatID)
+        let chat = try #require(f.state.app.chats.first { $0.id == f.task.chatID })
+        #expect(f.state.savedChatTurns(in: chat, device: pin.deviceID, through: pin.cutoff).map(\.reply.id) == [f.task.id])
         let access = f.access(request: pin, frozen: frozen, local: true)
         let result = try await adapter.search("例会", access: access)
         #expect(result.hits.count == 2)

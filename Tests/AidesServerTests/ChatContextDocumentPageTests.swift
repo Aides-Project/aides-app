@@ -4,11 +4,10 @@ import Foundation
 import Testing
 import Vapor
 
-/// Pure projection boundaries. The HTTP suite covers admission and the
-/// authority checks that must have taken place before reaching this layer.
+/// Diagnostic projection boundaries, independent of the current chat view.
 struct ChatContextDocumentPageTests {
     private typealias Section = ContextDocumentView.Section
-    private typealias Row = ChatContextDocument.Section
+    private typealias Row = InspectedContextFrame.Section
     private let chat = Chat(title: "Atlas", role: .task)
 
     private func section(_ text: String?, sources: [AidesCore.SourceLocation] = [], originals: [Message] = [],
@@ -22,40 +21,6 @@ struct ChatContextDocumentPageTests {
             try ContextDocumentPages(sections, chat: thread, page: page, originals: originals)
         }
         #expect(error?.status.code == 409)
-    }
-
-    @Test func queryRequiresExplicitScopeAndCanonicalPageNumbers() throws {
-        let task = UUID(), call = UUID(), version = UUID()
-        let start = "task=\(task)"
-        let selected = start + "&call=\(call)"
-        let bound = selected + "&revision=\(version)"
-        let first = try ContextDocumentQuery(start)
-        #expect(first.task == task && first.page == 0 && first.call == nil)
-        #expect(first.revision == nil && first.originals == nil)
-        let switched = try ContextDocumentQuery(selected)
-        #expect(switched.call == call && switched.revision == nil && switched.page == 0)
-        let page = try ContextDocumentQuery("page=501&originals=0&" + bound)
-        #expect(page.task == task && page.call == call && page.revision == version)
-        #expect(page.originals == 0 && page.page == 501)
-        let invalid: [String?] = [
-            nil, "", "task=", "task=bad", "call=\(call)", start + "&", "&" + start, start + "&&call=\(call)",
-            start + "&task=\(task)", selected + "&call=\(call)", bound + "&revision=\(version)",
-            bound + "&page=1&page=2", bound + "&originals=0&originals=0",
-            start + "&revision=\(version)", start + "&call=", start + "&call=bad", selected + "&revision=bad",
-            start + "&page=0", selected + "&page=0", selected + "&originals=0", start + "&originals=0",
-            bound + "&device=\(UUID())", bound + "&text=Atlas", bound + "&page=0=1", bound + "&%70age=1",
-            bound + "&page=" + String(repeating: "1", count: 256)
-        ]
-        for raw in invalid {
-            let error = #expect(throws: Abort.self) { try ContextDocumentQuery(raw) }
-            #expect(error?.status.code == 400)
-        }
-        for field in ["page", "originals"] {
-            for value in ["", "00", "01", "-0", "-1", "+1", " 1", "1.0", "%31", "１", "\(Int.max)0"] {
-                let error = #expect(throws: Abort.self) { try ContextDocumentQuery(bound + "&\(field)=\(value)") }
-                #expect(error?.status.code == 400)
-            }
-        }
     }
 
     @Test func complexUnicodeSurvivesMoreThanTwoPagesExactly() throws {

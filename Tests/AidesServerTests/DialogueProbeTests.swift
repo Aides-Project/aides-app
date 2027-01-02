@@ -348,7 +348,10 @@ struct DialogueProbeTests {
                     try await service.store.update { live in
                         switch change {
                         case "forget": live.context.forgotten[source.id] = true
-                        case "exclude": live.contextVisibility = [source.id:0]
+                        case "withdraw":
+                            guard let chat = source.chat else { throw ProbeFailure.input }
+                            try live.editMemory(.init(live.memorySettings.revision, .automatic(.chat(chat), false)),
+                                                device: owner)
                         case "grant": live.context.requests[dialogue.task]?.selection?.lookup = false
                         default: throw ProbeFailure.input
                         }
@@ -502,7 +505,7 @@ struct DialogueProbeTests {
         let grant = ProbeStory.Grant(version:"synthetic-chat-v1",first:1,last:turns.count,
                                      lastPairs:nil,fromDay:nil,throughDay:nil)
         let request = #"{"action":"search","terms":["Cove"],"after":1}"#
-        for revoke in [nil,"grant","forget","exclude"] as [String?] {
+        for revoke in [nil,"grant","forget","withdraw"] as [String?] {
             let folder = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
             defer { try? FileManager.default.removeItem(at:folder) }
@@ -939,6 +942,22 @@ struct DialogueProbeTests {
         }
     }
 
+    @Test func forgettingANoteLeavesItsApprovedChatTextReadable() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let grant = ProbeStory.Grant(version: "synthetic-chat-v6", first: 1, last: 10,
+                                     lastPairs: nil, fromDay: nil, throughDay: nil)
+        let turns = (1...10).map { ["Trial \($0)", "Reply \($0)"] }
+        let story = ProbeStory(turns: turns, ask: "What was in the second trial?", grant: grant,
+            days: nil, window: 8192, scripts: [#"{"action":"browse","startAt":2,"maxItems":2}"#,
+                                              #"{"action":"open","positions":[3,2]}"#, "Reply 2"],
+            revoke: "afterBrowse-forget", lookup: true)
+        let result = await Self.run(story, in: folder)
+        #expect(result.stage == "complete" && result.answer == "Reply 2")
+        #expect(result.frames.last?.positions == [2, 3] + Array(5...10))
+    }
+
     @Test func directoryRejectsUnseenPositionsAndExpiredGrants() async throws {
         let browse = #"{"action":"browse","startAt":2,"maxItems":2}"#
         let open = #"{"action":"open","positions":[3,2]}"#
@@ -951,8 +970,7 @@ struct DialogueProbeTests {
             ("v6",[browse,#"{"action":"open","positions":[2],"positions":[3]}"#],nil,"proposal",2),
             ("v6",[browse,#"{"action":"open","positions":[2,99]}"#],nil,"proposal",2),
             ("v6",[browse,#"{"action":"open","positions":[2,7]}"#],nil,"proposal",2),
-            ("v6",[browse,open],"afterBrowse-forget","recheck",2),
-            ("v6",[browse,open],"afterBrowse-exclude","recheck",2),
+            ("v6",[browse,open],"afterBrowse-withdraw","recheck",2),
             ("v6",[browse,open],"afterBrowse-grant","recheck",2),
             ("v6",["No lookups."],nil,"complete",1)
         ]

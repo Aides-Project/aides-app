@@ -434,7 +434,6 @@ struct SubscriptionHistoryReplayTests {
             result["excludedHistory"] = pin.basis?.recall?.excludesHistory == true
             result["messageOnly"] = pin.basis?.lookupScope == .messageOnly
             result["gap"] = session.history.previousUnavailable
-            result["sinceGap"] = session.history.recentSinceGap
             result["earlier"] = session.history.earlier.compactMap { offsets[$0.id] }
             result["eligible"] = session.history.order.values.sorted()
             result["recent"] = session.history.recent.compactMap { offsets[$0.id] }
@@ -470,14 +469,18 @@ struct SubscriptionHistoryReplayTests {
                 }
                 let middle = first + (positions.count / 4) * 2
                 let checks = [
-                    "exclude": rejected { $0.contextVisibility = [prior[middle].id: 0] },
-                    "withdraw": rejected { $0.context.traces[prior[last].id]?.restricted = true },
+                    "removed": rejected { snapshot in
+                        if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
+                            snapshot.app.chats[i].messages.removeSubrange(middle...(middle + 1))
+                        }
+                    },
+                    "ignoresHistoricTraceFlag": !rejected { $0.context.traces[prior[last].id]?.restricted = true },
                     "discontinuous": rejected { snapshot in
                         if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
                             snapshot.app.chats[i].messages.insert(Message("Break", role: .user), at: max(first + 1, middle))
                         }
                     },
-                    "credential": rejected { snapshot in
+                    "ignoresHistoricCredential": !rejected { snapshot in
                         if let i = snapshot.runs.firstIndex(where: { $0.id == prior[first + 1].id }) {
                             snapshot.runs[i].cloudCredentialRevision = nil
                         }
@@ -518,8 +521,7 @@ struct SubscriptionHistoryReplayTests {
                 let accepted = group.filter { key in !rejected { $0.context.forgotten[key] = true } }
                 result["forgottenStillValid"] = accepted.compactMap { offsets[$0] }.sorted()
                 if auditEdits {
-                    // Drive the same action as the memory and exclusions UI.
-                    // A saved assistant fact also retires the source user turn.
+                    // Forget a saved fact without deleting its original chat text.
                     func positions(_ snapshot: ServerState) throws -> [Int] {
                         let next = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: snapshot)
                         return next.history.compactMap { $0.sourceMessageID.flatMap { offsets[$0] } }
@@ -527,8 +529,8 @@ struct SubscriptionHistoryReplayTests {
                     func denies(_ modified: ServerState) -> Bool {
                         rejected { $0 = modified }
                     }
-                    var acceptedForget = [Int](), acceptedExclude = [Int](), refusedSave = [Int]()
-                    var lostOnRestore = [Int](), seenAfterForget = [String:[Int]](), seenAfterExclude = [String:[Int]]()
+                    var acceptedForget = [Int](), refusedSave = [Int]()
+                    var lostOnRestore = [Int](), seenAfterForget = [String:[Int]]()
                     // One outside-group recent turn tests the independent tail policy.
                     let independent = prior.last { $0.role == .user && !group.contains($0.id) }
                     for item in prior where group.contains(item.id) || item.id == independent?.id {
@@ -547,19 +549,11 @@ struct SubscriptionHistoryReplayTests {
                         if denies(restored) != denies(candidate) || restored.context.forgotten[item.id] != true {
                             lostOnRestore.append(i)
                         }
-                        if item.role == .user {
-                            var excluded = state
-                            try excluded.editMemory(.init(excluded.contextRevision ?? 0, .exclude(item.id, true)), device: owner)
-                            if !denies(excluded) { acceptedExclude.append(i) }
-                            seenAfterExclude[String(i)] = try positions(excluded)
-                        }
                     }
                     result["validAfterForget"] = acceptedForget
-                    result["validAfterExclude"] = acceptedExclude
                     result["invalidAfterSave"] = refusedSave
                     result["changedOnRestore"] = lostOnRestore
                     result["preparedAfterForget"] = seenAfterForget
-                    result["preparedAfterExclude"] = seenAfterExclude
                 }
                 // These are raw recent turns from this same chat. Pausing
                 // cross-chat recall or removing a separate saved copy does
@@ -569,11 +563,15 @@ struct SubscriptionHistoryReplayTests {
                     "removeCaller": rejected { $0.app.devices.removeAll { $0.id == device } },
                     "recentIndependentOfCrossChatPause": !rejected { $0.disabledMemory = [.chat(id)] },
                     "recentIndependentOfCrossChatEpoch": !rejected { $0.automaticEpochs = [.chat(id): UUID()] },
-                    "exclude": groupUsers.allSatisfy { user in
-                        rejected { $0.contextVisibility = [user.id: 0] }
+                    "removed": groupUsers.allSatisfy { user in
+                        rejected { snapshot in
+                            if let i = snapshot.app.chats.firstIndex(where: { $0.id == id }) {
+                                snapshot.app.chats[i].messages.removeAll { $0.id == user.id }
+                            }
+                        }
                     },
-                    "withdraw": rejected { $0.context.traces[old]?.restricted = true },
-                    "credential": rejected { snapshot in
+                    "ignoresHistoricTraceFlag": !rejected { $0.context.traces[old]?.restricted = true },
+                    "ignoresHistoricCredential": !rejected { snapshot in
                         if let i = snapshot.runs.firstIndex(where: { $0.id == old }) {
                             snapshot.runs[i].cloudCredentialRevision = nil
                         }
@@ -866,7 +864,7 @@ struct SubscriptionHistoryReplayTests {
         }
     }
 
-    @Test func everyDeliveredPairStillDependsOnItsOriginalGrant() async throws {
+    @Test func everyDeliveredPairRequiresCurrentAccessAndLiveText() async throws {
         let history = (1...9).map { ["Check item \($0).", "Ready \($0)."] }
         let row = Story(id:.label("audit"),turns:history,ask:"Answer from the beginning of our chat.",peer:true)
         let data = try await replay(row,window:16384,text:true,auditEdits:true)
@@ -877,9 +875,7 @@ struct SubscriptionHistoryReplayTests {
         #expect(result["executionWireMatches"] as? Bool == true)
         #expect(result["changedOnRestore"] as? [Int] == [])
         #expect(result["invalidAfterSave"] as? [Int] == [])
-        // The only admissible exclusion is the independent fourth index
-        // outside the selected tail. Any actually delivered user is required.
-        #expect(result["validAfterExclude"] as? [Int] == [4])
+        #expect(checks["removed"] == true && checks["removeCaller"] == true)
         #expect(result["validAfterForget"] as? [Int] == [4] + Array(6..<18))
     }
 

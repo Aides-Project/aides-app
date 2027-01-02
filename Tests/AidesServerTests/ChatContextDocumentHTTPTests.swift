@@ -10,15 +10,17 @@ import Vapor
 /// No listener, user profile or model service. The receiver runs *after*
 /// dispatch authorization. Neither a frame nor a call row is seeded here.
 struct ChatContextDocumentHTTPTests {
+    private static let longText = "Atlas\n  let s = \"e\u{301}\"\n\n" + String(repeating: "东桥🌉", count: 1_700) + " 到站"
+
     private struct Turn {
         let chat: UUID
         let task: UUID
         let origin: UUID
         let reply: UUID
         let input: ModelContext
+        let plans: [ModelContext]
 
-        var endpoint: String { "/api/v1/threads/\(chat)/context-document" }
-        var path: String { "\(endpoint)?task=\(task)" }
+        var retired: String { "/api/v1/threads/\(chat)/context-document?task=\(task)" }
     }
 
     private struct Session {
@@ -51,8 +53,8 @@ struct ChatContextDocumentHTTPTests {
             }
         }
 
-        func send(_ text: String, answer: String, from client: PairingResult, in thread: UUID,
-                  legacySingle: Bool = false) async throws -> Turn {
+        func claim(_ text: String, from client: PairingResult, in thread: UUID,
+                   legacySingle: Bool = false) async throws -> ClaimedReply {
             let snapshot = await service.store.snapshot()
             let route = try #require(ChatModelRoute(model, in: snapshot.app))
             var input = NewMessage(text: text, modelID: model.id, approveCloud: false, cloudPreferenceRevision: nil,
@@ -74,8 +76,17 @@ struct ChatContextDocumentHTTPTests {
             try #require(response.status == .ok)
             let claim = try #require(try await service.store.claimQueuedReply())
             try #require(claim.chatID == thread)
-            // Admitted, but no actual call yet. The question must not be used to invent a document.
-            try await reject("/api/v1/threads/\(thread)/context-document?task=\(claim.run.id)", client, .notFound)
+            // Only completed, visible pairs can appear in the public view.
+            if !legacySingle {
+                let pending = try await read(path(thread), client)
+                #expect(!pending.sections.contains { $0.text == text })
+            }
+            return claim
+        }
+
+        func send(_ text: String, answer: String, from client: PairingResult, in thread: UUID,
+                  legacySingle: Bool = false, firstProposal: String? = nil) async throws -> Turn {
+            let claim = try await claim(text, from: client, in: thread, legacySingle: legacySingle)
             let transport = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                                         exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
             let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
@@ -84,9 +95,11 @@ struct ChatContextDocumentHTTPTests {
                 registry: .init(workspace: service.host.directory), useLoop: true)
             let frames = Mutex<[ModelContext]>([])
             let result = await ModelClient.$stubReceiver.withValue({ request in
-                frames.withLock { $0.append(request.context) }
-                let planning = request.context.applicationInstructions.contains(#"{"action":"answer"}"#)
-                return ModelOutput(text: planning ? #"{"action":"answer"}"# : answer, inputTokens: 20, outputTokens: 3)
+                let index = frames.withLock { $0.append(request.context); return $0.count }
+                let planning = Flagship.Frame.isLookup(request.context.applicationInstructions)
+                let direct = #"{"action":"answer"}"#
+                let choice = index == 1 ? firstProposal ?? direct : direct
+                return ModelOutput(text: planning ? choice : answer, inputTokens: 20, outputTokens: 3)
             }) { await runtime.run() }
             try #require(result == .completed)
             let received = frames.withLock { $0 }
@@ -97,18 +110,42 @@ struct ChatContextDocumentHTTPTests {
             try #require(calls.count == received.count)
             let replies = calls.filter { $0.value.purpose == .reply && $0.value.receivedAt != nil }
             try #require(replies.count == 1)
-            return Turn(chat: thread, task: claim.run.id, origin: claim.origin, reply: try #require(replies.keys.first), input: final)
+            return Turn(chat: thread, task: claim.run.id, origin: claim.origin, reply: try #require(replies.keys.first),
+                        input: final, plans: Array(received.dropLast()))
         }
 
-        func exclude(_ turn: Turn) async throws {
-            let state = await service.store.snapshot()
-            let edit = MemoryEdit(state.memorySettings.revision, .exclude(turn.origin, true))
-            let changed = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/context/memory",
-                token: peer.token, body: AppJSON.encoder().encode(edit))
-            try #require(changed.status == .ok)
+        /// An old client cannot change any state, even by combining a retired
+        /// edit with a valid mutation at the current revision.
+        func rejectRetiredEdits(_ turn: Turn) async throws {
+            let before = await service.store.snapshot()
+            for extra in [false, true] {
+                var fields: [String: Any] = ["exclude": ["_0": turn.origin.uuidString, "_1": true] as [String: Any]]
+                if extra {
+                    let legitimate = MemoryEdit(before.memorySettings.revision, .automatic(.chat(turn.chat), false))
+                    let encoded = try AppJSON.encoder().encode(legitimate)
+                    let request = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+                    let change = try #require(request["change"] as? [String: Any])
+                    let current = try #require(change["automatic"] as? [String: Any])
+                    fields["automatic"] = current
+                }
+                let payload: [String: Any] = ["revision": before.memorySettings.revision, "change": fields]
+                let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/context/memory",
+                    token: peer.token, body: JSONSerialization.data(withJSONObject: payload))
+                #expect(response.status == .badRequest)
+                let after = await service.store.snapshot()
+                #expect(after.app.revision == before.app.revision)
+                #expect(after.contextRevision == before.contextRevision)
+                #expect(after.disabledMemory == before.disabledMemory)
+                #expect(after.automaticEpochs == before.automaticEpochs)
+            }
         }
 
-        func read(_ path: String, _ client: PairingResult) async throws -> ChatContextDocument {
+        func path(_ thread: UUID, revision: UUID? = nil, page: Int = 0) -> String {
+            let base = "/api/v1/threads/\(thread)/current-context?model=\(model.id)"
+            return revision.map { base + "&revision=\($0)&page=\(page)" } ?? base
+        }
+
+        func read(_ path: String, _ client: PairingResult) async throws -> ChatCurrentContext {
             let response = try await WorkspaceSessionTests.send(app, .GET, path, token: client.token)
             try #require(response.status == .ok)
             #expect(response.headers.first(name: .cacheControl) == "no-store")
@@ -117,7 +154,22 @@ struct ChatContextDocumentHTTPTests {
             for key in ["documentFrame", "applicationInstructions", "digest", "sources", "locator", "attemptID"] {
                 #expect(!body.contains("\"\(key)\":"))
             }
-            return try AppJSON.decoder().decode(ChatContextDocument.self, from: data)
+            let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            var keys: Set<String> = ["format", "workspaceID", "chatID", "revision", "page", "pageCount", "sections"]
+            if !path.contains("model=none") { keys.insert("modelID") }
+            #expect(Set(root.keys) == keys)
+            let sections = try #require(root["sections"] as? [[String: Any]])
+            #expect(sections.allSatisfy { Set($0.keys).isSubset(of: ["role", "text", "continued"]) })
+            return try AppJSON.decoder().decode(ChatCurrentContext.self, from: data)
+        }
+
+        func document(_ client: PairingResult) async throws -> [ChatCurrentContext.Section] {
+            let first = try await read(path(chat), client)
+            var parts = [first]
+            for index in 1..<first.pageCount {
+                parts.append(try await read(path(chat, revision: first.revision, page: index), client))
+            }
+            return try ChatCurrentContext.joined(parts)
         }
 
         func reject(_ path: String, _ client: PairingResult, _ status: HTTPStatus) async throws {
@@ -128,150 +180,286 @@ struct ChatContextDocumentHTTPTests {
         }
     }
 
-    @Test func documentsMatchDispatchedFramesForBothSendersAndBothReaders() async throws {
+    @Test func currentDocumentIncludesTheLatestCompletedPairForBothReaders() async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let s = try await Session(app, service)
-            let first = try await s.send("Atlas 茶点安排", answer: "Atlas 茶点安排在下午。", from: s.author, in: s.chat)
-            let next = try await s.send("Atlas 本轮文字", answer: "Atlas 目前的回复。", from: s.peer, in: s.chat)
+            let first = try await s.send("Atlas 茶点安排", answer: "下午。", from: s.author, in: s.chat)
+            let initial = try await s.read(s.path(s.chat), s.peer)
+            #expect(try ChatCurrentContext.joined([initial]).map(\.text) == ["Atlas 茶点安排", "下午。"])
+            let next = try await s.send("Atlas 本轮文字", answer: "下午。", from: s.peer, in: s.chat)
             let state = await service.store.snapshot()
             try #require(next.input.history.compactMap(\.sourceMessageID) == [first.origin, first.task])
+            try await s.reject(s.path(s.chat, revision: initial.revision), s.peer, .conflict)
+            let left = try await s.read(s.path(s.chat), s.author)
+            let right = try await s.read(s.path(s.chat), s.peer)
+            #expect(left.revision != right.revision)
+            for page in [left, right] {
+                #expect(page.format == ChatCurrentContext.version && page.workspaceID == state.workspaceID)
+                #expect(page.chatID == s.chat && page.modelID == s.model.id)
+                let contents = try ChatCurrentContext.joined([page])
+                #expect(contents.map(\.role) == [.user, .assistant, .user, .assistant])
+                #expect(contents.map(\.text) == ["Atlas 茶点安排", "下午。", "Atlas 本轮文字", "下午。"])
+            }
+            // The diagnostic still ends at the input of that call. It
+            // cannot supply the newly committed answer for the viewer.
             for turn in [first, next] {
-                let left = try await s.read(turn.path, s.author)
-                let right = try await s.read(turn.path, s.peer)
-                #expect(left.format == ChatContextDocument.version && left.workspaceID == state.workspaceID)
-                #expect(left.chatID == s.chat && left.taskID == turn.task && left.originID == turn.origin)
-                #expect(left.modelID == s.model.id && left.callID == turn.reply && right.callID == turn.reply)
-                #expect(left.page == 0 && left.pageCount == 1 && left.later == nil && left.originals == nil)
-                #expect(left.sections == right.sections && left.revision != right.revision)
-                let kept = left.sections.filter { $0.state == .retained }
-                let runtime = try #require(kept.first { $0.detail == .runtime })
-                #expect(runtime.text?.split(separator: ",").first == "reply")
-                let meter = turn.input.applicationInstructions.split(separator: "\n").last
-                let usage = kept.filter { $0.detail == .windowUsage }.compactMap(\.text)
-                if let meter, meter.contains("Frame input ~") {
-                    #expect(usage == [String(meter)])
-                } else {
-                    #expect(usage.isEmpty)
-                }
+                let query = FrameInspectionQuery(task: turn.task, call: turn.reply)
+                let inspected = try await service.inspectFrame(in: s.chat, client: s.peer, query: query)
+                let other = try await service.inspectFrame(in: s.chat, client: s.author, query: query)
+                #expect(inspected.revision != other.revision && inspected.sections == other.sections)
+                let kept = inspected.sections.filter { $0.state == .retained }
                 let user = try #require(kept.first { $0.kind == .input })
                 #expect(user.role == .user && user.messageID == turn.origin && user.text == turn.input.currentMessage.text)
-                let history = kept.filter { $0.kind == .history }
-                #expect(history.compactMap(\.messageID) == turn.input.history.compactMap(\.sourceMessageID))
-                #expect(history.compactMap(\.text) == turn.input.history.map(\.text))
+                #expect(kept.filter { $0.kind == .history }.compactMap(\.text) == turn.input.history.map(\.text))
                 #expect(!kept.contains { $0.messageID == turn.task })
-                let call = turn.path + "&call=\(turn.reply)"
-                let cursor = call + "&revision=\(left.revision)&page=0"
-                #expect(try await s.read(call, s.author) == left)
-                #expect(try await s.read(cursor, s.author) == left)
-                try await s.reject(cursor, s.peer, .conflict)
-                try await s.reject(cursor + "&originals=\(user.id)", s.author, .conflict)
-                try await s.reject(call + "&revision=\(left.revision)&page=1", s.author, .conflict)
-                try await s.reject(call + "&revision=\(UUID())&page=0", s.author, .conflict)
-                if let earlier = left.earlier {
-                    let previous = try await s.read(turn.path + "&call=\(earlier)", s.author)
-                    #expect(previous.callID == earlier && previous.later == left.callID && previous.ordinal + 1 == left.ordinal)
-                } else {
-                    #expect(left.ordinal == 1)
-                }
+                try await s.reject(turn.retired, s.peer, .notFound)
+                try await s.reject(turn.retired + "&call=\(turn.reply)", s.author, .notFound)
             }
-            try await s.reject(first.path + "&call=\(next.reply)", s.peer, .notFound)
             let after = await service.store.snapshot()
             #expect(after.app.revision == state.app.revision && after.app.metrics.requests == state.app.metrics.requests)
             #expect(Set(after.context.calls.keys) == Set(state.context.calls.keys))
-
-            // A real change to a previous exchange invalidates the next
-            // document's cursor and removes both roles, including their links.
-            let old = try await s.read(next.path, s.peer)
-            try await s.exclude(first)
-            try await s.reject(next.path + "&call=\(old.callID)&revision=\(old.revision)&page=0", s.peer, .conflict)
-            let updated = try await s.read(next.path, s.peer)
-            #expect(updated.callID == old.callID && updated.revision != old.revision)
-            #expect(!updated.sections.contains { $0.messageID == first.origin || $0.messageID == first.task })
-            #expect(!updated.sections.contains { $0.text?.contains("茶点") == true })
-            #expect(updated.sections.contains { $0.messageID == next.origin && $0.state == .retained })
+            try await s.rejectRetiredEdits(first)
+            let unchanged = try await s.read(s.path(s.chat, revision: right.revision), s.peer)
+            #expect(unchanged.revision == right.revision && unchanged.sections == right.sections)
         }
     }
 
-    @Test func multibytePagesReassembleExactlyAndOldSingleMessageDeliveryStaysOutside() async throws {
+    @Test func longMessagesUseOneRevisionAndSurviveScalarBoundaries() async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let s = try await Session(app, service)
-            let text = "Atlas " + String(repeating: "东桥🌉", count: 1_700) + " 到站"
-            let turn = try await s.send(text, answer: "Arrived.", from: s.author, in: s.chat)
-            let first = try await s.read(turn.path, s.peer)
-            try #require(first.pageCount > 1)
-            let cursor = turn.path + "&call=\(first.callID)&revision=\(first.revision)"
-            var chunks: [ChatContextDocument.Section] = []
-            for index in 0..<first.pageCount {
-                let page = try await s.read(cursor + "&page=\(index)", s.peer)
-                #expect(page.page == index && page.revision == first.revision && page.pageCount == first.pageCount)
-                chunks += page.sections.filter { $0.messageID == turn.origin && $0.kind == .input }
+            let text = Self.longText
+            // Exercise the former single-message route independently of ordinary turns.
+            var expected = [String]()
+            for index in 1...16 {
+                let question = "Atlas \(index):\n" + text
+                let answer = "Stop \(index)."
+                _ = try await s.send(question, answer: answer, from: s.author, in: s.chat, legacySingle: true)
+                expected.append(contentsOf: [question, answer])
             }
-            try #require(chunks.count >= 2)
-            #expect(!chunks[0].continued && chunks.dropFirst().allSatisfy(\.continued))
-            #expect(Set(chunks.map(\.id)).count == 1)
-            #expect(chunks.compactMap(\.text).joined().utf8.elementsEqual(turn.input.currentMessage.text.utf8))
-            try await s.exclude(turn)
-            try await s.reject(cursor + "&page=1", s.peer, .forbidden)
+            let turn = try await s.send(text, answer: "Arrived.", from: s.author, in: s.chat, legacySingle: true)
+            expected.append(contentsOf: [text, "Arrived."])
+            let clock = ContinuousClock()
+            let start = clock.now
+            let first = try await s.read(s.path(s.chat), s.peer)
+            try #require(first.pageCount > 1)
+            let cursor = s.path(s.chat, revision: first.revision, page: 1)
+            var parts = [first]
+            for index in 1..<first.pageCount {
+                parts.append(try await s.read(s.path(s.chat, revision: first.revision, page: index), s.peer))
+            }
+            let joined = try ChatCurrentContext.joined(parts)
+            let elapsed = start.duration(to: clock.now)
+            let bytes = expected.reduce(0) { $0 + $1.utf8.count }
+            print("current-context HTTP \(bytes) bytes, \(parts.count) GETs in \(elapsed)")
+            try #require(joined.count == expected.count)
+            for (section, original) in zip(joined, expected) {
+                #expect(section.text.utf8.elementsEqual(original.utf8))
+            }
+            try await s.reject(cursor, s.author, .conflict)
+            try await s.reject(s.path(s.chat, revision: first.revision, page: parts.count), s.peer, .conflict)
+            try await s.rejectRetiredEdits(turn)
+            let samePage = try await s.read(cursor, s.peer)
+            #expect(samePage.sections == parts[1].sections)
+            _ = try await s.send("One more stop.", answer: "New stop.", from: s.author, in: s.chat, legacySingle: true)
+            try await s.reject(cursor, s.peer, .conflict)
+            let updated = try await s.document(s.peer)
+            #expect(updated.count == expected.count + 2 && updated.last?.text == "New stop.")
 
             let legacy = try await s.send("Atlas single", answer: "Single.", from: s.peer, in: s.adjacent, legacySingle: true)
             let state = await service.store.snapshot()
             #expect(state.context.requests[legacy.task]?.selection?.messageOnly == true)
             #expect(state.context.calls[legacy.reply]?.documentFrame == nil)
-            try await s.reject(legacy.path, s.peer, .notFound)
-            try await s.reject(legacy.path + "&call=\(legacy.reply)", s.author, .notFound)
+            try await s.reject(legacy.retired, s.author, .notFound)
+            try await s.reject(legacy.retired + "&call=\(legacy.reply)", s.author, .notFound)
+            // A message-only turn has no browsable call frame. Its own
+            // ordinary saved pair follows the same replay rule as the next turn.
+            let saved = try await s.read(s.path(s.adjacent), s.peer)
+            let control = try await s.send("Next ordinary request", answer: "Done.", from: s.author, in: s.adjacent)
+            #expect(legacy.input.history.isEmpty)
+            #expect(control.input.history.compactMap(\.sourceMessageID) == [legacy.origin, legacy.task])
+            #expect(saved.sections.map(\.text) == control.input.history.map(\.text))
         }
     }
 
-    @Test func callerCannotChangeAuthorityWithQueryParametersOrBorrowANeighbouringCall() async throws {
+    @Test func longOrdinaryChatMatchesTheFullLiveDocumentBeforeFitting() async throws {
+        try await WorkspaceSessionTests.isolated { app, service in
+            let s = try await Session(app, service)
+            var turns = [Turn]()
+            for index in 1...17 {
+                let question = index == 17 ? Self.longText : "Atlas \(index):\n" + Self.longText
+                let answer = index == 17 ? "Arrived." : "Stop \(index)."
+                turns.append(try await s.send(question, answer: answer, from: s.author, in: s.chat))
+            }
+            let state = await service.store.snapshot()
+            let sixth = turns[5]
+            #expect(turns.contains { !$0.plans.isEmpty })
+            let current = try await s.document(s.peer)
+            #expect(try await s.document(s.author) == current)
+            // Inspect the full authorization index of an ordinary request,
+            // before fitting its window and without dispatching it.
+            let check = try await s.claim("Review the current conversation.", from: s.peer, in: s.chat)
+            let snapshot = await service.store.snapshot()
+            let pin = try #require(snapshot.context.requests[check.run.id])
+            let book = try snapshot.liveDocument(pin)
+            #expect(book.pairs.map(\.user.id) == turns.map(\.origin))
+            #expect(book.pairs.map(\.reply.id) == turns.map(\.task))
+            let saved = book.pairs.flatMap { [$0.user, $0.reply] }
+            try #require(current.count == saved.count)
+            for (section, message) in zip(current, saved) {
+                #expect(section.role == message.role)
+                #expect(section.text.utf8.elementsEqual(message.text.utf8))
+            }
+            #expect(snapshot.context.calls.count == state.context.calls.count)
+            print("current-context ordinary turns \(turns.count), eligible \(book.pairs.count), sections \(current.count)")
+            try Self.verifyOldData(snapshot, turns: turns, session: s, pin: pin)
+            try await s.rejectRetiredEdits(sixth)
+            for device in [s.author, s.peer] {
+                let refreshed = try await s.document(device)
+                #expect(refreshed == current)
+            }
+        }
+    }
+
+    private static func verifyOldData(_ state: ServerState, turns: [Turn], session: Session, pin: ContextRequest) throws {
+        let expected = try state.currentChatDocument(chatID: session.chat, device: session.peer.deviceID).entries.map(\.text)
+        var old = state
+        for flag in [false, true] {
+            for turn in turns { old.context.traces[turn.task]?.restricted = flag }
+            let viewer = try old.currentChatDocument(chatID: session.chat, device: session.peer.deviceID)
+            #expect(viewer.entries.map(\.text) == expected)
+            #expect(try old.liveDocument(pin).pairs.map(\.reply.id) == turns.map(\.task))
+        }
+        old.context.calls = [:]
+        for turn in turns {
+            old.context.traces[turn.task] = nil
+            old.context.requests[turn.task] = nil
+        }
+        old.runs.removeAll { $0.id != pin.taskID }
+        let stripped = try old.currentChatDocument(chatID: session.chat, device: session.author.deviceID)
+        #expect(stripped.entries.map(\.text) == expected)
+        #expect(try old.liveDocument(pin).pairs.map(\.reply.id) == turns.map(\.task))
+    }
+
+    @Test func savedTurnsSurviveEmptyLookupsHitsAndInvalidProposals() async throws {
+        try await WorkspaceSessionTests.isolated { app, service in
+            let s = try await Session(app, service)
+            for index in 1...5 {
+                let question = "Waypoint\(index)\n" + Self.longText
+                _ = try await s.send(question, answer: "Stop \(index).", from: s.author, in: s.chat)
+            }
+            let probes = [
+                (#"{"requests":[{"op":"search_history","query":"NoSuchPier"}]}"#, "0 matches on this page"),
+                (#"{"requests":[{"op":"search_history","query":"*"}]}"#, "matches on this page"),
+                (#"{"requests":[{"op":"search_history","query":"Waypoint1"}]}"#, "Waypoint1"),
+                (#"{"requests":[{"op":"read_history","handle":"not-issued"}]}"#, ""),
+                (#"{"action":"answer","unexpected":true}"#, "")
+            ]
+            var tested = [Turn]()
+            for (i, probe) in probes.enumerated() {
+                let turn = try await s.send("Attempt \(i).", answer: "Reply \(i).", from: s.peer,
+                                            in: s.chat, firstProposal: probe.0)
+                tested.append(turn)
+                let plan = try #require(turn.plans.first)
+                #expect(plan.blocks.contains { $0.text.contains("search_history(") })
+                if !probe.1.isEmpty {
+                    let followUp = try #require(turn.plans.dropFirst().first)
+                    #expect(followUp.blocks.contains { $0.text.contains(probe.1) })
+                }
+            }
+            let shown = try await s.document(s.author)
+            let check = try await s.claim("Next ordinary message.", from: s.author, in: s.chat)
+            let state = await service.store.snapshot()
+            let pin = try #require(state.context.requests[check.run.id])
+            let book = try state.liveDocument(pin)
+            for turn in tested {
+                #expect(book.pairs.contains { $0.reply.id == turn.task })
+                #expect(shown.contains { $0.text == turn.input.currentMessage.text })
+            }
+        }
+    }
+
+    @Test func noBorrowedRevisionsOrFormerSelectorsAndNoReadAfterUnpairing() async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let s = try await Session(app, service)
             let a = try await s.send("Atlas North", answer: "North", from: s.author, in: s.chat)
-            let b = try await s.send("Atlas South", answer: "South", from: s.peer, in: s.adjacent)
+            _ = try await s.send("Atlas South", answer: "South", from: s.peer, in: s.adjacent)
             let state = await service.store.snapshot()
-            let page = try await s.read(a.path, s.peer)
-            let call = a.path + "&call=\(page.callID)"
-            let cursor = call + "&revision=\(page.revision)"
-            for bad in [a.endpoint, a.endpoint + "?task=x", a.path + "&task=\(a.task)", a.path + "&call=x",
-                        a.path + "&device=\(s.author.deviceID)", a.path + "&page=0", call + "&page=1",
-                        cursor + "&page=-1", cursor + "&originals=-1", cursor + "&page=0&page=1"] {
-                try await s.reject(bad, s.peer, .badRequest)
+            let path = s.path(s.chat)
+            let page = try await s.read(path, s.peer)
+            let cursor = s.path(s.chat, revision: page.revision)
+            #expect(try await s.read(cursor, s.peer) == page)
+            for extra in ["&task=\(a.task)", "&call=\(a.reply)", "&originals=0", "&page=0", "&revision=\(page.revision)",
+                          "&model=\(s.model.id)", "&device=\(s.author.deviceID)", "&revision=\(page.revision)&page=01"] {
+                try await s.reject(path + extra, s.peer, .badRequest)
             }
-            try await s.reject(a.endpoint + "?task=\(UUID())", s.peer, .notFound)
-            try await s.reject(a.endpoint + "?task=\(b.task)", s.peer, .notFound)
-            try await s.reject(a.path + "&call=\(b.reply)", s.peer, .notFound)
-            try await s.reject(b.path + "&call=\(a.reply)", s.author, .notFound)
-            let missing = Request(application: app, method: .GET, url: URI(string: a.path), on: app.eventLoopGroup.next())
+            try await s.reject(s.path(s.adjacent, revision: page.revision), s.peer, .conflict)
+            try await s.reject(cursor, s.author, .conflict)
+            try await s.reject(s.path(UUID()), s.author, .notFound)
+            let missing = Request(application: app, method: .GET, url: URI(string: path), on: app.eventLoopGroup.next())
             let unauthorized = try await app.responder.current.respond(to: missing).get()
             #expect(unauthorized.status == .unauthorized)
             _ = try await service.revoke(s.peer.deviceID, deviceID: s.author.deviceID)
-            try await s.reject(cursor + "&page=0", s.peer, .unauthorized)
-            let live = try await s.read(a.path, s.author)
-            #expect(live.callID == a.reply && live.sections == page.sections)
+            try await s.reject(cursor, s.peer, .unauthorized)
+            let live = try await s.read(path, s.author)
+            #expect(live.sections == page.sections)
             let after = await service.store.snapshot()
             #expect(Set(after.context.calls.keys) == Set(state.context.calls.keys))
             #expect(after.app.metrics.requests == state.app.metrics.requests)
         }
     }
 
-    @Test(arguments: [false, true])
-    func previousPageCannotSurviveExclusionOrModelChange(_ switchModel: Bool) async throws {
+    @Test func currentBindingDoesNotRequireAnInstalledOrSelectedModel() async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let s = try await Session(app, service)
-            let turn = try await s.send("Atlas 轻舟", answer: "轻舟", from: s.author, in: s.chat)
-            let page = try await s.read(turn.path, s.peer)
+            _ = try await s.send("Atlas 轻舟", answer: "轻舟", from: s.author, in: s.chat)
+            let page = try await s.read(s.path(s.chat), s.peer)
             let state = await service.store.snapshot()
-            if switchModel {
-                let route = try #require(ChatModelRoute(s.other, in: state.app))
-                _ = try await service.selectChatModel(s.other.id, in: s.chat, deviceID: s.peer.deviceID,
-                                                      expecting: route, previous: s.model.id)
-            } else {
-                try await s.exclude(turn)
+            let route = try #require(ChatModelRoute(s.other, in: state.app))
+            _ = try await service.selectChatModel(s.other.id, in: s.chat, deviceID: s.peer.deviceID,
+                                                  expecting: route, previous: s.model.id)
+            try await s.reject(s.path(s.chat, revision: page.revision), s.peer, .conflict)
+            try await s.reject(s.path(s.chat), s.author, .conflict)
+            let path = "/api/v1/threads/\(s.chat)/current-context?model="
+            let switched = try await s.read(path + s.other.id.uuidString, s.author)
+            #expect(switched.sections == page.sections)
+            try await s.reject(path + "none", s.peer, .conflict)
+            try await service.store.update { state in
+                state.app.models = []
+                state.revise()
             }
-            try await s.reject(turn.path + "&call=\(page.callID)&revision=\(page.revision)&page=0", s.peer, .forbidden)
-            try await s.reject(turn.path, s.author, .forbidden)
-            let after = await service.store.snapshot()
-            #expect(Set(after.context.calls.keys) == Set(state.context.calls.keys))
-            #expect(after.app.metrics.requests == state.app.metrics.requests)
+            #expect(try await s.read(path + s.other.id.uuidString, s.peer).sections == page.sections)
+            try await service.store.update { state in
+                let index = try #require(state.app.chats.firstIndex { $0.id == s.chat })
+                state.app.chats[index].modelID = nil
+                state.revise()
+            }
+            try await s.reject(path + s.other.id.uuidString, s.author, .conflict)
+            for client in [s.peer, s.author] {
+                let unbound = try await s.read(path + "none", client)
+                #expect(unbound.modelID == nil && unbound.sections == page.sections)
+            }
+            let reopened = try await AidesService(host: service.host)
+            let fresh = try await Application.make(.testing)
+            do {
+                configureRoutes(fresh, service: reopened)
+                let result = try await WorkspaceSessionTests.send(fresh, .GET, path + "none", token: s.peer.token)
+                try #require(result.status == .ok)
+                let data = try #require(result.body.data)
+                let document = try AppJSON.decoder().decode(ChatCurrentContext.self, from: data)
+                #expect(document.modelID == nil && document.sections == page.sections)
+                let after = await reopened.store.snapshot()
+                #expect(after.app.metrics.requests == state.app.metrics.requests)
+            } catch {
+                try? await fresh.asyncShutdown()
+                throw error
+            }
+            try await fresh.asyncShutdown()
+            try await service.store.update { state in
+                let index = try #require(state.app.chats.firstIndex { $0.id == s.chat })
+                state.app.chats[index].archivedAt = .now
+                state.revise()
+            }
+            try await s.reject(path + "none", s.author, .forbidden)
         }
     }
 }

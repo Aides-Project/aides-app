@@ -59,7 +59,7 @@ struct FollowUpReplayTests {
 
     @Test(arguments:["apples","tail","implicit","plain","combined","reminder","retain","language","brief",
                      "fieldName","fieldRequired","fieldChange","fieldPosition","fieldDifferent","fieldOther"], [false,true])
-    func anAmendmentReachesOnlyTheLocalSuccessor(_ sample: String, _ restart: Bool) async throws {
+    func aSavedAmendmentStaysWithItsOriginalAndDeliveredReply(_ sample: String, _ restart: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let field = sample.hasPrefix("field")
@@ -151,7 +151,7 @@ struct FollowUpReplayTests {
                     let user = try #require(history.first { $0.sourceMessageID == parent.origin })
                     let assistant = try #require(history.first { $0.sourceMessageID == parent.run.id })
                     #expect(user.role == .user && assistant.role == .assistant)
-                    #expect(user.localOnly == true && assistant.localOnly == true)
+                    #expect(user.localOnly == nil && assistant.localOnly == nil)
                     #expect(user.text.contains(original))
                     #expect(!user.text.contains(marker) && !input.applicationInstructions.contains(marker))
                     let expected = try ModelContext.priorUserText(original, updates: updates)
@@ -214,21 +214,33 @@ struct FollowUpReplayTests {
             let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })
             let before = try #require(chat.messages.firstIndex { $0.id == successor.origin })
             let history = ChatHistory(ready, chat: chat, before: before, work: successor.run, local: true)
-            #expect(history.planningTurns.isEmpty && history.search(marker).isEmpty)
+            let complete = try ModelContext.priorUserText(original, updates: updates)
+            let remaining = try ModelContext.priorUserText(original, updates: Array(updates.dropFirst()))
+            #expect(history.planningTurns.map { $0.map(\.text) } == [[complete, delivery]])
+            #expect(history.search(marker).isEmpty) // Already in the recent window.
             #expect(!MemoryWorkspaceAdapter.canReference(parent.run.id, in: ready))
-            #expect(ChatHistory(ready, chat: chat, before: before, work: successor.run, local: false).recent.isEmpty)
+            let cloud = ChatHistory(ready, chat: chat, before: before, work: successor.run, local: false)
+            #expect(cloud.recent.map(\.text) == [complete, delivery])
+
+            var forgotten = ready
+            forgotten.context.forgotten[receipt.id] = true
+            let originalText = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: forgotten)
+            #expect(originalText.history.map(\.text) == [complete, delivery])
             var withdrawn = ready
-            withdrawn.context.forgotten[receipt.id] = true
+            let slot = try #require(withdrawn.app.chats.firstIndex { $0.id == f.chat.id })
+            withdrawn.app.chats[slot].messages.removeAll { $0.id == parent.origin || $0.id == parent.run.id }
             let rebuilt = try ChatContextPreparation.prepare(work: successor.run, model: model, snapshot: withdrawn)
             #expect(rebuilt.history.isEmpty)
+            // A damaged or unrelated amendment cannot change the original
+            // question, another valid update or the delivered answer.
             var tampered = ready
             tampered.context.requests[parent.run.id]?.followUps?[0].display.answer = marker
             let altered = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:tampered)
-            #expect(altered.history.isEmpty)
+            #expect(altered.history.map(\.text) == [remaining, delivery])
             var missing = ready
             missing.context.requests[parent.run.id]?.followUps?[0].independentQuestion = true
             let incomplete = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:missing)
-            #expect(incomplete.history.isEmpty)
+            #expect(incomplete.history.map(\.text) == [remaining, delivery])
             var replaced = ready
             var edited = ChatFollowUp(id:receipt.id,chatID:receipt.chatID,taskID:receipt.taskID,
                 originMessageID:receipt.originMessageID,attemptID:receipt.attemptID,mode:.steer,
@@ -238,7 +250,7 @@ struct FollowUpReplayTests {
             edited.continued = receipt.continued
             replaced.context.requests[parent.run.id]?.followUps?[0].display = edited
             let changed = try ChatContextPreparation.prepare(work:successor.run,model:model,snapshot:replaced)
-            #expect(changed.history.isEmpty)
+            #expect(changed.history.map(\.text) == [remaining, delivery])
         }
         #expect(await run(live,models,successor) == .completed)
         #expect(steps.withLock { $0 } == order + ["successor"])
