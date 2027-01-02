@@ -5,7 +5,6 @@ struct HealthReview: View {
     let workspace: Workspace
     let client: ComponentClient
     let selected: ComponentJSON
-    let configure: () -> Void
     @ViewState private var presented = false
 
     var body: some View {
@@ -18,7 +17,6 @@ struct HealthReview: View {
                     Button { presented = true } label: {
                         Label(L10n.text("Review health"), systemImage: "chart.bar.xaxis")
                     }.buttonStyle(.desktopFlatProminent).disabled(choices.isEmpty).accessibilityIdentifier("health-review")
-                    Button(L10n.text("Manage sources…"), action: configure)
                 }
                 if choices.isEmpty {
                     Text(L10n.text("Connect a source and allow at least one health metric in this Area.")).foregroundStyle(DesktopSecondary())

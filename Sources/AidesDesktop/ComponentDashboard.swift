@@ -90,6 +90,7 @@ struct AreaDashboard: View {
     let selection: WorkspacePage?
     let show: (WorkspacePage) -> Void
     let openSettings: () -> Void
+    var managePage: ((AreaDestination) -> Void)? = nil
     @ViewState private var stripeFocus = StripeTileFocus()
     @ViewState private var analyticsFocus = AnalyticsTileFocus()
     @ViewState private var xeroFocus = XeroTileFocus()
@@ -114,70 +115,41 @@ struct AreaDashboard: View {
 
     private var client: ComponentClient { session.client }
 
+    private var online: Bool {
+        workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition
+    }
+
+    private var destination: AreaDestination? {
+        guard case let .component(id) = selection else { return nil }
+        return client.destinations().first { $0.id == id }
+    }
+
+    private var sectionName: String {
+        if case .component = selection { return destination?.name ?? L10n.text("Components") }
+        return L10n.text("Dashboard")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 0) {
             if let message = client.message {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopSecondary())
-                Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
-                    .buttonStyle(.desktopFlat)
-            } else if client.revision == nil && !workspace.isPreview {
-                ProgressView().controlSize(.small)
-            } else if case let .component(id) = selection,
-                      let page = client.displayPages("view").first(where: { $0.fieldID == id }),
-                      let issue = client.accountIssue(for:page) {
-                Text(verbatim:client.entryTitle(page)).desktopUIFont(.title2,weight:.semibold)
-                AccountAccessNotice(workspace:workspace,issue:issue)
-                BotChannelRecovery(client: client, binding: page,
-                    online: workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
-                    unavailableAccount: true)
-            } else if case let .component(id) = selection,
-                      let selected = client.pages("view").first(where: { $0.fieldID == id }),
-                      let page = client.filesPage(selected) {
-                FileLocationsPanel(workspace:workspace,client:client,binding:selected,page:page,
-                                   configure:{ configure(selected.text("installation")) },showSource:{ show(.component($0)) }) {
-                    ScrollViewReader { proxy in
-                        ScrollView { panel(selected,scroll:proxy) }
-                    }
-                }.id(client.epoch.uuidString + id)
-            } else if case let .component(id) = selection,
-                      let selected = client.pages("view").first(where: { $0.fieldID == id }) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        let accounts = client.inboxAccounts(for:selected)
-                        if accounts.isEmpty {
-                            if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition,
-                               client.rssConnector(for:selected) != nil {
-                                RSSGroups(client:client,current:selected) { show(.component($0)) }.id(client.epoch)
-                            }
-                            if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
-                                HealthReview(workspace: workspace, client: client, selected: selected,
-                                             configure: { configure(selected.text("installation")) })
-                                    .id(client.epoch)
-                                AnalyticsComparison(client: client, selected: selected,
-                                                    configure: { configure(selected.text("installation")) })
-                                    .id(client.epoch)
-                                AgendaPicker(client: client, selected: selected,
-                                             configure: { configure(selected.text("installation")) },
-                                             open: { show(.component($0)) })
-                                    .id(client.epoch)
-                            }
-                            panel(selected, scroll:proxy)
-                        } else if workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition {
-                            InboxGroup(accounts:accounts) { panel($0.binding, inbox:$0, scroll:proxy) }
-                                .id(client.epoch)
-                        } else {
-                            Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-                        }
+                WorkspacePageLayout(sectionName) {
+                    Button(L10n.text("Reload")) { Task { await client.refresh(force: true) } }
+                        .buttonStyle(.desktopFlat)
+                } content: {
+                    ComponentPageScroll {
+                        Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(DesktopSecondary())
                     }
                 }
-                    .id(id)
+            } else if client.revision == nil && !workspace.isPreview {
+                WorkspacePageLayout(sectionName) { EmptyView() } content: {
+                    ProgressView().controlSize(.small).padding(20)
+                }
+            } else if case let .component(id) = selection {
+                component(id).id(id)
             } else {
                 dashboard
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("area-dashboard")
@@ -224,6 +196,90 @@ struct AreaDashboard: View {
         }
     }
 
+    @ViewBuilder private func component(_ id: String) -> some View {
+        if let target = destination, let page = client.displayPages("view").first(where: { $0.fieldID == id }),
+           let issue = client.accountIssue(for: page) {
+            WorkspacePageLayout(target.name) { EmptyView() } content: {
+                ComponentPageScroll {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AccountAccessNotice(workspace: workspace, issue: issue)
+                        BotChannelRecovery(client: client, binding: page, online: online, unavailableAccount: true)
+                    }
+                }
+            }
+            ComponentPageFooter { management(target) }
+        } else if let target = destination, let selected = client.pages("view").first(where: { $0.fieldID == id }) {
+            ScrollViewReader { proxy in
+                selectedPage(selected, target: target, scroll: proxy)
+            }
+            .environment(\.componentPagePlacement, .workspace)
+        } else {
+            WorkspacePageLayout(sectionName) { EmptyView() } content: {
+                ComponentPageScroll {
+                    Text(L10n.text("Review required")).foregroundStyle(DesktopSecondary())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func selectedPage(_ selected: ComponentJSON, target: AreaDestination,
+                                           scroll: ScrollViewProxy) -> some View {
+        let configure = {
+            guard target.matches(client, in: area.id), client.pages("view").contains(selected) else { return }
+            self.configure(selected.text("installation"))
+        }
+        let open: (String) -> Void = { id in
+            guard online, target.matches(client, in: area.id), client.pages("view").contains(selected),
+                  client.pages("view").contains(where: { $0.fieldID == id }) else { return }
+            show(.component(id))
+        }
+        if let files = client.filesPage(selected) {
+            FileLocationsPanel(workspace: workspace, client: client, binding: selected, page: files,
+                               showSource: open) {
+                panel(selected, scroll: scroll)
+            } management: {
+                management(target)
+            }.id(client.epoch)
+        } else if client.botPackage(for: selected) != nil || client.rssConnector(for: selected) != nil {
+            // These two panels hold the live state (approval and feed revision)
+            // required to enable their source controls. They own the whole footer.
+            panel(selected, scroll: scroll, sources: ComponentPageSourceActions(open: open, manage: management(target)))
+        } else {
+            let accounts = client.inboxAccounts(for: selected)
+            if accounts.isEmpty {
+                panel(selected, scroll: scroll)
+                ComponentPageFooter {
+                    if online {
+                        HealthReview(workspace: workspace, client: client, selected: selected)
+                        AnalyticsComparison(client: client, selected: selected)
+                        AgendaPicker(client: client, selected: selected, configure: configure, open: open)
+                    }
+                    management(target)
+                }.id(client.epoch)
+            } else if online {
+                InboxGroup(title: client.entryTitle(selected), accounts: accounts) { account in
+                    panel(account.binding, inbox: account, scroll: scroll)
+                } management: {
+                    management(target)
+                }.id(client.epoch)
+            } else {
+                WorkspacePageLayout(target.name) { EmptyView() } content: {
+                    ComponentPageScroll { Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary()) }
+                }
+            }
+        }
+    }
+
+    private func management(_ target: AreaDestination) -> WorkspaceManageFeaturesButton? {
+        guard let installation = target.installation, target.matches(client, in: area.id) else { return nil }
+        return WorkspaceManageFeaturesButton(page: target) { current in
+            guard selection == .component(current.id), current.matches(client, in: area.id),
+                  current.installation == installation else { return }
+            if let managePage { managePage(current) }
+            else { configure(installation.id) }
+        }
+    }
+
     private func galleryIsCurrent(_ target: DashboardGalleryTarget) -> Bool {
         target.matches(client: client, area: area.id, workspace: workspace.currentWorkspaceID)
             && workspace.state.areas.contains { $0.id == area.id }
@@ -245,11 +301,20 @@ struct AreaDashboard: View {
         let grid = layout.grid
         let hasWidgets = (grid?.rows ?? 0) > 0
         let restricted = client.members.contains { client.isPaused($0) }
-        return VStack(alignment: .leading, spacing: 20) {
-            SettingsActions {
-                PageHeading(L10n.text("Dashboard"))
-                if hasWidgets { editWidgets }
-            }
+        return WorkspacePageLayout(L10n.text("Dashboard"), id: "dashboard-header") {
+            if hasWidgets { editWidgets.buttonStyle(.desktopFlat) }
+        } content: {
+            dashboardBody(layout, grid: grid, hasWidgets: hasWidgets, restricted: restricted)
+                // Keep the grid's ten-column measurement and drag targets independent of the header.
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
+                .padding(.bottom, 18)
+        }
+    }
+
+    private func dashboardBody(_ layout: WidgetLayoutQueue, grid: WidgetGrid?, hasWidgets: Bool,
+                               restricted: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
             if let message = layout.message {
                 Text(verbatim: message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
                     .fixedSize(horizontal: false, vertical: true)
@@ -374,9 +439,10 @@ struct AreaDashboard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    @ViewBuilder private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil) -> some View {
+    @ViewBuilder private func panel(_ item: ComponentJSON, inbox: InboxAccount? = nil, scroll: ScrollViewProxy? = nil,
+                                    sources: ComponentPageSourceActions? = nil) -> some View {
         BoundComponentPanel(workspace: workspace, client: client, item: item, inbox: inbox,
-                            scroll: scroll, daySelection: $daySelection, show: show)
+                            scroll: scroll, daySelection: $daySelection, show: show, sourceActions: sources)
     }
 }
 
@@ -398,6 +464,7 @@ struct BoundComponentPanel: View {
     @Binding var daySelection: WidgetDaySelection?
     let show: (WorkspacePage) -> Void
     var widgetTitle: String? = nil
+    var sourceActions: ComponentPageSourceActions? = nil
 
     private func route(_ target: String) -> ComponentNavigationRoute {
         .resolve(target, from: item, client: client, online: workspace.isConnected &&
@@ -474,7 +541,8 @@ struct BoundComponentPanel: View {
             HealthTile(workspace: workspace, client: client, binding: item, item: package, title: title, navigate: navigate)
                 .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.botPackage(for: item) != nil {
-            BotChannelPanel(workspace: workspace, client: client, binding: item, alias: title, show: show)
+            BotChannelPanel(workspace: workspace, client: client, binding: item, alias: title, show: show,
+                            sourceActions: sourceActions)
                 .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.musicSource(for: item) != nil {
             ComponentMusicPanel(workspace: workspace, client: client, binding: item, alias: title)
@@ -502,7 +570,7 @@ struct BoundComponentPanel: View {
         } else {
             let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
-                           label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
+                           label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection, sourceActions: sourceActions)
                 // InboxGroup already remounts the collection on a new lease.
                 // Changing both identities can launch a second read on revocation.
                 .id(inbox == nil ? client.displayEpoch(item).uuidString + item.fieldID + lease : item.fieldID)
@@ -649,6 +717,7 @@ struct PageReadBatch {
 }
 
 struct ComponentPanel: View {
+    @Environment(\.componentPagePlacement) private var placement
     let workspace: Workspace
     @Environment(\.dashboardWidgetSize) private var widgetSize
     @Environment(\.desktopPalette) private var palette
@@ -918,12 +987,6 @@ struct ComponentPanel: View {
         }
     }
 
-    private var heading: some View {
-        Text(title).desktopUIFont(isWidget ? .title3 : .title2, weight: .semibold)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-    }
-
     private var continuationSources: Set<String> {
         guard !currentSources.isEmpty, !isWidget, online, !uncertain, message == nil,
               client.bindings.contains(binding), !client.pagePresentation(binding).needsReview
@@ -945,13 +1008,36 @@ struct ComponentPanel: View {
         .disabled(busy || work != nil)
     }
 
+    var sourceActions: ComponentPageSourceActions? = nil
+
+    private func unsubscribe(_ feed: RSSSnapshot) -> some View {
+        RSSUnsubscribe(client: client, connector: feed.reader.connector, datasetRevision: feed.revision,
+                       retainHistory: feed.feed?["retain"]?.boolValue, error: $message)
+            .disabled(busy || waiting != nil || uncertain || pendingReview != nil)
+    }
+
     @ViewBuilder private var panelContent: some View {
         if isWidget { widgetPanel }
         else {
             let ticket = pendingReview
-            VStack(alignment: .leading, spacing: 12) {
-                if let ticket, waiting == nil { openReview(ticket) }
-                pagePanel.disabled(ticket != nil)
+            VStack(alignment: .leading, spacing: 0) {
+                ComponentPageSurface(title: title) {
+                    pageActions.disabled(ticket != nil)
+                } content: {
+                    if let ticket, waiting == nil { openReview(ticket) }
+                    pagePanel.disabled(ticket != nil)
+                }
+                if let sourceActions {
+                    ComponentPageFooter {
+                        if online && isRSS {
+                            RSSGroups(client: client, current: binding, open: sourceActions.open)
+                            if page != nil, let rss, rss.reader.connector == client.rssConnector(for: binding) {
+                                unsubscribe(rss)
+                            }
+                        }
+                        sourceActions.manage
+                    }.id(client.epoch)
+                }
             }
         }
     }
@@ -1072,29 +1158,31 @@ struct ComponentPanel: View {
         }
     }
 
+    @ViewBuilder private var pageActions: some View {
+        if placement == .account, let inbox {
+            Label(inbox.label, systemImage: "person.crop.circle").desktopUIFont(.headline)
+                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        let loading = busy || selectionRead != nil || mailReads.loading
+        ProgressView().controlSize(.small).opacity(loading ? 1 : 0).accessibilityHidden(!loading)
+        ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+        Button { launch { form.result = nil; await refresh() } } label: {
+            Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+        }.labelStyle(.iconOnly).help(L10n.text("Reload"))
+            .buttonStyle(DesktopIconButtonStyle())
+            .accessibilityIdentifier("component-reload-" + binding.fieldID)
+            .disabled(review != nil || busy || waiting != nil || work != nil || !online || ((isMetric || isArtWidget) && !canRead))
+    }
+
     private var pagePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                if let destination {
-                    Button { open(destination) } label: { heading }.buttonStyle(.plain)
-                        .help(L10n.text("Open view"))
-                } else { heading }
-                let loading = busy || selectionRead != nil || mailReads.loading
-                ProgressView().controlSize(.small).opacity(loading ? 1 : 0).accessibilityHidden(!loading)
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-                Button { launch { form.result = nil; await refresh() } } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload"))
-                    .buttonStyle(DesktopIconButtonStyle())
-                    .disabled(review != nil || busy || waiting != nil || work != nil || !online || ((isMetric || isArtWidget) && !canRead))
-            }
             if !isWidget && online && page != nil {
                 ComponentCollaborationPanel(workspace:workspace,client:client,binding:binding)
             }
             if let requestedDay, let forecast = data["forecast"] {
                 ForecastCoverage(day:requestedDay, dates:(0...2).map { forecast.text("day" + String($0)) })
             }
-            if let inbox = inbox ?? standaloneWriter, continuedMail == nil {
+            if placement != .account, let inbox = inbox ?? standaloneWriter, continuedMail == nil {
                 Label(inbox.label,systemImage:"person.crop.circle").desktopUIFont(.headline)
                     .textSelection(.enabled)
             }
@@ -1111,11 +1199,7 @@ struct ComponentPanel: View {
             if isRSS {
                 if !online { Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary()) }
                 else if let page, let rss {
-                    if !isWidget {
-                        RSSUnsubscribe(client:client,connector:rss.reader.connector,datasetRevision:rss.revision,
-                                       retainHistory:rss.feed?["retain"]?.boolValue,error:$message)
-                            .disabled(busy || waiting != nil || uncertain)
-                    }
+                    if !isWidget, sourceActions == nil { unsubscribe(rss) }
                     RSSContent(page:page,snapshot:rss,result:form.result,perform:perform)
                         .disabled(busy || waiting != nil || uncertain)
                 }

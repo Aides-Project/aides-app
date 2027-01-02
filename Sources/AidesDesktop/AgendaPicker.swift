@@ -18,12 +18,14 @@ struct AgendaPicker: View {
     var body: some View {
         let choices = AgendaSource.candidates(client, from: selected)
         if let current = choices.first {
-            ViewThatFits(in: .horizontal) {
-                HStack { menu(current, choices); controls(current, choices) }
-                VStack(alignment: .leading) { menu(current, choices); controls(current, choices) }
+            menu(current, choices)
+            Button {
+                guard current.current(in: client), choices.allSatisfy({ $0.current(in: client) }) else { return }
+                presented = Selection(current: current, sources: choices)
+            } label: {
+                Label(L10n.text("All sources"), systemImage: "calendar.day.timeline.left")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 8)
+            .accessibilityIdentifier("agenda-all-sources")
             .sheet(item: $presented) { selection in
                 AgendaSheet(client: client, current: selection.current, sources: selection.sources) { target in
                     presented = nil
@@ -31,7 +33,8 @@ struct AgendaPicker: View {
                 }
             }
             .onChange(of: choices.map(\.access)) { presented = nil }
-            .accessibilityIdentifier("agenda-picker")
+            Button(L10n.text("Connect another source…"), action: configure)
+                .accessibilityIdentifier("agenda-connect")
         }
     }
 
@@ -48,18 +51,8 @@ struct AgendaPicker: View {
                                  return DesktopOption(source.id, scope.isEmpty ? source.label : scope,
                                      detail: scope.isEmpty ? nil : lines.first)
                              }, showsLabel: false, allowsReselection: true)
-            .frame(maxWidth: 360, alignment: .leading)
+            .accessibilityIdentifier("agenda-picker")
             .help(current.label)
-    }
-
-    private func controls(_ current: AgendaSource, _ choices: [AgendaSource]) -> some View {
-        HStack {
-            Button { presented = Selection(current: current, sources: choices) } label: {
-                Label(L10n.text("All sources"), systemImage: "calendar.day.timeline.left")
-            }
-            .accessibilityIdentifier("agenda-all-sources")
-            Button(L10n.text("Connect another source…"), action: configure)
-        }.buttonStyle(.desktopFlat)
     }
 }
 

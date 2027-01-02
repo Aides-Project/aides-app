@@ -44,11 +44,6 @@ struct ComponentWeatherPanel: View {
         return entry
     }
 
-    private var heading: some View {
-        Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-    }
 
     var body: some View {
         let active = session
@@ -94,14 +89,12 @@ struct ComponentWeatherPanel: View {
     }
 
     private func forecastView(_ active: WeatherSession?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                heading
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-                Button { restart = UUID() } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || loaded != active)
-            }.buttonStyle(.plain)
+        ComponentPageSurface(title: alias) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            Button { restart = UUID() } label: {
+                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+            }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || loaded != active)
+        } content: {
             if !eligible {
                 Text(L10n.text("Apple Weather is unavailable in this build of Aides."))
                     .accessibilityIdentifier("weather-unavailable")

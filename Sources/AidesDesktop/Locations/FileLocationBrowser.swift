@@ -25,7 +25,6 @@ struct FileLocationBrowser: View {
     @Bindable var model: FileLocationSession
     let directory: LocationDirectory
     let compact: Bool
-    let configure: () -> Void
     let showSource: ((String) -> Void)?
     @FocusState private var searching: Bool
 
@@ -42,7 +41,6 @@ struct FileLocationBrowser: View {
                 if let issue = model.accountIssue {
                     AccountAccessNotice(workspace:workspace,issue:issue)
                 }
-                Button(L10n.text("Area Settings"),action:configure)
             } else if let selected = model.selected {
                 ScrollView {
                     detail(selected).frame(maxWidth:.infinity,alignment:.leading)

@@ -11,16 +11,13 @@ struct ComponentMapPanel: View {
     @ViewState private var problem: String?
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
-                Spacer()
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-                Button { restart = UUID() } label: {
-                    Label(L10n.text("Reload"),systemImage:"arrow.clockwise")
-                }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload"))
-                    .disabled(session?.locked == true && session?.current == true)
-            }
+        ComponentPageSurface(title: title) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            Button { restart = UUID() } label: {
+                Label(L10n.text("Reload"),systemImage:"arrow.clockwise")
+            }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload"))
+                .disabled(session?.locked == true && session?.current == true)
+        } content: {
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let session, session.current {

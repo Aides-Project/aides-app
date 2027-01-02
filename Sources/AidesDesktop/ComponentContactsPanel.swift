@@ -21,16 +21,13 @@ struct ComponentContactsPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-                Button { reload = UUID() } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
-                    .disabled(!connected || session?.busy == true || session?.waiting != nil)
-            }.buttonStyle(.plain)
+        ComponentPageSurface(title: alias, spacing: 14) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
+            Button { reload = UUID() } label: {
+                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+            }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
+                .disabled(!connected || session?.busy == true || session?.waiting != nil)
+        } content: {
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {

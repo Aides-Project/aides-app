@@ -49,11 +49,6 @@ struct ComponentLogPanel: View {
         let package = client.installations.first { $0["id"] == binding["installation"] }
         return ComponentCopy(tables: package?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
     }
-    private var heading: some View {
-        Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
-    }
 
     var body: some View {
         let active = session
@@ -145,17 +140,15 @@ struct ComponentLogPanel: View {
     }
 
     private func logView(_ active: ComponentLogSession?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                heading
-                if reader.busy { ProgressView().controlSize(.small) }
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding,
-                                      deviceLabel: hostLabel)
-                Button { reader.reset(session) } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload"))
-                    .disabled(active == nil || reader.busy).accessibilityIdentifier("log-reload")
-            }.buttonStyle(.plain)
+        ComponentPageSurface(title: alias, spacing: 10) {
+            if reader.busy { ProgressView().controlSize(.small) }
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding,
+                                  deviceLabel: hostLabel)
+            Button { reader.reset(session) } label: {
+                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+            }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload"))
+                .disabled(active == nil || reader.busy).accessibilityIdentifier("log-reload")
+        } content: {
             if let active {
                 if let failure = reader.failure {
                     let message = failure == .unavailable ? messages.message("view.error")

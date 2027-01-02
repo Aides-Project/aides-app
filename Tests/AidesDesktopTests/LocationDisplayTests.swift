@@ -80,10 +80,18 @@ import Testing
                     guard call.reference == cloud.id,call.action == .browse else { throw ServerError.invalidResponse }
                     return .init(status:.available,items:items)
                 }
-                let size = NSSize(width:narrow ? 375 : 880,height:680)
+                let size = NSSize(width:narrow ? 339 : 880,height:680)
                 let typography = DesktopTypography(ui:narrow ? 19 : 14)
-                let root = LocationsContent(workspace:workspace,title:narrow ? "文件" : "Files",configure:{}) { model }
-                    .padding(18).frame(width:size.width,height:size.height)
+                let destination = AreaDestination(id: "files", title: narrow ? "文件" : "Files", qualifier: nil,
+                    source: "Files", installation: .init(id: "files", generation: "1"), epoch: client.epoch)
+                let root = FilePageModes(page: .organizer) {
+                    Text("Organizer")
+                } management: {
+                    WorkspaceManageFeaturesButton(page: destination) { _ in Issue.record("Unexpected navigation") }
+                } locations: {
+                    LocationsContent(workspace: workspace, title: destination.title) { model }
+                }
+                    .frame(width:size.width,height:size.height)
                     .background(Color(nsColor:.windowBackgroundColor))
                     .environment(\.desktopTypography,typography)
                     .environment(\.desktopAccent,DesktopAccent(narrow ? .orange : .blue))
@@ -113,11 +121,30 @@ import Testing
                         var pending: [AnyObject] = [hosting]
                         var seen = Set<ObjectIdentifier>()
                         var fields = [AnyObject]()
+                        var titles = [CGRect]()
+                        var headers = [String]()
+                        var actions = [String]()
                         while let node = pending.popLast(), seen.count < 500 {
                             guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                            if let id = node.accessibilityIdentifier?() { actions.append(id) }
                             if node.accessibilityIdentifier?() == "location-search" { fields.append(node) }
+                            if node.accessibilityIdentifier?() == "workspace-page-title", let frame = node.accessibilityFrame?() {
+                                titles.append(hosting.convert(window.convertFromScreen(frame), from: nil))
+                            }
+                            if node.accessibilityIdentifier?() == "file-copy-inbox", let name = node.accessibilityLabel?() {
+                                headers.append(name)
+                            }
                             pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
                         }
+                        try #require(titles.count == 1)
+                        #expect(abs(titles[0].minX - 20) <= 1 && abs(titles[0].midY - 25) <= 1)
+                        let title: NSString = narrow ? "文件" : "Files"
+                        let font = NSFont.systemFont(ofSize: typography.pointSize(for: .title3))
+                        let expected = title.size(withAttributes: [.font: font]).width
+                        #expect(titles[0].width >= expected - 1)
+                        #expect(headers == [L10n.text("File copy requests")])
+                        #expect(actions.filter { $0 == "component-page-manage-files" }.count == 1)
+                        #expect(actions.contains("file-page-mode"))
                         try #require(fields.count == 1)
                         let field = fields[0]
                         #expect(field.accessibilityRole?() == .textField)

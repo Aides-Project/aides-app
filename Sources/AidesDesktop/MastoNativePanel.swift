@@ -76,12 +76,9 @@ struct MastoNativePanel: View {
     }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
-                Spacer()
-                ComponentSourceButton(workspace:workspace,client:client,binding:binding)
-            }
+        ComponentPageSurface(title: title) {
+            ComponentSourceButton(workspace:workspace,client:client,binding:binding)
+        } content: {
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline", language: words.language))
             } else if let session, session.current {

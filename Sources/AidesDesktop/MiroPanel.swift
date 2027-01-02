@@ -41,8 +41,9 @@ struct MiroPanel: View {
     private var words: MiroWords { MiroWords(client.componentPreferences) }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:title).desktopUIFont(.title2,weight:.semibold)
+        ComponentPageSurface(title: title) {
+            EmptyView()
+        } content: {
             let source = client.pagePresentation(binding).sourceSummary
             NativePanelFact(L10n.text("Source", language: words.language), source)
             if ChatSession(workspace) == nil {

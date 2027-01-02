@@ -2,34 +2,24 @@ import AidesCore
 import SwiftUI
 
 /// Locations and the original organizer never share a form, result or script.
-struct FileLocationsPanel<Organizer: View>: View {
+struct FileLocationsPanel<Organizer: View, Management: View>: View {
     let workspace: Workspace
     let client: ComponentClient
     let binding: ComponentJSON
     let page: FilesPage
-    let configure: () -> Void
     let showSource: (String) -> Void
     @ViewBuilder let organizer: () -> Organizer
-    @ViewState private var organizing = false
+    @ViewBuilder let management: () -> Management
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            if page == .organizer {
-                Picker(L10n.text("Files"),selection:$organizing) {
-                    Text(L10n.text("Locations")).tag(false)
-                    Text(L10n.text("Organize files")).tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-            }
-            if organizing && page == .organizer {
-                organizer()
-            } else if let session = ChatSession(workspace), let id = workspace.currentWorkspaceID,
+        FilePageModes(page: page, organizer: organizer, management: management) {
+            if let session = ChatSession(workspace), let id = workspace.currentWorkspaceID,
                       let area = client.area, let device = session.device,
                       client.catalog?["workspaceID"] == .string(id.uuidString) {
                 let scope = LocationScope(workspace:id,area:area,project:client.project,
                                           grapher:page == .grapher ?
                                             .init(page:binding.fieldID,connector:binding.text("connector")) : nil)
-                LocationsContent(workspace:workspace,title:client.entryTitle(binding),configure:configure,
+                LocationsContent(workspace:workspace,title:client.entryTitle(binding),
                                  showSource:showSource) {
                     let model = FileLocationSession(scope:scope,client:client,device:device,connected:{
                         ChatSession(workspace) == session && workspace.currentWorkspaceID == id &&
@@ -41,7 +31,42 @@ struct FileLocationsPanel<Organizer: View>: View {
                     return model
                 }.id(session).id(binding.fieldID)
             } else {
-                Text(FileLocationStatus.unavailable.locationNotice).foregroundStyle(DesktopSecondary())
+                WorkspacePageLayout(client.entryTitle(binding)) { EmptyView() } content: {
+                    ComponentPageScroll {
+                        Text(FileLocationStatus.unavailable.locationNotice).foregroundStyle(DesktopSecondary())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Locations and Organize have independent scrolling and loading lifetimes,
+/// while their mode switch and the installation control keep the same owner.
+struct FilePageModes<Organizer: View, Management: View, Locations: View>: View {
+    let page: FilesPage
+    @ViewBuilder let organizer: () -> Organizer
+    @ViewBuilder let management: () -> Management
+    @ViewBuilder let locations: () -> Locations
+    @ViewState private var organizing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if organizing && page == .organizer {
+                organizer()
+            } else {
+                locations()
+            }
+            ComponentPageFooter {
+                if page == .organizer {
+                    Picker(L10n.text("Files"),selection:$organizing) {
+                        Text(L10n.text("Locations")).tag(false)
+                        Text(L10n.text("Organize files")).tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+                    .accessibilityIdentifier("file-page-mode")
+                }
+                management()
             }
         }
         .desktopUIFont(.body)
@@ -54,17 +79,17 @@ struct FileLocationsPanel<Organizer: View>: View {
 struct LocationsContent: View {
     let workspace: Workspace
     let title: String
-    let configure: () -> Void
     var showSource: ((String) -> Void)? = nil
     let makeSession: () -> FileLocationSession
     @ViewState private var model: FileLocationSession?
     @Environment(\.desktopTypography) private var typography
 
     var body: some View {
-        VStack(alignment:.leading) {
+        WorkspacePageLayout(title, id: "component-header") {
+            if let model, model.current { actions(model) }
+        } content: {
             if let model, model.current {
                 VStack(alignment:.leading,spacing:12) {
-                    header(model)
                     if let notice = model.notice {
                         Text(verbatim:notice).desktopUIFont(.callout)
                             .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("location-notice")
@@ -84,7 +109,7 @@ struct LocationsContent: View {
                             if !compact { Divider() }
                             if let directory = model.directory {
                                 FileLocationBrowser(workspace:workspace,model:model,directory:directory,
-                                                    compact:compact,configure:configure,showSource:showSource)
+                                                    compact:compact,showSource:showSource)
                             } else if !compact && !model.locations.isEmpty {
                                 VStack(spacing:10) {
                                     Image(systemName:"folder").desktopUIFont(.largeTitle)
@@ -96,6 +121,9 @@ struct LocationsContent: View {
                         .disabled(model.locked)
                     }
                 }
+                .padding(.horizontal, WorkspacePageMetrics.horizontalInset)
+                .padding(.top, 14)
+                .padding(.bottom, 18)
                 .modifier(LocationSheets(workspace:workspace,model:model))
                 .task(id:model.deadline) {
                     guard let deadline = model.deadline else { return }
@@ -109,6 +137,10 @@ struct LocationsContent: View {
                         await model.pickup(review)
                     }
                 }
+            } else if model == nil {
+                ProgressView().controlSize(.small).padding(20)
+            } else {
+                Text(FileLocationStatus.unavailable.locationNotice).foregroundStyle(DesktopSecondary()).padding(20)
             }
         }
         .privacySensitive()
@@ -124,20 +156,14 @@ struct LocationsContent: View {
         .onDisappear { model?.leave(); model = nil }
     }
 
-    private func header(_ model: FileLocationSession) -> some View {
-        HStack {
-            Text(verbatim:title).desktopUIFont(.title2,weight:.semibold).lineLimit(2)
-                .frame(maxWidth:.infinity,alignment:.leading)
+    private func actions(_ model: FileLocationSession) -> some View {
+        Group {
             if let ref = (model.location ?? model.locations.first)?.reference {
                 FileCopyInboxButton(workspace:workspace,reference:ref)
-                    .labelStyle(.titleAndIcon).buttonStyle(.desktopFlat)
             }
             Button { model.reload() } label: {
                 Label(L10n.text("Refresh locations"),systemImage:"arrow.clockwise")
             }.keyboardShortcut("r",modifiers:.command).help(L10n.text("Refresh locations"))
-            Button(action:configure) {
-                Label(L10n.text("Area Settings"),systemImage:"slider.horizontal.3")
-            }.help(L10n.text("Area Settings"))
         }
         .labelStyle(.iconOnly).buttonStyle(DesktopIconButtonStyle()).disabled(model.locked)
     }
@@ -161,7 +187,6 @@ struct LocationsContent: View {
                 Text(L10n.text("Locations")).desktopUIFont(.headline)
                 if model.locations.isEmpty && !model.busy {
                     if model.notice == nil { Text(FileLocationStatus.empty.locationNotice).foregroundStyle(DesktopSecondary()) }
-                    Button(L10n.text("Area Settings"),action:configure).buttonStyle(.desktopFlat)
                 }
                 ForEach(LocationSection.sections(model.locations,workspace:workspace)) { group in
                     Label(group.title,systemImage:group.symbol).desktopUIFont(.sidebarGroup,weight:.semibold)

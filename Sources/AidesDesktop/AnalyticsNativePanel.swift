@@ -23,8 +23,9 @@ struct AnalyticsNativePanel: View {
     }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:title).desktopUIFont(.title2,weight:.semibold).accessibilityAddTraits(.isHeader)
+        ComponentPageSurface(title: title) {
+            EmptyView()
+        } content: {
             if ChatSession(workspace) == nil {
                 Text(L10n.text("Offline"))
             } else if let session, session.current {

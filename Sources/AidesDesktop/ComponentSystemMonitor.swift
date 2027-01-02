@@ -240,22 +240,15 @@ struct ComponentSystemMonitor: View {
         return WidgetFace(model: model, open: open)
     }
 
-    private var heading: some View {
-        Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-    }
 
     private func panel(_ active: SystemMonitorSession?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                heading
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding,
-                                      deviceLabel: active.map { workspace.deviceLabel($0.target.device) })
-                Button { restart = UUID() } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || (page == nil && failure == nil))
-            }.buttonStyle(.plain)
+        ComponentPageSurface(title: alias) {
+            ComponentSourceButton(workspace: workspace, client: client, binding: binding,
+                                  deviceLabel: active.map { workspace.deviceLabel($0.target.device) })
+            Button { restart = UUID() } label: {
+                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+            }.buttonStyle(DesktopIconButtonStyle()).labelStyle(.iconOnly).help(L10n.text("Reload")).disabled(active == nil || (page == nil && failure == nil))
+        } content: {
             if let active {
                 Label(workspace.deviceLabel(active.target.device), systemImage: workspace.deviceSymbol(active.target.device))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary()).fixedSize(horizontal: false, vertical: true)

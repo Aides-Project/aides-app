@@ -62,6 +62,7 @@ struct BotChannelPanel: View {
     let binding: ComponentJSON
     let alias: String
     let show: (WorkspacePage) -> Void
+    var sourceActions: ComponentPageSourceActions? = nil
     @ViewState private var session: BotChannelSession?
     @ViewState private var failed = false
     @ViewState private var reload = UUID()
@@ -71,23 +72,9 @@ struct BotChannelPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-            if !online {
-                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
-                BotChannelRecovery(client: client, binding: binding, online: false)
-            } else if let session, session.current {
-                BotChannelForm(workspace: workspace, session: session, show: show)
-            } else if failed || session != nil {
-                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
-                BotChannelRecovery(client: client, binding: binding, online: true)
-                Button(L10n.text("Reload")) { reload = UUID() }.buttonStyle(.desktopFlat)
-            } else {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .privacySensitive()
-        .frame(maxWidth: .infinity, alignment: .leading)
+        BotChannelSurface(workspace: workspace, client: client, binding: binding, alias: alias,
+                          show: show, sourceActions: sourceActions, online: online, failed: failed,
+                          session: session, retry: { reload = UUID() })
         .task(id: online ? reload : nil) {
             clear()
             guard online else { return }
@@ -120,11 +107,91 @@ struct BotChannelPanel: View {
     }
 }
 
+struct BotChannelSurface: View {
+    let workspace: Workspace
+    let client: ComponentClient
+    let binding: ComponentJSON
+    let alias: String
+    let show: (WorkspacePage) -> Void
+    let sourceActions: ComponentPageSourceActions?
+    let online: Bool
+    let failed: Bool
+    let session: BotChannelSession?
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            surface
+            if let sourceActions {
+                ComponentPageFooter {
+                    if online, let session, session.current {
+                        BotChannelSourcePicker(session: session, open: sourceActions.open)
+                    }
+                    sourceActions.manage
+                }
+            }
+        }
+        .privacySensitive()
+    }
+
+    private var surface: some View {
+        ComponentPageSurface(title: alias, spacing: 14) {
+            EmptyView()
+        } content: {
+            if !online {
+                Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
+                BotChannelRecovery(client: client, binding: binding, online: false)
+            } else if let session, session.current {
+                BotChannelForm(workspace: workspace, session: session, show: sourceActions == nil ? show : nil)
+            } else if failed || session != nil {
+                Text(L10n.text("Review required")).foregroundStyle(DesktopWarning())
+                BotChannelRecovery(client: client, binding: binding, online: true)
+                Button(L10n.text("Reload"), action: retry).buttonStyle(.desktopFlat)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A source switch navigates to another page of the same installation.
+/// Revalidate the selected binding on acceptance, even for an open menu.
+struct BotChannelSourcePicker: View {
+    let session: BotChannelSession
+    let open: (String) -> Void
+
+    private var choices: [ComponentJSON] {
+        session.client.pages("view").filter {
+            $0["installation"] == session.binding["installation"] &&
+                ["discord", "telegram"].contains($0.text("entry")) &&
+                !session.client.pagePresentation($0).needsReview
+        }
+    }
+
+    var body: some View {
+        let displayed = choices
+        if session.current, displayed.contains(session.binding), displayed.count > 1 {
+            let title = L10n.text("Switch source", id: "component.botChannel.switchSource", language: session.language)
+            let selection = Binding(get: { session.binding.fieldID }, set: { id in
+                guard session.current, !session.busy, session.pending == nil, id != session.binding.fieldID,
+                      let target = displayed.first(where: { $0.fieldID == id }), choices.contains(target) else { return }
+                open(id)
+            })
+            DesktopPicker(title, selection: selection,
+                          options: displayed.map { DesktopOption($0.fieldID, session.client.pagePresentation($0).label) },
+                          showsLabel: false)
+                .accessibilityIdentifier("bot-source-picker")
+                .disabled(session.busy || session.pending != nil)
+        }
+    }
+}
+
 struct BotChannelForm: View {
     typealias JSON = ComponentJSON
     let workspace: Workspace
     let session: BotChannelSession
-    let show: (WorkspacePage) -> Void
+    let show: ((WorkspacePage) -> Void)?
     @ViewState private var tab = 0
     var data: BotChannelData { session.data }
     var discord: Bool { data.platform == "discord" }
@@ -156,19 +223,10 @@ struct BotChannelForm: View {
     }
 
     private var sources: some View {
-        let client = session.client
-        let others = client.pages("view").filter {
-            $0["installation"] == session.binding["installation"] && $0["id"] != session.binding["id"] &&
-                ["discord","telegram"].contains($0.text("entry")) && !client.pagePresentation($0).needsReview
-        }
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             ServiceFacts(origin)
-            if !others.isEmpty {
-                let title = L10n.text("Switch source", id: "component.botChannel.switchSource", language: session.language)
-                DesktopPicker(title, selection: Binding(
-                    get: { session.binding.fieldID }, set: { show(.component($0)) }),
-                    options: others.map { DesktopOption($0.fieldID, client.pagePresentation($0).label) },
-                    showsLabel: false)
+            if let show {
+                BotChannelSourcePicker(session: session) { show(.component($0)) }
             }
             if session.permits(.inbox), data.inbox == nil {
                 Label(L10n.text("Receive commands",

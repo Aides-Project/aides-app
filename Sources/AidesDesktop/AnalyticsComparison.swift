@@ -6,7 +6,6 @@ import SwiftUI
 struct AnalyticsComparison: View {
     let client: ComponentClient
     let selected: ComponentJSON
-    let configure: () -> Void
     @ViewState private var presented = false
 
     var body: some View {
@@ -20,7 +19,6 @@ struct AnalyticsComparison: View {
                 }
                 .disabled(choices.isEmpty)
                 .accessibilityIdentifier("website-comparison")
-                Button(L10n.text("Manage sources…"), action: configure)
             }
             .buttonStyle(.desktopFlat)
             .sheet(isPresented: $presented) {

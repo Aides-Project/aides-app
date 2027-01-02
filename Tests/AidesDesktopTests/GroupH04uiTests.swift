@@ -19,6 +19,7 @@ struct GroupH04uiTests {
         let proposalID = JSON.string(UUID().uuidString)
         let subID = JSON.string(UUID().uuidString)
         var status = "ready"
+        var additionalPages = [JSON]()
         var scopes = ["bot.receive","bot.send"]
         var notify = true
         var muted = false
@@ -88,7 +89,7 @@ struct GroupH04uiTests {
             let account = JSON.object(["id":.string("account"),"entry":.string(platform),"installation":install,
                 "declaration":.string(platform),"method":.string("token"),"serviceOperations":names,
                 "scopes":.array(scopes.map(JSON.string))])
-            return .object(["revision":.number(1),"workspaceID":workspace,"bindings":.array([binding,grant]),
+            return .object(["revision":.number(1),"workspaceID":workspace,"bindings":.array([binding,grant] + additionalPages),
                             "installations":.array([package]),"connections":.array([account])])
         }
         lazy var client = ComponentClient(area: area) { [unowned self] body in

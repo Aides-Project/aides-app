@@ -21,18 +21,15 @@ struct ComponentNotesPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        ComponentPageSurface(title: alias, spacing: 14, showsInlineTitle: copy == nil) {
             if copy == nil {
-                HStack {
-                    Text(verbatim: alias).desktopUIFont(.title2, weight: .semibold)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button { reload = UUID() } label: {
-                        Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                    }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
-                        .disabled(!connected || (session?.current == true &&
-                            (session?.locked == true || session?.editing != nil || session?.comparison != nil)))
-                }
+                Button { reload = UUID() } label: {
+                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
+                }.labelStyle(.iconOnly).help(L10n.text("Reload")).buttonStyle(DesktopIconButtonStyle())
+                    .disabled(!connected || (session?.current == true &&
+                        (session?.locked == true || session?.editing != nil || session?.comparison != nil)))
             }
+        } content: {
             if !connected {
                 Text(L10n.text("Offline")).foregroundStyle(DesktopSecondary())
             } else if let target, !workspace.state.devices.contains(where: { $0.id == target }) {

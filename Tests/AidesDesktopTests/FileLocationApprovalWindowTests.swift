@@ -42,8 +42,8 @@ struct FileLocationApprovalWindowTests {
         let dark = language.rawValue == "zh-Hans"
         let type = DesktopTypography(ui:language.rawValue == "en" ? 14 : 18)
         let bounds = NSRect(x:8,y:8,width:900,height:740)
-        let content = LocationsContent(workspace:workspace,title:"Reports",configure:{}) { model }
-            .padding(18).frame(width:bounds.width,height:bounds.height)
+        let content = LocationsContent(workspace:workspace,title:"Reports") { model }
+            .frame(width:bounds.width,height:bounds.height)
             .environment(\.appearsActive,true)
             .environment(\.desktopTypography,type)
             .font(type.uiFont(.body))

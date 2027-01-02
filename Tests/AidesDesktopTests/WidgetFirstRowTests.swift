@@ -150,7 +150,8 @@ struct WidgetFirstRowTests {
         for _ in 0..<12 where element("edit-dashboard") == nil {
             try await Task.sleep(for: .milliseconds(80))
         }
-        let title = try #require(element("edit-dashboard"))
+        let edit = try #require(element("edit-dashboard"))
+        let title = try #require(element("workspace-page-title"))
         let top = viewport.minY
         // SwiftUI can expose the scroll document as the button's AX frame.
         // Measure the actual painted face against the adjacent empty column.
@@ -184,7 +185,8 @@ struct WidgetFirstRowTests {
         let card = try paintedCard()
         print("GEOMETRY", rtl, grip, reopening, "header", title, "viewport", viewport,
               "offset", clip.bounds.origin, "card", card)
-        #expect(abs(title.maxY + 20 - top) <= 2)
+        #expect(abs(title.midY - 25) <= 1 && abs(edit.midY - title.midY) <= 1)
+        #expect(abs(top - (50 + 14)) <= 1)
         #expect(abs(card.minY - top - CGFloat(host.row) * geometry.pitch) <= 2)
         #expect(abs(card.width - geometry.size(for: .large).width) <= 2)
         #expect(abs(card.height - geometry.size(for: .large).height) <= 2)

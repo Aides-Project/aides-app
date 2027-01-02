@@ -136,57 +136,78 @@ extension ComponentClient {
     }
 }
 
-struct InboxGroup<Panel: View>: View {
+struct InboxGroup<Panel: View, Management: View>: View {
+    let title: String
+    @ViewBuilder let management: () -> Management
     let accounts: [InboxAccount]
     let panel: (InboxAccount) -> Panel
     @ViewState private var selected: Set<String>
-    init(accounts: [InboxAccount], panel: @escaping (InboxAccount) -> Panel) {
+    init(title: String, accounts: [InboxAccount], panel: @escaping (InboxAccount) -> Panel,
+         @ViewBuilder management: @escaping () -> Management) {
+        self.title = title
         self.accounts = accounts
         self.panel = panel
-        _selected = ViewState(initialValue:Set(accounts.prefix(1).map(\.id)))
+        self.management = management
+        _selected = ViewState(initialValue: Set(accounts.prefix(1).map(\.id)))
     }
 
     var body: some View {
         let visible = accounts.filter { selected.contains($0.id) }
-        VStack(alignment:.leading,spacing:16) {
-            if accounts.isEmpty {
-                Text(L10n.text("No inbox is available. Check mail access in Area Settings."))
-            } else if accounts.count > 1 || visible.isEmpty {
-                if visible.isEmpty {
-                    Text(L10n.text("Select an available inbox to continue."))
-                        .foregroundStyle(DesktopSecondary())
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack { controls(visible) }.fixedSize()
-                    VStack(alignment: .leading) { controls(visible) }
+        VStack(alignment: .leading, spacing: 0) {
+            if accounts.count == 1, let account = visible.first {
+                inbox(account)
+            } else {
+                WorkspacePageLayout(title, id: "component-header") {
+                    EmptyView()
+                } content: {
+                    ComponentPageScroll {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if accounts.isEmpty {
+                                Text(L10n.text("No inbox is available. Check mail access in Area Settings."))
+                            } else if visible.isEmpty {
+                                Text(L10n.text("Select an available inbox to continue."))
+                                    .foregroundStyle(DesktopSecondary())
+                            }
+                            ForEach(visible) { account in
+                                if account.id != visible.first?.id { Divider() }
+                                inbox(account).environment(\.componentPagePlacement, .account)
+                            }
+                        }
+                    }
                 }
             }
-            ForEach(visible) { account in
-                if accounts.count > 1 { Divider() }
-                panel(account)
-                    .environment(\.componentReference,nil)
-                    .environment(\.recordOffer,nil)
+            ComponentPageFooter {
+                if accounts.count > 1 || (visible.isEmpty && !accounts.isEmpty) { controls(visible) }
+                management()
             }
         }
         .onChange(of: accounts.map(\.id)) { _, current in selected.formIntersection(current) }
     }
 
+    private func inbox(_ account: InboxAccount) -> some View {
+        panel(account)
+            .environment(\.componentReference, nil)
+            .environment(\.recordOffer, nil)
+    }
+
     @ViewBuilder private func controls(_ visible: [InboxAccount]) -> some View {
-        DesktopActionMenu {
-            ForEach(accounts) { account in
-                Toggle(account.label, isOn:Binding(get:{ selected.contains(account.id) },set:{ enabled in
-                    if enabled { selected.insert(account.id) }
-                    else if visible.count > 1 { selected.remove(account.id) }
-                })).disabled(visible.count == 1 && selected.contains(account.id))
+        HStack(spacing: 6) {
+            DesktopActionMenu {
+                ForEach(accounts) { account in
+                    Toggle(account.label, isOn:Binding(get:{ selected.contains(account.id) },set:{ enabled in
+                        if enabled { selected.insert(account.id) }
+                        else if visible.count > 1 { selected.remove(account.id) }
+                    })).disabled(visible.count == 1 && selected.contains(account.id))
+                }
+            } label: {
+                Label(L10n.text("Inboxes"),systemImage:"tray.2")
             }
-        } label: {
-            Label(L10n.text("Inboxes"),systemImage:"tray.2")
+            .fixedSize().accessibilityIdentifier("component-inboxes")
+            Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(DesktopSecondary())
         }
-        .fixedSize().accessibilityIdentifier("component-inboxes")
-        Text("\(visible.count) / \(accounts.count)").monospacedDigit().foregroundStyle(DesktopSecondary())
         if visible.count < accounts.count {
             Button(accounts.count > 1 ? L10n.text("View together") : L10n.text("Open view")) { selected = Set(accounts.map(\.id)) }
-                .buttonStyle(.desktopFlat)
+                .buttonStyle(.desktopFlat).accessibilityIdentifier("component-inboxes-together")
         }
     }
 }
