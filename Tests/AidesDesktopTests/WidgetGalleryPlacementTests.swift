@@ -22,6 +22,7 @@ struct WidgetGalleryPlacementTests {
         var generation = UUID()
         var member = true
         var modern = true
+        var format = 3
         var grants = [JSON]()
         var cards = [JSON]()
         var revision = 0
@@ -43,9 +44,10 @@ struct WidgetGalleryPlacementTests {
             case "catalog": return catalog
             case "widgetLayout":
                 guard !reject else { throw ServerError.invalidResponse }
+                try #require(input["layoutVersion"]?.intValue == 3)
                 revision += 1
                 columns = try #require(input["columns"]?.intValue)
-                cards = input.items("items").map { $0.updating("placeholder", .bool(false)) }
+                cards = input.items("items").map { $0.updating("placeholder", .bool(false)).updating("name", .string("")) }
                 return .object([
                     "requestID": try #require(input["requestID"]), "area": .string(target.id.uuidString),
                     "areaRevision": .number(Double(revision)), "widgetRevision": .number(Double(revision))
@@ -64,7 +66,8 @@ struct WidgetGalleryPlacementTests {
 
         func card(_ id: UUID) -> JSON {
             .object([
-                "id": .string(id.uuidString), "generation": .string(generation.uuidString), "version": .number(1),
+                "id": .string(id.uuidString + ":medium"), "binding": .string(id.uuidString),
+                "generation": .string(generation.uuidString), "version": .number(1),
                 "placeholder": .bool(false), "hidden": .bool(true), "name": .string(""), "size": .string("medium")
             ])
         }
@@ -83,7 +86,7 @@ struct WidgetGalleryPlacementTests {
                 "memberAreas": .array(areas.map { .string($0.id.uuidString) })
             ])
             let grid = JSON.object([
-                "version": .number(2), "items": .array(cards), "areaRevision": .number(Double(revision)),
+                "version": .number(Double(format)), "items": .array(cards), "areaRevision": .number(Double(revision)),
                 "columns": .number(Double(columns))
             ])
             return JSON.object([
@@ -130,33 +133,55 @@ struct WidgetGalleryPlacementTests {
         #expect(host.requests.map { $0.text("action") } == ["catalog", "catalog"])
     }
 
-    @Test func onlyTargetGrantsArePlacedAndAllCopiesReflectTheConfirmedSize() async throws {
+    @Test func independentSizesShareOnlyTheOriginalTargetGrant() async throws {
         let host = Host()
         await host.client.refresh()
+        let binding = host.bindingID.uuidString
+        let layout = host.client.widgetLayout
+        #expect(layout.grid?.items.map(\.id) == [binding + ":medium"])
         let remote = try host.placement()
         let local = try host.placement(local: true)
         let other = try host.placement(.large)
+        let medium = try host.placement(.medium)
         let choice = try #require(remote.choices.first)
-        #expect(choice.id == host.bindingID.uuidString)
+        #expect(choice.id == binding + ":small")
         #expect(other.perform(choice) == .unavailable)
         #expect(remote.perform(choice) == .add)
         #expect(remote.perform(choice) == .unavailable)
         #expect(local.choices.first?.action == .pending)
+        #expect(other.choices.first?.action == .add)
+        let largeChoice = try #require(other.choices.first)
+        #expect(other.perform(largeChoice) == .add)
         #expect(other.choices.first?.action == .pending)
+        #expect(medium.choices.first?.action == .add)
         try await host.waitForReadback()
         #expect(local.choices.first?.action == .added)
         #expect(remote.choices.first?.action == .added)
-        let resize = try #require(other.choices.first)
-        #expect(other.perform(resize) == .resize)
-        try await host.waitForReadback()
         #expect(other.choices.first?.action == .added)
-        #expect(local.choices.first?.action == .resize)
-        #expect(host.requests.map { $0.text("action") } == ["catalog", "widgetLayout", "catalog", "widgetLayout", "catalog"])
+        let placed = try #require(layout.grid?.visible)
+        #expect(Set(placed.map(\.size)) == [.small, .large])
+        let mediumChoice = try #require(medium.choices.first)
+        #expect(medium.perform(mediumChoice) == .add)
+        try await host.waitForReadback()
+        #expect(layout.grid?.visible.count == 3)
+        #expect(medium.choices.first?.action == .added)
+        #expect(layout.hide(mediumChoice.id))
+        try await host.waitForReadback()
+        #expect(medium.choices.first?.action == .add)
+        #expect(other.choices.first?.action == .added)
+        #expect(local.choices.first?.action == .added)
+        #expect(layout.grid?.visible.map(\.id) == placed.map(\.id))
+        for old in placed {
+            #expect(layout.grid?[old.id]?.position == old.position)
+        }
+        #expect(host.requests.map { $0.text("action") } == ["catalog"] + Array(repeating: ["widgetLayout", "catalog"], count: 4).flatMap { $0 })
         for write in host.requests where write.text("action") == "widgetLayout" {
             #expect(write.text("area") == host.target.id.uuidString)
-            #expect(write.items("items").map(\.fieldID) == [host.bindingID.uuidString])
+            let items = write.items("items")
+            #expect(Set(items.map(\.fieldID)).count == items.count)
+            #expect(items.allSatisfy { $0.text("binding") == binding && $0.fieldID == binding + ":" + $0.text("size") })
             #expect(write["connector"] == nil && write["configuration"] == nil)
-            #expect(write.items("items").allSatisfy { $0["entry"] == nil && $0["connection"] == nil })
+            #expect(items.allSatisfy { $0["entry"] == nil && $0["connection"] == nil && $0["name"] == nil })
         }
     }
 
@@ -172,7 +197,7 @@ struct WidgetGalleryPlacementTests {
         #expect(choices.count == 2)
         #expect(Set(choices.map(\.source)).count == 2)
         #expect(choices.allSatisfy { !$0.source.isEmpty && !$0.source.contains("Foreign") })
-        let selected = try #require(choices.first { $0.id == second.uuidString })
+        let selected = try #require(choices.first { $0.id == second.uuidString + ":small" })
         host.grants.removeAll { $0.fieldID == second.uuidString }
         host.cards.removeLast()
         await host.client.refresh(force: true)
@@ -188,6 +213,34 @@ struct WidgetGalleryPlacementTests {
         host.workspace.state.areas = [host.target]
         #expect(latest.perform(active) == .unavailable)
         #expect(host.requests.allSatisfy { $0.text("action") == "catalog" })
+    }
+
+    @Test func allSourcesPlacedDisablesOnlyThatSizeUntilOneIsRemoved() async throws {
+        let host = Host()
+        let second = UUID()
+        host.grants.append(host.binding(second))
+        host.cards.append(host.card(second))
+        await host.client.refresh()
+        let small = try host.placement()
+        let medium = try host.placement(.medium)
+        let first = try #require(small.choices.first)
+        #expect(small.perform(first) == .add)
+        try await host.waitForReadback()
+        #expect(WidgetGallery.presentation(small.choices, readOnly: false).kind == .choose)
+        let remaining = try #require(small.choices.first { $0.action == .add })
+        #expect(remaining.id != first.id)
+        #expect(small.perform(remaining) == .add)
+        try await host.waitForReadback()
+        let placed = WidgetGallery.presentation(small.choices, readOnly: false)
+        #expect(placed.kind == .added && !placed.kind.interactive)
+        #expect(placed.status == L10n.text("Added", id: "areaComponentCard.added"))
+        #expect(WidgetGallery.presentation(medium.choices, readOnly: false).kind == .choose)
+        #expect(small.perform(first) == .unavailable)
+        #expect(host.client.widgetLayout.hide(first.id))
+        try await host.waitForReadback()
+        #expect(WidgetGallery.presentation(small.choices, readOnly: false).kind == .choose)
+        #expect(small.choices.filter { $0.action == .add }.map(\.id) == [first.id])
+        #expect(host.client.widgetLayout.grid?.visible.map(\.id) == [remaining.id])
     }
 
     @Test func revokedDisabledAndStaleGrantsDoNotEnqueueAndLegacyIsReadOnly() async throws {
@@ -216,6 +269,31 @@ struct WidgetGalleryPlacementTests {
         host.modern = false
         await host.client.refresh(force: true)
         #expect(candidate.choices.isEmpty)
+        #expect(host.requests.allSatisfy { $0.text("action") == "catalog" })
+    }
+
+    @Test func absentSizeRequiresAConfirmedBindingAndTheNewHost() async throws {
+        let host = Host()
+        await host.client.refresh()
+        let placement = try host.placement(.large)
+        let selected = try #require(placement.choices.first)
+        #expect(selected.action == .add)
+        host.cards = []
+        await host.client.refresh(force: true)
+        #expect(placement.perform(selected) == .unavailable)
+        #expect(placement.choices.first?.action == .unavailable)
+        let id = host.bindingID.uuidString
+        host.format = 2
+        host.cards = [host.card(host.bindingID)
+            .updating("id", .string(id)).updating("binding", nil)
+            .updating("name", .string("Studio")).updating("hidden", .bool(false))]
+        await host.client.refresh(force: true)
+        let legacy = try host.placement(.medium)
+        #expect(host.client.widgetLayout.readOnlyReason == .legacyHost)
+        #expect(host.client.widgetLayout.grid?.visible.map(\.id) == [id])
+        #expect(host.client.widgetLayout.name(id) == "Studio")
+        #expect(legacy.choices.isEmpty)
+        #expect(placement.perform(selected) == .unavailable)
         #expect(host.requests.allSatisfy { $0.text("action") == "catalog" })
     }
 

@@ -19,7 +19,7 @@ struct WidgetGalleryCatalogTests {
         var failed = false
         var revision = 7
         var grid: ComponentJSON? = .object([
-            "version": .number(2), "areaRevision": .number(0), "columns": .number(2), "items": .array([])
+            "version": .number(3), "areaRevision": .number(0), "columns": .number(2), "items": .array([])
         ])
 
         init() {
@@ -205,7 +205,7 @@ struct WidgetGalleryCatalogTests {
             #expect(catalog.problem == reason.message && !catalog.canJoin)
             #expect(catalog.sidebar == [widget])
             #expect(catalog.definitions(installationID: nil, query: "agenda").count == 2)
-            #expect(!layout.canEdit && !layout.hide(id) && !layout.resize(id, to: .small))
+            #expect(!layout.canEdit && !layout.hide(id) && !layout.place(id, size: .small))
             #expect(placement.choices.isEmpty && placement.perform(prior) == .unavailable)
             if reason == .legacyHost {
                 #expect(layout.grid?.visible.map(\.id) == [id])

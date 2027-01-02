@@ -281,7 +281,7 @@ final class ComponentClient {
                     await refresh(force: true)
                     return receipt
                 }
-                if action == "widgetLayout", payload["layoutVersion"] == .number(2),
+                if action == "widgetLayout", payload["layoutVersion"] == .number(3),
                    let requestID = payload["requestID"], let area = payload["area"],
                    let workspace = payload["workspaceID"],
                    let receipt = try? await request("widgetLayoutReceipt", [
@@ -781,10 +781,8 @@ extension ComponentClient {
 
     func destinations(_ kind: String = "view") -> [AreaDestination] {
         let items = displayPages(kind)
-        let titles = items.map { item in
-            let nickname = item["widgetLayout"]?.text("name").trimmed ?? ""
-            return nickname.isEmpty ? entryTitle(item) : nickname
-        }
+        // Widget names on old layouts belong to a placed size, not the shared source.
+        let titles = items.map { entryTitle($0) }
         let counts = Dictionary(grouping: titles, by: { $0 }).mapValues(\.count)
         let qualifiers = items.enumerated().map { index, item -> String? in
             let title = titles[index]

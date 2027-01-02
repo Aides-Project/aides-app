@@ -31,12 +31,30 @@ struct WidgetGalleryViewTests {
     }
 
     @Test func onlyDecisionsCanTriggerActions() {
-        let interactive: [WidgetGalleryCard.Kind] = [.add, .resize, .choose, .configure]
+        let interactive: [WidgetGalleryCard.Kind] = [.add, .choose, .configure]
         let feedback: [WidgetGalleryCard.Kind] = [.added, .pending, .unavailable, .preview]
         #expect(interactive.allSatisfy { $0.interactive })
         #expect(feedback.allSatisfy { !$0.interactive })
         #expect((interactive + feedback).filter { $0.glyph == "plus" } == [.add])
-        #expect(WidgetGalleryCard.specification(.medium).contains("2 × 1"))
+        #expect(WidgetGalleryCard.Kind.choose.glyph == "list.bullet")
+        for language in AppLanguage.allCases {
+            let labels = WidgetGridSize.allCases.map { WidgetGalleryCard.specification($0, language: language) }
+            let sizes = ["1 × 1", "2 × 1", "2 × 2"]
+            for (label, size) in zip(labels, sizes) {
+                let suffix = language.layoutDirection == .rightToLeft ? "\u{2066}\(size)\u{2069}" : size
+                #expect(label.hasSuffix(suffix))
+            }
+        }
+    }
+
+    @Test func narrowWindowsSpendOnlyPreviewMarginsBeforeScrolling() {
+        for (viewport, inset) in [(375, 3), (389, 3), (390, 3), (400, 8), (416, 16), (570, 16)] {
+            let metrics = WidgetGalleryMetrics(width: CGFloat(viewport), scale: 2, font: 20, inset: 16)
+            #expect(metrics.inset == CGFloat(inset))
+            #expect(metrics.scrollsHorizontally == (viewport < 390))
+            #expect(metrics.geometry.size(for: .large).width == 384)
+            #expect(metrics.rows(WidgetGridSize.allCases) == [[.small], [.medium], [.large]])
+        }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_GALLERY"] == "1"))

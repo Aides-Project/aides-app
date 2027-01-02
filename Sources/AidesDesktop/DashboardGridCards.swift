@@ -35,8 +35,10 @@ struct DashboardGridCards {
     }
 
     func title(_ id: String) -> String {
-        guard let binding = bindings[id] else { return L10n.text("Widget") }
-        return titles[id] ?? client.entryTitle(binding)
+        let key = WidgetGridItem.bindingID(for: id)
+        guard let binding = bindings[key] else { return L10n.text("Widget") }
+        let alias = client.widgetLayout.name(id).trimmed
+        return alias.isEmpty ? (titles[key] ?? client.entryTitle(binding)) : alias
     }
 
     func presentation(_ binding: ComponentJSON) -> WidgetPresentation? {
@@ -46,7 +48,8 @@ struct DashboardGridCards {
     }
 
     func canMove(_ id: String) -> Bool {
-        switch content(id) {
+        guard client.widgetLayout.canEdit else { return false }
+        return switch content(id) {
         case .live, .repair: true
         case .placing, .unavailable: false
         }
@@ -56,7 +59,7 @@ struct DashboardGridCards {
         let layout = client.widgetLayout
         guard let item = layout.grid?[id], !item.hidden else { return .unavailable }
         if layout.isPlacing(id) { return .placing }
-        guard let binding = bindings[id] else { return .unavailable }
+        guard let binding = bindings[item.bindingID] else { return .unavailable }
         if layout.isPlaceholder(id) || client.accountIssue(for: binding) != nil ||
             DashboardWidgetAccess.needsRepair(binding, in: client) { return .repair(binding) }
         guard (try? client.visibleWidget(matching: binding)) != nil else { return .unavailable }

@@ -1001,7 +1001,7 @@ struct ComponentBindingEditor: View {
                 Button(activation == nil ? L10n.text("Save") : L10n.text("Review access", id: "componentBindings.reviewAccess")) { reviewOrSave() }
                     .buttonStyle(.desktopFlatProminent)
                     .accessibilityIdentifier("component-binding-save")
-                    .disabled(scopeChanged || draft.value.text("name").trimmed.isEmpty ||
+                    .disabled(scopeChanged || (kind != "widget" && draft.value.text("name").trimmed.isEmpty) ||
                               fileChoices.metric?.isValid == false || invalidSystemAccess || blockedSelection)
             }
             .padding(12)
@@ -1116,7 +1116,9 @@ struct ComponentBindingEditor: View {
 
     @ViewBuilder private var bindingDetails: some View {
         Section {
-            DesktopEditableField(L10n.text("Name"), text: string("name"))
+            if kind != "widget" {
+                DesktopEditableField(L10n.text("Name"), text: string("name"))
+            }
             Toggle(L10n.text("Enabled"), isOn: flag("enabled")).toggleStyle(.switch)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(L10n.text("Limit access time"), isOn: Binding(get: { draft.value["expires"] != nil }, set: {
@@ -1144,14 +1146,6 @@ struct ComponentBindingEditor: View {
             } else if !gitOnly && !logs && !driveAgent && !gmail && !gmailSkill && (kind == "skill" || (kind == "connector" && !metricOnly && !systemAccess && standard == nil)) {
                 Toggle(L10n.text("Eligible for cloud approval"), isOn: flag("eligible")).toggleStyle(.switch)
                     .disabled(!allowsCloud && !draft.value.flag("eligible"))
-            }
-            if kind == "widget" && client.widgetRevision == nil {
-                DesktopPicker(L10n.text("Size"), selection: string("size", fallback: "medium"),
-                    options: ["small", "medium", "large"].map { DesktopOption($0, L10n.lookup($0.capitalized)) })
-                let order = draft.value["order"]?.intValue ?? 0
-                Stepper(L10n.text("Position \(order)"), value: Binding(get: { order }, set: {
-                    put("order", .number(Double($0)))
-                }), in: 0...100).desktopUIFont(.body, monospacedDigit: true)
             }
             if kind != "connector" && (requiresConnector || !dependencies.isEmpty) {
                 VStack(alignment: .leading, spacing: 8) {

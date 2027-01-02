@@ -253,12 +253,6 @@ struct AreaDashboard: View {
             SettingsActions {
                 PageHeading(L10n.text("Dashboard"))
                 if hasWidgets { editWidgets }
-                if layout.canUndo {
-                    Button { layout.undo() } label: {
-                        Label(L10n.text("Undo move"), systemImage: "arrow.uturn.backward")
-                    }
-                    .accessibilityIdentifier("undo-widget-move")
-                }
             }
             if let message = layout.message {
                 Text(verbatim: message).desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -302,10 +296,7 @@ struct AreaDashboard: View {
         case .unavailable:
             WidgetFace(model: .init(title: title, size: item.size, state: .denied))
         case .repair(let binding):
-            repair(binding, title: title, size: item.size)
-                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
-                    configure(binding.text("installation"))
-                }
+            repair(binding, title: title, item: item)
         case .live(let binding):
             let itemCopy = widgetCopy(binding)
             BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil,
@@ -314,9 +305,6 @@ struct AreaDashboard: View {
                 .environment(\.dashboardWidgetTitle, title)
                 .environment(\.dashboardWidgetPresentation, cards.presentation(binding))
                 .environment(\.layoutDirection, itemCopy.direction)
-                .widgetLayoutActions(layout: client.widgetLayout, item: item, title: title) {
-                    configure(binding.text("installation"))
-                }
         }
     }
 
@@ -325,7 +313,8 @@ struct AreaDashboard: View {
         return ComponentCopy(tables: package?["locales"]?.objectValue ?? [:], preferences: client.componentPreferences)
     }
 
-    @ViewBuilder private func repair(_ binding: ComponentJSON, title: String, size: WidgetGridSize) -> some View {
+    @ViewBuilder private func repair(_ binding: ComponentJSON, title: String, item: WidgetGridItem) -> some View {
+        let size = item.size
         if let issue = client.accountIssue(for: binding), let accountNavigation,
            workspace.currentWorkspaceID == issue.workspace {
             Button {
@@ -341,17 +330,7 @@ struct AreaDashboard: View {
             .accessibilityHint(L10n.text("Manage connection…"))
             .accessibilityIdentifier("manage-unavailable-connection")
         } else {
-            let hint = client.mailWidget(binding) == nil
-                ? L10n.text("Check the source and page for this widget.") : MailWidget.setupHint
-            Button {
-                configure(binding.text("installation"))
-            } label: {
-                WidgetFace(model: .init(title: title, size: size, state: .setup, message: L10n.text("Repair")))
-            }
-            .buttonStyle(.plain)
-            .help(hint)
-            .accessibilityHint(hint)
-            .accessibilityIdentifier("repair-widget-" + binding.fieldID)
+            WidgetFace(model: .init(title: title, size: size, state: .setup))
         }
     }
 

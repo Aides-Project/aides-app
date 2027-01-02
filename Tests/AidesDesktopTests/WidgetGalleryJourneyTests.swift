@@ -8,6 +8,7 @@ import Testing
 /// Real Dashboard, gallery, source picker, activation form and write queues.
 /// Only the ComponentClient transport is synthetic. No paired device is used.
 @MainActor
+@Suite(.serialized)
 struct WidgetGalleryJourneyTests {
     typealias JSON = ComponentJSON
 
@@ -38,9 +39,14 @@ struct WidgetGalleryJourneyTests {
         }
 
         func hidden(_ i: Int) -> JSON {
-            .object(["id": .string(grants[i]), "generation": .string(i == 5 ? weatherGeneration : generation),
+            .object(["id": .string(instance(i, .medium)), "binding": .string(grants[i]),
+                     "generation": .string(i == 5 ? weatherGeneration : generation),
                      "hidden": .bool(true), "placeholder": .bool(false), "version": .number(1),
                      "name": .string(i == 3 ? "Studio" : i == 4 ? "Office" : ""), "size": .string("medium")])
+        }
+
+        func instance(_ i: Int, _ size: WidgetGridSize) -> String {
+            grants[i] + ":" + size.rawValue
         }
 
         func binding(_ i: Int) -> JSON {
@@ -57,6 +63,7 @@ struct WidgetGalleryJourneyTests {
             })
             return .object([
                 "id": .string(id), "generation": .string(version), "source": .string("github"), "official": .bool(true),
+                "locales": .object(["en": .object([:])]),
                 "memberAreas": .array(areas.map { .string($0.id.uuidString) }), "widgetTemplates": .object(templates),
                 "manifest": .object(["id": .string(title.lowercased()), "name": .string(title),
                                      "version": .string("1.0.0"), "widgets": .array(definitions)])
@@ -69,8 +76,10 @@ struct WidgetGalleryJourneyTests {
                 installation(notes, notesGeneration, "Notes", [target], []),
                 installation(weather, weatherGeneration, "Weather", joined ? [other, target] : [other], ["Forecast"])
             ]
-            let local = cards.indices.map { index in
-                binding(index).updating("widgetLayout", cards.first { $0.fieldID == grants[index] })
+            let local = (0..<(joined ? 6 : 5)).map { index in
+                let slots = cards.filter { $0.text("binding") == grants[index] }
+                let primary = slots.first { !$0.flag("hidden") } ?? slots.first
+                return binding(index).updating("widgetLayout", primary)
             }
             // An over-inclusive catalog must not leak a source label or grant.
             let remote = binding(5).updating("id", .string(foreign)).updating("area", .string(other.id.uuidString))
@@ -78,10 +87,10 @@ struct WidgetGalleryJourneyTests {
             return .object([
                 "workspaceID": .string(workspaceID), "revision": .number(Double(revision)),
                 "memberships": .bool(true), "componentsAlwaysOn": .number(1), "areaEnabled": .bool(true),
-                "activationVersion": .number(1), "featureSwitchVersion": .number(1), "activity": .bool(true),
+                "activationVersion": .number(1), "featureSwitchVersion": .number(1),
                 "installations": .array(packages), "bindings": .array(local + [remote]),
                 "widgetRevision": .number(Double(widgetRevision)),
-                "widgetGrid": .object(["version": .number(2), "areaRevision": .number(Double(widgetRevision)),
+                "widgetGrid": .object(["version": .number(3), "areaRevision": .number(Double(widgetRevision)),
                                        "columns": .number(Double(columns)), "items": .array(cards)])
             ])
         }
@@ -97,7 +106,7 @@ struct WidgetGalleryJourneyTests {
                 try #require(request.text("area") == target.id.uuidString)
                 if action == "page" {
                     let binding = request.text("binding")
-                    try #require(cards.contains { $0.fieldID == binding && !$0.flag("hidden") })
+                    try #require(cards.contains { $0.text("binding") == binding && !$0.flag("hidden") })
                     throw URLError(.notConnectedToInternet)
                 }
                 if action == "catalog" {
@@ -105,7 +114,7 @@ struct WidgetGalleryJourneyTests {
                     case .legacyHost:
                         return catalog.updating("widgetGrid", nil).updating("componentsAlwaysOn", nil)
                     case .unverified:
-                        return catalog.updating("widgetGrid", .object(["version": .number(2)]))
+                        return catalog.updating("widgetGrid", .object(["version": .number(3)]))
                     case nil: return catalog
                     }
                 }
@@ -113,15 +122,25 @@ struct WidgetGalleryJourneyTests {
                     try #require(request["requestID"] == writes.last?["requestID"])
                     throw URLError(.notConnectedToInternet)
                 }
-                if action == "activity" { return .object(["items": .array([])]) }
+                if action == "componentPending" { return .object(["items": .array([])]) }
                 try #require(request.text("workspaceID") == workspaceID)
                 try #require(request["revision"]?.intValue == revision)
                 if action == "widgetLayout" {
+                    try #require(request["layoutVersion"]?.intValue == 3)
                     try #require(request["widgetRevision"]?.intValue == widgetRevision)
                     let items = request.items("items")
-                    try #require(items.map(\.fieldID).sorted() == cards.map(\.fieldID).sorted())
+                    try #require(Set(items.map(\.fieldID)).count == items.count)
+                    try #require(Set(items.map { $0.text("binding") }) == Set(cards.map { $0.text("binding") }))
+                    for item in items {
+                        let size = try #require(WidgetGridSize(rawValue: item.text("size")))
+                        try #require(item.fieldID == item.text("binding") + ":" + size.rawValue)
+                        try #require(item["name"] == nil)
+                    }
                     try await Task.sleep(for: .milliseconds(80))
-                    cards = items.map { $0.updating("placeholder", .bool(false)) }
+                    let oldNames = Dictionary(uniqueKeysWithValues: cards.map { ($0.fieldID, $0.text("name")) })
+                    cards = items.map {
+                        $0.updating("placeholder", .bool(false)).updating("name", .string(oldNames[$0.fieldID] ?? ""))
+                    }
                     columns = try #require(request["columns"]?.intValue)
                     widgetRevision += 1
                     if loseReceipt { throw URLError(.networkConnectionLost) }
@@ -146,6 +165,157 @@ struct WidgetGalleryJourneyTests {
         }
     }
 
+    /// Run in an isolated UI process so AppKit redraws have the same language
+    /// as the caller without ever changing the user's actual language.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_LOCALES"] == "1"))
+    func sizesInCompactGallery() async throws {
+        let domain = try #require(DesktopLocalization.isolatedWindowDomain)
+        let preferences = try #require(DesktopLocalization.isolatedWindowPreferences)
+        defer { preferences.removePersistentDomain(forName: domain) }
+        let app = NSApplication.shared
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
+            app.finishLaunching()
+        }
+        let languages = AppLanguage.allCases
+        try #require(Set(["en", "zh-Hans", "zh-Hant", "fr", "es", "ja", "ar"]).isSubset(of: languages.map(\.rawValue)))
+        for language in languages {
+            DesktopLocalization.shared.language = language
+            try await exerciseGallery(language: language, preferences: preferences)
+        }
+    }
+
+    private func exerciseGallery(language: AppLanguage, preferences: UserDefaults) async throws {
+        let host = Host()
+        let client = host.client()
+        client.componentPreferences = [language.rawValue]
+        await client.refresh()
+        let catalog = WidgetGalleryCatalog(workspace: host.workspace, area: host.target, client: client)
+        let first = try #require(catalog.definitions(installationID: host.calendar, query: "").first)
+        let tag = language.rawValue
+        let dark = language.layoutDirection == .rightToLeft || tag == "zh-Hans" || tag == "ja"
+        let type = DesktopTypography(ui: 20)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 780)
+        let gallery = WidgetGallery(workspace: host.workspace, area: host.target, client: client, initialInstallationID: nil)
+            .frame(width: bounds.width, height: bounds.height)
+            .environment(\.appearsActive, true)
+            .environment(\.desktopTypography, type)
+            .font(type.uiFont(.body))
+            .environment(\.locale, language.locale)
+            .environment(\.layoutDirection, language.layoutDirection)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .desktopColors()
+            .defaultAppStorage(preferences)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.contentView = NSHostingView(rootView: gallery)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.close() }
+        let drawer = "widget-gallery-sidebar.left"
+        let added = "widget-gallery-added"
+        let showAll = "widget-gallery-show-all"
+        let back = "widget-gallery-arrow.left"
+        let forward = "widget-gallery-arrow.right"
+        let remove = "widget-gallery-remove-" + host.instance(0, .medium)
+        func sample(_ size: WidgetGridSize) -> String { "widget-gallery-card-" + first.id + "-" + size.rawValue }
+        try await wait("All samples by default") { button(sample(.small), window) != nil }
+        try await settle()
+        try capture(window, "\(tag)-initial")
+        try await press(drawer, in: window)
+        try await wait("Added category available when empty") { button(added, window) != nil }
+        try await settle()
+        try capture(window, "\(tag)-drawer")
+        try await press(added, in: window)
+        try await wait("Empty placements") { button(showAll, window) != nil }
+        try await settle()
+        try capture(window, "\(tag)-empty")
+        try await press(showAll, in: window)
+        try await wait("Return from the empty list") { button(sample(.small), window) != nil }
+        try await settle()
+        #expect(host.writes.isEmpty)
+        let list = try #require(scrollView(window))
+        for (i, size) in WidgetGridSize.allCases.enumerated() {
+            let id = sample(size)
+            try await reveal(id, in: window, list: list)
+            let item = try #require(button(id, window))
+            let label = try #require(item.accessibilityLabel?())
+            #expect(label.contains(first.title) && label.contains(host.target.name))
+            #expect(label.contains(WidgetGalleryCard.specification(size)))
+            let frame = try #require(item.accessibilityFrame?())
+            if list.contentView.bounds.width >= 390 {
+                let visible = window.convertToScreen(list.contentView.convert(list.contentView.bounds, to: nil))
+                #expect(frame.minX >= visible.minX && frame.maxX <= visible.maxX)
+            }
+            try capture(window, "\(tag)-\(size.rawValue)")
+            try await press(id, in: window)
+            try await wait("Place \(tag) \(size)") { host.writes.count == i + 1 && !client.widgetLayout.busy }
+            try await settle()
+            let placed = try #require(find(window) { $0.accessibilityIdentifier?() == id })
+            #expect(placed.isAccessibilityEnabled?() == false)
+            _ = placed.accessibilityPerformPress?()
+            #expect(!client.widgetLayout.busy)
+            #expect(client.widgetLayout.grid?.visible.count == i + 1)
+        }
+        try await press(drawer, in: window)
+        try await press(added, in: window)
+        try await wait("Only the selected size can be removed") { button(remove, window) != nil }
+        try await settle()
+        for size in WidgetGridSize.allCases {
+            let id = "widget-gallery-remove-" + host.instance(0, size)
+            let control = try #require(button(id, window))
+            let label = try #require(control.accessibilityLabel?())
+            #expect(label.contains(WidgetGalleryCard.specification(size)))
+        }
+        try capture(window, "\(tag)-all-added")
+        try await press(remove, in: window)
+        try await wait("Remove only medium") { host.writes.count == 4 && !client.widgetLayout.busy && button(remove, window) == nil }
+        try await settle()
+        try capture(window, "\(tag)-without-medium")
+        try await press(back, in: window)
+        try await wait("Medium available again") { button(sample(.medium), window) != nil }
+        try await settle()
+        try capture(window, "\(tag)-samples-after-removal")
+        for size in WidgetGridSize.allCases {
+            let control = try #require(find(window) { $0.accessibilityIdentifier?() == sample(size) })
+            #expect(control.isAccessibilityEnabled?() == (size == .medium))
+        }
+        try await press(forward, in: window)
+        try await wait("Forward returns to Added") { button("widget-gallery-remove-" + host.instance(0, .small), window) != nil }
+        if language == .english {
+            try await press(drawer, in: window)
+            try await wait("Find search") { button(added, window) != nil }
+            let search = try #require(searchField(window))
+            try #require(window.makeFirstResponder(search))
+            let editor = try #require(search.currentEditor() as? NSTextView)
+            editor.insertText("No-Such-Widget", replacementRange: editor.selectedRange())
+            try await press(added, in: window)
+            try await wait("No matching placements") { button(showAll, window) != nil }
+            try await settle()
+            try capture(window, "\(tag)-no-matches")
+            try await press(showAll, in: window)
+            try await wait("Cleared query and returned to samples") { button(sample(.medium), window) != nil }
+        }
+        let peer = host.client()
+        await peer.refresh()
+        let visible = try #require(peer.widgetLayout.grid?.visible)
+        #expect(visible.count == 2 && Set(visible.map(\.size)) == [.small, .large])
+        #expect(visible.allSatisfy { $0.bindingID == host.grants[0] })
+        #expect(host.writes.count == 4)
+        #expect(host.requests.allSatisfy { ["catalog", "widgetLayout"].contains($0.text("action")) })
+    }
+
+    private func searchField(_ window: NSWindow) -> NSTextField? {
+        guard let root = window.contentView else { return nil }
+        var nodes = [root]
+        while let node = nodes.popLast() {
+            if let field = node as? NSTextField, field.isEditable { return field }
+            nodes += node.subviews
+        }
+        return nil
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_JOURNEY"] == "1"))
     func dashboardToAnotherAreasSampleAndBack() async throws {
         let app = NSApplication.shared
@@ -159,7 +329,7 @@ struct WidgetGalleryJourneyTests {
         let session = try #require(AreaSession(preview: host.workspace, client: client))
         let dashboard = AreaDashboard(workspace: host.workspace, area: host.target, session: session,
             selection: .dashboard, show: { _ in Issue.record("Unexpected navigation") },
-            openChat: { _ in Issue.record("Unexpected chat") }, openSettings: { Issue.record("Unexpected settings") })
+            openSettings: { Issue.record("Unexpected settings") })
             .environment(\.appearsActive, true).desktopColors().background(Color(nsColor: .windowBackgroundColor))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -195,8 +365,8 @@ struct WidgetGalleryJourneyTests {
             })
             return "widget-gallery-card-" + row.id + "-" + size
         }
-        for (i, size) in ["small", "medium", "large"].enumerated() {
-            let id = try card(i, size, from: host.target)
+        for (i, size) in WidgetGridSize.allCases.enumerated() {
+            let id = try card(i, size.rawValue, from: host.target)
             try await reveal(id, in: gallery, list: list)
             let top = list.contentView.bounds.minY
             try click(id, in: gallery, badge: i == 1, twice: i == 2)
@@ -204,8 +374,8 @@ struct WidgetGalleryJourneyTests {
             try await settle()
             #expect(window.attachedSheet === gallery)
             #expect(abs(top - list.contentView.bounds.minY) <= 1)
-            #expect(client.widgetLayout.grid?[host.grants[i]]?.size.rawValue == size)
-            #expect(client.widgetLayout.grid?[host.grants[i]]?.hidden == false)
+            #expect(client.widgetLayout.grid?[host.instance(i, size)]?.size == size)
+            #expect(client.widgetLayout.grid?[host.instance(i, size)]?.hidden == false)
             #expect(host.writes.count == i + 1)
         }
         try capture(gallery, "continuous")
@@ -213,7 +383,7 @@ struct WidgetGalleryJourneyTests {
         // down after a successful double click. Joining later is a positive
         // control for the same notice area.
         #expect(!hasAction("Close", in: gallery))
-        let source = try card(3, "small", from: host.target)
+        let source = try card(3, "medium", from: host.target)
         try await reveal(source, in: gallery, list: list)
         try await press(source, in: gallery)
         try await wait("Select a local source") { gallery.attachedSheet != nil }
@@ -221,16 +391,18 @@ struct WidgetGalleryJourneyTests {
         try await settle()
         try capture(picker, "sources")
         for (index, source) in [(3, "Studio"), (4, "Office")] {
-            let action = try #require(button("widget-gallery-source-" + host.grants[index], picker))
+            let action = try #require(button("widget-gallery-source-" + host.instance(index, .medium), picker))
             let label = try #require(action.accessibilityLabel?())
             #expect(label.contains(source))
-            #expect(label.contains(ccText("Add", "添加")))
+            #expect(label.contains(L10n.text("Add")))
+            #expect(label.contains(WidgetGalleryCard.specification(.medium)))
+            #expect(label.contains(host.target.name))
         }
-        #expect(button("widget-gallery-source-" + host.foreign, picker) == nil)
-        try await press("widget-gallery-source-" + host.grants[4], in: picker)
+        #expect(button("widget-gallery-source-" + host.foreign + ":medium", picker) == nil)
+        try await press("widget-gallery-source-" + host.instance(4, .medium), in: picker)
         try await wait("Explicitly selected Office") { gallery.attachedSheet == nil && host.writes.count == 4 && !client.widgetLayout.busy }
-        #expect(client.widgetLayout.grid?[host.grants[3]]?.hidden == true)
-        #expect(client.widgetLayout.grid?[host.grants[4]]?.hidden == false)
+        #expect(client.widgetLayout.grid?[host.instance(3, .medium)]?.hidden == true)
+        #expect(client.widgetLayout.grid?[host.instance(4, .medium)]?.hidden == false)
         try await press("widget-gallery-all", in: gallery)
         try await settle()
         let all = try #require(scrollView(gallery))
@@ -258,7 +430,7 @@ struct WidgetGalleryJourneyTests {
         }
         try capture(gallery, "joined")
         #expect(hasAction("Close", in: gallery))
-        #expect(client.widgetLayout.grid?[host.grants[5]]?.hidden == true)
+        #expect(client.widgetLayout.grid?[host.instance(5, .medium)]?.hidden == true)
         try await press(forecast, in: gallery)
         try await wait("Place only the target's grant") { host.writes.count == 5 && !client.widgetLayout.busy }
         try await settle()
@@ -267,7 +439,7 @@ struct WidgetGalleryJourneyTests {
         #expect(Set(host.writes.map { $0.text("requestID") }).count == 5)
         #expect(host.writes.map { $0.items("items").count { !$0.flag("hidden") } } == [1,2,3,4,5])
         #expect(!host.requests.contains { String(describing: $0).contains(host.foreign) })
-        #expect(client.widgetLayout.grid?[host.grants[5]]?.hidden == false)
+        #expect(client.widgetLayout.grid?[host.instance(5, .medium)]?.hidden == false)
         try await press("widget-gallery-done", in: gallery)
         try await wait("Return to Dashboard") { window.attachedSheet == nil && button("edit-dashboard", window) != nil }
         let reader = host.client()
@@ -279,16 +451,17 @@ struct WidgetGalleryJourneyTests {
         // The host applied this edit, but both the reply and its receipt
         // were lost. A catalog refresh alone must not announce success.
         let reopened = try #require(window.attachedSheet)
-        let resize = try card(0, "medium", from: host.target)
-        try await wait("Find placed Agenda") { button(resize, reopened) != nil }
+        let secondSize = try card(0, "medium", from: host.target)
+        try await wait("Find a second Agenda size") { button(secondSize, reopened) != nil }
         try await settle()
         host.loseReceipt = true
-        try click(resize, in: reopened, badge: false, twice: true)
+        try click(secondSize, in: reopened, badge: false, twice: true)
         try await wait("Identify unknown result") { client.widgetLayout.message != nil && !client.widgetLayout.busy }
         try await settle()
         #expect(hasAction("Reload", in: reopened))
         #expect(host.requests.count { $0.text("action") == "widgetLayoutReceipt" } == 1)
         #expect(host.writes.count == 6)
+        #expect(host.cards.count { $0.text("binding") == host.grants[0] && !$0.flag("hidden") } == 2)
         try capture(reopened, "lost-receipt")
         host.workspace.state.areas = [host.other]
         try await wait("Losing target access dismisses gallery") { window.attachedSheet == nil }
@@ -296,7 +469,7 @@ struct WidgetGalleryJourneyTests {
         if let path = ProcessInfo.processInfo.environment["AIDES_WIDGET_JOURNEY_EVIDENCE"] {
             let log = host.requests.map { row in
                 let placements = row.items("items").filter { !$0.flag("hidden") }.compactMap { item in
-                    host.grants.firstIndex(of: item.fieldID).map { host.entries[$0] + " " + item.text("size") }
+                    host.grants.firstIndex(of: item.text("binding")).map { host.entries[$0] + " " + item.text("size") }
                 }
                 return ([row.text("action")] + placements).joined(separator: "  ")
             }
@@ -320,7 +493,7 @@ struct WidgetGalleryJourneyTests {
         let session = try #require(AreaSession(preview: host.workspace, client: client))
         let dashboard = AreaDashboard(workspace: host.workspace, area: host.target, session: session,
             selection: .dashboard, show: { _ in Issue.record("Unexpected navigation") },
-            openChat: { _ in Issue.record("Unexpected chat") }, openSettings: { Issue.record("Unexpected settings") })
+            openSettings: { Issue.record("Unexpected settings") })
             .environment(\.appearsActive, true).desktopColors().background(Color(nsColor: .windowBackgroundColor))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -475,7 +648,7 @@ struct WidgetGalleryJourneyTests {
         guard let root = window.contentView else { return nil }
         var nodes = [root]
         while let node = nodes.popLast() {
-            if let scroll = node as? NSScrollView, scroll.bounds.width > 400 { return scroll }
+            if let scroll = node as? NSScrollView, scroll.bounds.width > 300 { return scroll }
             nodes += node.subviews
         }
         return nil
@@ -485,9 +658,11 @@ struct WidgetGalleryJourneyTests {
         for _ in 0..<22 {
             let clip = list.contentView
             let visible = window.convertToScreen(clip.convert(clip.bounds, to: nil))
-            if let frame = button(id, window)?.accessibilityFrame?(), !frame.isEmpty, visible.contains(frame) { return }
+            let frame = button(id, window)?.accessibilityFrame?()
+            if let frame, !frame.isEmpty, visible.minY <= frame.minY && frame.maxY <= visible.maxY { return }
             let offset = clip.bounds.minY
-            clip.scroll(to: .init(x: 0, y: offset + clip.bounds.height / 2))
+            let delta = frame.flatMap { $0.isEmpty ? nil : visible.midY - $0.midY } ?? clip.bounds.height / 2
+            clip.scroll(to: .init(x: clip.bounds.minX, y: offset + (clip.isFlipped ? delta : -delta)))
             list.reflectScrolledClipView(clip)
             try await Task.sleep(for: .milliseconds(140))
             if clip.bounds.minY == offset { break }

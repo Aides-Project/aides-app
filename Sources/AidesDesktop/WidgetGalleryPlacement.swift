@@ -11,7 +11,7 @@ struct WidgetGalleryPlacement {
     let definition: WidgetGalleryDefinition
     let size: WidgetGridSize
 
-    enum Action: Equatable { case add, resize, join, configure, pending, added, unavailable }
+    enum Action: Equatable { case add, join, configure, pending, added, unavailable }
 
     struct Choice: Identifiable, Equatable {
         let id: String
@@ -25,7 +25,6 @@ struct WidgetGalleryPlacement {
         fileprivate let epoch: UUID
         fileprivate let connection: Int
         fileprivate let version: Int?
-        fileprivate let previousSize: WidgetGridSize?
     }
 
     var choices: [Choice] {
@@ -76,30 +75,32 @@ struct WidgetGalleryPlacement {
         guard choices.contains(choice) else { return .unavailable }
         switch choice.action {
         case .add: return client.widgetLayout.place(choice.id, size: size) ? .add : .unavailable
-        case .resize: return client.widgetLayout.resize(choice.id, to: size) ? .resize : .unavailable
         case .join, .configure: return choice.action
         case .pending, .added, .unavailable: return .unavailable
         }
     }
 
+    /// The size identifies a layout slot, never a new grant. Resolve the
+    /// connection, source and version against the original binding.
+    private func instanceID(_ binding: ComponentJSON) -> String {
+        WidgetGridItem.instanceID(bindingID: binding.fieldID, size: size)
+    }
+
     private func choice(_ action: Action, _ label: String, binding: ComponentJSON? = nil, source: String = "") -> Choice {
-        let current = binding.flatMap { client.widgetLayout.grid?[$0.fieldID] }
-        return Choice(id: binding?.fieldID ?? definition.id, source: source, label: label, action: action,
-                      definitionID: definition.id, size: size, epoch: client.epoch,
-                      connection: workspace.connectionRevision, version: binding?["version"]?.intValue,
-                      previousSize: current?.hidden == false ? current?.size : nil)
+        Choice(id: binding.map(instanceID) ?? definition.id, source: source, label: label, action: action,
+               definitionID: definition.id, size: size, epoch: client.epoch,
+               connection: workspace.connectionRevision, version: binding?["version"]?.intValue)
     }
 
     private func status(_ binding: ComponentJSON, item: ComponentJSON) -> (Action, String) {
         let layout = client.widgetLayout
-        let id = binding.fieldID
+        let id = instanceID(binding)
         if layout.pending.contains(id) { return (.pending, L10n.text("Saving…")) }
         if binding["configuredEnabled"] == .bool(false) {
             return (.configure, L10n.text("Enable to add"))
         }
         guard binding.flag("enabled"), !expired(binding), !layout.isPlaceholder(id),
-              client.accountIssue(for: binding) == nil, !DashboardWidgetAccess.needsRepair(binding, in: client),
-              let card = layout.grid?[id] else {
+              client.accountIssue(for: binding) == nil, !DashboardWidgetAccess.needsRepair(binding, in: client) else {
             return (.configure, L10n.text("Check setup"))
         }
         if let sourceID = binding["connector"]?.stringValue {
@@ -109,18 +110,16 @@ struct WidgetGalleryPlacement {
                 return (.configure, L10n.text("Check connection"))
             }
         }
-        guard let row = client.catalog?["widgetGrid"]?.items("items").first(where: { $0.fieldID == id }),
-              row["version"] == binding["version"], row["generation"] == item["generation"] else {
+        guard layout.matches(binding, installation: item) else {
             return (.unavailable, L10n.text("Reload widgets"))
         }
-        if !card.hidden && card.size == size { return (.added, L10n.text("Added", id: "areaComponentCard.added")) }
-        guard layout.canEdit else { return (.unavailable, L10n.text("Please wait")) }
-        if card.hidden { return (.add, L10n.text("Add")) }
-        switch size {
-        case .small: return (.resize, L10n.text("Resize to small"))
-        case .medium: return (.resize, L10n.text("Resize to medium"))
-        case .large: return (.resize, L10n.text("Resize to large"))
+        // The host only stores sizes that have already existed. A missing
+        // slot is placeable only after verifying its original binding.
+        if let card = layout.grid?[id], !card.hidden {
+            return (.added, L10n.text("Added", id: "areaComponentCard.added"))
         }
+        guard layout.canEdit else { return (.unavailable, L10n.text("Please wait")) }
+        return (.add, L10n.text("Add"))
     }
 
     private func expired(_ row: ComponentJSON) -> Bool {
@@ -131,10 +130,10 @@ struct WidgetGalleryPlacement {
     /// Labels are for a target-side source picker only, never sample content.
     /// A replaced connector's account must not be shown for an old widget.
     private func sourceLabel(_ binding: ComponentJSON, action: Action) -> String {
-        let alias = client.widgetLayout.name(binding.fieldID)
+        let alias = client.widgetLayout.name(instanceID(binding))
         let name = alias.isEmpty ? client.entryTitle(binding) : alias
         let title = name.trimmed.isEmpty ? definition.entryID : name
-        guard action == .add || action == .resize || action == .added else { return title }
+        guard action == .add || action == .added else { return title }
         let presentation = client.pagePresentation(binding)
         guard !presentation.needsReview, !presentation.sourceSummary.isEmpty else { return title }
         return title + "\n" + presentation.sourceSummary

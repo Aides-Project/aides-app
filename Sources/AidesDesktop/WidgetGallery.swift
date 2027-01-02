@@ -33,7 +33,11 @@ struct WidgetGallery: View {
         let page: Page
     }
 
-    private typealias History = ManagementHistory<String?>
+    private enum Section: Hashable {
+        case all, added, component(String)
+    }
+
+    private typealias History = ManagementHistory<Section>
     private let workspace: Workspace
     private let area: Area
     private let client: ComponentClient
@@ -43,6 +47,7 @@ struct WidgetGallery: View {
     @ViewState private var drawer = false
     @ViewState private var focusRequested = false
     @ViewState private var query = ""
+    @ViewState private var visibleWidth: CGFloat?
     @ViewState private var child: Child?
     @ViewState private var review: OfficialInstallRequest?
     @ViewState private var reloadAfterChild = false
@@ -60,7 +65,7 @@ struct WidgetGallery: View {
         self.client = client
         _target = ViewState(initialValue: Target(workspace, area, client))
         _directory = ViewState(initialValue: client.catalog?["workspaceID"])
-        _history = ViewState(initialValue: History(entry: initialInstallationID))
+        _history = ViewState(initialValue: History(entry: initialInstallationID.map(Section.component) ?? .all))
     }
 
     private var valid: Bool {
@@ -72,10 +77,11 @@ struct WidgetGallery: View {
 
     private var heading: String { L10n.text("Edit widgets") }
     private var all: String { L10n.text("All widgets") }
+    private var added: String { L10n.text("Added", id: "areaComponentCard.added") }
+    private var targetName: String { SidebarName.area(area, in: workspace.state.areas) }
     private var destination: String {
-        let name = SidebarName.area(area, in: workspace.state.areas)
-        if client.widgetLayout.readOnlyReason != nil { return name }
-        return L10n.text("Add to \(name)")
+        if client.widgetLayout.readOnlyReason != nil { return targetName }
+        return L10n.text("Add to \(targetName)")
     }
 
     var body: some View {
@@ -132,24 +138,25 @@ struct WidgetGallery: View {
     }
 
     private func shell(_ catalog: WidgetGalleryCatalog) -> some View {
-        let selected = catalog.sidebar.first { $0.fieldID == history.page }
-        let ids = Set(catalog.sidebar.map(\.fieldID))
-        let available: (String?) -> Bool = { $0.map(ids.contains) ?? true }
+        let selected = catalog.sidebar.first { .component($0.fieldID) == history.page }
+        let showingAdded = history.page == .added
+        let sections = Set(catalog.sidebar.map { Section.component($0.fieldID) }).union([.all, .added])
+        let available: (Section) -> Bool = sections.contains
         let back = history.target(.back, available: available)
         let forward = history.target(.forward, available: available)
-        let rows = catalog.definitions(installationID: selected?.fieldID, query: query)
+        let rows = showingAdded ? [] : catalog.definitions(installationID: selected?.fieldID, query: query)
         return ManagementShell(drawer: $drawer, onEscape: escape, onFind: { focusRequested = true }) { width in
-            sidebar(width: width, items: catalog.sidebar, selection: selected?.fieldID) { id in
-                _ = history.leave(.page(id), available: available)
+            sidebar(width: width, items: catalog.sidebar, selection: history.page) { section in
+                _ = history.leave(.page(section), available: available)
                 drawer = false
             }
         } toolbar: { layout in
-            ManagementToolbar(compact: layout.compact, title: destination, showSidebar: { drawer = true },
+            ManagementToolbar(compact: layout.compact, title: showingAdded ? targetName : destination, showSidebar: { drawer = true },
                               done: done,
                               back: { if let back { _ = history.leave(back, available: available) } },
                               forward: { if let forward { _ = history.leave(forward, available: available) } },
                               canBack: back != nil, canForward: forward != nil, identifier: "widget-gallery",
-                              contextTitle: selected?.componentName ?? all)
+                              contextTitle: showingAdded ? added : selected?.componentName ?? all)
             if !rows.isEmpty {
                 Text(L10n.text("Samples"))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
@@ -161,22 +168,28 @@ struct WidgetGallery: View {
                     .padding(.bottom, 8)
             }
         } content: { layout in
-            if rows.isEmpty {
+            if showingAdded {
+                WidgetGalleryAdded(client: client, query: query, valid: { valid }) {
+                    query = ""
+                    _ = history.leave(.page(.all), available: available)
+                }
+            } else if rows.isEmpty {
                 empty(catalog)
             } else {
-                let metrics = WidgetGalleryMetrics(width: layout.bodyWidth, scale: scale, font: typography.uiSize)
+                let width = min(visibleWidth ?? layout.paneWidth, layout.paneWidth)
+                let metrics = WidgetGalleryMetrics(width: width, scale: scale, font: typography.uiSize, inset: layout.inset)
                 gallery(rows, metrics: metrics, grouped: selected == nil, layout: layout)
                     .id([selected?.fieldID ?? "", query])
             }
         }
-        .onChange(of: ids, initial: true) {
+        .onChange(of: sections, initial: true) {
             guard client.catalog != nil, catalog.problem == nil, !available(history.page) else { return }
-            _ = history.leave(.page(nil), available: available)
+            _ = history.leave(.page(.all), available: available)
         }
     }
 
-    private func sidebar(width: CGFloat, items: [ComponentJSON], selection: String?,
-                         open: @escaping (String?) -> Void) -> some View {
+    private func sidebar(width: CGFloat, items: [ComponentJSON], selection: Section,
+                         open: @escaping (Section) -> Void) -> some View {
         let tight = width < typography.uiSize * 12
         let icon = typography.uiSize + 4
         let sources = AreaCardGridMetrics.sources(for: items)
@@ -184,8 +197,9 @@ struct WidgetGallery: View {
             ManagementSidebarHeader(title: heading, identifier: "widget-gallery", back: done) {
                 HStack(spacing: 5) {
                     Image(systemName: "magnifyingglass").foregroundStyle(DesktopSecondary()).accessibilityHidden(true)
-                    TextField(L10n.text("Search widgets"), text: $query)
+                    TextField(L10n.text("Search"), text: $query)
                         .focused($searching)
+                        .accessibilityLabel(Text(L10n.text("Search widgets")))
                         .accessibilityIdentifier("widget-gallery-search")
                     DesktopClearSearch(text: $query) { searching = true }
                 }
@@ -198,22 +212,35 @@ struct WidgetGallery: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
-                        CenterNavigationButton(tight: tight, active: selection == nil) {
-                            open(nil)
+                        CenterNavigationButton(tight: tight, active: selection == .all) {
+                            open(.all)
                         } label: {
                             Image(systemName: "square.grid.2x2")
                                 .desktopUIFont(.title3)
                                 .frame(width: icon)
-                                .foregroundStyle(selection == nil ? palette.link : palette.text.color)
+                                .foregroundStyle(selection == .all ? palette.link : palette.text.color)
                                 .accessibilityHidden(true)
-                            navLabel(all, selected: selection == nil)
+                            navLabel(all, selected: selection == .all)
                         }
-                        .id("all")
+                        .id(Section.all)
                         .accessibilityIdentifier("widget-gallery-all")
+                        CenterNavigationButton(tight: tight, active: selection == .added) {
+                            open(.added)
+                        } label: {
+                            Image(systemName: "checkmark.circle")
+                                .desktopUIFont(.title3)
+                                .frame(width: icon)
+                                .foregroundStyle(selection == .added ? palette.link : palette.text.color)
+                                .accessibilityHidden(true)
+                            navLabel(added, selected: selection == .added)
+                        }
+                        .id(Section.added)
+                        .accessibilityIdentifier("widget-gallery-added")
+                        if !items.isEmpty { Divider().padding(.vertical, 7) }
                         ForEach(items, id: \.fieldID) { item in
-                            let selected = selection == item.fieldID
+                            let selected = selection == .component(item.fieldID)
                             CenterNavigationButton(tight: tight, active: selected) {
-                                open(item.fieldID)
+                                open(.component(item.fieldID))
                             } label: {
                                 InstalledComponentIcon(item: item, size: icon, kind: "color")
                                 VStack(alignment: .leading, spacing: 2) {
@@ -224,12 +251,13 @@ struct WidgetGallery: View {
                                     }
                                 }
                             }
+                            .id(Section.component(item.fieldID))
                             .accessibilityIdentifier("widget-gallery-nav-" + item.fieldID)
                         }
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .onChange(of: selection, initial: true) { proxy.scrollTo(selection ?? "all") }
+                .onChange(of: selection, initial: true) { proxy.scrollTo(selection) }
             }
             .padding(.horizontal, width >= 212 ? 14 : 9)
         }
@@ -244,17 +272,18 @@ struct WidgetGallery: View {
 
     private func gallery(_ rows: [WidgetGalleryDefinition], metrics: WidgetGalleryMetrics,
                          grouped: Bool, layout: ManagementLayout) -> some View {
-        let horizontal = metrics.width > layout.bodyWidth
-        return ScrollView(horizontal ? [.horizontal, .vertical] : .vertical) {
+        let extra = layout.inset - metrics.inset
+        return ScrollView(metrics.scrollsHorizontally ? [.horizontal, .vertical] : .vertical) {
             LazyVStack(alignment: .leading, spacing: 24) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, definition in
                     let previous = index == 0 ? nil : rows[index - 1]
                     VStack(alignment: .leading, spacing: 14) {
                         if !grouped || previous?.area.id != definition.area.id {
-                            if index != 0 { Divider().overlay(palette.edge.color) }
+                            if index != 0 { Divider().overlay(palette.edge.color).padding(.horizontal, extra) }
                             if grouped {
                                 Text(verbatim: SidebarName.area(definition.area, in: workspace.state.areas))
                                     .desktopUIFont(.title3, weight: .semibold)
+                                    .padding(.horizontal, extra)
                                     .accessibilityAddTraits(.isHeader)
                             }
                         }
@@ -264,10 +293,13 @@ struct WidgetGallery: View {
                                 InstalledComponentIcon(item: definition.item, size: 20, kind: "color")
                                 Text(verbatim: definition.item.componentName)
                                     .desktopUIFont(.body, weight: .semibold)
-                            }.accessibilityAddTraits(.isHeader)
+                            }
+                            .padding(.horizontal, extra)
+                            .accessibilityAddTraits(.isHeader)
                         }
                         Text(verbatim: definition.title)
                             .desktopUIFont(.body, weight: grouped ? .medium : .semibold)
+                            .padding(.horizontal, extra)
                             .accessibilityAddTraits(.isHeader)
                         ForEach(metrics.rows(definition.sizes), id: \.self) { sizes in
                             HStack(alignment: .bottom, spacing: metrics.geometry.gap) {
@@ -282,10 +314,13 @@ struct WidgetGallery: View {
             }
             .scrollTargetLayout()
             .frame(width: metrics.width, alignment: .leading)
-            .padding(.horizontal, layout.inset)
+            .padding(.horizontal, metrics.inset)
             .padding(.bottom, 28)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.width } action: { _, width in
+            if width > 0 { visibleWidth = width }
+        }
         .modifier(GalleryScrollAnchor())
         .accessibilityIdentifier("widget-gallery-list")
     }
@@ -296,19 +331,17 @@ struct WidgetGallery: View {
         let placement = WidgetGalleryPlacement(workspace: workspace, area: area, client: client,
                                               definition: definition, size: size)
         let choices = placement.choices
-        let readOnly = client.widgetLayout.readOnlyReason != nil
-        let status = readOnly ? L10n.text("Preview only") : Self.status(choices)
-        let cardKind: WidgetGalleryCard.Kind = readOnly ? .preview : choices.count > 1 ? .choose : kind(choices.first?.action)
+        let state = Self.presentation(choices, readOnly: client.widgetLayout.readOnlyReason != nil)
         let sample = WidgetGallerySample(
             generation: item.text("generation"), title: definition.title, size: size,
             component: item["manifest"]?.fieldID ?? "", entry: definition.entryID,
             template: item["widgetTemplates"]?[definition.entryID],
             preferences: client.componentPreferences ?? ComponentCopy.preferred, tables: item.componentCopy.tables)
         return WidgetGalleryCard(sample: sample, geometry: geometry, target: destination,
-                                 kind: cardKind, status: status,
+                                 kind: state.kind, status: state.status,
                                  identifier: "widget-gallery-card-" + definition.id + "-" + size.rawValue) {
             guard valid, child == nil else { return }
-            if choices.count > 1 {
+            if state.kind == .choose {
                 present(.sources(placement, choices))
             } else if let choice = choices.first {
                 perform(placement, choice)
@@ -316,25 +349,28 @@ struct WidgetGallery: View {
         }
     }
 
-    private static func status(_ choices: [WidgetGalleryPlacement.Choice]) -> String {
-        guard choices.count > 1 else { return choices.first?.label ?? L10n.text("Unavailable") }
+    static func presentation(_ choices: [WidgetGalleryPlacement.Choice], readOnly: Bool)
+        -> (kind: WidgetGalleryCard.Kind, status: String) {
+        if readOnly { return (.preview, L10n.text("Preview only")) }
+        guard let first = choices.first else { return (.unavailable, L10n.text("Unavailable")) }
+        guard choices.count > 1 else { return (kind(first.action), first.label) }
         let choose = L10n.text("Choose source")
         let added = choices.count { $0.action == .added }
-        if added > 0 { return L10n.text("✓ \(added) added") + "\n" + choose }
+        if added == choices.count { return (.added, first.label) }
+        if added > 0 { return (.choose, L10n.text("✓ \(added) added") + "\n" + choose) }
         if choices.contains(where: { $0.action == .pending }) {
-            return L10n.text("Saving…") + "\n" + choose
+            return (.choose, L10n.text("Saving…") + "\n" + choose)
         }
-        return choose
+        return (.choose, choose)
     }
 
-    private func kind(_ action: WidgetGalleryPlacement.Action?) -> WidgetGalleryCard.Kind {
+    private static func kind(_ action: WidgetGalleryPlacement.Action) -> WidgetGalleryCard.Kind {
         switch action {
         case .add: .add
-        case .resize: .resize
         case .configure, .join: .configure
         case .added: .added
         case .pending: .pending
-        case .unavailable, nil: .unavailable
+        case .unavailable: .unavailable
         }
     }
 
@@ -389,12 +425,12 @@ struct WidgetGallery: View {
         switch placement.perform(choice) {
         case .join: present(.join(item))
         case .configure: present(.configure(ContextInstallation(item)))
-        case .add, .resize: break
+        case .add: break
         default:
             // AppKit can deliver both clicks before SwiftUI updates the button.
             // Re-resolve this definition on the original session and generation.
             // Leave pending, confirmed and receipt-error feedback to the queue.
-            if choice.action == .add || choice.action == .resize,
+            if choice.action == .add,
                let current = placement.choices.first(where: { $0.id == choice.id }),
                current.action == .pending || current.action == .added,
                let card = client.widgetLayout.grid?[choice.id], !card.hidden, card.size == placement.size {
@@ -464,8 +500,10 @@ struct WidgetGallery: View {
                                     pickedSource = (placement, choice)
                                     child = nil
                                 }
-                                .disabled(!kind(choice.action).interactive)
-                                .accessibilityLabel(Text(verbatim: [choice.label, choice.source].joined(separator: "\n")))
+                                .disabled(!Self.kind(choice.action).interactive)
+                                .accessibilityLabel(Text(verbatim: [choice.label, choice.source, placement.definition.title,
+                                                                    WidgetGalleryCard.specification(placement.size), destination]
+                                    .joined(separator: "\n")))
                                 .accessibilityIdentifier("widget-gallery-source-" + choice.id)
                             }
                         }

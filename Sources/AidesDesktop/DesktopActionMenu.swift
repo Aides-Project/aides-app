@@ -13,16 +13,11 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
     private let content: Content
     private let label: Label
     private let iconOnly: Bool
-    private let showTrigger: Bool
-    private let focusedKey: (@MainActor (NSEvent) -> Bool)?
     @ViewState private var owner = DesktopActionMenuOwner()
     @Environment(\.actionMenuFocusInset) private var focusInset
 
-    init(iconOnly: Bool = false, showTrigger: Bool = true,
-         focusedKey: (@MainActor (NSEvent) -> Bool)? = nil,
+    init(iconOnly: Bool = false,
          @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
-        self.showTrigger = showTrigger
-        self.focusedKey = focusedKey
         self.content = content()
         self.label = label()
         self.iconOnly = iconOnly
@@ -33,9 +28,6 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
     }
 
     var body: some View {
-        // Keep the native keyboard anchor mounted and reachable by Tab even
-        // when the pointer-only affordance is hidden.
-        let visible = showTrigger || owner.focused || owner.expanded
         Button {
             if owner.expanded {
                 owner.anchor?.dismiss()
@@ -53,10 +45,8 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
                 }
             }
             .desktopUIFont(.body, weight: .regular).fontWeight(.regular)
-            .opacity(visible ? 1 : 0)
         }
         .buttonStyle(ActionMenuButtonStyle(iconOnly: iconOnly, expanded: owner.expanded, focused: owner.focused))
-        .allowsHitTesting(visible)
         .focusable(false)
         .focusEffectDisabled()
         .onChange(of: owner.focused) { _, focused in
@@ -70,7 +60,7 @@ struct DesktopActionMenu<Content: View, Label: View>: View {
             else { owner.anchor?.open(fromKeyboard: true) }
         }
         .background {
-            DesktopActionMenuBridge(owner: owner, content: content, focusedKey: focusedKey)
+            DesktopActionMenuBridge(owner: owner, content: content)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
@@ -110,7 +100,6 @@ private struct ActionMenuButtonStyle: ButtonStyle {
 private struct DesktopActionMenuBridge<Content: View>: NSViewRepresentable {
     let owner: DesktopActionMenuOwner
     let content: Content
-    let focusedKey: (@MainActor (NSEvent) -> Bool)?
 
     func makeNSView(context: Context) -> DesktopActionMenuAnchor {
         let view = DesktopActionMenuAnchor()
@@ -123,7 +112,7 @@ private struct DesktopActionMenuBridge<Content: View>: NSViewRepresentable {
         let env = context.environment
         let style = DesktopPickerStyle(palette: env.desktopPalette, typography: env.desktopTypography,
                                        rtl: env.layoutDirection == .rightToLeft)
-        view.configure(enabled: env.isEnabled, style: style, focusedKey: focusedKey) { selection in
+        view.configure(enabled: env.isEnabled, style: style) { selection in
             AnyView(VStack(alignment: .leading, spacing: 0) {
                 Group(sections: content) { sections in
                     ForEach(sections) { section in

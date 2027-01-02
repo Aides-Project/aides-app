@@ -6,13 +6,20 @@ import SwiftUI
 struct WidgetGalleryMetrics {
     let geometry: WidgetGridGeometry
     let width: CGFloat
+    let inset: CGFloat
+    let scrollsHorizontally: Bool
 
-    init(width: CGFloat, scale: CGFloat, font: CGFloat) {
+    init(width viewport: CGFloat, scale: CGFloat, font: CGFloat, inset usualInset: CGFloat = 0) {
+        // Give the preview row the space between the text margins before
+        // enabling horizontal scrolling. Keep the actual tile size intact.
+        inset = min(usualInset, max(3, (viewport - 384) / 2))
+        let width = viewport - 2 * inset
         let smallest: CGFloat = font <= 15 ? 150 : 184
         let cell = (width - 4 * 16) / 5
         let edge = cell >= smallest ? min(184, cell) : 184
         geometry = WidgetGridGeometry(width: 2 * edge + 16, scale: scale, minimumCell: smallest)
         self.width = max(width, geometry.size(for: .large).width)
+        scrollsHorizontally = self.width > width
     }
 
     func rows(_ sizes: [WidgetGridSize]) -> [[WidgetGridSize]] {
@@ -44,21 +51,21 @@ struct WidgetGallerySample: View, Equatable {
     let preferences: [String]
     let tables: [String: ComponentJSON]
 
+    var copy: ComponentCopy { ComponentCopy(tables: tables, preferences: preferences) }
+
     var body: some View {
-        let copy = ComponentCopy(tables: tables, preferences: preferences)
         WidgetFace(model: .sample(title: title, size: size, component: component, entry: entry,
-                                  template: template, copy: copy))
-            .environment(\.layoutDirection, copy.direction)
+                                  template: template, copy: copy), reservesBadge: true)
     }
 }
 
 struct WidgetGalleryCard: View {
     enum Kind: Equatable {
-        case add, resize, configure, choose, added, pending, unavailable, preview
+        case add, configure, choose, added, pending, unavailable, preview
 
         var interactive: Bool {
             switch self {
-            case .add, .resize, .configure, .choose: true
+            case .add, .configure, .choose: true
             default: false
             }
         }
@@ -66,9 +73,8 @@ struct WidgetGalleryCard: View {
         var glyph: String {
             switch self {
             case .add: "plus"
-            case .resize: "arrow.up.left.and.arrow.down.right"
             case .configure: "gearshape"
-            case .choose: "ellipsis"
+            case .choose: "list.bullet"
             case .added: "checkmark"
             case .pending: "clock"
             case .unavailable: "exclamationmark.triangle"
@@ -92,12 +98,14 @@ struct WidgetGalleryCard: View {
     @FocusState private var focused: Bool
     @AccessibilityFocusState private var reader: Bool
 
-    static func specification(_ size: WidgetGridSize) -> String {
-        switch size {
-        case .small: L10n.text("Small", id: "widgetGalleryCard.small") + " 1 × 1"
-        case .medium: L10n.text("Medium", id: "widgetGalleryCard.medium") + " 2 × 1"
-        case .large: L10n.text("Large", id: "widgetGalleryCard.large") + " 2 × 2"
+    static func specification(_ size: WidgetGridSize, language: AppLanguage = DesktopLocalization.shared.language) -> String {
+        let title = switch size {
+        case .small: L10n.text("Small", id: "widgetGalleryCard.small", language: language)
+        case .medium: L10n.text("Medium", id: "widgetGalleryCard.medium", language: language)
+        case .large: L10n.text("Large", id: "widgetGalleryCard.large", language: language)
         }
+        let dimensions = "\(size.columns) × \(size.rows)"
+        return title + " " + (language.layoutDirection == .rightToLeft ? "\u{2066}\(dimensions)\u{2069}" : dimensions)
     }
 
     private var highlighted: Bool { enabled && active && (focused || reader || hovered) }
@@ -120,6 +128,9 @@ struct WidgetGalleryCard: View {
                         }
                     }
                     .overlay(alignment: .topTrailing) { badge }
+                    // The badge follows the preview's reserved edge, even
+                    // when the component falls back to a different script.
+                    .environment(\.layoutDirection, sample.copy.direction)
                     .allowsHitTesting(false)
                 Text(verbatim: size).desktopUIFont(.callout, weight: .medium)
                     .foregroundStyle(palette.text.color)
