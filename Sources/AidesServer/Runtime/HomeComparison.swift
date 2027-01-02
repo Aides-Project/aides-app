@@ -249,10 +249,11 @@ extension SubagentSession {
         if let source = phase.source {
             policy.subagent = .init(id: phase.child, round: 1,
                 digest: LocalImport.digest(Data(try input.reviewableText().utf8)), researchSource: source)
-            policy.clock = runtime.clock
-            // Each authorized handoff gets its own I/O timeout. Time spent
-            // preparing the pair cannot shorten a later worker's request.
-            policy.lookupDeadline = runtime.clock.now() + .seconds(source == 0 ? 12 : 35)
+            // This changes timing only. Each handoff still validates its
+            // signed role and both originals independently of the transport.
+            let reviewed = state.context.requests[claim.run.id]?.homeResearch?.delivery?.hasCopyReview == true
+            policy.timeLookup(until: runtime.clock.now() + .seconds(source == 0 ? 12 : 35),
+                              clock: runtime.clock, continuing: reviewed)
         }
         try policy.validate(state)
         return policy

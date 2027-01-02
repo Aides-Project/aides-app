@@ -2359,7 +2359,7 @@ extension HomeResearchReceiverTests {
     }
 
     @Test(arguments: [false, true])
-    func homeComparisonTimesEachHandoffIndependently(_ separate: Bool) async throws {
+    func reviewedHomeComparisonUsesTransportLivenessWithoutExtendingAuthority(_ separate: Bool) async throws {
         try await isolated(setupComparison: true) { f in
             let review = try await (separate ? separatePair(f) : scopedPair(f))
             let wire = try ScopedWire(review, solo: false)
@@ -2388,17 +2388,20 @@ extension HomeResearchReceiverTests {
             #expect(!SubagentSession(runtime: preparation, model: model, parent: plan, continuing: true).continuing)
             if !separate {
                 let unsent = try session.researchPolicy(.plan, in: state)
-                now.withLock { $0 += .seconds(12) }
-                #expect(throws: LookupTimedOut.self) { try unsent.checkDeadline() }
+                var legacyTimer = unsent
+                legacyTimer.timeLookup(until: clock.now() + .seconds(12), clock: clock, continuing: false)
+                now.withLock { $0 += .seconds(60) }
+                #expect(throws: LookupTimedOut.self) { try legacyTimer.checkDeadline() }
+                #expect(unsent.transportTimedLookup)
+                try unsent.checkDeadline()
                 #expect(receiver.sent.isEmpty)
             }
             // Simulate a delay after admission, before any request starts.
             // The former 47-second total deadline would expire here.
             now.withLock { $0 += .seconds(60) }
             let policy = try await session.compareOriginals(in: state)
-            let expected: [Duration] = separate ? [.seconds(35), .seconds(35)]
-                : [.seconds(12), .seconds(35), .seconds(35)]
-            #expect(waits.withLock { $0 } == expected)
+            let expected = separate ? 3 : 4
+            #expect(waits.withLock { $0 }.isEmpty)
             let result = try await gateway.invoke(policy)
             try await service.store.update { live in
                 try policy.validate(live)
@@ -2406,7 +2409,7 @@ extension HomeResearchReceiverTests {
             }
             let repeated = try await service.researchConfirm(review, device: f.owner.deviceID)
             #expect(repeated.reference == receipt.reference && repeated.status == .completed)
-            #expect(repeated.requestsSent == expected.count + 1 && receiver.sent.count == expected.count + 1)
+            #expect(repeated.requestsSent == expected && receiver.sent.count == expected)
             #expect(try await service.store.claimQueuedReply() == nil)
         }
     }

@@ -3,6 +3,7 @@ import AidesCore
 @testable import AidesExecution
 @testable import AidesServer
 import Foundation
+import Synchronization
 import Testing
 
 /// Exercise the signed pair, transport, live quote checks, reply and reopened
@@ -136,8 +137,15 @@ struct PairedOriginalReportTests {
             _ = try await service.message(in: chat, input: input, deviceID: owner)
         }
         let claim = try #require(try await service.store.claimQueuedReply())
+        let now = Mutex(ContinuousClock.now)
+        let clock = LookupClock(now: { now.withLock { $0 } }, sleep: { _ in
+            Issue.record("A reviewed handoff must not schedule a separate planning timer.")
+            throw LookupTimedOut()
+        })
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                                   exchangeLines: { request, receive in
+            // A live response can finish after the former 35-second cutoff.
+            now.withLock { $0 += .seconds(60) }
             let answer = try Self.respond(request, delivery: delivery, forged: forged)
             var bytes = 0
             for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: answer) {
@@ -149,7 +157,7 @@ struct PairedOriginalReportTests {
         let gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                    localModels: service.localModels, client: client)
         let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
-                                   registry: .init(workspace: host.directory), useLoop: true)
+                                   registry: .init(workspace: host.directory), clock: clock, useLoop: true)
         try #require(await runtime.run() == .completed)
         let reopened = try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: blocked) { "" }
         #expect(try await reopened.store.claimQueuedReply() == nil)

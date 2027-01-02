@@ -90,9 +90,11 @@ extension SubagentSession {
             policy.subagent = try step.dispatch(for: plan.input)
             policy.subagentSource = step.source
         }
-        policy.clock = runtime.clock
+        // A copy-reviewed handoff uses the transport's liveness checks.
+        // Keep the original deadline for legacy deliveries.
+        let reviewed = state.context.requests[claim.run.id]?.selection?.delivery?.hasCopyReview == true
         let limit = step.delegated ? Duration.seconds(35) : LookupLimits.callDuration
-        policy.lookupDeadline = runtime.clock.now() + limit
+        policy.timeLookup(until: runtime.clock.now() + limit, clock: runtime.clock, continuing: reviewed)
         try policy.validate(state)
         return policy
     }
