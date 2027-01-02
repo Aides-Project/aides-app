@@ -12,11 +12,8 @@ struct ChatReadReceipt: Equatable, Sendable {
     let positions: [Int]
     let hits: [Int]
     let nextStartAt: Int?
-    var finished: Bool
-
-    /// Keep caller-visible result and stop reason distinct. Only the host
-    /// can decide that the same receipt would not add any evidence.
     let repeated: Bool
+    var finished: Bool { result == .answer }
 }
 
 struct ChatReading: Sendable {
@@ -41,38 +38,24 @@ struct ChatReading: Sendable {
     }
     var searchIndex: SearchIndex?
 
-    // Attempt-local only. Raw terms are never written to a durable trace.
-    private struct Observation: Hashable, Sendable {
-        let command: ChatReadCommand?
-        let result: ChatReadReceipt.Result
-        let positions: [Int]
-        let hits: [Int]
-        let next: Int?
-    }
-    private var unchanged = Set<Observation>()
+    // Compare adjacent outcomes without accumulating every attempted query.
+    // Raw terms are never written to a durable trace.
+    private var lastCommand: ChatReadCommand?
 
-    /// A different cursor, corrected command or newly opened position can
-    /// advance even after a failed request. Reopening a folded pair is useful
-    /// once. Repeating the same walk through a frozen set cannot run forever.
+    /// Rechecks and misses describe the latest evidence. Only the model's
+    /// accepted answer action closes this attempt to further lookup.
     mutating func record(_ result: ChatReadReceipt.Result, account: ChatReadFrame.Account,
                          command: ChatReadCommand?, positions: [Int], hits: [Int], next: Int?) {
-        let gained: Bool
-        switch result {
-        case .directory:
-            gained = !Set(positions).isSubset(of: listed)
-            listed.formUnion(positions)
-        case .originals:
-            gained = !Set(positions).isSubset(of: opened)
-            opened.formUnion(positions)
-        default: gained = false
-        }
-        if gained { unchanged.removeAll(keepingCapacity: true) }
-        let observation = Observation(command: command?.normalized, result: result,
-                                      positions: positions, hits: hits, next: next)
-        let repeated = !unchanged.insert(observation).inserted
-        let finished = result == .answer || repeated
+        let normalized = command?.normalized
+        let sameRequest = normalized.map { $0 == lastCommand } ?? (receipts.last?.account.commandDigest == account.commandDigest)
+        let repeated = result == .originals
+            ? positions.allSatisfy(opened.contains)
+            : sameRequest && receipts.last?.result == result && receipts.last?.positions == positions
+        if result == .directory { listed.formUnion(positions) }
+        if result == .originals { opened.formUnion(positions) }
+        lastCommand = normalized
         receipts.append(.init(account: account, result: result, positions: positions, hits: hits,
-                              nextStartAt: next, finished: finished, repeated: repeated))
+                              nextStartAt: next, repeated: repeated))
     }
 
     /// Never split a requested group or discard one speaker. Older pairs
@@ -81,14 +64,9 @@ struct ChatReading: Sendable {
     func fitted(_ window: Window, preserving current: Set<Int>, mayFold: Bool = true) throws -> Self {
         func checked(_ candidate: Self) throws -> Self {
             try Task.checkCancellation()
-            var value = candidate
-            if value.receipts.last?.result == .originals, value.originals.count == window.pairs.count {
-                let last = value.receipts.count - 1
-                value.receipts[last].finished = true
-            }
-            _ = try value.plan(.reply, window: window)
-            if value.receipts.last?.finished != true { _ = try value.plan(.lookup, window: window) }
-            return value
+            _ = try candidate.plan(.reply, window: window)
+            if candidate.receipts.last?.finished != true { _ = try candidate.plan(.lookup, window: window) }
+            return candidate
         }
         do { return try checked(self) }
         catch ChatReadAccess.Failure.tooLarge {
@@ -164,15 +142,7 @@ struct ChatReading: Sendable {
         """
         if window.hasGaps { instructions += "\nThere are gaps. Never infer continuity across missing turns." }
         if planning {
-            if window.usesCompactDirectory {
-                instructions += "\n" + ChatDirectory.instructions
-            } else {
-                instructions += """
-
-                If visible evidence suffices, choose answer now. For missing decisions, amounts or revisions, consider surveying from position 1 before keyword search; request enough directory rows for the scope (up to 64). Open the relevant pairs together. Later changes can switch languages or omit the original terms. Read all when that is useful and fits. A directory is navigation, not evidence.
-                """ + "\n"
-                instructions += ChatReadCommand.instructions
-            }
+            instructions += "\n" + (window.usesCompactDirectory ? ChatDirectory.instructions : ChatReadCommand.instructions)
             instructions += "\n" + ChatReadCommand.answerInstructions
             if !folded.isEmpty {
                 instructions += "\nFolded pairs: \(Self.positions(folded)). Reopen for evidence."
@@ -189,7 +159,11 @@ struct ChatReading: Sendable {
                 instructions += " No originals added."
                 if planning { instructions += " Use one valid request within the listed scope." }
             }
-            if last.repeated { instructions += " The repeated request yielded no new evidence." }
+            if last.repeated {
+                if last.result == .originals {
+                    instructions += " Rechecked unchanged originals at pairs \(Self.positions(Set(last.positions)))."
+                } else { instructions += " The repeated request yielded no new evidence." }
+            }
             if planning, !last.hits.isEmpty {
                 instructions += " Matches at pair numbers \(Self.positions(Set(last.hits)))."
             }

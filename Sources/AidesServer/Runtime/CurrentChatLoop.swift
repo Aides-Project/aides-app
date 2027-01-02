@@ -61,8 +61,7 @@ extension ChatBrowseLoop {
             let frame = try await reader.menu()
             let until = clock.now() + LookupLimits.callDuration
             var dispatch = policy(for: frame)
-            dispatch.lookupDeadline = until
-            dispatch.clock = clock
+            dispatch.timeLookup(until: until, clock: clock, continuing: pin.permitsContinuedPlanning)
             let call = try await preparation.lookup(dispatch, deadline: until)
             try await gateway.account(call, owner: claim.owner)
             try dispatch.checkDeadline()
@@ -73,14 +72,14 @@ extension ChatBrowseLoop {
         }
 
         let answer = try await reader.handoff(.reply)
-        let dispatch = policy(for: answer)
+        let dispatch = try policy(for: answer).metered(in: await gateway.store.snapshot())
         let call = try await gateway.invoke(dispatch)
         do {
             guard call.output.functionCall == nil, !call.output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             else { throw ModelExecutionError.unexpectedResponse }
             try await gateway.store.update { live in
                 try dispatch.validate(live, committingBrowseReply: call.id)
-                var trace = answer.plan.trace
+                var trace = dispatch.plan.trace
                 trace.inputTokens = preparation.lookupUsage(in: live).inputTokens
                 try live.completeReply(claim, model: model, result: call, trace: trace)
             }

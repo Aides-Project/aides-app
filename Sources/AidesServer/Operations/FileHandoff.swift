@@ -160,11 +160,12 @@ struct FileHandoff: Sendable {
     }
 
     private func prepare(_ execution: AreaHandoffExecution) async throws -> ComponentFilePin {
-        var offset = 0
-        // Same bounded listing as WorkspaceOriginals. Each page owns fresh
-        // capabilities, including the directory. Release all of them here.
-        for _ in 0..<4 {
-            let input = try ResolvedFileLocation.hostListing(schema: listing["input"], resource: resource, offset: offset)
+        var pages = WorkspaceOriginals.Listing(request, schema: listing["input"])
+        // Re-enumerate after approval too. A sibling may have moved the
+        // signed original to another page without changing its identity.
+        while true {
+            try Task.checkCancellation()
+            let input = try ResolvedFileLocation.hostListing(schema: listing["input"], resource: resource, offset: pages.offset)
             let list = try await hostRequest(execution, op: listing, input: input)
             let output = try await FileHost.execute(list)
             let tokens = (output["items"]?.list.compactMap { $0["handle"]?.stringValue } ?? [])
@@ -178,9 +179,7 @@ struct FileHandoff: Sendable {
             }
             for token in tokens { await HostFileVault.shared.revoke(token) }
             if let hit { return hit }
-            guard output["more"] == .bool(true), let next = output["offset"]?.intValue,
-                  next > offset else { break }
-            offset = next
+            guard pages.advance(output) else { break }
         }
         throw ComponentAdapterError.conflict
     }

@@ -5,7 +5,7 @@ import Foundation
 /// One attempt's navigation over a host-approved snapshot. Only issued
 /// aliases and requested pages may enter the model's reference data.
 struct WorkspaceNavigator: Sendable {
-    enum Failure: Error { case proposal, repeated, limit, changed, receipt }
+    enum Failure: Error { case proposal, limit, changed, receipt }
 
     // Page granularity only. The signed selection and the input budget
     // apply independently of the number of successful page turns.
@@ -46,6 +46,7 @@ struct WorkspaceNavigator: Sendable {
         var parts = [Piece]()
         var matches: [String]?
         var searched: String?
+        var rechecked: Bool?
         var next: Bool = false
         var previous: Bool?
         var foldedThrough: Int?
@@ -74,7 +75,6 @@ struct WorkspaceNavigator: Sendable {
     private var previous = [Int: Cursor]()
     private var requests = [Int: Page]()
     private var delivered = Set<Receipt>()
-    private var revisited = Set<Receipt>()
     private var complete = [String: Set<Int>]()
     private var fragments = [String: [Range<Int>]]()
     private var ends = [String: Int]()
@@ -146,9 +146,8 @@ struct WorkspaceNavigator: Sendable {
     private static func object(_ text: String) throws -> [String: ComponentJSON] {
         // Check duplicate members, including escaped aliases, and reject
         // fractions before the JSON number is converted to Double.
-        guard text.utf8.count <= 4096,
-              let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "workspace",
-                maxDepth: 6, unsignedIntegersOnly: true).objectValue else { throw Failure.proposal }
+        guard let fields = try? SubagentProtocol.object(text, unsignedIntegersOnly: true, byteLimit: nil)
+        else { throw Failure.proposal }
         return fields
     }
 
@@ -444,6 +443,7 @@ struct WorkspaceNavigator: Sendable {
                                                                       reverse: true, state: state))
             result.previous = true
         }
+        if delivered.contains(Receipt(result, page: page)) { result.rechecked = true }
         try register(result)
         coverage(&result)
         results.append(result)
@@ -453,7 +453,7 @@ struct WorkspaceNavigator: Sendable {
     /// steps are never renumbered; only the transport's tool block slots move.
     /// A folded step retains its signed starting point, never its plaintext.
     private mutating func foldOldest() throws {
-        guard groups.count > 1, let group = groups.first else { throw ModelExecutionError.inputLimit }
+        guard groups.count > 1, let group = groups.first else { throw Failure.limit }
         foldedThrough = results[group.upperBound - 1].step
         groups = groups.dropFirst().map { ($0.lowerBound - group.count)..<($0.upperBound - group.count) }
         results.removeFirst(group.count)
@@ -646,10 +646,8 @@ extension WorkspaceNavigator {
             .object(["type": .string("string"), "enum": .array(names.sorted().map(JSON.string))])
         }
         let count: JSON = .object(["type": .string("integer")])
-        let available = LookupLimits.batchSize.upperBound
-        func pageTool(_ name: String, _ description: String, _ fields: [String: JSON], _ capacity: Int) {
+        func pageTool(_ name: String, _ description: String, _ fields: [String: JSON], _ n: Int) {
             add(name, description, fields)
-            let n = min(available, capacity)
             guard n >= 2 else { return }
             let item: JSON = .object(["type": .string("object"), "additionalProperties": .bool(false),
                 "properties": .object(fields), "required": .array(fields.keys.sorted().map(JSON.string))])
@@ -667,14 +665,17 @@ extension WorkspaceNavigator {
                 ["area": options(areas), "limit": count])
         }
         if !listed.isEmpty {
+            // One distinct start per disclosed message, or one continuation
+            // per issued cursor. The wire and fitted frame still have to fit.
+            let starts = snapshot.entries.reduce(0) { $0 + (listed.contains($1.handle) ? $1.sources.count : 0) }
             pageTool("read", "Read 1-\(Self.maxPageMessages) original messages of a listed chat. at is a one-based position qualified by chat, e.g. C2.3. bytes is the total UTF-8 page budget, 4-20000.",
                 ["chat": options(listed), "at": .object(["type": .string("string")]),
                  "limit": .object(["type": .string("integer"), "minimum": .number(1),
                                    "maximum": .number(Double(Self.maxPageMessages))]), "bytes": count],
-                available)
+                starts)
             add("find_message", "Find a literal substring (1-256 UTF-8 bytes, ignoring case) in one listed chat. Return up to 8 matching message positions and an excerpt of the first. Next continues the search, not the excerpt. Use read for full originals.",
                 ["chat": options(listed), "text": .object(["type": .string("string")])])
-            let capacity = min(available, listed.count)
+            let capacity = listed.count
             if capacity >= 2 {
                 let chats: JSON = .object(["type": .string("array"), "items": options(listed),
                     "minItems": .number(2), "maxItems": .number(Double(capacity))])
@@ -701,7 +702,7 @@ extension WorkspaceNavigator {
                 ["owner": options(Set(previous.values.map { $0.page.owner })),
                  "before": cursorIndex(previous)], previous.count)
         }
-        return ResponseFunctions(tools: tools, replay: functionReplay)
+        return ResponseFunctions(tools: tools, replay: functionReplay, reviewedNavigation: true)
     }
 
     /// Preserve the original role, qualified handle, and byte range of
@@ -736,12 +737,12 @@ extension WorkspaceNavigator {
         let rows: [ComponentJSON], action: String
         if name == "find_message_pages" {
             guard args.count == 2, let chats = args["chats"]?.arrayValue, let text = args["text"],
-                  chats.count >= 2, LookupLimits.batchSize.contains(chats.count) else { throw Failure.proposal }
+                  chats.count >= 2 else { throw Failure.proposal }
             rows = chats.map { .object(["chat": $0, "text": text]) }
             action = "find_message"
         } else if name == "read_pages" || name == "next_pages" || name == "previous_pages" {
             guard args.count == 1, let pages = args["pages"]?.arrayValue,
-                  pages.count >= 2, LookupLimits.batchSize.contains(pages.count) else { throw Failure.proposal }
+                  pages.count >= 2 else { throw Failure.proposal }
             rows = pages
             action = String(name.dropLast("_pages".count))
         } else {
@@ -757,42 +758,6 @@ extension WorkspaceNavigator {
             let key = cursor.map { String($0) } ?? "\(request.owner).\(request.first)"
             guard distinct.insert(key).inserted else { throw Failure.proposal }
             return Proposed(page: request, cursorStep: cursor, reverse: reverse)
-        }
-    }
-
-    /// Provider IDs, positional labels and changing page limits alone are
-    /// not evidence. Permit one real backtrack per distinct position until
-    /// new material arrives; an A/B/A/B loop cannot buy new calls forever.
-    private mutating func acceptProgress(from prior: Self, reverse: Bool) throws {
-        guard let batch = groups.last else { throw Failure.receipt }
-        var receipts = Set<Receipt>()
-        for result in results[batch] {
-            guard let page = requests[result.step] else { throw Failure.receipt }
-            receipts.insert(Receipt(result, page: page))
-        }
-        // Asking for an ever shorter prefix of bytes that remain on
-        // screen does not extend coverage. A cursor in either direction
-        // may still be useful for reconstructing a folded page.
-        if !reverse, results[batch].allSatisfy({ result in
-            guard let page = requests[result.step], page.bytes > 0, page.predecessor == nil else { return false }
-            return result.parts.allSatisfy { part in
-                prior.fragments[part.position]?.contains {
-                    $0.lowerBound <= part.startByte && part.endByte <= $0.upperBound
-                } == true
-            }
-        }) { throw Failure.repeated }
-        let fresh = receipts.subtracting(delivered)
-        if fresh.isEmpty {
-            let visible = try Set(prior.results.map { result -> Receipt in
-                guard let page = prior.requests[result.step] else { throw Failure.receipt }
-                return Receipt(result, page: page)
-            })
-            let returning = reverse ? receipts : receipts.subtracting(visible)
-            guard !returning.subtracting(revisited).isEmpty else { throw Failure.repeated }
-            revisited.formUnion(returning)
-        } else {
-            delivered.formUnion(fresh)
-            revisited.removeAll()
         }
     }
 
@@ -812,21 +777,8 @@ extension WorkspaceNavigator {
             guard let action = fields.removeValue(forKey: "action")?.stringValue else { throw Failure.proposal }
             proposed = try pages(action, args: fields, native: false, state: state)
         }
-        // Identical visible reads (including searches with only case changes)
-        // can be rejected before accessing a single original.
-        let duplicate = proposed.allSatisfy { row in
-            guard row.cursorStep == nil else { return false }
-            let p = row.page
-            return results.contains { result in
-                guard let visible = requests[result.step], visible.owner == p.owner, visible.first == p.first,
-                      visible.byte == p.byte, visible.limit == p.limit, visible.bytes == p.bytes,
-                      visible.filter?.field == p.filter?.field else { return false }
-                let first = (visible.needle ?? visible.filter?.text).map { Data($0.lowercased().utf8) }
-                let second = (p.needle ?? p.filter?.text).map { Data($0.lowercased().utf8) }
-                return first == second
-            }
-        }
-        guard !duplicate else { throw Failure.repeated }
+        // Each new proposal revalidates the live snapshot and rereads the
+        // requested pages. Spent cursors and reused call IDs stay invalid.
         var candidate = self
         for row in proposed {
             let current = await store.snapshot()
@@ -845,7 +797,12 @@ extension WorkspaceNavigator {
         candidate.groups.append(results.count..<candidate.results.count)
         if let call { candidate.functionReplay[candidate.groups.count] = call }
         var fitted = try candidate.fittingWindow(after: self, state: live, fits: fits)
-        try fitted.acceptProgress(from: self, reverse: proposed.contains { $0.reverse })
+        // Remember only pages that actually fit, never speculative prefixes.
+        guard let batch = fitted.groups.last else { throw Failure.receipt }
+        for result in fitted.results[batch] {
+            guard let request = fitted.requests[result.step] else { throw Failure.receipt }
+            fitted.delivered.insert(Receipt(result, page: request))
+        }
         self = fitted
     }
 }

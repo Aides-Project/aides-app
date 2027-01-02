@@ -36,12 +36,29 @@ struct ChatReadCommandTests {
             #"{"action":"search","terms":["a"],"startAt":1.00000000000000000001}"#,
             #"{"action":"open","positions":[true]}"#,
             #"{"action":"open","positions":[1,1]}"#,
-            #"{"action":"open","positions":[1,2,3,4,5,6,7,8,9]}"#,
             #"{"action":"around","positions":[2],"precedingPairs":1,"followingPairs":4}"#,
-            #"{"action":"search","terms":[""# + String(repeating: "字", count: 33) + #""]}"#,
-            #"{"action":"all"}"# + String(repeating: " ", count: 4096)
+            #"{"action":"search","terms":[""# + String(repeating: "字", count: 33) + #""]}"#
         ] {
             #expect(throws: (any Error).self) { try Command.parse(text) }
+        }
+    }
+
+    @Test func positionsAreBoundByThisSelectionAndItsPriorReads() throws {
+        let numbers = Array(1...1024)
+        let wire = numbers.map(String.init).joined(separator: ", ")
+        try #require(wire.utf8.count > 4096)
+        let answer = try Command.parse(#"{"action":"answer","positions":[\#(wire)]}"#)
+        let open = try Command.parse(#"{"action":"open","positions":[\#(wire)]}"#)
+        let approved = Set(numbers)
+        let opened = Set(numbers.dropLast())
+        func select(_ command: Command, opened: Set<Int>) throws -> [[Int]] {
+            try command.select(count: numbers.count, breaks: [], listed: approved, opened: opened) { _,_ in false }.groups
+        }
+        #expect(try select(open, opened: opened) == [numbers])
+        #expect(throws: Command.Invalid.self) { try select(answer, opened: opened) }
+        #expect(try select(answer, opened: approved) == [numbers])
+        #expect(throws: (any Error).self) {
+            try Command.parse(#"{"action":"open","positions":[\#(wire),1025]}"#)
         }
     }
 

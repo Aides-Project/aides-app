@@ -32,8 +32,9 @@ struct ChatDirectoryTests {
         }
         #expect(try open([220, 1, 89]) == [1, 89, 220])
         #expect(try open(Array(1...64)).count == 64)
-        #expect(throws: Command.Invalid.self) { try open(Array(1...9), compact: false) }
-        for rejected in [[1,81], [0], [3,3], [221], Array(1...65)] {
+        #expect(try open(Array(1...9), compact: false).count == 9)
+        #expect(try open(Array(1...80)).count == 80)
+        for rejected in [[1,81], [0], [3,3], [221], Array(1...81)] {
             #expect(throws: Command.Invalid.self) { try open(rejected) }
         }
     }

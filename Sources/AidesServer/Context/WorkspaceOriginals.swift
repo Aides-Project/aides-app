@@ -22,6 +22,38 @@ struct WorkspaceOriginals: FileLocationServing {
         let project: UUID?
     }
 
+    /// Follow only a listing's own forward offsets, within the existing
+    /// operation schema and file-location protocol. Neither a query nor a
+    /// ticket can choose another directory or supply the next offset.
+    struct Listing {
+        private let maximumOffset: Int
+        private var legacyPages: Int?
+        private(set) var offset = 0
+
+        init(_ request: ContextRequest?, schema: CJ?) {
+            let field = schema?["properties"]?["offset"]
+            let supportsPaging = field != nil || schema?["additionalProperties"] == .bool(true)
+            maximumOffset = supportsPaging ? min(10_000, field?["maximum"]?.intValue ?? 10_000) : 0
+            // Stored legacy lookups (including the retired named-file
+            // locator) keep their original four-page scope.
+            if let request, request.basis?.selectionPolicy != AppState.currentInputPolicy ||
+                request.basis?.workspaceRead?.fileLocation != nil {
+                legacyPages = 4
+            }
+        }
+
+        mutating func advance(_ output: CJ) -> Bool {
+            guard output["more"] == .bool(true), let next = output["offset"]?.intValue,
+                  next > offset, next <= maximumOffset else { return false }
+            if let remaining = legacyPages {
+                guard remaining > 1 else { return false }
+                legacyPages = remaining - 1
+            }
+            offset = next
+            return true
+        }
+    }
+
     static func search(_ query: String, access: WorkspaceReadAccess) async throws -> WorkspaceCandidates {
         var results = WorkspaceCandidates()
         var roots = Set<Root>()
@@ -136,11 +168,11 @@ struct WorkspaceOriginals: FileLocationServing {
         guard grant.target == root.location.device, grant.binding.id == ref.binding,
               root.operations[.browse]?.grant == grant.stamp else { throw ComponentAdapterError.denied }
         var result = WorkspaceCandidates()
-        var offset = 0
-        for _ in 0..<4 {
+        var listing = Listing(access.request, schema: root.operations[.browse]?.definition["input"])
+        while true {
             try Task.checkCancellation()
             let call = FileLocationRequest(workspace: ref.workspace, area: ref.area, project: ref.project,
-                                           reference: ref, action: .browse, offset: offset)
+                                           reference: ref, action: .browse, offset: listing.offset)
             let input = try root.browseInput(call)
             let output: CJ
             if let request = access.request {
@@ -167,8 +199,7 @@ struct WorkspaceOriginals: FileLocationServing {
             if status == .partial { result.issues.append(.init(kind: .file, reason: .partial, area: ref.area)) }
             if selected != nil && !result.hits.isEmpty { return result }
             guard output["more"] == .bool(true) else { return result }
-            guard let next = output["offset"]?.intValue, next > offset, next <= 10_000 else { break }
-            offset = next
+            guard listing.advance(output) else { break }
         }
         result.issues.append(.init(kind: .file, reason: .partial, area: ref.area))
         return result
@@ -188,8 +219,12 @@ struct WorkspaceOriginals: FileLocationServing {
             try Task.checkCancellation()
             let item = try tickets.resolve(ticket.id, reference: ref, device: access.device)
             guard item.kind == "file", CloudBoundary.classify(item.name) != .credential else { continue }
-            if let file = access.request?.basis?.workspaceRead?.fileLocation,
-               try grant.source(workspace:ref.workspace,name:item.name,version:"").id != file.item { continue }
+            let named = access.request?.basis?.workspaceRead?.fileLocation?.item
+            if selected != nil || named != nil {
+                let id = try grant.source(workspace: ref.workspace, name: item.name, version: "").id
+                if let named, named != id { continue }
+                if let selected, selected.id != id { continue }
+            }
             if let query, item.name.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) == nil { continue }
             let version: String
             if root.provider == .host {

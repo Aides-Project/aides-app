@@ -106,8 +106,9 @@ struct CurrentChatBatchTests {
         let client = ModelClient(exchange: { _ in throw ProbeFailure.payload }, exchangeLines: { request, receive in
             let data = try #require(request.httpBody)
             let step = bodies.withLock { $0.append(String(decoding: data, as: UTF8.self)); return $0.count - 1 }
-            guard step <= 1 else { throw ProbeFailure.payload }
-            let text = step == 0 ? #"{"action":"all"}"# : answer
+            let steps = [#"{"action":"all"}"#, #"{"action":"answer"}"#, answer]
+            guard steps.indices.contains(step) else { throw ProbeFailure.payload }
+            let text = steps[step]
             let response: [String: Any] = ["status": "completed",
                 "output": [["type": "message", "role": "assistant", "status": "completed",
                             "content": [["type": "output_text", "text": text]]]],
@@ -133,18 +134,18 @@ struct CurrentChatBatchTests {
         #expect(reads.count == (normal ? 36 : 1))
         #expect(reads.allSatisfy { $0.outcome == .completed && $0.scope.run == task && $0.scope.attempt == pin.attemptID })
         #expect(reads.compactMap(\.target) == (normal ? ids : [ids[0]]))
-        try #require(sent.count == (normal ? 2 : 1))
+        try #require(sent.count == (normal ? 3 : 1))
         #expect(sent.allSatisfy { $0.contains(question) })
         #expect(!sent[0].contains("JG37") && !sent[0].contains("YH83") && !sent[0].contains("MZ18"))
-        #expect(records.count == sent.count && end.consumedLookups(for: task) == 1)
+        #expect(records.count == sent.count && end.consumedLookups(for: task) == (normal ? 2 : 1))
         #expect(records.allSatisfy { $0.dispatchedAt != nil && $0.receivedAt != nil && $0.inputTokens == 27 && $0.outputTokens == 4 })
         let message = end.app.chats.first { $0.id == id }?.messages.first { $0.id == task }
         if normal {
             #expect(status == .completed && message?.text == answer)
-            #expect(sent[1].contains("JG37") && sent[1].contains("YH83") && sent[1].contains("MZ18"))
+            #expect(sent.dropFirst().allSatisfy { $0.contains("JG37") && $0.contains("YH83") && $0.contains("MZ18") })
             let trace = try #require(end.context.traces[task])
             #expect(trace.sources.map(\.location.id) == ids)
-            #expect(trace.restricted && trace.approved && trace.calls == 2 && trace.inputTokens == 54)
+            #expect(trace.restricted && trace.approved && trace.calls == 3 && trace.inputTokens == 81)
         } else {
             #expect(status != .completed && message == nil)
             #expect(records.allSatisfy { $0.purpose == .lookup })

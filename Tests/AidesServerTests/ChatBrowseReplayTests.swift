@@ -12,12 +12,12 @@ struct ChatBrowseReplayTests {
     enum Scenario: Sendable {
         case browse, wide, tooWide, constrained, reopen, locate, direct, noGrant, noLookup, noProof, spentProof, peerProof, ordinaryRoute, messageOnly
         case editQuestion, editSource, revoke, disableSource, excludeSource
-        case searchBatch, searchDuplicate, searchUnknown, searchRepeated, searchRevoked
+        case searchBatch, searchAll, searchDuplicate, searchUnknown, searchRepeated, searchRevoked
 
-        case chain, folded, lateRevocation, oldOffer
+        case chain, folded, corrected, braces, oversized, lateRevocation, oldOffer
 
         var batch: Bool {
-            [.searchBatch, .searchDuplicate, .searchUnknown, .searchRepeated, .searchRevoked].contains(self)
+            [.searchBatch, .searchAll, .searchDuplicate, .searchUnknown, .searchRepeated, .searchRevoked].contains(self)
         }
     }
 
@@ -43,6 +43,19 @@ struct ChatBrowseReplayTests {
         }
 
         func command(_ scenario: Scenario, _ step: Int) -> String? {
+            if scenario == .braces {
+                return step == 0 ? "Use the set {red, green}." : nil
+            }
+            if scenario == .corrected {
+                switch step {
+                case 0: return #"{"action":"catalog","limit":10}"#
+                case 1...25: return #"{"action":"read","chat":"C9","at":"C9.1","bytes":100,"limit":1}"#
+                case 26...28: return #"{"action":"read","chat":"C1","at":"C1.1","bytes":100,"limit":1}"#
+                case 29...31: return #"{"action":"next","owner":"C1","after":2}"#
+                case 32: return #"{"action":"read","chat":"C1","at":"C1.2","bytes":100,"limit":1}"#
+                default: return nil
+                }
+            }
             if scenario == .folded {
                 switch step {
                 case 0: return #"{"action":"catalog","limit":10}"#
@@ -88,7 +101,7 @@ struct ChatBrowseReplayTests {
                 try await interrupt()
                 changed = true
             }
-            if [.chain, .folded, .lateRevocation].contains(scenario) {
+            if [.chain, .folded, .corrected, .lateRevocation].contains(scenario) {
                 var item: [String: Any]
                 if let text = command(scenario, step) {
                     guard var arguments = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
@@ -110,16 +123,27 @@ struct ChatBrowseReplayTests {
                 output = #"[{"type":"function_call","status":"completed","call_id":"match_01","name":"filter_catalog","arguments":"{\"field\":\"title\",\"text\":\"diary\",\"limit\":10}"}]"#
             case (1, false) where scenario == .locate:
                 output = #"[{"type":"function_call","status":"completed","call_id":"find_02","name":"find_message","arguments":"{\"chat\":\"C1\",\"text\":\"CoralMark\"}"}]"#
+            case (0, false) where scenario == .oversized:
+                let padding = String(repeating: " ", count: 36000)
+                output = #"[{"type":"function_call","status":"completed","call_id":"oversized_call","name":"catalog","arguments":"{\#(padding)\"limit\":10}"}]"#
+            case (1, false) where scenario == .oversized:
+                output = #"[{"type":"function_call","status":"completed","call_id":"smaller","name":"catalog","arguments":"{\"limit\":10}"}]"#
             case (0, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"list_01","name":"catalog","arguments":"{\"limit\":10}"}]"#
+            case (1, false) where scenario == .searchAll:
+                let padding = String(repeating: " ", count: 4096)
+                output = #"[{"type":"function_call","status":"completed","call_id":"all_four","name":"find_message_pages","arguments":"{\#(padding)\"chats\":[\"C1\",\"C2\",\"C3\",\"C4\"],\"text\":\"palette\"}"}]"#
             case (1, false) where scenario.batch,
                  (2, false) where [.searchDuplicate, .searchUnknown, .searchRepeated].contains(scenario),
-                 (3, false) where scenario == .searchRepeated:
+                 (3, false) where [.searchDuplicate, .searchUnknown, .searchRepeated].contains(scenario):
                 let last = scenario == .searchUnknown ? "C9" : (scenario == .searchDuplicate ? "C1" : "C3")
                 output = #"[{"type":"function_call","status":"completed","call_id":"search_\#(step)","name":"find_message_pages","arguments":"{\"chats\":[\"C1\",\"C2\",\"\#(last)\"],\"text\":\"palette\"}"}]"#
-            case (2, false) where scenario == .searchBatch:
+            case (4, false) where [.searchDuplicate, .searchUnknown].contains(scenario),
+                 (3, false) where scenario == .tooWide:
+                output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"No valid read."}]}]"#
+            case (2, false) where scenario == .searchBatch, (4, false) where scenario == .searchRepeated:
                 output = #"[{"type":"function_call","status":"completed","call_id":"continue_03","name":"next","arguments":"{\"owner\":\"C1\",\"after\":2}"}]"#
-            case (3, false) where scenario == .searchBatch:
+            case (3, false) where scenario == .searchBatch, (5, false) where scenario == .searchRepeated:
                 output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Reviewed."}]}]"#
             case (1, false) where scenario == .constrained:
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read_pages","arguments":"{\"pages\":[{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.3\",\"bytes\":20000,\"limit\":2},{\"chat\":\"C1\",\"at\":\"C1.5\",\"bytes\":20000,\"limit\":2}]}"}]"#
@@ -128,7 +152,8 @@ struct ChatBrowseReplayTests {
             case (3, false) where scenario == .constrained:
                 output = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Only excerpts were available."}]}]"#
             case (1, false) where scenario == .wide || scenario == .tooWide, (2, false) where scenario == .tooWide:
-                let limit = scenario == .wide ? 16 : 17
+                // Even a valid correction cannot reuse the rejected call ID.
+                let limit = scenario == .wide || step == 2 ? 16 : 17
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":\#(limit)}"}]"#
             case (1, false):
                 output = #"[{"type":"function_call","status":"completed","call_id":"read_02","name":"read","arguments":"{\"chat\":\"C1\",\"at\":\"C1.1\",\"bytes\":4096,\"limit\":2}"}]"#
@@ -431,11 +456,42 @@ struct ChatBrowseReplayTests {
                 let original = try #require(user["content"]?.stringValue)
                 #expect(original.utf8.elementsEqual(question.utf8))
                 body["input"] = .array(Array(input.dropFirst()))
+                // Time and the estimated cost of the actual question can
+                // differ. Compare the tools, receipts and other instructions.
+                let instructions = try #require(body["instructions"]?.stringValue)
+                #expect(instructions.contains("Frame input ~"))
+                body["instructions"] = .string(instructions
+                    .replacingOccurrences(of: #"Elapsed [0-9.]+s"#, with: "Elapsed", options: .regularExpression)
+                    .replacingOccurrences(of: #"Frame input ~[0-9]+/"#, with: "Frame input /", options: .regularExpression))
                 return .object(body)
             }
             if let expected { #expect(frames == expected) }
             else { expected = frames }
         }
+    }
+
+    @Test func oversizedNativeRequestDoesNotConsumeTheNextSelection() async throws {
+        let result = try await Self.run(.oversized, window: 16_384)
+        try #require(result.status == .completed && result.frames.count == 3)
+        #expect(result.frames[1].contains("[page_too_large]"))
+        #expect(!result.frames[1].contains("MuralDiary") && !result.frames[1].contains("oversized_call"))
+        let last = try ComponentJSONDocument.decode(Data(result.frames[2].utf8), path: "small")
+        let page = try Self.receipt(last, id: "smaller", name: "catalog")
+        #expect(page.contains("MuralDiary") && !result.frames[2].contains("[page_too_large]"))
+        #expect(result.reads == 0 && result.trace?.sources.isEmpty == true)
+    }
+
+    @Test func reviewedNavigationDoesNotExpandOrdinaryToolFrames() throws {
+        let tools: [ComponentJSON] = [.object(["name": .string("catalog")])]
+        let args = "{" + String(repeating: " ", count: 4096) + "\"limit\":10}"
+        let response = ComponentJSON.object(["status": .string("completed"), "output": .array([
+            .object(["type": .string("function_call"), "status": .string("completed"),
+                     "name": .string("catalog"), "call_id": .string("test"), "arguments": .string(args)])
+        ])])
+        let ordinary = ResponseFunctions(tools: tools, replay: [:])
+        #expect(throws: ModelExecutionError.self) { try ordinary.result(response, bytes: 0) }
+        let reviewed = ResponseFunctions(tools: tools, replay: [:], reviewedNavigation: true)
+        #expect(try reviewed.result(response, bytes: 0).functionCall?.arguments == args)
     }
 
     @Test func lateMatchOnlyCitesTheDeliveredSuffix() async throws {
@@ -469,10 +525,10 @@ struct ChatBrowseReplayTests {
         let sources = try #require(result.trace?.sources)
         #expect(sources.contains { $0.location.workspaceSource?.area != nil })
         #expect(sources.contains { $0.location.workspaceSource?.area == nil })
-        for (i, max) in [(1,3), (2,3), (3,3)] {
+        for i in 1...3 {
             let fn = frames[i]["tools"]?.arrayValue?.first { $0["name"]?.stringValue == name }
             let chats = try #require(fn?["parameters"]?["properties"]?["chats"])
-            #expect(chats["maxItems"]?.intValue == max)
+            #expect(chats["maxItems"]?.intValue == 4)
             #expect(chats["items"]?["enum"]?.arrayValue?.count == 4)
         }
         let body = try Self.receipt(frames[2], id: "search_1", name: name)
@@ -494,18 +550,51 @@ struct ChatBrowseReplayTests {
         #expect(!result.frames.contains { $0.contains("Unrequested Palette") || $0.contains("Other answer") })
     }
 
-    @Test(arguments: [Scenario.searchDuplicate, .searchUnknown, .searchRevoked, .searchRepeated])
+    @Test func searchMayIncludeEveryListedChatInOneFittingFrame() async throws {
+        let result = try await Self.run(.searchAll)
+        try #require(result.status == .completed && result.frames.count == 3)
+        #expect(result.reads == 3 && result.trace?.sources.count == 3)
+        let last = try ComponentJSONDocument.decode(Data(result.frames[2].utf8), path: "search")
+        let body = try Self.receipt(last, id: "all_four", name: "find_message_pages")
+        let pages = try #require(ComponentJSONDocument.decode(Data(body.utf8), path: "pages")["pages"]?.arrayValue)
+        #expect(pages.compactMap { $0["navigation"]?["owner"]?.stringValue } == ["C1", "C2", "C3", "C4"])
+        #expect(body.contains("Unrequested Palette east") && !body.contains("Not consulted"))
+    }
+
+    @Test(arguments: [Scenario.searchDuplicate, .searchUnknown, .searchRevoked])
     func invalidSearchBatchNeverReturnsAPrefix(_ scenario: Scenario) async throws {
         let result = try await Self.run(scenario)
-        #expect(result.status != .completed && result.answer == nil)
-        let alreadyRead = scenario == .searchRepeated
-        #expect(result.frames.count == (alreadyRead ? 4 : (scenario == .searchRevoked ? 2 : 3)))
-        if scenario != .searchRevoked {
-            #expect(result.frames.last?.contains("No new receipt.") == true)
+        #expect(result.reads == 0)
+        #expect(!result.frames.contains { $0.contains("Palette north") || $0.contains("search_1") })
+        if scenario == .searchRevoked {
+            #expect(result.changed && result.frames.count == 2)
+            #expect(result.status != .completed && result.answer == nil)
+        } else {
+            try #require(result.frames.count == 5)
+            #expect(result.frames.dropFirst(2).allSatisfy { $0.contains("[invalid_request]") })
+            #expect(result.status == .completed && result.answer == "No valid read.")
+            #expect(result.trace?.sources.isEmpty == true)
         }
-        #expect(result.reads == (alreadyRead ? 2 : 0))
-        #expect(!result.frames.prefix(2).contains { $0.contains("Palette north") })
-        if scenario == .searchRevoked { #expect(result.changed) }
+    }
+
+    @Test func repeatedSearchRechecksEachHitAndKeepsIndependentContinuations() async throws {
+        let replay = try await Self.run(.searchRepeated)
+        try #require(replay.status == .completed && replay.frames.count == 6)
+        #expect(replay.reads == 7 && replay.trace?.sources.count == 7)
+        #expect(replay.trace?.calls == 6 && replay.trace?.inputTokens == 270)
+        let last = try ComponentJSONDocument.decode(Data(replay.frames[5].utf8), path: "recheck")
+        for n in 1...3 {
+            let body = try Self.receipt(last, id: "search_\(n)", name: "find_message_pages")
+            let pages = try #require(ComponentJSONDocument.decode(Data(body.utf8), path: "pages")["pages"]?.arrayValue)
+            try #require(pages.count == 3)
+            #expect(pages.allSatisfy { ($0["navigation"]?["rechecked"]?.boolValue == true) == (n > 1) })
+            #expect(pages[1]["navigation"]?["matches"] == .array([]))
+            #expect(pages[1]["originals"] == .array([]))
+            #expect(body.contains("Palette north 1") && body.contains("A palette south"))
+        }
+        let next = try Self.receipt(last, id: "continue_03", name: "next")
+        #expect(next.contains("Palette north 9") && !next.contains("rechecked"))
+        #expect(!replay.frames.contains { $0.contains("Unrequested Palette") || $0.contains("Other answer") })
     }
 
     @Test func restartingEndsTheSingleUseGrant() async throws {
@@ -523,8 +612,9 @@ struct ChatBrowseReplayTests {
         #expect(receipt.contains("C1.16") && receipt.contains("Reviewed response 8."))
         #expect(!receipt.contains("C1.17"))
         let rejected = try await Self.run(.tooWide, window: window)
-        #expect(rejected.status == .failed && rejected.frames.count == 3)
-        #expect(rejected.frames.last?.contains("No new receipt.") == true && rejected.reads == 0)
+        try #require(rejected.status == .completed && rejected.frames.count == 4)
+        #expect(rejected.answer == "No valid read." && rejected.reads == 0)
+        #expect(rejected.frames.dropFirst(2).allSatisfy { $0.contains("No new receipt.") && !$0.contains("read_02") })
         #expect(!rejected.frames.contains { $0.contains("AmberMark") })
     }
 
@@ -563,9 +653,9 @@ struct ChatBrowseReplayTests {
         let tools = try #require(wire[0]["tools"]?.arrayValue)
         #expect(Set(tools.compactMap { $0["name"]?.stringValue }) == ["catalog", "areas", "filter_catalog"])
         #expect(wire[0]["parallel_tool_calls"]?.boolValue == false)
-        let guidance = "filter_catalog matches chat labels, never message content."
-        #expect(wire[0]["instructions"]?.stringValue?.contains(guidance) == true)
-        #expect(!result.frames.dropFirst().contains { $0.contains(guidance) })
+        let filter = try #require(tools.first { $0["name"]?.stringValue == "filter_catalog" })
+        #expect(filter["description"]?.stringValue?.contains("Choose area, project or title") == true)
+        #expect(!result.frames.contains { $0.contains("browse the catalog first") })
         let focus = "Read enough to check relevant sources and revisions. Answer only what was asked. Cite values and changes. If only a past assistant supports a claim, flag that up front and say what to verify before acting. Limit negative findings to what you checked. Ask for missing sources without describing unrelated records."
         let detail = "If asked about one detail, leave other details out of both the quotation and the answer. Quote just the relevant words unless the full text is requested."
         #expect(!result.frames[0].contains(focus) && !result.frames[0].contains(detail))
@@ -611,6 +701,21 @@ struct ChatBrowseReplayTests {
             #expect(rows.first?["navigation"]?["step"] == .number(11))
             #expect(!last.contains("chain_9") && !last.contains("chain_11"))
         }
+    }
+
+    @Test(arguments: [false, true])
+    func correctionsAndRechecksKeepEarlierCursorsSingleUse(_ subscription: Bool) async throws {
+        let result = try await Self.run(.corrected, window: 16_384, subscription: subscription)
+        try #require(result.status == .completed && result.frames.count == 34)
+        #expect(result.frames[2...26].allSatisfy { $0.contains("[invalid_request]") && !$0.contains("C9") })
+        #expect(!result.frames.prefix(27).contains { $0.contains("AmberMark") })
+        #expect(result.frames[27...29].allSatisfy { $0.contains("AmberMark") && !$0.contains("MuralReply") })
+        #expect(!result.frames[27].contains("rechecked") && result.frames[28].contains("rechecked"))
+        #expect(result.frames[30].contains("MuralReply"))
+        #expect(result.frames[31...32].allSatisfy { $0.contains("[invalid_request]") })
+        #expect(!result.frames[33].contains("[invalid_request]") && result.answer == "Reviewed.")
+        #expect(result.reads == 5 && result.trace?.calls == 34 && result.trace?.inputTokens == 34 * 45)
+        #expect(result.trace?.sources.map(\.id) == ["W2-1", "W3-1", "W4-1", "W5-2", "W6-2"])
     }
 
     @Test(arguments: [16_384, 32_768], [false, true])
@@ -673,6 +778,12 @@ struct ChatBrowseReplayTests {
         #expect(result.status == .completed && result.frames.count == 1)
         #expect(result.answer == "Reviewed.")
         #expect(!result.frames.contains { $0.contains("MuralDiary") || $0.contains("AmberMark") })
+    }
+
+    @Test func bracesInsideAProseAnswerDoNotStartAnotherLookup() async throws {
+        let result = try await Self.run(.braces, subscription: true)
+        #expect(result.status == .completed && result.frames.count == 1)
+        #expect(result.answer == "Use the set {red, green}." && result.reads == 0)
     }
 
     @Test(arguments: [Scenario.noGrant, .noLookup, .noProof, .spentProof, .peerProof, .ordinaryRoute, .messageOnly, .oldOffer])

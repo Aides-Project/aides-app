@@ -36,7 +36,7 @@ struct FileHandoffTests {
             "connector/files.json": Data(connector.utf8), "views/panel.json": Data(page.utf8)])
     }
 
-    @Test(arguments: ["approve", "selected", "reject", "collision", "replace", "revoke", "approver",
+    @Test(arguments: ["approve", "selected", "pageShift", "pageReplacement", "reject", "collision", "replace", "revoke", "approver",
                       "expire", "tamper", "unknown", "differentRoot", "readOnly", "wrongDevice", "restart"])
     func owningChatRenamesExactlyOneOriginal(_ mode: String) async throws {
         let f = try await OperationFixture()
@@ -90,7 +90,7 @@ struct FileHandoffTests {
             return id
         }
         let approver = try await service.pair(code: service.host.createInvite(), name: "Reviewer").deviceID
-        let approved = mode == "approve" || mode == "selected"
+        let approved = mode == "approve" || mode == "selected" || mode == "pageShift"
         let state = await store.snapshot()
         let draft = OptionsRequest(f.chat)
         let query = WorkspaceSearchRequest(workspace: try #require(state.workspaceID), draft: draft,
@@ -203,7 +203,12 @@ struct FileHandoffTests {
         if mode != "reject" {
             let resume = try #require(try await store.claimQueuedReply())
             #expect(resume.run.id == task && resume.owner != target.owner)
-            if mode == "replace" { try bytes.write(to: before, options: .atomic) }
+            if mode == "pageShift" || mode == "pageReplacement" {
+                // The approved identity moves past page four. The existing
+                // approval must never transfer to a replacement by name.
+                for i in 1...400 { try Data().write(to: source.appending(path: "Earlier-\(i).txt")) }
+            }
+            if mode == "replace" || mode == "pageReplacement" { try bytes.write(to: before, options: .atomic) }
             if mode == "collision" { try Data("keep".utf8).write(to: after) }
             try await store.update { state in
                 switch mode {
@@ -228,6 +233,10 @@ struct FileHandoffTests {
             #expect(result == (approved ? .completed : .failed))
         }
         let final = await store.snapshot()
+        if mode == "pageShift" || mode == "pageReplacement" {
+            let siblings = try FileManager.default.contentsOfDirectory(atPath: source.path)
+            #expect(siblings.filter { $0.hasPrefix("Earlier-") }.count == 400)
+        }
         #expect(final.agentReceipts(task).count == 1 && final.agentReceipts(origin.run.id).isEmpty)
         #expect(final.context.calls.isEmpty && final.handoffs?.records.count == 1)
         let outcome = final.handoff(forTargetTask: task)
