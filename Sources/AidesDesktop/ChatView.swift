@@ -158,9 +158,15 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if chat.messages.isEmpty && chat.archivedAt == nil {
                 chatHeader
-                Spacer()
-                composerArea
-                Spacer()
+                Spacer(minLength: 0)
+                if !chat.isAide, homeEdit == nil, ChatSession(workspace) != nil,
+                   workspace.acceptsInput(workspace.turnSelections[chat.id]) {
+                    ChatWelcome()
+                        .frame(maxWidth: chatWidth)
+                        .padding(.horizontal, DesktopSurface.pageInset)
+                }
+                composerArea.layoutPriority(1)
+                Spacer(minLength: 0)
             } else {
                 timeline
                     .overlay(alignment: .top) { chatHeader }
