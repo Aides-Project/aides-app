@@ -188,7 +188,7 @@ struct IntegratedStorageTests {
 
 extension IntegratedStorageTests {
     @Test(arguments: [false, true])
-    func legacyWriterCannotDropRevocationOfAnActualCopy(_ repeated: Bool) async throws {
+    func repeatedWordingDoesNotFenceOlderWriters(_ repeated: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -197,18 +197,59 @@ extension IntegratedStorageTests {
                                         answer: repeated ? "The badge is KH78." : "No badge was specified.")
         let task = last.claim.run.id
         let current = await f.service.store.snapshot()
-        #expect(current.context.requests[task]?.echoOrigins == (repeated ? [first.claim.run.id] : nil))
-        #expect(current.context.taskStorage.required == repeated)
-        try legacyInspection(f, reason: repeated ? "Update Aides" : nil)
+        #expect(!current.context.taskStorage.required)
+        try legacyInspection(f, reason: nil)
         let fresh = try await AidesService(host: f.service.host)
         let state = await fresh.store.snapshot()
-        #expect(state.context.taskStorage.required == repeated)
-        #expect(state.permitsEcho(task))
-        try await fresh.store.update { snapshot in
-            try snapshot.editMemory(.init(snapshot.contextRevision ?? 0, .exclude(first.claim.origin, true)), device: f.owner)
+        #expect(!state.context.taskStorage.required)
+        let shown = try state.currentChatDocument(chatID: f.chat.id, device: f.peer)
+        #expect(shown.entries.count == 4 && shown.entries[0].text == first.plan.input.currentMessage.text)
+        #expect(shown.entries.last?.text == state.app.chats.first { $0.id == f.chat.id }?.messages.first { $0.id == task }?.text)
+    }
+
+    @Test func legacyCopyOnlyFenceIsRetiredWithoutDroppingTaskHistory() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let origin = try await chat.reply("Badge 731.", answer: "Saved.")
+        let copy = try await chat.reply("Repeat it.", answer: "Badge 731.")
+        let saved = await f.service.store.snapshot()
+        let id = copy.claim.run.id
+        let key = "request:" + id.uuidString
+        let parent = origin.claim.run.id
+        let revision = try #require(saved.context.traces[parent]?.completedAtRevision)
+        let digest = LocalImport.digest(Data("\(id)\(parent):\(origin.claim.origin):\(revision)".utf8))
+        try await f.service.store.auxiliary { _, tx in
+            typealias Object = [String: Any]
+            let payload = try #require(try tx.rows("SELECT payload FROM state WHERE id=1").first)
+            var header = try #require(JSONSerialization.jsonObject(with: payload) as? Object)
+            header["schemaVersion"] = ServerState.taskSchema
+            let upgraded = try JSONSerialization.data(withJSONObject: header)
+            try tx.write("UPDATE state SET payload=? WHERE id=1", [.blob(upgraded)])
+            let raw = try #require(try tx.rows("SELECT payload FROM context_v1 WHERE key=?", [.text(key)]).first)
+            var record = try #require(JSONSerialization.jsonObject(with: raw) as? Object)
+            record["echoOrigins"] = [parent.uuidString]
+            record["echoDigest"] = digest
+            let change = try JSONSerialization.data(withJSONObject: record)
+            try tx.write("UPDATE context_v1 SET payload=? WHERE key=?", [.blob(change), .text(key)])
         }
-        let restarted = try await AidesService(host: fresh.host)
-        let after = await restarted.store.snapshot()
-        #expect(after.permitsEcho(task) == !repeated)
+        let inspect = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
+        #expect(inspect.context.requests[id] != nil)
+        let fresh = try await AidesService(host: f.service.host)
+        try await fresh.store.inspect { live, tx in
+            #expect(!live.context.taskStorage.required)
+            let row = try #require(try tx.rows("SELECT payload FROM context_v1 WHERE key=?", [.text(key)]).first)
+            #expect(!String(decoding: row, as: UTF8.self).contains("echoOrigins"))
+        }
+        let opened = try await AidesService(host: f.service.host)
+        let state = await opened.store.snapshot()
+        #expect(state.context.requests[id] != nil)
+        #expect(try state.currentChatDocument(chatID: f.chat.id, device: f.peer).entries.count == 4)
+        var protected = state
+        protected.schemaVersion = ServerState.taskSchema
+        let bytes = try AppJSON.encoder().encode(protected)
+        var missing = try AppJSON.decoder().decode(ServerState.self, from: bytes)
+        let records = try state.workspaceRows()
+        #expect(throws: StorageError.self) { try missing.restoreRows(records) }
     }
 }

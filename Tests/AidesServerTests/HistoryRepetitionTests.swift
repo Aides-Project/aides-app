@@ -63,8 +63,10 @@ struct HistoryRepetitionTests {
         for id in ids { #expect(history.search(id.uuidString).first?.id == id) }
         try await chat.verifyWindow(claim)
         var revoked = state
-        try revoked.editMemory(.init(revoked.contextRevision ?? 0,.exclude(edit.claim.origin,true)), device:f.peer)
-        let hidden = ChatHistory(revoked, chat:thread, before:index, work:claim.run, local:true)
+        try revoked.removeFixtureExchange(containing: edit.claim.origin)
+        let changed = try #require(revoked.app.chats.first { $0.id == thread.id })
+        let cutoff = try #require(changed.messages.firstIndex { $0.id == claim.origin })
+        let hidden = ChatHistory(revoked, chat: changed, before: cutoff, work: claim.run, local: true)
         #expect(hidden.search("Z58").isEmpty)
     }
 
@@ -333,7 +335,7 @@ extension HistoryRepetitionTests {
 }
 
 extension HistoryRepetitionTests {
-    @Test func excludingTheRepresentativeDoesNotMakeAnOlderReplyTheLastOne() async throws {
+    @Test func removingATurnInvalidatesTheOldProjectionAndKeepsTheRemainingText() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -348,7 +350,7 @@ extension HistoryRepetitionTests {
         var state = await chat.service.store.snapshot()
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
-        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.claim.origin, true)), device: f.peer)
+        try state.removeFixtureExchange(containing: last.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(state) }
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
@@ -356,7 +358,7 @@ extension HistoryRepetitionTests {
                                             registry: chat.registry, base: base)
         let refreshed = try session.plan(.reply, model: f.model)
         #expect(!refreshed.input.history.contains { $0.sourceMessageID == last.claim.run.id })
-        #expect(session.history.previousUnavailable)
-        #expect(session.history.recent.contains { $0.id == first.claim.run.id })
+        #expect(!session.history.previousUnavailable)
+        #expect(session.history.recent.last?.id == first.claim.run.id)
     }
 }

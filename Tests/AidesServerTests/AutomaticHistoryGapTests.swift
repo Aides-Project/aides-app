@@ -8,7 +8,7 @@ struct AutomaticHistoryGapTests {
     enum Source: CaseIterable { case ordinary, lookup, reference, workspace, attachment, isolated }
 
     @Test(arguments: Source.allCases, [false, true])
-    func aSelectionNeverWidensTheAutomaticSuffix(_ mode: Source, _ oneShot: Bool) async throws {
+    func automaticHistorySkipsOnlyWithdrawnTextAndNeverReattachesFiles(_ mode: Source, _ oneShot: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -18,7 +18,7 @@ struct AutomaticHistoryGapTests {
             file: oneShot ? .init(name: "temp.txt", text: "Private DR33") : nil, answer: "Translation UA15.")
         if !oneShot {
             try await chat.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(middle.claim.origin, true)), device: f.owner)
+                try state.removeFixtureExchange(containing: middle.claim.origin)
             }
         }
         let latest = try await chat.reply("最新记录 CE82。", answer: "确认 RP71。")
@@ -42,28 +42,33 @@ struct AutomaticHistoryGapTests {
             attachments: mode == .attachment ? [.init(name: "now.txt", text: "Current AU62")] : nil,
             toolkitResourceID: nil, toolkitMailAccountID: nil,
             selection: mode == .ordinary || mode == .attachment ? nil : selection,
-            expectedRoute: try #require(ChatModelRoute(f.model, in: initial.app)), requestID: UUID())
+            expectedRoute: ChatModelRoute(f.model, in: initial.app), requestID: UUID())
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.peer)
         let claim = try #require(try await f.service.store.claimQueuedReply())
         let state = await chat.service.store.snapshot()
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        let expected = mode == .isolated ? [] : [latest.claim.origin, latest.claim.run.id]
+        let included = [chosen, other] + (oneShot ? [middle] : []) + [latest]
+        let expected = mode == .isolated ? [] : included.flatMap { [$0.claim.origin, $0.claim.run.id] }
         #expect(base.history.compactMap(\.sourceMessageID) == expected)
         let plan = try await chat.plan(claim)
         #expect(plan.input.history.compactMap(\.sourceMessageID) == expected)
         #expect(plan.input.attachments.count == (mode == .attachment ? 1 : 0))
         let picked = mode == .reference || mode == .workspace
         let text = try plan.input.reviewableText()
-        #expect(!["BW49", "MV21", "YE76", "TD54", "DR33", "UA15"].contains { text.contains($0) })
-        #expect(text.components(separatedBy: "FS86").count == (picked ? 2 : 1))
+        #expect(!text.contains("DR33"))
+        for value in ["BW49", "MV21", "YE76"] { #expect(text.contains(value) == (mode != .isolated)) }
+        for value in ["TD54", "UA15"] { #expect(text.contains(value) == (mode != .isolated && oneShot)) }
+        #expect(text.contains("FS86") == (mode != .isolated))
         let references = plan.trace.sources.filter { $0.kind == .reference }
-        #expect(references.map(\.location.id) == (picked ? [chosen.claim.origin] : []))
+        #expect(references.map(\.location.id) == (mode == .workspace ? [chosen.claim.origin] : []))
+        #expect(plan.dependencies.explicitReference == (mode == .reference ? chosen.claim.origin : nil))
+        #expect(plan.dependencies.keepsReference(in: plan.input))
         #expect(!plan.trace.sources.contains { $0.kind == .history })
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
         if mode != .isolated {
             var widened = plan.dependencies
-            widened.history[other.claim.origin] = .history(other.claim.origin, .user, "Earlier choice MV21.")
+            widened.history[other.claim.origin] = .history(other.claim.origin, .user, "Injected wording.")
             let pin = try #require(state.context.requests[claim.run.id])
             #expect(throws: (any Error).self) { try widened.validate(pin, state: state, registry: chat.registry) }
         }
@@ -75,7 +80,7 @@ struct AutomaticHistoryGapTests {
     }
 
     @Test(arguments: [false, true])
-    func onlyTheExplicitLiteralSearchCanReachTheEarlierHit(_ padded: Bool) async throws {
+    func searchReachesTheEarlierHitOutsideTheInitialWindow(_ padded: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -94,20 +99,23 @@ struct AutomaticHistoryGapTests {
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: chat.registry, base: base)
-        #expect(base.history.compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
-        let lookup = try turn.plan(.lookup, model: f.model)
-        let first = try lookup.input.reviewableText()
-        #expect(first.contains("search_history") && !first.contains("HT52"))
-        _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"HT52"}]}"#, latest: fixedState(state))
+        #expect(base.history.suffix(2).compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
+        #expect(base.history.contains { $0.sourceMessageID == earlier.claim.origin } == !padded)
+        if padded {
+            let lookup = try turn.plan(.lookup, model: f.model)
+            let first = try lookup.input.reviewableText()
+            #expect(first.contains("search_history") && !first.contains("HT52"))
+            _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"HT52"}]}"#, latest: fixedState(state))
+        }
         let plan = try turn.plan(.reply, model: f.model)
-        #expect(plan.input.history.compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
-        #expect(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id) == [earlier.claim.origin])
+        #expect(plan.input.history.suffix(2).compactMap(\.sourceMessageID) == [next.claim.origin, next.claim.run.id])
+        #expect(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id) == (padded ? [earlier.claim.origin] : []))
         let text = try plan.input.reviewableText()
-        #expect(text.contains("HT52") && !text.contains("RW15") && !text.contains("DA27") && !text.contains("BE63"))
+        #expect(text.contains("HT52") && text.contains("RW15") == !padded && !text.contains("DA27") && text.contains("BE63"))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
         var changed = state
-        try changed.editMemory(.init(changed.memorySettings.revision, .exclude(earlier.claim.origin, true)), device: f.owner)
+        try changed.removeFixtureExchange(containing: earlier.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
         let updated = try #require(changed.app.chats.first { $0.id == f.chat.id })
         let pool = ChatHistory(changed, chat: updated, before: updated.messages.count - 1,
@@ -119,7 +127,7 @@ struct AutomaticHistoryGapTests {
 
 extension AutomaticHistoryGapTests {
     @Test(arguments: [true, false])
-    func onlyCompleteApprovedSteerCanReachASuccessor(_ queued: Bool) async throws {
+    func onlyAppliedChangesExtendTheSavedUserText(_ queued: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -168,8 +176,13 @@ extension AutomaticHistoryGapTests {
                 invalid.context.requests[parent.run.id]?.needsNewApproval = true
             }
             let withheld = try ChatContextPreparation.prepare(work: next.run, model: model, snapshot: invalid)
-            #expect(withheld.history.isEmpty)
-            #expect(throws: ApprovalExpired.self) { try policy.validate(invalid) }
+            #expect(withheld.history.count == 2)
+            #expect(withheld.history.first?.text.contains(update) == !legacy)
+            if legacy {
+                #expect(throws: ApprovalExpired.self) { try policy.validate(invalid) }
+            } else {
+                try policy.validate(invalid)
+            }
         }
     }
 }

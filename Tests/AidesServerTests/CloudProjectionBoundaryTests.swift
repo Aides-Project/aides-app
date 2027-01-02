@@ -114,30 +114,47 @@ struct CloudProjectionBoundaryTests {
         return sent
     }
 
-    @Test func ordinaryCloudTurnsDoNotInheritLocalDecisionsOrSummaries() async throws {
+    @Test func onlyANewApprovedMessageSendsSavedChatTextAndNotPrivateStores() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let decision = try await chat.reply("Remember our mosaic trim is LOCAL-ONLY-Ruby.", answer: "LOCAL-ONLY-Jade.")
-        let change = try await chat.reply("更正，镶嵌画饰边改为 LOCAL-ONLY-Blue。", answer: "LOCAL-ONLY-Reply.")
+        let decision = try await chat.reply("Remember our mosaic trim is TEXT-Ruby.", answer: "ANSWER-Jade.")
+        let change = try await chat.reply("更正，镶嵌画饰边改为 TEXT-Blue。", answer: "ANSWER-Reply.")
         let rule = try await f.service.store.update { state -> UUID in
             try #require(state.context.notes[decision.claim.run.id] == nil)
             var note = ContextNote(scope:.chat(f.chat.id),type:.decision,
-                                   value:"Our mosaic trim is LOCAL-ONLY-Ruby.",source:decision.claim.origin)
+                                   value:"Our mosaic trim is LOCAL-ONLY-Carnelian.",source:decision.claim.origin)
             note.eligible = true
             try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
             #expect(state.context.notes[note.id]?.eligible == false)
             // Model a staged legacy summary that outlives this local turn.
             state.context.summaries[change.claim.run.id] = .init(chatID: f.chat.id, user: change.claim.origin,
-                reply: change.claim.run.id, excerpt: "Mosaic trim LOCAL-ONLY-Summary", revision: state.app.revision)
+                reply: change.claim.run.id, excerpt: "Mosaic trim LOCAL-ONLY-Archive", revision: state.app.revision)
             var shared = ContextNote(scope: .project(f.project.id), type: .instruction, value: "Use heading PUBLIC-Slate.")
             shared.eligible = true
             try state.editMemory(.init(state.contextRevision ?? 0, .save(shared)), device: f.owner)
             return shared.id
         }
+        let initial = await f.service.store.snapshot()
         let route = try await switchToCloud(f)
+        let switched = await f.service.store.snapshot()
+        let visible = try switched.currentChatDocument(chatID: f.chat.id, device: f.peer)
+        let transcript = ["TEXT-Ruby", "ANSWER-Jade", "TEXT-Blue", "ANSWER-Reply"]
+        #expect(visible.entries.count == 4 && zip(visible.entries, transcript).allSatisfy { $0.text.contains($1) })
+        #expect(switched.context.calls.count == initial.context.calls.count)
+        #expect(switched.runs.count == initial.runs.count)
+        let denied = NewMessage(text: "Not approved LJ99.", modelID: route.modelID, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, expectedRoute: route)
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.message(in: f.chat.id, input: denied, deviceID: f.peer)
+        }
+        let afterDenial = await f.service.store.snapshot()
+        #expect(afterDenial.runs.count == initial.runs.count && afterDenial.context.calls.count == initial.context.calls.count)
+        #expect(!afterDenial.app.chats[0].messages.contains { $0.text == denied.text })
         let first = try await send("What was the mosaic trim? Draft PJ34.", from: f, to: route)
         try #require(first.count == 2)
+        #expect(transcript.allSatisfy { first[1].contains($0) })
         #expect(first.allSatisfy { $0.contains("PJ34") && !$0.contains("PUBLIC-Slate") })
         let next = try await send("Summarize the mosaic draft with a heading.", from: f, to: route, approved: [rule])
         try #require(next.count == 2)
@@ -229,7 +246,9 @@ struct CloudProjectionBoundaryTests {
         // Search, open, choose to stop, then answer. The search itself
         // discloses neither the message body nor the other chat's title.
         try #require(sent.count == 4)
-        for (step, body) in (approved + sent).enumerated() {
+        #expect(approved[0].contains("QuartzAroma") && approved[0].contains("LocalSketchOnly"))
+        #expect(!approved[0].contains("MapleShadow"))
+        for (step, body) in sent.enumerated() {
             #expect(!["QuartzAroma", "MapleShadow", "LocalSketchOnly"].contains { body.contains($0) },
                     "Unexpected local metadata on dispatch \(step)")
         }
@@ -286,7 +305,7 @@ extension CloudProjectionBoundaryTests {
             #expect(wire.contains("Write a short, specific title") == (step == 2))
             if mode == "revoked", step == 2 {
                 try await store.update { state in
-                    try state.editMemory(.init(state.contextRevision ?? 0, .exclude(claim.origin, true)), device: f.owner)
+                    try state.removeFixtureExchange(containing: claim.origin)
                 }
             }
             let result = step == 1 ? "Draft RG12." : (mode == "generated" ? "Welcome" : "---")

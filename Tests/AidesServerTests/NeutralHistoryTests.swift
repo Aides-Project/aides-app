@@ -17,11 +17,8 @@ struct NeutralHistoryTests {
         let first = try await chat.reply(original, answer: explanation)
         let second = try await chat.reply(change, peer: true, answer: explanation)
         let claim = try await chat.submit(question)
-        var plan = try await chat.plan(claim)
+        let plan = try await chat.plan(claim)
         #expect(plan.input.history.count == 4)
-        var small = f.model
-        small.contextLength = 4096
-        let budget = ContextBudget(model: small, purpose: .reply)
         let ids = [first.claim.origin, first.claim.run.id, second.claim.origin, second.claim.run.id]
         let fitted = plan.input.history.compactMap(\.sourceMessageID)
         #expect(fitted.count.isMultiple(of: 2))
@@ -82,7 +79,7 @@ struct NeutralHistoryTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         var expected = [UUID]()
-        var excluded = [UUID]()
+        var saved = [UUID]()
         let question: String
         func interlude() async throws {
             for (ask, answer) in interludes.prefix(2) { try await chat.reply(ask, answer: answer) }
@@ -110,7 +107,7 @@ struct NeutralHistoryTests {
         case .privateSource:
             let once = try await chat.reply("看下晨练的集合牌 D8S。", file: .init(name: "once", text: "J7X"),
                                             answer: "集合牌写着 F4V。")
-            excluded = [once.claim.origin, once.claim.run.id]
+            saved = [once.claim.origin, once.claim.run.id]
             let actual = try await chat.reply("晨练的集合牌定为 K5B。", answer: "知道了。")
             try await interlude()
             expected = [actual.claim.origin]
@@ -140,10 +137,13 @@ struct NeutralHistoryTests {
                 })
                 #expect(rendered.contains(original.text))
             }
-            #expect(!ids.contains(where: excluded.contains))
-            #expect(!plan.trace.sources.contains { excluded.contains($0.location.id) })
-            if !excluded.isEmpty {
-                for marker in ["D8S", "J7X", "F4V"] { #expect(!rendered.contains(marker)) }
+            if !saved.isEmpty {
+                #expect(!rendered.contains("J7X"))
+                #expect(!plan.trace.sources.contains { saved.contains($0.location.id) })
+                #expect(ids.contains(saved[0]) == ids.contains(saved[1]))
+                for marker in ["D8S", "F4V"] {
+                    #expect(rendered.contains(marker) == ids.contains(saved[0]))
+                }
             }
             #expect(plan.trace.calls == 1)
             #expect(plan.trace.estimatedBytes == (try plan.input.inputBytes()))

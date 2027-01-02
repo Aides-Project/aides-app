@@ -106,7 +106,7 @@ struct RolledOriginalTests {
             }
             #expect(reopened == source)
             var revoked = saved
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(seed.claim.origin, true)), device: f.peer)
+            try revoked.removeFixtureExchange(containing: seed.claim.origin)
             #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: item.id) }
         }
     }
@@ -155,14 +155,14 @@ struct RolledOriginalTests {
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             for id in ids.suffix(undos.count) where evidence.contains(where: { $0.location.id == id }) {
                 var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.owner)
+                try revoked.removeFixtureExchange(containing: id)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
             }
         }
     }
 
     @Test(arguments: [true, false])
-    func anUnavailableUndoCannotCompleteTheRollback(_ attachment: Bool) async throws {
+    func anAttachmentDoesNotHideASavedUndoOrReopenTheFile(_ attachment: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -177,18 +177,20 @@ struct RolledOriginalTests {
         let excluded = first.claim.origin
         if !attachment {
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(excluded, true)), device: f.owner)
+                try state.removeFixtureExchange(containing: excluded)
             }
         }
         let (_, variants) = try await roll(chat, asking: "Continue. What is the current backing?",
                                             queries: ["Undo the last change.", "撤销上次修改。"])
+        let expected = attachment ? [first.claim.origin, remaining.claim.origin] : [remaining.claim.origin]
         for (stage, plan) in variants {
-            #expect(plan.verifiedIDs == [remaining.claim.origin])
-            #expect(plan.trace.sources.map(\.location.id) == [remaining.claim.origin])
-            #expect(!plan.trace.sources.contains { $0.location.id == excluded || $0.label.contains("requested version") },
-                    "\(stage) linked across a missing decision")
+            #expect(plan.verifiedIDs == Set(expected), "\(stage)")
+            #expect(plan.trace.sources.map(\.location.id) == expected)
+            #expect(!plan.trace.sources.contains { $0.label.contains("requested version") })
             let text = try plan.input.reviewableText()
-            #expect(!text.contains("UG46") && !text.contains("PJ92") && !text.contains("Undo the last change."))
+            #expect(!text.contains("UG46") && !text.contains("sample.txt"))
+            #expect(text.contains("Undo the last change.") == attachment)
+            if !attachment { #expect(!text.contains("PJ92")) }
         }
     }
 }
