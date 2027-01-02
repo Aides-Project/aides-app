@@ -168,9 +168,10 @@ struct ChatCardActionTests {
         await #expect(throws: (any Error).self) { try await service.invokePage(payload, device: f.peer) }
         #expect(pending.components.datasets[dataset]?.revision == 0)
         #expect(payload["project"] == .id(f.project.id))
-        #expect(try pending.projectedActivity(area:area,device:f.owner)["items"]?.list.isEmpty == true)
-        let projectFeed = try pending.projectedActivity(area:area,device:f.owner,project:f.project.id)
-        #expect(projectFeed["items"]?.list.first?["id"] == .id(key))
+        #expect(try pending.componentPending(area:area,device:f.owner)["items"]?.list.isEmpty == true)
+        let warnings = try pending.componentPending(area:area,device:f.owner,project:f.project.id)
+        #expect(warnings["items"]?.list.first?["binding"] == .id(page))
+        #expect(warnings["items"]?.list.first?["id"] == nil)
         let completed = Self.row("B", status: "done", version: 2)
         switch scenario {
         case "migrateLegacyPause", "removeSource", "leaveAndRejoin", "uninstall":

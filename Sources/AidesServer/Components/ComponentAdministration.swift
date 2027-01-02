@@ -283,7 +283,7 @@ extension ServerState {
                         "areaEnabled":.bool(true),"componentsAlwaysOn":.int(1),
                         "revision":.int(contextRevision ?? 0),"installations":.array(packages),"bindings":.array(rows),
                         "selectionHandoffs":.bool(true),"fileLocationPicker":.int(1),
-                        "widgetRevision":.int(components.widgetRevision ?? 0),"activity":.bool(true),"projectActivity":.bool(true),
+                        "widgetRevision":.int(components.widgetRevision ?? 0),
                         "datasets":.array(sets),"connections":.array(connections),
                         "unavailablePages":.array(unavailable),
                         "accountAccess":accountAccess(scopedAccounts.union(connections.compactMap { $0["id"]?.uuid })),

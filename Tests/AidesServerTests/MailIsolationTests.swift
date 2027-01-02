@@ -96,8 +96,9 @@ struct MailIsolationTests {
             #expect(row["payload"] == nil && row["summary"] == nil && row["review"] == nil)
             let encoded = String(decoding:try JSONEncoder().encode(waiting),as:UTF8.self)
             #expect(!encoded.contains("chosen@example.test") && !encoded.contains("Private draft preview"))
-            let other = try waiting.projectedReceipts(area:page.area, device:owner)
-            #expect(other["items"]?.list.first?["summary"] == .string("localdraft"))
+            let other = try waiting.componentPending(area:page.area, device:owner)
+            #expect(other["items"]?.list.first?["status"] == .string("waiting"))
+            #expect(other["items"]?.list.first?["summary"] == nil)
             let review = try await call("approve",owner,["approval":.id(key),"inspect":.bool(true)])
             #expect(review["summary"]?.text.contains("chosen@example.test") == true)
             let digest = try #require(review["reviewDigest"])
@@ -106,7 +107,7 @@ struct MailIsolationTests {
                 if restart { copy.recoverChatQueue() } else { copy.pruneAppleReviews(expiring:key) }
                 #expect(copy.components.receipts[key]?["status"] == .string("denied"))
                 #expect(copy.context.appleReviews[key] == nil)
-                #expect(try copy.projectedReceipts(area:page.area,device:remote)["items"] == .array([]))
+                #expect(try copy.componentPending(area:page.area,device:remote)["items"] == .array([]))
             }
             let rejected = try await call("approve",owner,["approval":.id(key),"reviewDigest":digest,"allow":.bool(false)])
             #expect(rejected["status"] == .string("denied"))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Discover, review and race project decisions on three isolated native clients."""
+"""Review one known project request and race decisions on three isolated native clients."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -16,34 +16,30 @@ center, uid, call, edit, api = (parity[key] for key in ("center", "uid", "call",
 
 def decisions(peers, area, project, sibling, view):
     sender, voter, witness = peers
-    scope = dict(area=area, project=project)
+    scope = dict(area=area, project=project, workspaceID=sender.workspace)
     page = dict(center["page"](view), project=project)
     denied = center["denied"]
-
-    def activity(peer, **location):
-        return call(peer, "activity", **location)
 
     def rows(peer):
         return call(peer, "invoke", **page, requestID=uid(), readOnly=True, operation="list", input={})["data"]
 
     for allow in (False, True):
         initial = rows(witness)
-        sibling_history = activity(witness, area=area, project=sibling)["recent"]
         entry = dict(date="2030-01-01", time="11:00", timeZone="UTC", title="Private sample", id=uid())
         created = call(sender, "invoke", **page, operation="commit", readOnly=False, requestID=uid(),
                        input=dict(records=[entry], revision=initial["revision"]))
         assert created["status"] == "waiting"
+        confirmation = dict(scope, binding=view["id"], version=view["version"], approval=created["approval"])
+        denied(sender, "pageStatus", **confirmation)
         votes = []
         for p in [voter, witness]:
-            for key in ["activity", "receipts"]:
-                assert call(p, key, area=area)["items"] == []
-                assert call(p, key, area=area, project=sibling)["items"] == []
-            pending, = activity(p, **scope)["items"]
-            assert pending["project"] == project and pending["summary"] == "commit"
-            assert pending["originDevice"] == sender.id and pending["needsReview"]
-            assert "reviewDigest" not in pending and not pending["review"] and "Private sample" not in str(pending)
-            lookup = dict(page, approval=pending["id"])
-            assert pending["id"] == created["approval"]
+            assert not call(p, "componentPending", area=area, workspaceID=p.workspace)["items"]
+            assert not call(p, "componentPending", **dict(scope, project=sibling))["items"]
+            pending, = call(p, "componentPending", **scope)["items"]
+            assert set(pending) == {"area", "project", "binding", "version", "status", "expires"}
+            assert pending["project"] == project and pending["status"] == "waiting"
+            assert pending["binding"] == view["id"] and pending["version"] == view["version"]
+            lookup = dict(page, approval=created["approval"])
             denied(p, "approve", **dict(lookup, project=sibling), inspect=True)
             review = call(p, "approve", **lookup, inspect=True)
             assert "Private sample" in str(review)
@@ -60,21 +56,18 @@ def decisions(peers, area, project, sibling, view):
         else:
             assert call(voter, "approve", **votes[0]) == {"status": "ok"}
             assert denied(witness, "approve", **votes[1]) == 409
+            assert call(voter, "pageStatus", **confirmation) == {"status": "ok"}
+            denied(witness, "pageStatus", **confirmation)
+        assert call(sender, "pageStatus", **confirmation) == {"status": "ok" if allow else "denied"}
+        denied(sender, "pageStatus", **dict(confirmation, project=sibling))
         for p in peers:
-            result = activity(p, **scope)
-            assert not result["items"]
-            receipt, = [item for item in result["recent"] if item["id"] == created["approval"]]
-            assert receipt["status"] == ("ok" if allow else "denied")
-            if allow:
-                assert receipt["approver"] == voter.id
-            assert activity(p, area=area)["recent"] == []
-            assert activity(p, area=area, project=sibling)["recent"] == sibling_history
+            assert call(p, "componentPending", **scope) == {"items": []}
             latest = rows(p)
             assert latest["revision"] == initial["revision"] + int(allow)
             assert latest["total"] == initial["total"] + int(allow)
             assert sum(row["id"] == entry["id"] for row in latest["items"]) == int(allow)
         print("PASS EQ06", sender.name, "to", voter.name, "allow once" if allow else "two denials, zero writes",
-              "project-only discovery and receipt", flush=True)
+              "project-only review and single-request confirmation", flush=True)
 
 
 def exercise(products, root):
@@ -111,7 +104,7 @@ def exercise(products, root):
 
 if __name__ == "__main__":
     if not __debug__ or len(sys.argv) != 2:
-        raise SystemExit("usage: /usr/bin/python3 -I scripts/test-project-activity.py DEBUG_PRODUCTS")
+        raise SystemExit("usage: /usr/bin/python3 -I scripts/test-project-decisions.py DEBUG_PRODUCTS")
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="aides-project-activity-", dir="/private/tmp") as folder:
+    with tempfile.TemporaryDirectory(prefix="aides-project-decisions-", dir="/private/tmp") as folder:
         exercise(Path(sys.argv[1]).resolve(), Path(folder))

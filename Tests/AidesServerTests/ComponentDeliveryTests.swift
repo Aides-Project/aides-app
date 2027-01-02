@@ -230,8 +230,9 @@ struct ComponentDeliveryTests {
                 let common: [String:CJ] = ["presentationVersion":version, "action":.string("approve"),"approval":.id(key),
                     "hostCapabilities":HostCapability.advertisement,
                     "area":.id(area.id),"binding":.id(work.id),"version":.int(work.version)]
-                let peer = try await service.store.snapshot().projectedReceipts(area:area.id,device:other.id)
-                #expect(peer["items"]?.list.first?["summary"] == .string("post"))
+                let peer = try await service.store.snapshot().componentPending(area:area.id,device:other.id)
+                #expect(peer["items"]?.list.first?["status"] == .string("waiting"))
+                #expect(peer["items"]?.list.first?["summary"] == nil)
                 let review = try await service.invokePage(.object(common.merging(["inspect":.bool(true)]) { _,v in v }),
                                                            device:other.id, delivery:io)
                 let digest = try #require(review["reviewDigest"])
@@ -252,14 +253,16 @@ struct ComponentDeliveryTests {
         // remain visible without exposing content, and never resubmit.
         let recovered = try await AidesService(host:host)
         let restored = await recovered.store.snapshot()
-        let unknown = try restored.projectedReceipts(area:area.id,device:user.id)["items"]?.list ?? []
+        let warning = try restored.componentPending(area:area.id,device:user.id)
+        #expect(warning["items"] == .array([.object(["binding":.id(work.id), "area":.id(area.id),
+            "version":.int(work.version), "status":.string("unknown"), "modelRunning":.bool(false)])]))
+        #expect(try restored.componentPending(area:area.id,device:other.id) == warning)
+        #expect(throws:(any Error).self) { try restored.componentPending(area:area.id,device:UUID()) }
+        let unknown = restored.components.receipts.filter {
+            $0.value["page"] == .id(work.id) && $0.value["status"] == .string("unknown")
+        }
         #expect(unknown.count == 2)
-        #expect(try restored.projectedReceipts(area:area.id,device:other.id)["items"]?.list.count == 2)
-        #expect(throws:(any Error).self) { try restored.projectedReceipts(area:area.id,device:UUID()) }
-        for item in unknown {
-            #expect(item["status"] == .string("unknown"))
-            #expect(item["payload"] == nil)
-            let key = try item.identifier("id")
+        for key in unknown.keys {
             await #expect(throws:(any Error).self) {
                 try await recovered.invokePage(.object(["presentationVersion": version, "action":.string("approve"),"approval":.id(key),
                     "hostCapabilities":HostCapability.advertisement,

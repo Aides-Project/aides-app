@@ -428,13 +428,22 @@ extension OperationGateway {
             return try state.componentCatalog(p, iconRegistry: p["includeIcons"] == .bool(true) ? registry : nil, device:device)
         case "importDocuments": return try await importDocuments(p,device:device,service:service)
         case "share","unshare","shares": return try await manageShares(p,device:device,service:service)
-        case "activity", "receipts":
+        case "componentPending":
+            try p.fields("action workspaceID area project", action)
+            guard p["workspaceID"] == .id(principal.workspace) else { throw Abort(.conflict) }
             let area = try p.identifier("area")
             let project = p["project"] == nil ? nil : try p.identifier("project")
-            if action == "activity" {
-                return try state.projectedActivity(area:area, device:device, project:project)
-            }
-            return try state.projectedReceipts(area:area, device:device, project:project)
+            return try state.componentPending(area: area, device: device, project: project)
+        case "pageStatus":
+            // A lost response permits a status check on the original request.
+            // Checking never submits a decision or consumes the page result.
+            try p.fields("action workspaceID area project binding version approval", action)
+            guard p["workspaceID"] == .id(principal.workspace) else { throw Abort(.conflict) }
+            let row = try state.pageReceipt(p.identifier("approval"), payload: p, device: device)
+            guard row["device"] == .id(device) || row["approver"] == .id(device),
+                  let status = row["status"]?.stringValue,
+                  ["ok", "failed", "denied", "cancelled"].contains(status) else { throw Abort(.conflict) }
+            return .object(["status": .string(status)])
         case "page":
             let page = try state.activeBinding(p.identifier("binding"))
             guard [.view,.widget].contains(page.kind), page.area == p["area"]?.uuid, page.version == p["version"]?.intValue,

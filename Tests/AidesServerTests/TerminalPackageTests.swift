@@ -69,8 +69,12 @@ struct TerminalPackageTests {
             let review = try #require(result["review"])
             #expect(review["operation"] == .string(operation))
             #expect(review["arguments"] == .string("{}"))
-            let waiting = try await service.store.snapshot().projectedActivity(area: area.id, device: paired.id)
-            #expect(waiting["items"]?.list.first { $0["id"] == .id(id) }?["review"] == review)
+            let waiting = try await service.invokePage(.object([
+                "hostCapabilities":capabilities,"presentationVersion":presentation,"action":.string("approve"),
+                "area":.id(area.id),"binding":.id(page.id),"approval":.id(id),"version":.int(page.version),
+                "inspect":.bool(true)
+            ]),device:paired.id)
+            #expect(waiting["review"] == review)
             #expect(summary.contains(operation == "location" ? "/bin/pwd -P" : "/bin/ls -1"))
             let displayed = try #require(summary.split(separator:"\n").first { $0.hasSuffix("/input") })
             let directory = URL(fileURLWithPath:String(displayed))

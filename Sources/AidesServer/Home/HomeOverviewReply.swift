@@ -52,8 +52,8 @@ extension HomeOverviewPage {
             return zh ? "\(item.count) 项自动化\(label)共用的连接需要重新授权。先检查连接，再核对各项是否恢复。"
                 : "\(item.count) automations\(label) need the same connection authorized again. Check the connection, then verify each automation."
         case .automation:
-            return zh ? "自动化\(label)需要你介入，请查看原活动的执行记录。"
-                : "An automation\(label) needs attention. Open its activity to check the execution record."
+            return zh ? "自动化\(label)需要你介入，请检查对应的自动化规则。"
+                : "An automation\(label) needs attention. Check the corresponding automation rule."
         case .dependency:
             return zh ? "负责该自动化\(label)的区域已确认暂停，执行回执与当前状态一致。可以回到原任务安排后续。"
                 : "The responsible Area paused the automation\(label). Its approved receipt matches the current state. Return to the original task to plan what comes next."

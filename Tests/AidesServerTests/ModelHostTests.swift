@@ -242,7 +242,7 @@ struct ModelHostTests {
                     let cancel = CJ.object(["action":.string("approve"),"binding":.id(f.page.id),"area":.id(f.page.area),
                         "version":.int(f.page.version),"approval":.id(id),"allow":.bool(false),"cancel":.bool(true),
                         "hostCapabilities":HostCapability.advertisement])
-                    let running = try await f.service.store.snapshot().projectedActivity(area:f.page.area,device:f.other.id)
+                    let running = try await f.service.store.snapshot().componentPending(area:f.page.area,device:f.other.id)
                     #expect(running["items"]?.list.first?["modelRunning"] == .bool(true))
                     let response = try await f.service.invokePage(cancel,device:f.other.id)
                     #expect(response["status"] == .string("cancelled"))

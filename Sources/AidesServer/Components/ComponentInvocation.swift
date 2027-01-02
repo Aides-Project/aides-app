@@ -1119,8 +1119,8 @@ extension ServerState {
         components.receipts[id] = .object(fields)
     }
 
-    /// Migration closes both grants. A previously dispatched operation still needs a
-    /// status in Activity, but only on its original, unchanged pair of disabled rows.
+    /// Migration closes both grants. A previously dispatched operation still
+    /// warrants a settings warning on its unchanged pair of disabled rows.
     /// Never use this path to read a result, approve, retry or open a page.
     private func retiredDispatchPage(_ row: CJ, area: UUID, project: UUID?) -> ComponentBinding? {
         guard row["status"] == .string("unknown"), row["payload"] == nil,
@@ -1144,17 +1144,24 @@ extension ServerState {
         return page
     }
 
-    func projectedReceipts(area:UUID, device:UUID, project:UUID? = nil, now:Date = .now) throws -> CJ {
+    /// Settings needs to know which bindings have pending decisions or
+    /// uncertain writes. Never enumerate the operations or their identifiers.
+    func componentPending(area: UUID, device: UUID, project: UUID? = nil, now: Date = .now) throws -> CJ {
         try requirePairedDevice(device)
         try requireArea(area)
         if let project { _ = try chatArea(area, projectID:project) }
         let scope = project.map(CJ.id)
-        let items = components.receipts.compactMap { id,raw -> CJ? in
-            guard raw["project"] == scope else { return nil }
-            let row = appleReview(raw,id:id)
-            guard let origin = row["device"]?.uuid, row["area"]?.uuid == area,
-                  let pageID = row["page"]?.uuid, let name = row["operation"],
-                  let time = row["timestamp"]?.intValue, let status = row["status"]?.text else { return nil }
+        struct Warning {
+            let version: Int
+            var expires: Int?
+            var modelRunning: Bool?
+        }
+        var warnings = [UUID: Warning]()
+        for (id, row) in components.receipts {
+            guard row["project"] == scope, let origin = row["device"]?.uuid, row["area"]?.uuid == area,
+                  let pageID = row["page"]?.uuid, row["operation"] != nil,
+                  let time = row["timestamp"]?.intValue, let status = row["status"]?.text,
+                  ["waiting", "unknown", "dispatching"].contains(status) else { continue }
             let page: ComponentBinding
             if let active = try? activeBinding(pageID) {
                 guard active.projects.isEmpty || project.map(active.projects.contains) == true,
@@ -1164,44 +1171,43 @@ extension ServerState {
                          active.version == row["statusPageVersion"]?.intValue),
                       let binding = try? pageConnector(active), binding.id == row["binding"]?.uuid,
                       binding.generation == row["generation"]?.uuid, binding.version == row["version"]?.intValue
-                else { return nil }
+                else { continue }
                 page = active
             } else if let retired = retiredDispatchPage(row, area: area, project: project) {
                 page = retired
-            } else { return nil }
-            let summary: CJ
-            let explicit = project != nil || origin != device || row["modelTask"] != nil || row["chatGesture"] != nil
-            switch status {
-            case "waiting":
-                guard now.timeIntervalSince1970 < Double(time)+300, (try? requirePairedDevice(origin)) != nil,
+            } else { continue }
+            var warning = warnings[pageID] ?? Warning(version: page.version)
+            if status == "waiting" {
+                let (expires, overflow) = time.addingReportingOverflow(Int(OperationLimits.approvalLifetime))
+                guard !overflow, now.timeIntervalSince1970 < Double(expires), (try? requirePairedDevice(origin)) != nil,
                       row["pageGrant"] != nil || origin == device,
                       row["modelTask"] == nil || context.modelApprovals[id]?.active(id,in:self) == true,
-                      let display = row["summary"] ?? context.modelApprovals[id]?.summary else { return nil }
-                // Project summaries reveal only the operation, even to the
-                // initiator. Check the live grant and original source without
-                // sending the review, inputs or a reusable digest in this list.
+                      appleReview(row, id: id)["summary"] != nil || context.modelApprovals[id]?.summary != nil
+                else { continue }
                 if project != nil || row["chatGesture"] != nil {
                     var lookup: [String:CJ] = ["area":.id(area), "binding":.id(page.id), "version":.int(page.version)]
                     lookup["project"] = scope
                     lookup["workspaceID"] = workspaceID.map(CJ.id)
-                    guard (try? reviewPage(id, payload:.object(lookup), device:device)) != nil else { return nil }
+                    guard (try? reviewPage(id, payload:.object(lookup), device:device)) != nil else { continue }
                 }
-                summary = explicit ? name : display
-            case "unknown","dispatching": summary = .string(name.text + "\n" + id.uuidString)
-            default: return nil
+                warning.expires = max(warning.expires ?? expires, expires)
+            } else {
+                // A running model must never mask an uncertain write.
+                warning.modelRunning = warning.modelRunning != false && status == "dispatching" && row["modelTask"] != nil
             }
-            var item: [String:CJ] = ["id":.id(id),"status":.string(status == "waiting" ? "waiting" : "unknown"),
-                            "appleFailure":row["appleFailure"] ?? .null,
-                            "operation":name,"summary":summary,"binding":.id(pageID),
-                            "needsReview":.bool(explicit && status == "waiting"),
-                            "modelRunning":.bool(status == "dispatching" && row["modelTask"] != nil),
-                            "originDevice":.id(origin),"executionDevice":row["executionDevice"] ?? .null,
-                            "approver":row["approver"] ?? .null,
-                            "review":status == "waiting" && !explicit ? (row["review"] ?? .null) : .null,
-                            "area":.id(area),"version":.int(page.version),"timestamp":.int(time),"expires":status == "waiting" ? .int(time+300) : .null]
-            item["project"] = scope
-            return .object(item)
-        }.sorted { ($0["timestamp"]?.intValue ?? 0) > ($1["timestamp"]?.intValue ?? 0) }
+            warnings[pageID] = warning
+        }
+        var items = [CJ]()
+        for (id, warning) in warnings.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            var fields: [String:CJ] = ["binding": .id(id), "area": .id(area), "version": .int(warning.version)]
+            fields["project"] = scope
+            if let expires = warning.expires {
+                items.append(.object(fields.merging(["status": .string("waiting"), "expires": .int(expires)]) { _, v in v }))
+            }
+            if let running = warning.modelRunning {
+                items.append(.object(fields.merging(["status": .string("unknown"), "modelRunning": .bool(running)]) { _, v in v }))
+            }
+        }
         return .object(["items":.array(items)])
     }
 }

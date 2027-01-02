@@ -289,19 +289,20 @@ extension ComponentPauseTests {
         }
         for page in pages { await #expect(throws: (any Error).self) { try await read(page) } }
         let current = await f.service.store.snapshot()
-        let inbox = try current.projectedReceipts(area:area, device:f.owner)
-        let row = try #require(inbox["items"]?.list.first { $0["id"] == .id(uncertain) })
-        #expect(row["status"] == .string("unknown") && row["payload"] == nil && row["review"] == .null)
+        let warnings = try current.componentPending(area:area, device:f.owner)
+        let row = try #require(warnings["items"]?.list.first { $0["binding"] == .id(view.id) })
+        #expect(row["status"] == .string("unknown") && row["payload"] == nil && row["review"] == nil)
+        #expect(row["id"] == nil)
         #expect(row["version"] == .int(view.version + 1))
         #expect(current.components.receipts[uncertain]?["pageVersion"] == .int(view.version))
         for id in [view.id, connector.id] {
             var changed = current
             let index = try #require(changed.bindings?.firstIndex { $0.id == id })
             changed.bindings?[index].generation = UUID()
-            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+            #expect(try changed.componentPending(area:area, device:f.owner)["items"]?.list.isEmpty == true)
             changed = current
             changed.components.settings[id] = .object(["expires":.int(1)])
-            #expect(try changed.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+            #expect(try changed.componentPending(area:area, device:f.owner)["items"]?.list.isEmpty == true)
         }
         #expect(throws: (any Error).self) {
             try current.pageReceipt(uncertain, payload:.object(["binding":.id(view.id), "area":.id(area),
@@ -334,7 +335,7 @@ extension ComponentPauseTests {
             #expect(try await read(reopened)["status"] == .string("ok"))
         }
         let rebound = await f.service.store.snapshot()
-        #expect(try rebound.projectedReceipts(area:area, device:f.owner)["items"]?.list.isEmpty == true)
+        #expect(try rebound.componentPending(area:area, device:f.owner)["items"]?.list.isEmpty == true)
         #expect(rebound.components.receipts[uncertain]?["status"] == .string("unknown"))
         #expect(rebound.components.receipts[uncertain]?["payload"] == nil)
     }

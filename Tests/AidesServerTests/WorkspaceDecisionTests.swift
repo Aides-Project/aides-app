@@ -25,9 +25,10 @@ struct WorkspaceDecisionTests {
         let explicit: [String:CJ] = ["inspect":.bool(true)]
         let pickup: [String:CJ] = ["pickup":.bool(true)]
         let state = await f.service.store.snapshot()
-        let shared = try state.projectedActivity(area:f.page.area,device:peer)
+        let shared = try state.componentPending(area:f.page.area,device:peer)
         let item = try #require(shared["items"]?.list.first)
-        #expect(item["needsReview"] == .bool(true) && item["originDevice"]?.uuid == origin)
+        #expect(item["status"] == .string("waiting") && item["binding"] == .id(f.page.id))
+        #expect(item["originDevice"] == nil && item["id"] == nil && item["summary"] == nil)
         #expect(!String(decoding:try JSONEncoder().encode(shared),as:UTF8.self).contains("Welcome"))
         #expect(try await act(id,origin,pickup)["status"] == .string("waiting"))
         await #expect(throws:(any Error).self) { try await act(id,UUID(),explicit) }
