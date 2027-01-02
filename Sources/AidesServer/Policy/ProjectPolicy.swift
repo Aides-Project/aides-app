@@ -5,7 +5,9 @@ import Vapor
 /// Private upper bound. No host paths or executable bytes. This value is
 /// immutable even when the current attempt changes or a device reconnects.
 struct ProjectAuthority: Codable, Equatable, Sendable {
-    static let rules = 1
+    // Part of the immutable operation seal. A pending v1 run must never
+    // acquire the recovery terms of a newly submitted request.
+    static let rules = 2
     let version: Int
     let project: UUID
     let area: UUID
@@ -18,11 +20,21 @@ struct ProjectAuthority: Codable, Equatable, Sendable {
     var mode: ApprovalMode { setting?.mode ?? .ask }
 
     func validateFormat() throws {
-        guard version == Self.rules, intent.policy == setting?.version,
+        guard version == 1 || version == Self.rules, intent.policy == setting?.version,
               operations.map(\.action) == PlannedOperation.actions(for: intent),
               Set(operations.map(\.id)).count == operations.count,
-              !operations.isEmpty, operations.count <= OperationLimits.steps,
               intent.report.map({ intent.runCheck && Self.validName($0) }) ?? true else { throw CheckpointError() }
+    }
+
+    /// Count every start and dispatched envelope. Only the original
+    /// contract treated these counters as a cumulative execution budget.
+    func acceptsUsage(attempts: Int, reservedSeconds: Int) -> Bool {
+        guard attempts >= 0, reservedSeconds >= 0 else { return false }
+        switch version {
+        case 1: return attempts <= 6 && reservedSeconds <= 60
+        case Self.rules: return true
+        default: return false
+        }
     }
 
     static func validName(_ name: String) -> Bool {
@@ -53,11 +65,7 @@ struct PlannedOperation: Codable, Equatable, Sendable {
 }
 
 enum OperationLimits {
-    static let steps = 8
     static let reviews = OperationReviewRules.callsPerRun
-    static let approvals = 2
-    static let attempts = 6
-    static let activeSeconds = 60
     static let approvalLifetime: TimeInterval = 300
     static let maximumRecordBytes = 16_384
 }

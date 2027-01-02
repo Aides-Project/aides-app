@@ -63,7 +63,9 @@ struct ProjectToolEdit: Sendable {
         self.forceReview = forceReview
     }
 
-    static let maxSteps = OperationLimits.steps
+    // Only previously sealed edit intents use the multi-step protocol.
+    // This is also its operation-ID lookup range on paired executors.
+    static let maxSteps = 8
 
     /// Step zero must still find the journal written by older hosts. Neither
     /// an attempt ID nor a model nonce may change an operation's identity.

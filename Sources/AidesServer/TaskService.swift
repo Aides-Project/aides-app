@@ -40,7 +40,8 @@ extension AidesService {
             }
             if let run = state.runs.first(where: { $0.id == id }), run.operationSeal != nil {
                 let book = try ledger.operations(run, in: state)
-                guard sequence != nil, deviceID != nil, book.attempts < OperationLimits.attempts,
+                guard sequence != nil, deviceID != nil, let plan = state.context.requests[id]?.projectWork,
+                      book.canStart(in: plan),
                       ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1"
                 else { throw Abort(.conflict) }
                 if let entry = book.current {

@@ -58,18 +58,27 @@ struct OperationBook: Codable, Sendable {
     var completed: Int { entries.prefix { $0.status == .verified }.count }
     var current: OperationEntry? { entries.last.flatMap { $0.status == .verified ? nil : $0 } }
 
+    func canStart(in plan: ProjectAuthority) -> Bool {
+        attempts >= 0 && attempts < Int.max &&
+            plan.acceptsUsage(attempts: attempts + 1, reservedSeconds: reservedSeconds)
+    }
+
     mutating func set(_ entry: OperationEntry, in plan: ProjectAuthority) throws {
+        try plan.validateFormat()
         let index = completed
-        guard plan.operations.indices.contains(index), plan.operations[index] == entry.operation,
-              index < OperationLimits.steps else { throw CheckpointError() }
+        guard plan.operations.indices.contains(index), plan.operations[index] == entry.operation
+        else { throw CheckpointError() }
+        var seconds = reservedSeconds
         if entry.status == .dispatched {
             // Reserve the full execution envelope, even if no receipt returns.
-            reservedSeconds += entry.operation.action == .validate ? 12 : 1
-            guard reservedSeconds <= OperationLimits.activeSeconds else { throw CheckpointError() }
+            let cost = entry.operation.action == .validate ? 12 : 1
+            guard seconds >= 0, seconds <= Int.max - cost else { throw CheckpointError() }
+            seconds += cost
+            guard plan.acceptsUsage(attempts: attempts, reservedSeconds: seconds) else { throw CheckpointError() }
         }
-        if entry.status == .pending {
-            guard entries.filter({ $0.approver != nil }).count < OperationLimits.approvals else { throw CheckpointError() }
-        }
+        // Only the two exact side effects in the sealed plan can seek
+        // approval. A retry cannot add an action or re-arm a spent one.
+        if entry.status == .pending && entry.operation.action.retryableRead { throw CheckpointError() }
         if let old = current {
             guard old.fingerprint == entry.fingerprint, old.payloadDigest == entry.payloadDigest else {
                 throw CheckpointError()
@@ -91,6 +100,7 @@ struct OperationBook: Codable, Sendable {
             guard [.pending, .denied, .dispatched, .failed].contains(entry.status) else { throw CheckpointError() }
             entries.append(entry)
         }
+        reservedSeconds = seconds
     }
 }
 
@@ -108,7 +118,8 @@ extension TaskLedger {
         let book = try decoder.decode(OperationBook.self, from: row)
         guard book.format == 1, book.run == run.id, book.seal == run.operationSeal,
               book.seal == (try TaskBasis.fingerprint(plan)), book.entries.count <= plan.operations.count,
-              book.entries.count <= book.completed + 1, (0...OperationLimits.activeSeconds).contains(book.reservedSeconds), (0...OperationLimits.attempts).contains(book.attempts),
+              book.entries.count <= book.completed + 1,
+              plan.acceptsUsage(attempts: book.attempts, reservedSeconds: book.reservedSeconds),
               book.entries.map(\.operation) == Array(plan.operations.prefix(book.entries.count)),
               book.entries.allSatisfy({ OperationReviewRules.validDigest($0.fingerprint) &&
                   OperationReviewRules.validDigest($0.payloadDigest) }) else { throw CheckpointError() }
@@ -136,7 +147,7 @@ extension TaskLedger {
         }
         switch run.status {
         case .running:
-            guard book.attempts < OperationLimits.attempts else { throw CheckpointError() }
+            guard book.canStart(in: plan) else { throw CheckpointError() }
             book.attempts += 1
         case .failed, .cancelled:
             if var current = book.current {
@@ -153,7 +164,7 @@ extension TaskLedger {
                 throw CheckpointError()
             }
         case .queued:
-            guard book.current?.status != .pending, book.attempts < OperationLimits.attempts else {
+            guard book.current?.status != .pending, book.canStart(in: plan) else {
                 throw Abort(.conflict, reason: "Resolve this operation before continuing.")
             }
             if !narrowed { return }

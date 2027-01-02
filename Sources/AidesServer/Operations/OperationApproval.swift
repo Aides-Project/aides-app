@@ -168,7 +168,7 @@ extension AidesService {
                   entry.fingerprint == input.fingerprint else { throw Abort(.conflict) }
             if input.approve {
                 guard ProcessInfo.processInfo.environment["AIDES_DISABLE_AGENT_LOOP"] != "1",
-                      let expiry = entry.expires, expiry > Date(), saved.attempts < OperationLimits.attempts,
+                      let expiry = entry.expires, expiry > Date(), saved.canStart(in: plan),
                       let model = current.app.models.first(where: { $0.id == live.modelID }),
                       current.app.canUse(model, interactively: true), live.needsNewApproval != true,
                       (try? current.validateRequest(run, model: model)) != nil else { throw Abort(.conflict) }
