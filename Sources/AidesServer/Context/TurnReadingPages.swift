@@ -26,6 +26,8 @@ struct TurnReadingPages: Sendable {
     private var incomplete = Set<Search>()
     private var exhausted = Set<Search>()
     private var pages = [WorkspaceSource: Original]()
+
+    func toolSpans(_ source: WorkspaceSource) -> [Range<Int>] { pages[source]?.visible ?? [] }
     private var recent = [(source: WorkspaceSource, range: Range<Int>, page: String)]()
     private(set) var hasFolded = false
 

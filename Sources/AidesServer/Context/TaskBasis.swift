@@ -91,6 +91,9 @@ struct TaskBasis: Codable, Sendable {
     var subagentVersion: Int?
     // Only new admissions can enable the API's set-wide document action.
     var apiDocumentChecksVersion: Int?
+    // Only a newly admitted continuing team can use the remaining model
+    // window for generation. A restored legacy pin never gains that option.
+    var continuingWindow: Bool?
     // Home comparison permission is independent of ordinary discovery.
     var researchSubagentDigest: String?
     var selectedConnectors: [UUID]?
@@ -373,6 +376,7 @@ extension ContextRequest {
             try state.validateWorkspaceSource(source, for: self)
         }
         try freezeSubagents(message: message)
+        if continuingTeam { basis?.continuingWindow = true }
     }
 
     var permitsWorkspaceDiscovery: Bool { basis?.defaultTools == true || selection?.lookup == true }

@@ -33,6 +33,47 @@ struct VerifiedEvidence: Codable, Sendable {
         var workspaceStart: Int?
         // Issued only for an exact checked list page in a continuing team.
         var nextTeamOffset: Int?
+        // Absent on older tickets which clipped the next page at row 100.
+        var nextTeamLimit: Int?
+        // Coverage survives an interrupted attempt without persisting a
+        // literal, an attempt-local handle, or a document/memory body.
+        struct Page: Codable, Sendable {
+            let group: String
+            let start: Int
+            let end: Int
+            let total: Int
+        }
+        var page: Page?
+        // Binding/version/operation only. Reopening a joined projection
+        // also requires the previously checked operations supplying its keys.
+        var compositeOrigins: [SourceLocation]?
+        var composition: CompositeRead.Trace?
+
+        private static func complete(_ group: [Page]) -> Bool {
+            guard let total = group.first?.total else { return false }
+            var end = 0
+            for page in group.sorted(by: { $0.start < $1.start }) {
+                if page.start > end || page.total != total { return false }
+                end = max(end, page.end)
+            }
+            return end == total
+        }
+
+        static func coveredListGroups(_ reads: [Self]) -> Set<String> {
+            let pages = reads.compactMap { $0.operation == .read_operation ? $0.page : nil }
+            return Set(Dictionary(grouping: pages, by: \.group).compactMap { complete($1) ? $0 : nil })
+        }
+
+        func unresolvedListPage(covered: Set<String>) -> Bool {
+            operation == .read_operation && outcome == .partial && page.map({ covered.contains($0.group) }) != true
+        }
+
+        static func hasUnreadPages(_ reads: [Self]) -> Bool {
+            // An explicitly narrowed ordinary list does not by itself
+            // require another request. Only an actual partial receipt does.
+            let pages = reads.compactMap { $0.operation != .read_operation ? $0.page : nil }
+            return Dictionary(grouping: pages, by: \.group).values.contains { !complete($0) }
+        }
 
         /// The two requests have distinct receipt identities. Both prove a
         /// plain prefix; a predicate, projection or sort cannot stand in for it.
@@ -59,6 +100,9 @@ struct VerifiedEvidence: Codable, Sendable {
                 .lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
             let parameter = try op.input.map(TaskBasis.fingerprint) ?? TaskBasis.fingerprint(op.filter)
             if let offset = op.offset, offset > 0 {
+                if op.op == .query_records {
+                    return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), parameter, String(offset)])
+                }
                 return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), query, String(offset)])
             }
             return try TaskBasis.fingerprint([op.op.rawValue, TaskBasis.fingerprint(target), query, parameter])
@@ -183,11 +227,42 @@ struct VerifiedEvidence: Codable, Sendable {
                   !source.signature.isEmpty, sources.insert(source).inserted else { throw CheckpointError() }
         }
         var fingerprints = Set<String>()
+        var branches = [CompositeRead.Trace.Key: Read]()
+        let revisions = Set(record.dependencies.compactMap { dependency -> SourceLocation? in
+            if case .operation(let target, .some) = dependency { return target }
+            return nil
+        })
         for read in record.operations {
             guard read.points.count <= 8, fingerprints.insert(read.fingerprint).inserted else { throw CheckpointError() }
-            if let next = read.nextTeamOffset {
+            if let trace = read.composition {
+                guard record.version == 2, request.documentSequence != nil, read.operation == .read_operation,
+                      read.points.count == 1, read.titleRestriction != nil,
+                      let target = read.target, revisions.contains(target),
+                      trace.step > 0, trace.branch > 0, branches[trace.key] == nil,
+                      try trace.origins(in: branches) == read.compositeOrigins else { throw CheckpointError() }
+                branches[trace.key] = read
+            } else if read.compositeOrigins != nil { throw CheckpointError() }
+            if let page = read.page {
+                guard record.version == 2,
+                      page.start >= 0, page.start <= page.end, page.end <= page.total,
+                      page.group.utf8.count == 64, page.group.allSatisfy(\.isHexDigit)
+                else { throw CheckpointError() }
+                if read.operation == .read_operation {
+                    guard request.permitsListPaging, read.points.count == 1, read.titleRestriction != nil,
+                          read.outcome == .hit || read.outcome == .partial,
+                          let target = read.target, revisions.contains(target), page.start < page.end,
+                          page.total <= RecordRestriction.maximumPosition,
+                          page.end - page.start <= RecordRestriction.maximumRows else { throw CheckpointError() }
+                } else {
+                    guard [.search_memory, .search_resources, .query_records].contains(read.operation),
+                          page.end - page.start <= (read.operation == .query_records ? 20 : 8)
+                    else { throw CheckpointError() }
+                }
+            }
+            if read.nextTeamOffset != nil || read.nextTeamLimit != nil {
                 guard record.version == 2, request.continuingTeam, read.operation == .read_operation,
-                      read.outcome == .hit, read.points.count == 1, (1..<RecordRestriction.maximumRows).contains(next)
+                      read.outcome == .hit, read.points.count == 1, let next = read.nextTeamOffset,
+                      RecordRestriction.validCursor(offset: next, limit: read.nextTeamLimit)
                 else { throw CheckpointError() }
             }
             if let offset = read.workspaceStart {

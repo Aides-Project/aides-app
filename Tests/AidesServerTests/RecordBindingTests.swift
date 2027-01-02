@@ -8,7 +8,8 @@ struct RecordBindingTests {
     // record ids and titles. Only the receipt and note distinguish the source.
     func prepare(_ f: OperationFixture, _ question: String, only: String? = nil, lookup: Bool = true,
                  paged: Bool = true, equalHues: Bool = false, ordinary: Bool = false,
-                 readerFields: [String]? = nil) async throws
+                 readerFields: [String]? = nil, extraRows: Int = 0, extraColumns: Int = 0, invoices: Bool = false,
+                 longNote: String? = nil) async throws
         -> (TurnSession, ClaimedReply) {
         let chat = ContinuityConversation(fixture: f)
         let store = f.service.store
@@ -22,11 +23,14 @@ struct RecordBindingTests {
                 """
                 let pagination = paged ? #""offset":{"type":"integer"},"limit":{"type":"integer"},"# : ""
                 let required = paged ? #""limit""# : ""
+                let columns = (0..<extraColumns).map { #""attribute\#($0)":{"type":"string"},"# }.joined()
+                let invoiceColumns = invoices ?
+                    #""invoice":{"type":"string"},"merchant":{"type":"string"},"issued":{"type":"string"},"# : ""
                 let filter = readerFields == nil ? #"{"type":"object"}"# :
                     #"{"type":"object","properties":{"title":{"type":"string"},"note":{"type":"string"}}}"#
                 let connector = """
                 {"datasets":[{"id":"badges","version":1,"collections":[{"id":"cards","schema":{"type":"object",
-                 "properties":{"title":{"type":"string"},"note":{"type":"string"},"hue":{"type":"string"}}}}]}],
+                 "properties":{\(invoiceColumns)\(columns)"title":{"type":"string"},"note":{"type":"string"},"hue":{"type":"string"}}}}]}],
                  "operations":[{"id":"browse","name":"Browse","description":"List cards",
                  "input":{"type":"object","properties":{\(pagination)"filter":\(filter),
                  "fields":{"type":"array","items":{"type":"string"}},"where":{"type":"array","items":{"type":"object"}},"ids":{"type":"array","items":{"type":"string"}}},
@@ -42,9 +46,23 @@ struct RecordBindingTests {
                 let schema = try #require(definition["datasets"]?.list.first)
                 var data = ComponentDataset(area: area, name: "Badges", definition: schema, manager: pack.installation)
                 data.records["cards"] = [
-                    .object(["id": .string("Q17"), "title": .string("East"), "note": .string(label + "-old"), "hue": .string("red")]),
+                    .object(["id": .string("Q17"), "title": .string("East"), "note": .string(longNote ?? (label + "-old")), "hue": .string("red")]),
                     .object(["id": .string("Q74"), "title": .string("North"), "note": .string(label + "-new"), "hue": .string(equalHues ? "red" : "green")])
                 ]
+                if invoices {
+                    data.records["cards"] = [
+                        .object(["id": .string("Q17"), "invoice": .string("W-73"), "title": .string("Unrelated"),
+                                 "merchant": .string("Barley"), "issued": .string("2025-01-10"), "note": .string("must-not-be-sent")]),
+                        .object(["id": .string("Q74"), "invoice": .string("F-62"), "title": .string("Paid"),
+                                 "merchant": .string("Field"), "issued": .string("2025-01-11"), "note": .string(label + "-new")])
+                    ]
+                }
+                for index in 0..<extraRows {
+                    data.records["cards", default: []].append(.object([
+                        "id": .string("Private\(index)"), "title": .string("Row \(index + 3) " + String(repeating: "湖", count: 16)),
+                        "note": .string("\(label)-\(index + 3)"), "hue": .string("blue")
+                    ]))
+                }
                 state.components.datasets[data.id] = data
                 try state.bind(binding)
                 var settings: [String:CJ] = ["operations": .array([.string("browse")])]

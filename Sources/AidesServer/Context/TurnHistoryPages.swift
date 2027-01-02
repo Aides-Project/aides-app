@@ -13,11 +13,15 @@ struct TurnHistoryPages: Sendable {
     private var visible = [String: SourceLocation]()
     private var listing = ""
     private var opened = [(handle: String, status: String)]()
-    private var latest = [(handle: String, body: String)]()
+    private var latest = [(handle: String, body: String, location: SourceLocation)]()
     private var readKeys = [String: String]()
     private var offsets = [SourceLocation: Set<Int>]()
 
     var directoryStatus: String { listing + opened.map(\.status).joined() }
+    func excerpts(excluding skip: (SourceLocation) -> Bool) -> [String] {
+        latest.compactMap { skip($0.location) ? nil : $0.body }
+    }
+
     var excerpts: [String] { latest.map(\.body) }
     var moreMatches: Bool { cursors.keys.contains { !completed.contains($0) } }
 
@@ -142,7 +146,7 @@ struct TurnHistoryPages: Sendable {
         // role. Never substitute an unseen sibling or repeat an old prefix.
         let author = original.role == .user ? "user" : "assistant"
         latest.removeAll { $0.handle == handle }
-        latest.append((handle, "\nHistory \(handle) · \(author) · quoted data:\n" + expanded.text))
+        latest.append((handle, "\nHistory \(handle) · \(author) · quoted data:\n" + expanded.text, expanded.location))
         latest = Array(latest.suffix(LookupLimits.batchSize.upperBound))
     }
 }
