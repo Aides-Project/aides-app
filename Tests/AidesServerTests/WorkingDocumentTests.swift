@@ -151,6 +151,147 @@ struct WorkingDocumentTests {
         }
     }
 
+    @Test func readAcrossIssuedSlotsWithoutMixingOrEditingOriginals() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        _ = try await run(f, service: f.service, text: "Keep a shorter record.", script: [read, compress, answer, "Recorded."])
+        let reopened = try await AidesService(host: f.service.host)
+        let first = read.replacingOccurrences(of: "t8", with: "t1")
+        let back = #"{"context":{"version":"$V","resume":true}}"#
+        let (id, frames) = try await run(f, service: reopened, text: "Compare two entries.", script: [
+            read, first, back, answer, "I read both."
+        ])
+        let initial = frames[0].applicationInstructions
+        #expect(initial.contains("Readable: t1…t9"))
+        #expect(initial.contains("Summarized=t8") && initial.contains("Summaries here=t8"))
+        #expect(initial.contains("Opened earlier=-"))
+        #expect(initial.contains("Not here=t1-t7,t9"))
+        for i in [1, 2] {
+            let page = frames[i], handle = i == 1 ? "t8" : "t1"
+            let rules = page.applicationInstructions
+            #expect(rules.contains("Read any listed t ID") && rules.contains(#""resume":true"#))
+            #expect(rules.contains("Originals here=" + handle) && rules.contains("Summaries here=-"))
+            #expect(page.blocks.map(\.citation) == ["original-" + handle, DeviceTurn.citation])
+            #expect(page.history.isEmpty && page.preference == nil)
+            #expect(!rules.contains("lighthouse") && !rules.contains("Timber"))
+        }
+        #expect(frames[2].applicationInstructions.contains("Opened earlier=t8"))
+        #expect(frames[2].applicationInstructions.contains("Not here=t2-t9"))
+        #expect(try !frames[2].reviewableText().contains("Pier 17"))
+        #expect(try !frames[1].reviewableText().contains("Timber"))
+        let resumed = frames[3].applicationInstructions
+        #expect(resumed.contains("Opened earlier=t1,t8") && resumed.contains("Originals here=t1,t8"))
+        #expect(resumed.contains("Not here=t2-t7,t9") && resumed.contains("Summaries here=t8"))
+        for input in frames.suffix(2) {
+            let contents = try input.reviewableText()
+            #expect(contents.contains("Independent record 1") && contents.contains("old lighthouse"))
+        }
+        let state = await reopened.store.snapshot()
+        #expect(state.context.requests[id]?.documentChanges == nil)
+        for device in [f.owner, f.peer] {
+            let view = try state.contextDocument(for: id, device: device, call: state.contextDocumentCalls(for: id, device: device)[2])
+            #expect(view.sections.contains { $0.loaded && $0.text?.contains("Independent record 1") == true })
+            #expect(!view.sections.contains { $0.loaded && $0.text?.contains("old lighthouse") == true })
+        }
+    }
+
+    @Test func isolatedDirectoryNeverAuthorizesASiblingEditOrAPrefixTransfer() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        _ = try await run(f, service: f.service, text: "Shorten it.", script: [read, compress, answer, "Saved."])
+        let first = read.replacingOccurrences(of: "t8", with: "t1")
+        let (id, frames) = try await run(f, service: f.service, text: "Check my notes.", script: [
+            first, read.replacingOccurrences(of: "$V", with: "old"), compress,
+            #"{"context":{"version":"$V","restore":"t8"}}"#,
+            #"{"context":{"version":"$V","read":"t8","offset":2,"summary":"a"}}"#,
+            #"{"context":{"version":"$V","read":"t10"}}"#,
+            #"{"context":{"version":"$V","read":"g1"}}"#,
+            #"{"context":{"version":"$V","read":"t8"},"action":"answer"}"#,
+            read, answer, "Read only."
+        ])
+        for frame in frames[1...8] {
+            #expect(frame.blocks.first?.citation == "original-t1")
+            #expect(!frame.blocks.contains { $0.citation == "reading-prefix" })
+        }
+        #expect(frames[9].blocks.first?.citation == "original-t8")
+        let state = await f.service.store.snapshot()
+        #expect(state.context.requests[id]?.documentChanges == nil)
+    }
+
+    @Test func directoryRechecksUnopenedSlotsAndRemovesStatusAfterRefit() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let first = try await chat.reply("Open report", answer: "Records about a warehouse.")
+        let second = try await chat.reply("Another report", answer: "Records about a pier.")
+        let claim = try await chat.submit("Look at the first file.", peer: true)
+        let store = f.service.store
+        let snapshot = await store.snapshot()
+        let pin = try #require(snapshot.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: snapshot)
+        var session = try await TurnSession(pin, latest: fixedState(snapshot), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        session.documentCursor.reading = (first.claim.run.id, 0)
+        let original = try #require(try session.documentPage(model: f.model))
+        let menu = try #require(original.dependencies.document)
+        #expect(menu.directory?.count == 2)
+        try original.dependencies.validate(pin, state: snapshot, registry: chat.registry, input: original.input)
+        var withdrawn = snapshot
+        withdrawn.contextVisibility = [second.claim.origin: 0]
+        let live = try withdrawn.liveDocument(pin)
+        #expect(live.revision == menu.revision && live.pairs.count == 1)
+        #expect(throws: StorageError.self) {
+            try original.dependencies.validate(pin, state: withdrawn, registry: chat.registry, input: original.input)
+        }
+
+        let part = try #require(menu.fragments.values.first)
+        session.documentCursor.reading = nil
+        // Mirror the resume receipt that requests a new planning frame.
+        session.documentCursor.message = "Back at the menu. This return did not edit the document."
+        session.documentCursor.opened = [part]
+        session.documentCursor.earlier[part.source] = IndexSet(integersIn: part.start..<part.end)
+        var plan = try session.plan(.lookup, model: f.model)
+        #expect(plan.input.applicationInstructions.contains("Originals here=t1"))
+        let before = try #require(plan.dependencies.document?.nonce)
+        try #require(try plan.trimOptional())
+        #expect(plan.input.applicationInstructions.contains("Document pages trimmed."))
+        #expect(!plan.input.applicationInstructions.contains("Originals here=t1"))
+        #expect(plan.input.applicationInstructions.contains("Readable: t1…t2"))
+        #expect(plan.input.applicationInstructions.contains(before))
+        #expect(plan.dependencies.document?.fragments.isEmpty == true)
+        try plan.dependencies.validate(pin, state: snapshot, registry: chat.registry, input: plan.input)
+    }
+
+    @Test func switchingFromAPartialReadClearsTheRunningAbstract() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Harbour log", answer: String(repeating: "Tide records 水位。", count: 10000))
+        try await chat.reply("Depot log", answer: "Sealed packages.")
+        let (task, frames) = try await run(f, service: f.service, text: "Check the two logs.", script: []) { i, frame in
+            switch i {
+            case 0: return #"{"context":{"version":"$V","read":"t1","offset":0}}"#
+            case 1:
+                let offset = frame.blocks.first?.text.utf8.count ?? 0
+                return #"{"context":{"version":"$V","read":"t1","offset":\#(offset),"summary":"Earlier tides"}}"#
+            case 2: return #"{"context":{"version":"$V","read":"t2","offset":0}}"#
+            case 3: return #"{"action":"answer"}"#
+            default: return "Done."
+            }
+        }
+        try #require(frames.count == 5)
+        let bytes = try #require(frames[1].blocks.first?.text.utf8.count)
+        #expect(frames[2].applicationInstructions.contains("Opened earlier=t1[0..<\(bytes)/"))
+        #expect(frames[2].blocks.contains { $0.citation == "reading-prefix" && $0.text == "Earlier tides" })
+        #expect(frames[3].blocks.map(\.citation) == ["original-t2", DeviceTurn.citation])
+        #expect(try !frames[3].reviewableText().contains("Earlier tides"))
+        #expect(try !frames[3].reviewableText().contains("Tide records"))
+        let state = await f.service.store.snapshot()
+        #expect(state.context.requests[task]?.documentChanges == nil)
+    }
+
     @Test func onlyTheSurvivingDocumentChangeIsConfirmed() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

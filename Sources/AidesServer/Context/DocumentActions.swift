@@ -42,6 +42,7 @@ extension TurnSession {
             guard let part = sent.fragments.values.first, sent.fragments.count == 1, part.change == nil,
                   documentCursor.reading?.reply == part.source.reply,
                   documentCursor.reading?.start == part.start else { throw ObsoleteAttempt() }
+            documentCursor.earlier[part.source, default: IndexSet()].insert(integersIn: part.start..<part.end)
             if !documentCursor.opened.contains(part) { documentCursor.opened.append(part) }
         }
         if separatePage {
@@ -55,7 +56,8 @@ extension TurnSession {
               command["version"] == .string(nonce) else { throw RejectedProposal.invalidRequest }
         if separatePage && command.count == 2 && command["resume"] == .bool(true) {
             documentCursor.reading = nil
-            documentCursor.message = "Returned from the original. No changes made."
+            documentCursor.carry = nil
+            documentCursor.message = "Back at the menu. This return did not edit the document."
             return .changed
         }
         guard let action = ["read", "compress", "restore"].first(where: { command[$0] != nil }),
@@ -80,9 +82,25 @@ extension TurnSession {
             documentCursor.message = "Tool context updated."
             return .changed
         }
-        guard !toolPage, let pair = book.pair(id), !isolated || pair.reply.id == documentCursor.reading?.reply
-        else { throw RejectedProposal.invalidRequest }
+        guard !toolPage, let pair = book.pair(id), let directory = sent.directory,
+              directory == book.slots else { throw RejectedProposal.invalidRequest }
+        if isolated, pair.reply.id != documentCursor.reading?.reply {
+            // No other page can receive this page's edits or its carried abstract.
+            guard action == "read", summary == nil else { throw RejectedProposal.invalidRequest }
+        }
         if action == "read" {
+            let state = await store.snapshot()
+            _ = try claim.index(in: state)
+            guard let pin = state.context.requests[claim.run.id], pin.steering == request.steering,
+                  let actual = state.context.calls[result.id], actual.taskID == claim.run.id,
+                  actual.attemptID == claim.owner.attemptID, actual.purpose == .lookup,
+                  actual.modelID == pin.modelID, actual.dispatchedAt != nil, actual.receivedAt != nil,
+                  actual.subagent == nil, let frame = actual.documentFrame,
+                  frame.runtime?.contains("read") == true, (frame.isolated == true) == isolated
+            else { throw ObsoleteAttempt() }
+            let live = try state.liveDocument(pin)
+            guard live.revision == sent.revision, live.slots == directory,
+                  live.pair(id)?.source == pair.source else { throw ObsoleteAttempt() }
             guard start >= 0, start < pair.original.utf8.count,
                   pair.original.utf8.dropFirst(start).first.map({ $0 & 0xc0 != 0x80 }) == true
             else { throw RejectedProposal.invalidRequest }
@@ -121,7 +139,7 @@ extension TurnSession {
                   call.dispatchedAt != nil, call.receivedAt != nil, call.documentFrame != nil,
                   pin.documentChanges?.contains(where: { $0.call == result.id }) != true else { throw ObsoleteAttempt() }
             let live = try state.liveDocument(pin)
-            guard live.revision == sent.revision, live.order < Int.max,
+            guard live.revision == sent.revision, live.slots == directory, live.order < Int.max,
                   live.pair(id)?.source == pair.source else { throw ObsoleteAttempt() }
             let change = WorkingDocument.Change(order: live.order + 1, call: result.id, source: pair.source,
                 creator: task, origin: pin.origin, originalFloor: state.contextVisibility?[pin.origin],

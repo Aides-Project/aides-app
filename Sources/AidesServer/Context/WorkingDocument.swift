@@ -53,6 +53,8 @@ struct WorkingDocument: Sendable {
         var fragments = [String: Fragment]()
         var confirmations = [Confirmation]()
         var nonce: String?
+        var directory: [Slot]?
+        var statusLine: String?
         var isolated = false
         var toolPage = false
         var prefix: Prefix?

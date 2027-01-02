@@ -277,6 +277,7 @@ struct PlanDependencies: Sendable {
             }
             let changed = StorageError("The conversation context changed. Review the available sources.")
             guard document == nil || live.revision == document?.revision,
+                  document?.directory.map({ $0 == live.slots }) ?? true,
                   toolDocumentSources.values.allSatisfy({ $0.allSatisfy { current($0) != nil } })
             else { throw changed }
             if let document, !document.confirmations.isEmpty, document.confirmations != live.confirmations {

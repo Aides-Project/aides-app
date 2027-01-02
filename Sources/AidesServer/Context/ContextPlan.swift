@@ -580,7 +580,19 @@ struct ContextPlan: Sendable {
         }
         guard presentationOffer == nil, let smaller = input.discardingOldestOptionalContent(),
               purpose != .reply || dependencies.keepsReference(in: smaller) else { return false }
-        let next = dependencies.compactTask(in: smaller, trace: &trace)
+        var next = dependencies.compactTask(in: smaller, trace: &trace)
+        // Later updates, metering or a tokenizer refit may displace a page
+        // after the menu was built. Retire the exact host status line only.
+        if let menu = dependencies.document, let line = menu.statusLine,
+           !Set(next.blocks.map(\.citation)).isSuperset(of: menu.fragments.keys) {
+            let instructions = next.applicationInstructions
+            guard let span = instructions.range(of: "\n" + line, options: .backwards),
+                  let reduced = next.replacingInstructionPrefix(String(instructions[..<span.upperBound]),
+                    with: String(instructions[..<span.lowerBound]) + "\nDocument pages trimmed. Read by ID to reopen.")
+            else { throw ModelExecutionError.inputLimit }
+            dependencies.document?.statusLine = nil
+            next = reduced
+        }
         try dependencies.fit(next, trace: &trace)
         restrictUpdates()
         input = next
