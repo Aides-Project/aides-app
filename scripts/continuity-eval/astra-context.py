@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Astra-only, synthetic acceptance. The Swift host always runs without network.
+
+See AstraContext.md. No API setup, .env parsing by the shell, service discovery,
+fallback, alternate endpoint, automatic retry or model-response repair. Only
+--live-final passes guarded bytes to the previous fixed Responses transport.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+APP = HERE.parent.parent
+WORKSPACE = APP.parent
+EVIDENCE = WORKSPACE / '.context08-eval/results/code6-astra-27'
+sys.dont_write_bytecode = True
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + '.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+legacy = module("astra-comparison")
+guard = module("astra_context_guard")
+history = module("astra_context_history")
+lists = module("astra_context_lists")
+ledger = module("astra_context_ledger")
+require, digest, save = legacy.require, legacy.digest, legacy.save
+CASES = ("history", "direct", "retry", "joined", "wait", *legacy.CASES)
+TEMPLATES = ("AstraContextProbe", "AstraContextHistory", "AstraContextWait", "AstraContextLists")
+SCRIPTS = ("astra-context.py", "astra-comparison.py", "astra_context_guard.py", "astra_context_lists.py",
+           "astra_context_history.py", "astra_context_ledger.py", "MLXContinuity.swift", "AstraComparison.swift",
+           "component-mirror.mjs")
+MODEL = 'gpt-6.3-astra'
+LIMIT_USD = 5
+WAIT_QUESTION = ("In this isolated simulator, run the exact test command FIXTURE-WAIT-27 once in the default "
+                 "terminal. It finishes in about 31 seconds. I want the result without progress polling. "
+                 "Report its completion code and the marker it prints.")
+
+
+def registration():
+    # Bind the natural questions and the complete fixture code before any
+    # network use. Only the action or final answer comes back from a model.
+    trials = (HERE / 'MLXContinuity.swift').read_text()
+    prompts = []
+    for prefix in ('In Workshop, have one assistant', 'Please assign one assistant to each'):
+        hits = re.findall(r'return "(' + re.escape(prefix) + r'[^"]+)"', trials)
+        require(len(hits) == 1)
+        prompts.extend([hits[0]] * 2)
+    require(WAIT_QUESTION in (HERE / 'AstraContextWait.swift').read_text())
+    return dict(model=MODEL, order=CASES, history=list(history.QUESTIONS.items()),
+                lists=lists.QUESTIONS, wait=WAIT_QUESTION, originals=dict(zip(legacy.CASES, prompts)),
+                store=False, testLimitUSD=LIMIT_USD, setup="8 offline exchanges, no billable preparation",
+                terminal="Isolated 31-second simulation. Never execute model text.")
+
+
+def sources():
+    result = {name + '.swift': (HERE / (name + '.swift')).read_bytes() for name in TEMPLATES}
+    result['AstraComparison.swift'] = legacy.isolated_fixture().encode()
+    return result
+
+
+def files(directory, ignore=()):
+    result = {}
+    for name in ('Package.resolved', 'Package.swift', 'Sources', 'Vendor', 'Helpers', 'Tests'):
+        root = directory / name
+        if name == 'Helpers' and not root.exists():
+            continue
+        require(root.exists())
+        items = sorted(root.rglob('*')) if root.is_dir() else [root]
+        for item in items:
+            key = item.relative_to(directory).as_posix()
+            if key in ignore or item.is_dir():
+                continue
+            require(item.is_file())
+            result[key] = digest(item.read_bytes())
+    return result
+
+
+def signature(d, *, compare):
+    package = d / 'astra'
+    templates = sources()
+    extra = set()
+    for name, expected in templates.items():
+        path = package / 'Tests/AidesServerTests' / name
+        require(not path.is_symlink() and path.read_bytes() == expected)
+        extra.add(path.relative_to(package).as_posix())
+    current = files(package, extra)
+    if compare:
+        require(files(APP) == current)
+    binary = package / '.build/debug/AidesPackageTests.xctest/Contents/MacOS/AidesPackageTests'
+    return dict(fixture={k: digest(v) for k, v in templates.items()},
+                scripts={k: digest((HERE / k).read_bytes()) for k in SCRIPTS},
+                package=digest(json.dumps(current, sort_keys=True).encode()),
+                binary=digest(binary.read_bytes()), mirror=legacy.fingerprint(d / 'mirror'),
+                lock=digest((WORKSPACE / 'with-aides-lock').read_bytes()))
+
+
+def command(d, variant=None):
+    action = ['build', '--build-tests', '-j', '5'] if not variant else [
+        'test', '--skip-build', '--no-parallel', '--filter',
+        'AstraComparison.run' if variant in legacy.CASES else 'AstraContextProbe.run']
+    return [str(WORKSPACE / 'with-aides-lock'), '/usr/bin/sandbox-exec', '-p',
+            '(version 1)(allow default)(deny network*)', '/usr/bin/swift', *action, '--build-system',
+            'native', '--disable-sandbox', '--disable-automatic-resolution', '--skip-update']
+
+
+def environment(d):
+    env = legacy.environment(d)
+    env.update(HOME=str(d / 'astra-home'), CFFIXED_USER_HOME=str(d / 'astra-home'),
+               TMPDIR=str(d / 'astra-tmp') + '/')
+    return env
+
+
+def simulate(variant, stage, data, previous, recent=False):
+    obj = json.loads(data)
+    if variant in legacy.CASES:
+        role, _, blocks, _ = legacy.inspect_request(data, variant)
+        code, raw = legacy.simulate(variant, role, blocks, not previous)
+        require(code == 200)
+        text = json.loads(raw)['output'][0]['content'][0]['text']
+    elif variant == 'history':
+        text = history.simulate(stage, obj, previous, recent=recent)
+    elif variant == 'wait':
+        require(len(previous) <= 1)
+        text = 'The command exited with code 0 and printed SILVER-482.'
+    else:
+        text = lists.simulate(variant, obj, previous)
+    if variant == "wait" and not previous:
+        record = dict(type='function_call', status='completed', id='fc_wait_1', call_id='call_wait_1',
+                      name='terminal_start', arguments=json.dumps(dict(command='FIXTURE-WAIT-27', waitSeconds=42,
+                                                                       waitForExit=True)))
+    else:
+        record = dict(type='message', status='completed', role='assistant',
+                      content=[dict(type='output_text', text=text)])
+    return json.dumps(dict(model=MODEL, status='completed', output=[record],
+                           usage=dict(input_tokens=121, output_tokens=19, total_tokens=140,
+                                      input_tokens_details=dict(cached_tokens=11, cache_write_tokens=0)),
+                           service_tier='default')).encode()
+
+
+def estimate(stats):
+    # Mirror AstraTokenRate.estimate using integer tenths per million.
+    # Missing write TTLs can bound the trial budget, never the host charge.
+    i, o = stats['input'], stats['output']
+    c, w = stats['cached'], stats['cacheWrite']
+    require(all(type(n) is int and n >= 0 for n in (i, o, c, w)))
+    require(c + w <= i and 1 <= i <= 922000 and o <= 128000)
+    require(stats['model'] == MODEL and stats['tier'] == 'default')
+    base, read, short, long, out = (160, 8, 200, 400, 600) if i > 272000 else (80, 4, 100, 200, 400)
+    fixed = (i-c-w)*base + c*read + o*out
+    if not stats['cacheWriteDetails']:
+        return fixed + w*short, fixed + w*long
+    a, b = stats['cacheWrite30m'], stats['cacheWrite12h']
+    require(all(type(n) is int and n >= 0 for n in (a, b)) and a+b == w)
+    total = fixed + a*short + b*long
+    return total, total
+
+
+class Accounting:
+    """External test safeguard only. Never alter model settings or pending calls."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.units = 0
+        self.unknown = False
+
+    @property
+    def usd(self):
+        return self.units / 10000000
+
+    def check(self):
+        with self.lock:
+            require(not self.unknown and self.usd < LIMIT_USD)
+
+    def add(self, stats):
+        with self.lock:
+            low, high = estimate(stats)
+            self.units += high
+            stats['budgetUSD'] = high / 10000000
+            if low == high:
+                stats['estimatedUSD'] = high / 10000000
+            else:
+                stats['estimateRangeUSD'] = [low / 10000000, high / 10000000]
+
+    def stop(self):
+        with self.lock:
+            self.unknown = True
+
+
+def verify_rates():
+    # Compare the independent test ledger to the host's pinned price table.
+    def stats(count, split, *, writes=10):
+        details = dict(cached_tokens=20, cache_write_tokens=writes)
+        if split:
+            details.update(cache_write_tokens_details=dict(ttl_30m_tokens=split[0], ttl_12h_tokens=split[1]))
+        return legacy.metadata(json.dumps(dict(
+            model=MODEL, service_tier='default', usage=dict(input_tokens=count, output_tokens=3,
+                                                            input_tokens_details=details))))
+    require(estimate(stats(272000, (7, 3))) == (21760180, 21760180))
+    require(estimate(stats(272001, (7, 3))) == (43519920, 43519920))
+    require(estimate(stats(30, None, writes=0)) == (2080, 2080))
+    accounting = Accounting()
+    upper = stats(30, None)
+    accounting.add(upper)
+    require(upper['estimateRangeUSD'] == [0.000228, 0.000328] and 'estimatedUSD' not in upper)
+    require(accounting.units == 3280)
+    def rejects(action):
+        try:
+            action()
+        except ValueError:
+            return
+        raise ValueError("Invalid metering accepted")
+    for rejected in (stats(30, (7, 4)), stats(30, (7, None)), stats(29, (7, 3)),
+                     stats(922001, None), dict(stats(30, None), tier='priority'),
+                     dict(stats(30, None), cached=True), dict(stats(30, None), model='unknown')):
+        rejects(lambda: estimate(rejected))
+    accounting.units = LIMIT_USD * 10000000 - 1
+    accounting.check()
+    accounting.add(stats(30, (10, 0)))
+    rejects(accounting.check)
+    unknown = Accounting()
+    unknown.stop()
+    rejects(unknown.check)
+
+
+def accepted_text(raw):
+    return {c['text'] for item in json.loads(raw)['output']
+            if item.get('type') == 'message' and item.get('role') == 'assistant'
+            for c in item.get('content', []) if c.get('type') == 'output_text' and isinstance(c.get('text'), str)}
+
+
+def run(d, trial, destination, budget=None, *, retain=False, recent=False):
+    live = budget is not None
+    require(not live or not (retain or recent))
+    destination.mkdir(mode=0o700)
+    started = time.monotonic_ns()
+    def ms():
+        return (time.monotonic_ns() - started) // 1_000_000
+    seen, lock, history_by_stage = set(), threading.Lock(), {}
+    failures = threading.Event()
+    with tempfile.TemporaryDirectory(dir=d / 'astra-tmp') as directory:
+        root = Path(directory)
+        def transfer(path):
+            stage, code = trial, 0
+            record = dict(call=path.name, live=live, startedMS=ms())
+            sent = False
+            try:
+                data = (path / 'body').read_bytes()
+                if trial == 'history':
+                    stage = (root / 'current-history-stage').read_text()
+                    require(stage in history.QUESTIONS)
+                record.update(stage=stage, requestDigest=digest(data))
+                if retain:
+                    # Offline only, no authentic data or credentials. These
+                    # disposable diagnostic files never enter the results.
+                    debug = d / 'offline-wire' / destination.parent.name / trial
+                    debug.mkdir(mode=0o700, exist_ok=True, parents=True)
+                    (debug / path.name).write_bytes(data)
+                with lock:
+                    prior = history_by_stage.setdefault(stage, [])
+                    record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen))
+                    previous = list(prior)
+                    prior.append(json.loads(data))
+                require(not failures.is_set())
+                if live:
+                    require(not retain and not (path / 'cancelled').exists())
+                    budget.check()
+                    sent = True
+                    code, raw = legacy.post(data, path, destination, ms)
+                else:
+                    raw = simulate(trial, stage, data, previous, recent)
+                    code = 200
+                require(len(raw) <= legacy.LIMIT)
+                record.update(http=code, responseDigest=digest(raw), responseBytes=len(raw))
+                require(code == 200)
+                record.update(legacy.metadata(raw))
+                require(record['model'] == MODEL and record['tier'] in ('standard', 'default'))
+                if live:
+                    budget.add(record)
+                with lock:
+                    seen.update(accepted_text(raw))
+                (path / 'response').write_bytes(raw)
+            except Exception as error:
+                if not live:
+                    import traceback
+                    traceback.print_exc(limit=6)
+                if sent and 'budgetUSD' not in record:
+                    budget.stop()
+                record['error'] = type(error).__name__
+                failures.set()
+                code = 0
+            record.update(finishedMS=ms(), cancelledBeforeReturn=(path / 'cancelled').exists())
+            save(destination / (path.name + '.json'), record)
+            (path / 'tmp').write_text(str(code))
+            (path / 'tmp').replace(path / 'status')
+            print(trial, stage, path.name[:8], record.get('role'), code, record.get('status'),
+                  record.get('error', ''), flush=True)
+            return record
+
+        env = environment(d)
+        env.update(AIDES_ASTRA_TRIAL=str(root), AIDES_ASTRA_CASE=trial)
+        requests = {}
+        with (root / 'log').open('wb') as log, concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            with subprocess.Popen(command(d, trial), cwd=d / 'astra', env=env,
+                                  stdout=log, stderr=subprocess.STDOUT) as proc:
+                while proc.poll() is None:
+                    for body in sorted(root.glob('*/body')):
+                        path = body.parent
+                        require(path.name == str(uuid.UUID(path.name)).upper())
+                        if path not in requests:
+                            requests[path] = pool.submit(transfer, path)
+                    time.sleep(.015)
+        output = root / 'report.json'
+        completed = [r.result() for r in requests.values()]
+        if not live:
+            (destination / 'rehearsal.log').write_bytes((root / 'log').read_bytes())
+        save(destination / 'run.json', dict(case=trial, live=live, exitCode=proc.returncode, elapsedMS=ms(),
+             cancelled=[p.name for p in requests if (p / 'cancelled').exists()], calls=len(requests)))
+        matched = False
+        if output.is_file():
+            value = output.read_bytes()
+            require(all(marker not in value for marker in (
+                b'OPENAI_API_KEY', b'Bearer ', b'PRIVATE KEY-----', b'/Users/', b'offline-subagent-placeholder')))
+            report = json.loads(value)
+            save(destination / 'host.json', report)
+            summary = ledger.verify(trial, report, completed, live=live)
+            save(destination / 'ledger.json', summary)
+            matched = summary['matched']
+            if not live:
+                matched = matched and rehearsal_observed(trial, report)
+        return bool(proc.returncode == 0 and matched and completed and not failures.is_set())
+
+
+def rehearsal_observed(trial, report):
+    # Only deterministic offline controls. A real model may take other routes.
+    if trial == 'history':
+        return bool(report.get('rechecked')) and sum(t['setup'] for t in report['turns']) == 8
+    if trial == 'wait':
+        return all(report.get(k) is True for k in ('singleLongWait', 'singleExitWait', 'wallClock',
+            'ledgerMatches', 'metered', 'simulatedApproval', 'simulatedTerminal'))
+    if trial in legacy.CASES:
+        receipt = report['report']
+        if trial in ('documents', 'reverse'):
+            checks = receipt.get('validation', [])
+            return len(checks) == 2 and all(v.get('outcome') == 'accepted' for v in checks)
+        return len(receipt.get('receipts', [])) == 2
+    return all(report.get(k) is True for k in ('matchedPath', 'clean', 'cloudApproved', 'defaultTools',
+        'otherBindingExcluded', 'exactAnswer', 'bothBodiesInReply'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--scratch', required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--prepare', action='store_true')
+    mode.add_argument('--register', action='store_true')
+    mode.add_argument('--rehearse', action='store_true')
+    mode.add_argument('--live-final', metavar='COMMIT')
+    parser.add_argument('--offline-case', choices=CASES)
+    parser.add_argument('--offline-recent', action='store_true')
+    parser.add_argument('--keep-synthetic-wire', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(args.rehearse or not (args.keep_synthetic_wire or args.offline_case))
+    require(not args.offline_recent or args.offline_case == 'history')
+    d = args.scratch.resolve(strict=True)
+    require(d.parent == Path('/private/tmp') and re.fullmatch(r'aides-c6-context27\.[a-zA-Z0-9]+', d.name))
+    for path in (d, d / 'astra', d / 'astra-home', d / 'astra-tmp', d / 'mirror'):
+        require(path.resolve() == path and path.is_dir() and path.stat().st_uid == os.getuid())
+    require(not (d.stat().st_mode & 0o077 or (d / 'astra/.git').exists()))
+    if args.prepare:
+        folder = d / 'astra/Tests/AidesServerTests'
+        require(folder.resolve() == folder)
+        for name, expected in sources().items():
+            target = folder / name
+            require(not target.is_symlink() and not (APP / 'Tests/AidesServerTests' / name).exists())
+            if not target.exists() or target.read_bytes() != expected:
+                target.write_bytes(expected)
+        subprocess.run(command(d), env=environment(d), cwd=d / 'astra', check=True)
+        return
+    plan = registration()
+    if args.register:
+        EVIDENCE.mkdir(mode=0o700)
+        save(EVIDENCE / 'questions.json', plan)
+        return
+    require(json.loads((EVIDENCE / 'questions.json').read_bytes()) == json.loads(json.dumps(plan)))
+    guard.self_test()
+    verify_rates()
+    if args.rehearse:
+        folder = Path(tempfile.mkdtemp(dir=d, prefix='rehearse-'))
+        print(folder, flush=True)
+        manifest = signature(d, compare=False)
+        cases = [args.offline_case] if args.offline_case else CASES
+        outcomes = [run(d, name, folder / name, retain=args.keep_synthetic_wire,
+                        recent=args.offline_recent) for name in cases]
+        if all(outcomes) and len(cases) == len(CASES):
+            require(signature(d, compare=False) == manifest)
+            save(folder / 'verified.json', manifest)
+        require(all(outcomes))
+        return
+    # Only the named, fully rehearsed commit is eligible. Each case owns
+    # its first attempt directory. Unknown transport and usage stop spending.
+    legacy.clean_revision(args.live_final)
+    manifest = signature(d, compare=True)
+    require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/verified.json')))
+    folder = EVIDENCE / 'first'
+    folder.mkdir(mode=0o700)
+    save(folder / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest, questions=plan,
+                                        limitUSD=LIMIT_USD))
+    budget = Accounting()
+    for name in CASES:
+        budget.check()
+        legacy.clean_revision(args.live_final)
+        require(signature(d, compare=True) == manifest)
+        ok = run(d, name, folder / name, budget)
+        print("Verified transmission" if ok else "Review the saved trial", name,
+              "Budgeted USD", round(budget.usd, 7), "unsettled" if budget.unknown else "", flush=True)
+
+
+if __name__ == '__main__':
+    main()

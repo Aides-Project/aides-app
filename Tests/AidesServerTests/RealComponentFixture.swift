@@ -74,7 +74,8 @@ struct RealComponentFixture {
             return bytes
         }
         let host = try Host(environment:["AIDES_DATA_DIR":root.appending(path:"workspace").path,
-                                         "AIDES_MODEL_CACHE_DIR":root.appending(path:"models").path])
+                                         "AIDES_MODEL_CACHE_DIR":root.appending(path:"models").path],
+                            deviceDescription: syntheticResponses ? .init(family: .mini) : .current)
         let service: AidesService
         if syntheticResponses {
             guard !syntheticSubscription else { throw SubagentAPI.Failure.invalidFixture }

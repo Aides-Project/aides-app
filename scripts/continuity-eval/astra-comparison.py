@@ -68,6 +68,8 @@ def isolated_fixture():
     # tell the observer that the local subset or map grammar was authorized.
     audit = once(audit, 'checkEach: eachOffered)', 'checkEach: false, apiCheckEach: eachOffered)')
     audit = once(audit, 'ModelGateway.$observeLocal', 'ModelGateway.$observeAPI')
+    audit = once(audit, 'let outputLimit: Int\n', 'let outputLimit: Int?\n')
+    audit = once(audit, '_ maxTokens: Int,', '_ maxTokens: Int?,')
     start = audit.index('try await MLXRuntime.$observePrefill')
     end = audit.index('\n                                }', audit.index('try await run()', start))
     audit = audit[:start] + 'try await run()' + audit[end + len('\n                                }'):]
@@ -85,9 +87,10 @@ def isolated_fixture():
 
 def inspect_request(body, case):
     obj = json.loads(body)
-    require(set(obj) == {'model', 'store', 'input', 'max_output_tokens', 'instructions'})
+    require(set(obj) - {'max_output_tokens'} == {'model', 'store', 'input', 'instructions'})
     require(obj['model'] == MODEL and obj['store'] is False and len(obj['input']) == 1)
-    require(type(obj['max_output_tokens']) is int and 1 <= obj['max_output_tokens'] <= 131072)
+    if 'max_output_tokens' in obj:
+        require(type(obj['max_output_tokens']) is int and 16 <= obj['max_output_tokens'] <= 131072)
     message, rules = obj['input'][0], obj['instructions']
     require(set(message) == {'role', 'content'} and message['role'] == 'user')
     content = message['content']
@@ -111,7 +114,7 @@ def inspect_request(body, case):
     originals = [n for n, marker in enumerate(('Birch31', 'Juniper59'), 1) if marker in text]
     if role == 'worker':
         require(len(originals) == 1)
-    return role, obj['max_output_tokens'], blocks, originals
+    return role, obj.get('max_output_tokens'), blocks, originals
 
 
 def simulate(case, role, blocks, first, control=None):
@@ -159,15 +162,20 @@ def metadata(raw):
     status = value.get('status')
     tier = value.get('service_tier')
     def number(data, name):
-        n = (data or {}).get(name)
+        n = data.get(name) if isinstance(data, dict) else None
         return n if type(n) is int and n >= 0 else None
+    details = usage.get('input_tokens_details')
+    writes = details.get('cache_write_tokens_details') if isinstance(details, dict) else None
     return dict(model=model if isinstance(model, str) and re.fullmatch(r'gpt-[a-zA-Z0-9._-]{1,80}', model) else None,
                 status=status if status in ('completed', 'incomplete', 'failed', 'cancelled', 'queued', 'in_progress') else None,
                 tier=tier if tier in ('auto', 'default', 'standard', 'flex', 'priority', 'fast') else None,
                 incomplete=reason if reason in ('max_output_tokens', 'content_filter') else None,
                 input=number(usage, 'input_tokens'), output=number(usage, 'output_tokens'),
-                cached=number(usage.get('input_tokens_details'), 'cached_tokens'),
-                cacheWrite=number(usage.get('input_tokens_details'), 'cache_write_tokens'),
+                cached=number(details, 'cached_tokens'),
+                cacheWrite=number(details, 'cache_write_tokens'),
+                cacheWriteDetails=writes is not None,
+                cacheWrite30m=number(writes, 'ttl_30m_tokens'),
+                cacheWrite12h=number(writes, 'ttl_12h_tokens'),
                 reasoning=number(usage.get('output_tokens_details'), 'reasoning_tokens'),
                 total=number(usage, 'total_tokens'))
 

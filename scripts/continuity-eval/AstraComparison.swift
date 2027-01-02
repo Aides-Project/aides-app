@@ -27,7 +27,8 @@ struct AstraComparison {
     }
     struct Budget: Encodable {
         let id: UUID
-        let inputLimit, outputLimit: Int
+        let inputLimit: Int
+        let outputLimit: Int?
         let reserved: Int?
         let dispatchedAt, receivedAt: Date?
     }

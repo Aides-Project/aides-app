@@ -1,0 +1,115 @@
+"""Reconcile the synthetic host and Responses ledgers without retaining content."""
+from __future__ import annotations
+
+import re
+
+
+def verify(trial: str, report: dict, transfers: list[dict], *, live: bool) -> dict:
+    """Compare by call UUID, never by completion order or by provider text."""
+    model = 'gpt-6.3-astra'
+    errors, gaps, failures = [], [], []
+    counts = dict(calls=0, frames=0, transfers=len(transfers), setupTurns=0,
+                  setupCalls=0, metered=0, digests=0, cacheChecks=0)
+
+    def check(ok, field, issues=errors):
+        if not ok:
+            issues.append(field)
+        return ok
+
+    def index(rows, key, label):
+        result = {}
+        for n, row in enumerate(rows):
+            uid = row.get(key) if isinstance(row, dict) else None
+            if check(isinstance(uid, str) and re.fullmatch(
+                    r'[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}', uid),
+                    f'{label}[{n}].id') and check(uid not in result, f'{label}[{n}].duplicate'):
+                result[uid] = row
+        return result
+
+    def count(value):
+        return type(value) is int and value >= 0
+
+    pending = index(transfers, 'call', 'transfer')
+    seen = set()
+    summary = report.get('report', report)
+    check(summary.get('variant') == trial, 'variant')
+    if 'boundary' in report:
+        check(report['boundary'].get('provider') == model, 'boundary.provider')
+    turns = report.get('turns', []) if trial == 'history' else [summary]
+    if trial == 'history':
+        stages = ['short', *(f'entry-{i}' for i in range(1, 9)), 'autonomous',
+                  'compress', 'follow-up', 'restore']
+        check([t.get('stage') for t in turns] == stages, 'history.stages', gaps)
+
+    for n, turn in enumerate(turns):
+        tag = f'turn[{n}]'
+        stage = turn.get('stage', trial)
+        check(turn.get('model') == model, tag + '.model')
+        check(turn.get('status') == 'completed', tag + '.status', failures)
+        rows = turn.get('calls', [])
+        if trial == 'history':
+            setup = turn.get('setup')
+            check(setup is (1 <= n <= 8), tag + '.setup')
+            if setup is True:
+                counts['setupTurns'] += 1
+                counts['setupCalls'] += len(rows)
+                continue
+        # The original four cases have parsed audit records, not wire digests.
+        audit = trial in ('ordinary', 'values', 'documents', 'reverse')
+        records = turn.get('audit' if audit else 'frames', [])
+        counts['calls'] += len(rows)
+        counts['frames'] += len(records)
+        calls = index(rows, 'id', tag + '.calls')
+        frames = index(records, 'id', tag + '.frames')
+        check(calls, tag + '.calls', gaps)
+        check(frames.keys() <= calls.keys(), tag + '.extraFrame')
+        for i, (uid, call) in enumerate(calls.items()):
+            ref = f'{tag}.calls[{i}].'
+            check(uid not in seen, ref + 'duplicate')
+            seen.add(uid)
+            check(call.get('received', call.get('receivedAt') is not None) is True,
+                  ref + 'received', failures)
+            frame, wire = frames.get(uid), pending.pop(uid, None)
+            check(frame is not None, ref + 'frame', gaps)
+            if not check(wire is not None, ref + 'transfer', gaps):
+                continue
+            check(wire.get('stage') == stage, ref + 'stage')
+            check(wire.get('live') is live, ref + 'live')
+            check(wire.get('model') == model, ref + 'model')
+            check(wire.get('http') == 200 and wire.get('status') == 'completed'
+                  and wire.get('cancelledBeforeReturn') is False and 'error' not in wire,
+                  ref + 'response', failures)
+            meter = wire.get('meter')
+            if check(isinstance(meter, list) and len(meter) == 1 and isinstance(meter[0], str)
+                     and meter[0].strip(), ref + 'meter', gaps):
+                counts['metered'] += 1
+            a, b = wire.get('bytes'), wire.get('responseBytes')
+            check(count(a) and count(b) and a and b and call.get('networkBytes') == a + b,
+                  ref + 'networkBytes')
+            for key in ('input', 'output'):
+                check(count(wire.get(key)) and count(call.get(key)) and wire[key] == call[key], ref + key)
+            if 'usage' in call:
+                usage = call['usage']
+                if check(isinstance(usage, dict), ref + 'usage', gaps):
+                    for key, other in (('cacheRead', 'cached'), ('cacheWrite', 'cacheWrite')):
+                        if check(count(usage.get(key)) and count(wire.get(other))
+                                 and usage[key] == wire[other], ref + key):
+                            counts['cacheChecks'] += 1
+            if frame is None:
+                continue
+            if audit:
+                check(frame.get('stop') == 'returned', ref + 'stop', failures)
+            if not audit or 'bodyDigest' in frame:
+                digest = wire.get('requestDigest')
+                if check(isinstance(digest, str) and re.fullmatch('[0-9a-f]{64}', digest)
+                         and frame.get('bodyDigest') == digest, ref + 'bodyDigest'):
+                    counts['digests'] += 1
+            if not audit or 'meter' in frame:
+                check(frame.get('meter') == meter, ref + 'frameMeter')
+            for field, value in (('requestBytes', a), ('bodyBytes', a), ('responseBytes', b)):
+                if field in frame:
+                    check(frame[field] == value, ref + field)
+    check(not pending, 'extraTransfer')
+    check(counts['calls'] > 0, 'calls', gaps)
+    return dict(matched=not (errors or gaps or failures), errors=errors, gaps=gaps,
+                failures=failures, **counts)

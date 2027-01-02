@@ -96,6 +96,53 @@ struct OfflineMLXContinuityProbe {
         let matchingRows: [[Int]]
         let fields: [String]
         let markers: [String]
+        let countOnly: Int?
+        let composeStep, composePage: Int?
+
+        // rows counts projected cells only. An intermediate join reports a
+        // page count without any cells. Never turn this into a no-match page
+        // or recover the private join keys from the synthetic data set.
+        struct Projection {
+            let items: [CJ]
+            let total: Int
+            let partial: Bool
+            let offset, countOnly, step, page: Int?
+
+            init(_ bytes: Data, _ details: CJ, revision: Int) throws {
+                guard let total = details["total"]?.intValue, total >= 0,
+                      details["revision"]?.intValue == revision,
+                      let partial = details["partial"]?.boolValue else { throw Flagship.Failure.receipt }
+                self.total = total
+                self.partial = partial
+                step = details["step"]?.intValue
+                page = details["page"]?.intValue
+                if details["intermediate"] != nil {
+                    guard let intermediate = details["intermediate"]?.boolValue,
+                          intermediate == (details["items"] == nil), details["applied"] == nil,
+                          (step ?? 0) > 0, (page ?? 0) > 0,
+                          let offset = details["offset"]?.intValue, offset >= 0,
+                          let count = details["count"]?.intValue, count >= 0,
+                          count <= max(0, total - offset) else { throw Flagship.Failure.receipt }
+                    self.offset = offset
+                } else {
+                    guard details["step"] == nil, details["page"] == nil else { throw Flagship.Failure.receipt }
+                    offset = details["applied"]?["offset"]?.intValue
+                }
+                if details["items"] != nil {
+                    items = try AppJSON.decoder().decode(RealComponentFixture.Page.self, from: bytes).items
+                    countOnly = nil
+                } else {
+                    let allowed: Set<String> = step == nil
+                        ? ["count", "total", "partial", "revision", "applied"]
+                        : ["count", "total", "partial", "revision", "step", "page", "offset", "intermediate", "blocked"]
+                    guard let fields = details.objectValue, Set(fields.keys).isSubset(of: allowed),
+                          let count = details["count"]?.intValue, count >= 0, count <= total,
+                          partial || count == total else { throw Flagship.Failure.receipt }
+                    countOnly = count
+                    items = []
+                }
+            }
+        }
     }
     struct Frame: Encodable {
         let role: String
@@ -290,6 +337,9 @@ struct OfflineMLXContinuityProbe {
     }
 
     struct Audit: Sendable {
+        // Diagnostic validation must follow the admitted ticket. A worker
+        // returning a long quote does not itself select the newer contract.
+        var continuingTeam = false
         // This is a projection of the host's update, not evidence of dispatch.
         // A cancelled assignment can exist with no model call whatsoever.
         struct Job: Encodable, Sendable {
@@ -746,8 +796,8 @@ struct OfflineMLXContinuityProbe {
             }
             let json = Data(text.utf8)
             let object = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
-            let parsed = try? SubagentProtocol.object(text)
-            frames[n].strict = parsed != nil ? "object" : Self.failure(json)
+            let parsed = try? SubagentProtocol.object(text, byteLimit: continuingTeam ? nil : 4096)
+            frames[n].strict = parsed != nil ? "object" : Self.failure(json, continuing: continuingTeam)
             if role != "worker" {
                 frames[n].actionEnvelope = Envelope(text, parsed: parsed)
             }
@@ -782,7 +832,7 @@ struct OfflineMLXContinuityProbe {
             } else if role == "coordinator" {
                 let display = rules.contains(#"{"action":"display"}"#)
                 frames[n].coordinatorDisplayOffered = display
-                if let step = try? SubagentProtocol.instruction(text, local: true, continuing: true,
+                if let step = try? SubagentProtocol.instruction(text, local: true, continuing: continuingTeam,
                                                                documentDisplay: display) {
                     switch step {
                     case .display: frames[n].coordinator = "display"
@@ -799,10 +849,11 @@ struct OfflineMLXContinuityProbe {
                 // validation. Never treat the title, goal or question as a quote.
                 frames[n].reportEnvelope = Envelope(text, parsed: parsed)
                 let sources = input.blocks.filter { $0.kind == .reference }.map { ($0.citation, $0.text) }
-                let result = try? SubagentProtocol.report(text, sources: sources, local: true)
+                let result = try? SubagentProtocol.report(text, sources: sources, local: true,
+                                                          continuing: continuingTeam)
                 reports[id] = result
                 let quotes = parsed?["quotes"]?.arrayValue
-                frames[n].quoteChecks = Self.quotes(quotes, in: sources.map(\.1))
+                frames[n].quoteChecks = Self.quotes(quotes, in: sources.map(\.1), continuing: continuingTeam)
                 if let report = parsed?["report"]?.stringValue {
                     frames[n].reportMarkers = markers(report)
                 }
@@ -810,15 +861,15 @@ struct OfflineMLXContinuityProbe {
                 if let fields = parsed, result == nil {
                     if fields.count != 2 || fields["report"] == nil || fields["quotes"] == nil {
                         frames[n].reportCheck = "keys"
-                    } else if !(1...3).contains(quotes?.count ?? 0) {
+                    } else if quotes?.isEmpty != false || (!continuingTeam && (quotes?.count ?? 0) > 3) {
                         frames[n].reportCheck = "quoteArrayOrCount"
                     } else if fields["report"]?.stringValue == nil { frames[n].reportCheck = "reportType" }
                 }
             }
         }
 
-        static func failure(_ data: Data) -> String {
-            if data.count > 4096 { return "objectBytes" }
+        static func failure(_ data: Data, continuing: Bool) -> String {
+            if !continuing && data.count > 4096 { return "objectBytes" }
             do {
                 _ = try ComponentJSONDocument.decode(data, path: "agent", maxDepth: 6)
                 return "notObject"
@@ -828,12 +879,12 @@ struct OfflineMLXContinuityProbe {
             }
         }
 
-        static func quotes(_ values: [CJ]?, in texts: [String]) -> [String]? {
+        static func quotes(_ values: [CJ]?, in texts: [String], continuing: Bool) -> [String]? {
             var seen = Set<String>()
-            return values?.prefix(4).map { value -> String in
+            return values?.map { value -> String in
                 guard let quote = value.stringValue else { return "notString" }
                 guard !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "empty" }
-                guard quote.utf8.count <= 480 else { return "tooLong" }
+                guard continuing || quote.utf8.count <= 480 else { return "tooLong" }
                 guard seen.insert(quote).inserted else { return "duplicate" }
                 let bytes = Data(quote.utf8)
                 let summary = "\(bytes.count)B \(markers(quote))"
@@ -1556,6 +1607,7 @@ struct OfflineMLXContinuityProbe {
             let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
                                        localModels: library, client: client)
             let audit = Capture()
+            audit.data.withLock { $0.continuingTeam = pin.continuingTeam }
             var monitoring = f.registry
             monitoring.onOperation = { op in
                 guard op.scope.run == task && op.scope.device == sender && op.scope.attempt == pin.attemptID else { return }
@@ -1644,10 +1696,11 @@ struct OfflineMLXContinuityProbe {
                 let preview = try #require(row["preview"]?.stringValue)
                 try #require(row["resultDigest"] == .string(LocalImport.digest(Data(preview.utf8))))
                 try #require(row["status"] == .string("excerpt"))
-                let page = try AppJSON.decoder().decode(RealComponentFixture.Page.self, from: Data(preview.utf8))
-                let details = try AppJSON.decoder().decode(CJ.self, from: Data(preview.utf8))
+                let bytes = Data(preview.utf8)
+                let details = try ComponentJSONDocument.decode(bytes, path: "receipt")
                 let source = try #require(sources.first { $0.connector == id && $0.package == table })
                 let dataset = try #require(initial.components.datasets[source.dataset])
+                let page = try Receipt.Projection(bytes, details, revision: dataset.revision)
                 if pin.basis?.defaultTools == true {
                     try #require(row["previewDataset"]?.uuid == source.dataset &&
                                  row["previewRevision"]?.intValue == dataset.revision)
@@ -1679,10 +1732,11 @@ struct OfflineMLXContinuityProbe {
                 let positions = call.flatMap { captured.proposals[$0] }?.filter { $0.value == key }.keys.sorted() ?? []
                 return Receipt(id: receipt, callID: call, requestPositions: positions, replyCalls: replies, trace: trace,
                     table: table.rawValue, rows: page.items.count, total: page.total,
-                    partial: page.partial, offset: details["applied"]?["offset"]?.intValue,
+                    partial: page.partial, offset: page.offset,
                     titleEquals: title.flatMap { table.titles.contains($0) ? $0 : "other" },
                     limit: details["applied"]?["limit"]?.intValue, expectedCell: exact,
-                    matchingRows: matches, fields: fields.sorted(), markers: Self.markers(preview))
+                    matchingRows: matches, fields: fields.sorted(), markers: Self.markers(preview),
+                    countOnly: page.countOnly, composeStep: page.step, composePage: page.page)
             }
             for source in sources {
                 let original = try #require(initial.components.datasets[source.dataset])
