@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 
-def verify(trial: str, report: dict, transfers: list[dict], *, live: bool) -> dict:
+def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_only: bool = False) -> dict:
     """Compare by call UUID, never by completion order or by provider text."""
     model = 'gpt-6.3-astra'
     errors, gaps, failures = [], [], []
@@ -39,6 +39,8 @@ def verify(trial: str, report: dict, transfers: list[dict], *, live: bool) -> di
     if trial == 'history':
         stages = ['short', *(f'entry-{i}' for i in range(1, 9)), 'autonomous',
                   'compress', 'follow-up', 'restore']
+        if long_only:
+            stages = stages[1:]
         check([t.get('stage') for t in turns] == stages, 'history.stages', gaps)
 
     for n, turn in enumerate(turns):
@@ -49,7 +51,7 @@ def verify(trial: str, report: dict, transfers: list[dict], *, live: bool) -> di
         rows = turn.get('calls', [])
         if trial == 'history':
             setup = turn.get('setup')
-            check(setup is (1 <= n <= 8), tag + '.setup')
+            check(setup is (n < 8 if long_only else 1 <= n <= 8), tag + '.setup')
             if setup is True:
                 counts['setupTurns'] += 1
                 counts['setupCalls'] += len(rows)

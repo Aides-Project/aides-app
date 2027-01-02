@@ -48,6 +48,10 @@ SCRIPTS = ("astra-context.py", "astra-comparison.py", "astra_context_guard.py", 
            "component-mirror.mjs")
 MODEL = 'gpt-6.3-astra'
 LIMIT_USD = 5
+# An operator-stopped first run. Verification includes all receipts, the
+# unsent cancellation and the two completed list cases. Never append to it.
+FIRST_EVIDENCE = 'ca2026e69b07580b006ec66e4eb2d415ecdc738ad9ddf0edcad52587c0ee0343'
+FIRST_COMMIT = 'bc129ad814af31793fb6e37e45404a0f1df909d4'
 WAIT_QUESTION = ("In this isolated simulator, run the exact test command FIXTURE-WAIT-27 once in the default "
                  "terminal. It finishes in about 31 seconds. I want the result without progress polling. "
                  "Report its completion code and the marker it prints.")
@@ -253,13 +257,34 @@ def verify_rates():
     rejects(unknown.check)
 
 
+def carry_forward(first):
+    """Reconcile the pinned 46 completed contacts before starting the remaining cases."""
+    require(legacy.fingerprint(first) == FIRST_EVIDENCE)
+    manifest = json.loads((first / 'manifest.json').read_bytes())
+    require(manifest['commit'] == FIRST_COMMIT and manifest['model'] == MODEL)
+    require(manifest['questions'] == json.loads(json.dumps(registration())))
+    cost = 0
+    attempts = list(first.rglob('*.attempt'))
+    require(len(attempts) == 46)
+    for attempted in attempts:
+        receipt = json.loads(attempted.with_suffix('.json').read_bytes())
+        require(receipt['live'] is True and receipt['call'] == attempted.stem and receipt['http'] == 200
+                and receipt['status'] == 'completed' and receipt['cancelledBeforeReturn'] is False
+                and json.loads(attempted.read_bytes())['requestDigest'] == receipt['requestDigest'])
+        low, high = estimate(receipt)
+        require(low == high and high / 10000000 == receipt['budgetUSD'])
+        cost += high
+    require(cost == 11_972_020)
+    return cost
+
+
 def accepted_text(raw):
     return {c['text'] for item in json.loads(raw)['output']
             if item.get('type') == 'message' and item.get('role') == 'assistant'
             for c in item.get('content', []) if c.get('type') == 'output_text' and isinstance(c.get('text'), str)}
 
 
-def run(d, trial, destination, budget=None, *, retain=False, recent=False):
+def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_only=False):
     live = budget is not None
     require(not live or not (retain or recent))
     destination.mkdir(mode=0o700)
@@ -279,6 +304,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
                 if trial == 'history':
                     stage = (root / 'current-history-stage').read_text()
                     require(stage in history.QUESTIONS)
+                    require(not long_only or stage != 'short')
                 record.update(stage=stage, requestDigest=digest(data))
                 if retain:
                     # Offline only, no authentic data or credentials. These
@@ -294,7 +320,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
                         turns = json.loads((root / 'report.json').read_bytes())['turns']
                     try:
                         record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen,
-                                                    history_turns=turns, prior_requests=prior))
+                                                    history_turns=turns, prior_requests=prior, long_only=long_only))
                     except ValueError as refusal:
                         if re.fullmatch('[a-z-]{1,40}', str(refusal)):
                             record['guard'] = str(refusal)
@@ -303,10 +329,20 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
                     prior.append(json.loads(data))
                 require(not failures.is_set())
                 if live:
-                    require(not retain and not (path / 'cancelled').exists())
-                    budget.check()
-                    sent = True
-                    code, raw = legacy.post(data, path, destination, ms)
+                    def preflight():
+                        require(not retain and not failures.is_set() and not (path / 'cancelled').exists())
+                        if (destination.parent / 'PAUSE').exists():
+                            record['operatorStop'] = True
+                            raise ValueError("Trial paused")
+                        budget.check()
+
+                    def before_attempt():
+                        nonlocal sent
+                        preflight()  # A pause or another receipt may have arrived during connect.
+                        sent = True
+
+                    preflight()
+                    code, raw = legacy.post(data, path, destination, ms, before_attempt=before_attempt)
                 else:
                     raw = simulate(trial, stage, data, previous, recent)
                     code = 200
@@ -339,6 +375,8 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
 
         env = environment(d)
         env.update(AIDES_ASTRA_TRIAL=str(root), AIDES_ASTRA_CASE=trial)
+        if trial == 'history' and long_only:
+            env['AIDES_ASTRA_LONG_ONLY'] = '1'
         requests = {}
         with (root / 'log').open('wb') as log, concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             with subprocess.Popen(command(d, trial), cwd=d / 'astra', env=env,
@@ -363,7 +401,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
                 b'OPENAI_API_KEY', b'Bearer ', b'PRIVATE KEY-----', b'/Users/', b'offline-subagent-placeholder')))
             report = json.loads(value)
             save(destination / 'host.json', report)
-            summary = ledger.verify(trial, report, completed, live=live)
+            summary = ledger.verify(trial, report, completed, live=live, long_only=long_only)
             save(destination / 'ledger.json', summary)
             matched = summary['matched']
             if not live:
@@ -396,6 +434,7 @@ def main():
     mode.add_argument('--register', action='store_true')
     mode.add_argument('--rehearse', action='store_true')
     mode.add_argument('--live-final', metavar='COMMIT')
+    parser.add_argument('--remaining', action='store_true', help='resume only the uncompleted cases on the fixed release')
     parser.add_argument('--offline-case', choices=CASES)
     parser.add_argument('--offline-recent', action='store_true')
     parser.add_argument('--keep-synthetic-wire', action='store_true')
@@ -403,6 +442,7 @@ def main():
     os.umask(0o077)
     require(args.rehearse or not (args.keep_synthetic_wire or args.offline_case))
     require(not args.offline_recent or args.offline_case == 'history')
+    require(not args.remaining or args.live_final or args.rehearse)
     d = args.scratch.resolve(strict=True)
     require(d.parent == Path('/private/tmp') and re.fullmatch(r'aides-c6-context27\.[a-zA-Z0-9]+', d.name))
     for path in (d, d / 'astra', d / 'astra-home', d / 'astra-tmp', d / 'mirror'):
@@ -426,35 +466,47 @@ def main():
     require(json.loads((EVIDENCE / 'questions.json').read_bytes()) == json.loads(json.dumps(plan)))
     guard.self_test()
     verify_rates()
+    initial = carry_forward(EVIDENCE / 'first') if args.remaining else 0
+    proof = 'verified-remaining.json' if args.remaining else 'verified.json'
     if args.rehearse:
         folder = Path(tempfile.mkdtemp(dir=d, prefix='rehearse-'))
         print(folder, flush=True)
         manifest = signature(d, compare=False)
         cases = [args.offline_case] if args.offline_case else CASES
         outcomes = [run(d, name, folder / name, retain=args.keep_synthetic_wire,
-                        recent=args.offline_recent) for name in cases]
+                        recent=args.offline_recent, long_only=args.remaining) for name in cases]
         if all(outcomes) and len(cases) == len(CASES):
             require(signature(d, compare=False) == manifest)
-            save(folder / 'verified.json', manifest)
+            save(folder / proof, manifest)
         require(all(outcomes))
         return
     # Only the named, fully rehearsed commit is eligible. Each case owns
     # its first attempt directory. Unknown transport and usage stop spending.
     legacy.clean_revision(args.live_final)
     manifest = signature(d, compare=True)
-    require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/verified.json')))
-    folder = EVIDENCE / 'first'
+    require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/' + proof)))
+    cases = CASES
+    if args.remaining:
+        require(args.live_final != FIRST_COMMIT)
+        cases = tuple(name for name in cases if name not in ('direct', 'retry'))
+    folder = EVIDENCE / ('continuation' if args.remaining else 'first')
     folder.mkdir(mode=0o700)
     save(folder / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest, questions=plan,
-                                        limitUSD=LIMIT_USD))
+                                        limitUSD=LIMIT_USD, cases=cases, omitShort=args.remaining,
+                                        priorDigest=FIRST_EVIDENCE if args.remaining else None,
+                                        reservedUSD=initial / 10000000))
     budget = Accounting()
-    for name in CASES:
+    budget.units = initial
+    for name in cases:
+        require(not (folder / 'PAUSE').exists())
         budget.check()
         legacy.clean_revision(args.live_final)
         require(signature(d, compare=True) == manifest)
-        ok = run(d, name, folder / name, budget)
+        ok = run(d, name, folder / name, budget, long_only=args.remaining)
         print("Verified transmission" if ok else "Review the saved trial", name,
               "Budgeted USD", round(budget.usd, 7), "unsettled" if budget.unknown else "", flush=True)
+        if not ok or budget.unknown:
+            raise SystemExit('Trial paused for reconciliation')
 
 
 if __name__ == '__main__':

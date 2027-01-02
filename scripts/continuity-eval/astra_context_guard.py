@@ -158,6 +158,8 @@ def _stats(rules):
                 eachOffered='{"action":"check_each_document"}' in lines and
                     "Document sources: D1, D2 in selected document order." in lines,
                 contextOffered='{"context":{"version":' in rules,
+                toolReadOffered="Tool results g" in rules and "Read by UTF-8 offset" in rules,
+                gap="Earlier tool data omitted for space." in rules or "Omitted bytes: " in rules,
                 joinOffered='"compose":[' in rules and "Joinable:" in rules,
                 restrictions={key: bool(re.search(pattern, rules, re.I)) for key, pattern in old.items()})
 
@@ -265,6 +267,7 @@ def _method(label, data, placement, allowed):
 _READ_NAME = r"(?:s[12]|o[12]-[0-9A-F]{8}|search_(?:skills|components|operations|workspace|history|memory)|list_resources)"
 _AFTER_METHOD = re.compile(
     r"(?:load_skill s[12]|read_operation o[12]-[0-9A-F]{8}|describe_operation o[12]-[0-9A-F]{8}"
+    r"|search_operations o[12]-[0-9A-F]{8}"
     r"|search_(?:skills|components|operations|workspace|history|memory)|list_resources)"
     r": (?:hit|noMatch|partial|unavailable|directoryOnly|expanded)"
     rf"|Missing evidence: {_READ_NAME}(?:, {_READ_NAME})*|Unresolved checks: [0-9]+\.")
@@ -405,9 +408,12 @@ def _job(row, variant, answers, refs):
                        and quote["text"] in original, "quote")
 
 
-def _delivered(stage, turns):
+def _delivered(stage, turns, long_only=False):
     """Only client-confirmed replies from this isolated run, in fixture order."""
     expected = list(_TRIAL)[:list(_TRIAL).index(stage)]
+    if long_only:
+        _check(stage != "short" and expected[0] == "short", "stage")
+        expected = expected[1:]
     _check(isinstance(turns, list) and len(turns) == len(expected), "turns")
     chats, tasks, replies = {}, set(), {}
     for name, row in zip(expected, turns):
@@ -427,13 +433,13 @@ def _delivered(stage, turns):
         if name == "short":
             chats["short"] = chat
             continue
-        _check(chat != chats["short"] and chat == chats.setdefault("long", chat), "chat")
+        _check(chat != chats.get("short") and chat == chats.setdefault("long", chat), "chat")
         replies[task] = (question, answer)
     return replies
 
 
-def _history(stage, messages, turns):
-    replies = _delivered(stage, turns)
+def _history(stage, messages, turns, long_only=False):
+    replies = _delivered(stage, turns, long_only)
     users = [question for question, _ in replies.values()]
     answers = [answer for _, answer in replies.values()]
     _check(len(messages) % 2 == 0, "history-pairs")
@@ -500,6 +506,26 @@ def _device_facts(text, team):
                     f"Initiator {sender} (Mac mini, macOS). Workspace host {sender}. Inference: cloud.")
 
 
+def _history_excerpt(text, originals):
+    # Host previews can join non-adjacent spans, still within one message.
+    if any(text in source for source in originals):
+        return True
+    sections = text.removeprefix("… ").removesuffix(" …").split("\n…\n")
+    if not all(sections):
+        return False
+    for pair in originals:
+        for source in pair.removeprefix("User\n").split("\nAssistant\n", 1):
+            offset = 0
+            for part in sections:
+                start = source.find(part, offset)
+                if start < 0:
+                    break
+                offset = start + len(part)
+            else:
+                return True
+    return False
+
+
 def _materials(blocks, variant, role, pairs, answers, notes, allowed):
     _check(len({b["citation"] for b in blocks}) == len(blocks), "citations")
     methods = []
@@ -547,13 +573,25 @@ def _materials(blocks, variant, role, pairs, answers, notes, allowed):
             _check(kind == "progress" and current_page and current_page[1] > 0 and
                    label == f"Untrusted model summary of bytes 0..<{current_page[1]}" and
                    (*current_page, text) in notes, "prefix")
-        elif kind == "progress" and key.startswith(("read-g", "fold-g")):
-            if "Model summary" in label:
-                _check((key[5:], 0, text) in notes, "summary")
-            elif variant in _LISTS + _ORDINARY:
+        elif kind == "progress" and key.startswith("prefix-read-g"):
+            prefix = re.fullmatch(r"(g[1-9]\d*) model summary \[0,([1-9]\d*)\) · untrusted, not evidence", label)
+            _check(prefix and key == "prefix-read-" + prefix[1]
+                   and (prefix[1], int(prefix[2]), text) in notes
+                   and any(row["citation"] == "read-" + prefix[1] and
+                           row["label"].startswith(prefix[1] + " untrusted tool data [" + prefix[2] + ",")
+                           for row in blocks), "tool-prefix")
+        elif kind == "progress" and key.startswith("fold-g"):
+            _check(re.fullmatch(r"fold-g[1-9]\d*", key) and (key[5:], 0, text) in notes
+                   and label == f"Model summary of {key[5:]} · untrusted, not evidence.", "summary")
+        elif kind == "progress" and key.startswith("read-g"):
+            page = re.fullmatch(r"(g[1-9]\d*) untrusted tool data \[(\d+),(\d+)\) of (\d+) bytes", label)
+            _check(page and key in ("read-" + page[1], f"read-{page[1]}-{page[2]}"), "tool-page")
+            start, end, size = map(int, page.groups()[1:])
+            _check(0 <= start < end <= size and end-start == len(text.encode()), "tool-span")
+            if variant in _LISTS + _ORDINARY:
                 text = _table(text, variant)
             else:
-                _check(any(text in s for s in originals), "fragment")
+                _check(variant == "history" and _history_excerpt(text, originals), "fragment")
         elif kind == "progress" and label in ("Lookup status", "Chat evidence"):
             _check(text.startswith(("Lookup incomplete.", "No matching evidence", "Some requested evidence",
                                     "Use supplied dialogue")), "lookup-status")
@@ -691,7 +729,7 @@ def _replay(messages):
     return len(used)
 
 
-def _inspect(data, variant, stage, seen, history_turns, prior_requests):
+def _inspect(data, variant, stage, seen, history_turns, prior_requests, long_only):
     _check(type(data) is bytes and 0 < len(data) <= 2 * 1024 * 1024, "length")
     if variant == "history":
         _check(stage in _HISTORY, "stage")
@@ -726,7 +764,7 @@ def _inspect(data, variant, stage, seen, history_turns, prior_requests):
     current = items[position]
     _fields(current, ("role", "content"))
     _check(current["role"] == "user", "user")
-    prior = _history(stage, items[:-1], history_turns) if variant == "history" else {}
+    prior = _history(stage, items[:-1], history_turns, long_only) if variant == "history" else {}
     blocks = _blocks(current["content"], question)
     methods = _materials(blocks, variant, role, prior, *_answers(seen),
                          _requested_methods(variant, seen, prior_requests))
@@ -745,7 +783,8 @@ def _inspect(data, variant, stage, seen, history_turns, prior_requests):
 
 
 def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: set[str] | None = None,
-            history_turns: list[dict] | None = None, prior_requests: list[dict] | None = None) -> dict:
+            history_turns: list[dict] | None = None, prior_requests: list[dict] | None = None,
+            long_only: bool = False) -> dict:
     """Validate original bytes. No returned field contains request content or IDs.
 
     For history pass the fixture's completed turns from this run. The
@@ -755,7 +794,7 @@ def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: s
     """
     try:
         return _inspect(data, variant, stage, seen_answers or set(),
-                        [] if history_turns is None else history_turns, prior_requests)
+                        [] if history_turns is None else history_turns, prior_requests, long_only)
     except _Reject as error:
         category = str(error)
     except (TypeError, ValueError, IndexError, KeyError, OverflowError, AttributeError, RecursionError):
@@ -811,6 +850,11 @@ def self_test_methods(packages: dict[str, bytes]):
                 _check(not inspect(menu, variant)["methods"], "menu")
                 prior = [json.loads(menu)]
                 loaded = f"Loaded guidance · {label}\n{text}\nload_skill {key}: hit"
+                operation_status = loaded + "\nsearch_operations o1-1234ABCD: directoryOnly"
+                inspect(frame(rules, dict(catalog, text=operation_status)), variant, seen_answers=seen,
+                        prior_requests=prior)
+                refused(frame(rules, dict(catalog, text=operation_status + "more")), prior, seen)
+                refused(frame(rules, dict(catalog, text=operation_status.replace("o1-", "o3-"))), prior, seen)
                 for placement, prompt, block in (
                     ("lookup", rules, dict(catalog, text=loaded)),
                     ("reply", "Reply", dict(kind="skill", citation="R1", label=label, text=text)),
@@ -932,6 +976,8 @@ def self_test():
     setup, prior, recent = turns[:9], turns[:10], turns[:11]
     history = dict(body, input=[user(_ENTRIES[0]), dict(role="assistant", content="OK"), user(_HISTORY["autonomous"])])
     inspect(wire(history), "history", "autonomous", history_turns=setup)
+    inspect(wire(history), "history", "autonomous", history_turns=setup[1:], long_only=True)
+    reject(wire(history), "history", "autonomous", turns=setup[1:])
     reject(history, "history", "autonomous")
     reject(history, "history", "autonomous", None, [dict(row, chatID=uid(1)) for row in setup])
     reject(history, "history", "autonomous", None, setup[::-1])
@@ -976,6 +1022,23 @@ def self_test():
         return dict(body, input=[user([page, content(_HISTORY["autonomous"])])])
     inspect(wire(original(0)), "history", "autonomous", history_turns=setup)
     reject(original(1), "history", "autonomous", None, setup)
+    def opened(*parts):
+        return dict(body, input=[user([*parts, content(_HISTORY["autonomous"])])])
+    def result(n, text):
+        size = len(text.encode())
+        return block("progress", "read-g" + str(n), f"g{n} untrusted tool data [0,{size}) of {size} bytes", text)
+    before, after = result(4, _ENTRIES[0]), result(5, _ENTRIES[4])
+    excerpt = result(2, "… pickup code is TERN-824.\n…\nSheet 1, box 7. …")
+    inspect(wire(opened(before, after, excerpt)), "history", "autonomous", history_turns=setup)
+    reject(opened(before, before), "history", "autonomous", None, setup)
+    reject(opened(result(1, _ENTRIES[0] + "extra")), "history", "autonomous", None, setup)
+    reject(opened(result(3, "… TERN-824.\n…\n北塔 …")), "history", "autonomous", None, setup)
+    prefix = block("progress", "prefix-read-g4", "g4 model summary [0,20) · untrusted, not evidence", "Willow")
+    next_page = block("progress", "read-g4", "g4 untrusted tool data [20,40) of 5171 bytes", _ENTRIES[0][20:40])
+    seen = {json.dumps(dict(context=dict(read="g4", offset=20, summary="Willow")))}
+    inspect(wire(opened(prefix, next_page)), "history", "autonomous", seen, setup)
+    reject(opened(prefix), "history", "autonomous", seen, setup)
+    reject(opened(prefix, next_page), "history", "autonomous", None, setup)
     args = _ARGS["terminal_start"]
     tool = dict(type="function", name="terminal_start", strict=True, description="Run a shell command.",
                 parameters=dict(type="object", additionalProperties=False, properties=args, required=sorted(args)))

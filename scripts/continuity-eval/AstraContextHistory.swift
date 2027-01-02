@@ -84,7 +84,8 @@ private enum HistoryProbe {
                 actions.append(["answer","lookup","display","read"].contains(value) ? value : "other")
             }
             if let requests = obj["requests"]?.arrayValue {
-                let supported = ["history","search","open","read","browse","load","list"]
+                let supported = ["history","search","open","read","browse","load","list",
+                                 "search_history","read_history","search_workspace","read_workspace"]
                 actions += requests.map { item in
                     let op = item["op"]?.stringValue ?? ""
                     return supported.contains(op) ? op : "otherRequest"
@@ -95,7 +96,7 @@ private enum HistoryProbe {
             let operations = ["read","compress","restore","resume"].filter { document[$0] != nil }
             actions += operations
             if operations.count == 1, let field = operations.first, let id = document[field]?.stringValue {
-                target = id.first == "t" && Int(id.dropFirst()) != nil ? id : "other"
+                target = id.range(of: #"^[tg][1-9][0-9]{0,8}$"#, options: .regularExpression) != nil ? id : "other"
             }
             offset = document["offset"]?.intValue
             version = document["version"]?.stringValue.map(Fingerprint.init)
@@ -107,6 +108,7 @@ private enum HistoryProbe {
         let kind: String
         let message: UUID?
         let value: Fingerprint
+        var page: String?
     }
 
     private struct Frame: Encodable, Sendable {
@@ -138,7 +140,12 @@ private enum HistoryProbe {
             history = context.history.map {
                 Part(kind: $0.role.rawValue, message: $0.sourceMessageID, value: Fingerprint($0.text))
             }
-            blocks = context.blocks.map { Part(kind: $0.kind.rawValue, message: nil, value: Fingerprint($0.text)) }
+            blocks = context.blocks.map { block in
+                var part = Part(kind: block.kind.rawValue, message: nil, value: Fingerprint(block.text))
+                if block.citation.range(of: #"^(?:read-g|fold-g|original-t)[1-9][0-9]*(?:-[0-9]+)?$"#,
+                                        options: .regularExpression) != nil { part.page = block.citation }
+                return part
+            }
             estimate = try? ContextBudget.estimatedInput(context)
             outputLimit = limit
         }
@@ -617,6 +624,7 @@ private enum HistoryProbe {
     }
 
     static func run(_ root: URL) async throws {
+        let longOnly = ProcessInfo.processInfo.environment["AIDES_ASTRA_LONG_ONLY"] == "1"
         let server = try AidesServer.Host(environment: [
             "AIDES_DATA_DIR": root.appending(path: "host").path,
             "AIDES_MODEL_CACHE_DIR": root.appending(path: "models").path
@@ -655,7 +663,9 @@ private enum HistoryProbe {
             let model = try #require(enabled.chatModels.first { $0.connectionID == connection })
             try #require(model.kind == .openAI && model.model == SubagentAPI.model)
             let session = Session(model: model, host: owner, peer: peer, short: short.id, long: long.id, root: root)
-            try record(await session.run(transport, stage: "short", question: "Translate into English: 早上好。"))
+            if !longOnly {
+                try record(await session.run(transport, stage: "short", question: "Translate into English: 早上好。"))
+            }
             for n in 1...8 {
                 try record(await session.run(transport, stage: "entry-\(n)", question: entry(n), setup: true))
             }
@@ -678,7 +688,7 @@ private enum HistoryProbe {
                 question: "Restore the first workshop exchange from the context document summary to its original form. If there is no such summary, say so. Do not change any other entry.",
                 explicit: true, reopened: true))
         }
-        try #require(report.turns.count == 13 && report.turns.filter(\.setup).count == 8)
+        try #require(report.turns.count == (longOnly ? 12 : 13) && report.turns.filter(\.setup).count == 8)
     }
 }
 #endif

@@ -286,12 +286,14 @@ def configured_key():
     raise ValueError('Missing configured key')
 
 
-def post(body, path, destination, clock):
+def post(body, path, destination, clock, *, before_attempt=None):
     # No proxy, redirection, model selection, credential inheritance or retry.
     client = http.client.HTTPSConnection('api.openai.com', timeout=120)
     try:
         client.connect()
         require(not (path / 'cancelled').exists())
+        if before_attempt is not None:
+            before_attempt()
         key = configured_key()
         save(destination / (path.name + '.attempt'), dict(startMS=clock(), requestDigest=digest(body)))
         client.request('POST', '/v1/responses', body,
