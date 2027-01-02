@@ -35,31 +35,35 @@ struct MemorySettingsEditorTests {
         #expect(ChatCitation.caption(suggestion, language: .simplifiedChinese).contains("助手之前的建议"))
     }
 
-    @Test func rememberingEitherSpeakerKeepsOnlyTheChosenTextAndItsSource() throws {
+    @Test func retainedLocalMemoryKeepsItsSourceAndVersionThroughReviewAndForget() throws {
         let scope = ContextScope.chat(UUID())
-        let text = "Atlas · Thursday · 09:00"
-        for message in [Message(text, role: .user), Message(text, role: .assistant)] {
-            for excerpt: String? in [nil, "Thursday"] {
-                var editor = MemorySettingsEditor(initial: scope, message: message, excerpt: excerpt)
-                let draft = try #require(editor.draft)
-                #expect(editor.request(.save(draft)) == nil)
-                editor.receive(snapshot(2, []))
-                editor.receive(snapshot(1, []))
-                let edit = try #require(editor.request(.save(draft)))
-                guard case .save(let note) = edit.change else {
-                    Issue.record("Expected an explicit memory save")
-                    return
-                }
-                #expect(edit.revision == 2 && note.scope == scope && note.source == message.id)
-                #expect(note.value == (excerpt ?? text) && !note.automatic && !note.eligible)
-                #expect(editor.draft?.id == draft.id && !editor.dirty)
-            }
-            var stale = MemorySettingsEditor(initial: scope, message: message, excerpt: "Friday")
-            stale.receive(snapshot(2, []))
-            let empty = try #require(stale.draft)
-            #expect(empty.value.isEmpty && !stale.valid && stale.request(.save(empty)) == nil)
+        var saved = note("Atlas · Thursday · 09:00", scope: scope)
+        saved.source = UUID()
+        let stored = try AppJSON.encoder().encode(snapshot(2, [saved]))
+        var editor = MemorySettingsEditor(initial: scope)
+        editor.receive(try AppJSON.decoder().decode(MemorySettings.self, from: stored))
+        editor.receive(snapshot(1, []))
+        try #require(editor.canForget(saved))
+        editor.navigate(.edit(saved.id))
+        #expect(!editor.canForget(saved) && editor.request(.forget(saved.id)) == nil)
+        editor.draft?.value = "Atlas · Thursday · 10:00"
+        let edit = try #require(editor.request(.save(saved)))
+        guard case .save(var updated) = edit.change else {
+            Issue.record("Expected an edit of the existing memory")
+            return
         }
+        #expect(edit.revision == 2 && updated.source == saved.source && updated.version == saved.version)
+        #expect(updated.scope == scope && updated.type == saved.type && updated.id == saved.id)
+        #expect(!updated.eligible && updated.value == "Atlas · Thursday · 10:00")
+        updated.version += 1
+        editor.receive(snapshot(3, [updated]), savedDraft: saved.id)
+        #expect(!editor.canForget(saved) && editor.canForget(updated))
+        #expect(editor.request(.forget(updated.id))?.revision == 3)
+        editor.receive(snapshot(4, []))
+        #expect(!editor.canForget(updated) && editor.request(.forget(updated.id)) == nil)
+        #expect(editor.request(.save(updated)) == nil)
     }
+
     private func snapshot(_ revision: Int, _ notes: [ContextNote]) -> MemorySettings {
         MemorySettings(revision: revision, notes: notes, disabled: [])
     }
@@ -74,52 +78,50 @@ struct MemorySettingsEditorTests {
         let area = Area(name: "Work", icon: .briefcase, sortOrder: 1)
         let other = Area(name: "Work", icon: .briefcase, sortOrder: 2)
         let project = Project(name: "Travel", areaID: area.id)
-        var chat = Chat(title: "Travel", role: .project, projectID: project.id)
-        let user = Message("准备资料", role: .user)
-        let answer = Message("Details", role: .assistant)
-        let temporary = answer.displaying("Temporary", until: .distantFuture)
-        let system = Message("Internal", role: .system)
-        chat.messages = [user, answer, system]
+        let chat = Chat(title: "Travel", role: .project, projectID: project.id)
         var state = AppState()
         state.areas = [area, other]
         state.projects = [project]
         state.chats = [chat]
-        func options(_ initial: ContextScope, _ message: Message? = nil) -> [ContextScope] {
-            MemoryScopeOptions(state: state, initial: initial, message: message).scopes
+        func options(_ initial: ContextScope) -> [ContextScope] {
+            MemoryScopeOptions(state: state, initial: initial).scopes
         }
         #expect(options(.global) == [.global, .area(area.id), .area(other.id), .project(project.id), .chat(chat.id)])
         #expect(options(.area(area.id)) == [.area(area.id)])
         #expect(options(.project(project.id)) == [.project(project.id)])
-        #expect(options(.chat(chat.id), user) == [.chat(chat.id), .project(project.id), .area(area.id), .global])
-        #expect(options(.chat(chat.id), answer) == [.chat(chat.id)])
-        #expect(options(.chat(chat.id), system).isEmpty)
-        #expect(options(.chat(chat.id), temporary).isEmpty)
-        #expect(options(.chat(chat.id), Message("Other", role: .user)).isEmpty)
+        let leaf = ContextScope.chat(chat.id)
+        #expect(options(leaf) == [leaf])
+        #expect(MemoryScopeOptions.parents(of: leaf, in: state) == [.project(project.id), .area(area.id), .global])
         state.chats[0].areaID = other.id
-        #expect(options(.chat(chat.id), user).isEmpty)
+        #expect(MemoryScopeOptions.parents(of: leaf, in: state) == nil)
+        state.chats = []
+        #expect(options(leaf).isEmpty)
         state.projects = []
         #expect(options(.project(project.id)).isEmpty)
         state.areas = []
         #expect(options(.area(area.id)).isEmpty)
     }
 
-    @Test func rememberRetainsSourceAndContentAcrossTargetOrRevisionChange() throws {
-        let source = Message("会议 09:00", role: .user)
-        var editor = MemorySettingsEditor(initial: .chat(UUID()), message: source)
-        #expect(editor.draft?.value == source.text)
-        #expect(!editor.dirty && !editor.supportsInstructions)
-        editor.receive(snapshot(1, []))
+    @Test func manualDraftStartsBlankAndStaysInItsOriginalScope() throws {
+        let scope = ContextScope.chat(UUID())
+        var editor = MemorySettingsEditor(initial: scope)
+        editor.navigate(.add(.fact))
+        let blank = try #require(editor.draft)
+        #expect(blank.source == nil && blank.value.isEmpty && !editor.valid)
         editor.draft?.value = "会议 10:00"
-        editor.navigate(.scope(.global))
+        #expect(editor.request(.save(blank)) == nil)
         editor.receive(snapshot(2, []))
-        let draft = try #require(editor.draft)
-        #expect(draft.scope == .global && draft.source == source.id && !draft.eligible)
-        #expect(draft.value == "会议 10:00")
-        #expect(editor.dirty && editor.pending == nil)
-        editor.navigate(.cancel)
-        #expect(editor.pending == .cancel && editor.draft != nil)
-        editor.navigate(.cancel, discarding: true)
-        #expect(editor.draft == nil && !editor.dirty)
+        editor.navigate(.scope(.global))
+        #expect(editor.pending == .scope(.global) && editor.scope == scope && editor.dirty)
+        let edit = try #require(editor.request(.save(blank)))
+        guard case .save(let saved) = edit.change else {
+            Issue.record("Expected an independent memory")
+            return
+        }
+        #expect(saved.scope == scope && saved.source == nil && saved.value == "会议 10:00")
+        editor.navigate(.scope(.global), discarding: true)
+        #expect(editor.scope == .global && editor.draft == nil && !editor.dirty)
+        #expect(editor.request(.save(saved)) == nil)
     }
 
     @Test func visibleSectionsRespectScopeStatusSearchAndInstructionLimits() {
@@ -260,9 +262,8 @@ struct MemorySettingsEditorTests {
         #expect(editor.request(.refinement(legacy.refinementModelID)) == nil)
         #expect(editor.request(.refinement(UUID())) == nil)
 
-        var fromChat = MemorySettingsEditor(initial: .chat(UUID()), message: Message("A memory", role: .user))
+        var fromChat = MemorySettingsEditor(initial: .chat(UUID()))
         fromChat.receive(legacy)
-        fromChat.navigate(.scope(.global))
         #expect(!fromChat.canClearRefinement && fromChat.request(.refinement(nil)) == nil)
         editor.navigate(.scope(.area(UUID())))
         #expect(!editor.canClearRefinement && editor.request(.refinement(nil)) == nil)

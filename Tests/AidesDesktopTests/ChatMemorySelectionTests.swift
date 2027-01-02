@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct ChatMemorySelectionTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_SELECTION_NATIVE"] == "1"))
-    func menuAndInlineActionUseOnlyTheCurrentMessageSelection() throws {
+    func messageSelectionKeepsNativeCopyWithoutOfferingMemory() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 380, height: 260),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -16,37 +16,41 @@ struct ChatMemorySelectionTests {
         window.contentView = field
         field.isSelectable = true
         field.isEditable = false
-        field.string = "Before 📚选区 After"
-        let fields = NSHashTable<SelectionTextView>.weakObjects()
-        fields.add(field)
-        var reviews = [String?]()
-        let entry = ChatMemoryEntry(fields: fields) { reviews.append($0) }
-        let menu = SelectionMenu(context: nil, source: nil, present: { _ in
-            Issue.record("Remember must not run an external selection command")
-        }, memory: entry)
-        field.actions = menu
-        field.setSelectedRange((field.string as NSString).range(of: "📚选区"))
-        func remember() throws -> SelectionMenuItem {
-            let item = menu.menu(nil, in: field)?.items.first { $0.identifier?.rawValue == "aides.selection.remember" }
-            return try #require(item as? SelectionMenuItem)
-        }
-        let action = try remember()
-        action.performSelection()
-        action.performSelection()
-        entry.reviewCurrent()
-        #expect(reviews == ["📚选区", "📚选区"])
-        let stale = try remember()
-        field.setSelectedRange(NSRange(location: 6, length: 1))
+        let original = "Before 📚选区 After"
+        field.string = original
+        let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var commands = [SelectionRequest]()
+        field.actions = SelectionMenu(context: nil, source: nil) { commands.append($0) }
+        field.setSelectedRange((original as NSString).range(of: "Before"))
+        let menu = try #require(field.menu(for: event))
+        let actions = menu.items.compactMap { $0 as? SelectionMenuItem }
+        #expect(actions.map { $0.identifier?.rawValue } == ["aides.selection.lookup"])
+        let stale = try #require(actions.first)
+
+        let selection = "📚选区"
+        let range = (original as NSString).range(of: selection)
+        field.setSelectedRange(range)
         stale.performSelection()
-        entry.reviewCurrent()
+        for source in [nil, ComponentJSON.object([:])] {
+            field.actions = SelectionMenu(context: nil, source: source) { commands.append($0) }
+            let current = try #require(field.menu(for: event))
+            #expect(!current.items.contains { $0.identifier?.rawValue == "aides.selection.remember" })
+            let copies = current.items.filter { $0.action == #selector(NSText.copy(_:)) }
+            #expect(copies.count == 1 && copies.first?.target === field)
+            let wrote = field.writeSelection(to: board, types: field.writablePasteboardTypes)
+            try #require(wrote)
+            let text = try #require(board.string(forType: .string))
+            #expect(text.utf8.elementsEqual(selection.utf8))
+            #expect(field.selectedRange() == range && field.string == original)
+        }
+        #expect(commands.isEmpty)
+        field.canCopy = { false }
+        #expect(field.menu(for: event) == nil)
         field.setSelectedRange(NSRange(location: 0, length: 0))
-        entry.reviewCurrent()
-        #expect(reviews == ["📚选区", "📚选区", "", nil])
-        field.setSelectedRange(NSRange(location: 0, length: 5))
-        let restricted = SelectionMenu(context: nil, source: .object([:]), present: { _ in }, memory: entry)
-        field.actions = restricted
-        #expect(restricted.menu(nil, in: field)?.items.contains { $0.identifier?.rawValue == "aides.selection.remember" } != true)
-        entry.reviewCurrent()
-        #expect(reviews.last == "")
+        #expect(SelectionMenu.excerpt(field) == nil)
     }
 }

@@ -12,7 +12,7 @@ struct ComposerWithoutPickerTests {
     /// Run this filter alone, under the same temporary HOME as the language
     /// window checks. A closed AppKit sheet can end the outer SwiftPM run loop.
     @Test(.enabled(if: chatSourceSheetTestEnabled && ProcessInfo.processInfo.environment["AIDES_LANGUAGE_WINDOWS"] != nil))
-    func messageMenusAndRememberDrafts() async throws {
+    func messageMenusAndReferences() async throws {
         let env = ProcessInfo.processInfo.environment
         let home = try #require(env["HOME"])
         try #require(home.hasPrefix("/private/tmp/aides-language-windows-home.") && env["CFFIXED_USER_HOME"] == home)
@@ -29,12 +29,6 @@ struct ComposerWithoutPickerTests {
         defer { defaults.removePersistentDomain(forName: domain) }
         defaults.set(16, forKey: DesktopTypography.uiKey)
         defaults.set(17, forKey: DesktopTypography.contentKey)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.urlCredentialStorage = nil
-        configuration.protocolClasses = [MemoryWindowTransport.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         let languages = AppLanguage.allCases
         try #require(Set(["en", "zh-Hans", "zh-Hant", "fr", "es", "ja", "ar"]).isSubset(of: languages.map(\.rawValue)))
         try await withChatSheetRunLoop {
@@ -43,26 +37,21 @@ struct ComposerWithoutPickerTests {
                 defaults.set(language == .english ? "light" : "dark", forKey: "aides.appearance")
                 let directory = folder.appending(path: language.rawValue)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-                try await rememberBothSpeakers(session, defaults: defaults, directory: directory)
+                try await referenceBothSpeakers(defaults: defaults, directory: directory)
             }
         }
     }
 
-    private func rememberBothSpeakers(_ session: URLSession, defaults: UserDefaults, directory: URL) async throws {
-        let client = try ServerClient.$testSession.withValue(session) {
-            try ServerClient(endpoint: ServerEndpoint("http://127.0.0.1:53841"),
-                             credential: .init(token: "scope-menu", deviceID: UUID()),
-                             requests: ConnectionRequests(revoked: {}))
-        }
-        let workspace = Workspace(preview: true)
-        try #require(workspace.isPreview)
-        workspace.previewPeer(client, cursor: .init(workspaceID: UUID(), generation: UUID(), position: 0))
-        try #require(workspace.deviceID != nil)
+    private func referenceBothSpeakers(defaults: UserDefaults, directory: URL) async throws {
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        let workspace = peer.workspace
+        try #require(workspace.isPreview && workspace.deviceID != nil)
         let model = ModelProfile(name: "Synthetic MLX", kind: .mlx, endpoint: "", model: "fixture",
                                  downloadAvailable: true)
         var chat = Chat(title: "Booklet", role: .task)
         chat.modelID = model.id
-        chat.messages = [Message("Atlas 09:00", role: .user), Message("Atlas 10:30", role: .assistant)]
+        chat.messages = [Message("Atlas 09:00", role: .user), Message("**Atlas** 10:30", role: .assistant)]
         workspace.state = AppState()
         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         workspace.state.models = [model]
@@ -76,14 +65,37 @@ struct ComposerWithoutPickerTests {
         let editor = try await FollowUpInteractionTests().type(draft, in: view)
         let range = (draft as NSString).range(of: "[[1]]")
         editor.setSelectedRange(range)
-        try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-remember" }
+        let label = L10n.text("Reference one message")
+        // Start AppKit accessibility on the fixture before enumerating actions.
+        try await view.waitForElement { $0.accessibilityIdentifier?() == "chat-send-draft" }
+        try await view.settle {
+            view.find(SelectionTextView.self).contains { $0.string.contains("10:30") }
+        }
+        let actionNodes = elements(view.window).filter { node in
+            (node.accessibilityCustomActions?() ?? []).contains { $0.name == label }
+        }
+        let counts = actionNodes.map { node in
+            (node.accessibilityCustomActions?() ?? []).filter { $0.name == label }.count
+        }
+        #expect(counts == [1, 1])
         try view.capture(to: directory.appending(path: "transcript.png"))
-        try await checkReferenceAccess(view, message: chat.messages[0], expected: true)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
         for message in chat.messages {
             let role = message.isUser ? "user" : "assistant"
-            let field = try #require(view.find(SelectionTextView.self).first { $0.string == message.text })
-            let menu = try messageMenu(view, field: field, message: message, reference: true)
-            let action = try #require(menu.item(withTitle: L10n.text("Remember…")))
+            let stamp = message.isUser ? "09:00" : "10:30"
+            let field = try #require(view.find(SelectionTextView.self).first { $0.string.contains(stamp) })
+            field.setSelectedRange((field.string as NSString).range(of: stamp))
+            let selection = try #require(field.actions?.menu(nil, in: field))
+            #expect(selection.items.contains { $0.action == #selector(NSText.copy(_:)) })
+            #expect(!selection.items.contains { $0.identifier?.rawValue == "aides.selection.remember" })
+            try captureItems(selection, to: directory.appending(path: role + "-selection.png"))
+            let copied = field.writeSelection(to: board, types: field.writablePasteboardTypes)
+            try #require(copied)
+            #expect(board.string(forType: .string) == stamp)
+            field.setSelectedRange(.init(location: 0, length: 0))
+            let menu = try #require(try messageMenu(view, field: field, message: message, reference: true))
+            let action = try #require(menu.item(withTitle: label))
             try #require(action.isEnabled && !action.isHidden)
             try captureItems(menu, to: directory.appending(path: role + "-items.png"))
             menu.performActionForItem(at: menu.indexOfItem(withTitle: action.title))
@@ -92,30 +104,15 @@ struct ComposerWithoutPickerTests {
             sheet.alphaValue = 0
             try await view.settle {
                 elements(sheet).contains {
-                    $0.accessibilityIdentifier?() == "memory-save" && $0.isAccessibilityEnabled?() == true
+                    $0.accessibilityIdentifier?() == "chat-add-reference" && $0.isAccessibilityEnabled?() == true
                 }
             }
-            let nodes = elements(sheet)
-            #expect(nodes.contains { title($0) == L10n.text("Save full message") })
-            #expect(nodes.contains { $0.accessibilityIdentifier?() == "memory-scope" } == message.isUser)
-            #expect(nodes.contains { $0.accessibilityIdentifier?() == "memory-expiry-toggle" })
-            let host = try #require(sheet.contentView)
-            var children = [host]
-            var texts: [String] = []
-            var switches: [NSSwitch] = []
-            while let node = children.popLast() {
-                children += node.subviews
-                if let toggle = node as? NSSwitch { switches.append(toggle) }
-                if let field = node as? NSTextView, field.isEditable && !field.isFieldEditor { texts.append(field.string) }
-            }
-            #expect(texts == [message.text])
-            #expect(switches.count == 1 && switches.first?.state == .off)
-            try capture(sheet, to: directory.appending(path: role + "-review.png"))
-            let cancel = try #require(nodes.first { $0.accessibilityRole?() == .button && title($0) == L10n.text("Cancel") })
+            let cancel = try #require(elements(sheet).first { $0.accessibilityIdentifier?() == "chat-cancel-reference" })
             try #require(cancel.accessibilityPerformPress?() == true)
             try await view.settle { view.window.attachedSheet == nil && view.window.firstResponder === editor }
             #expect(editor.string == draft && editor.selectedRange() == range)
             #expect(workspace.state.chats.first?.messages == chat.messages && workspace.state.tasks.isEmpty)
+            #expect(peer.initialBodies.isEmpty && peer.attempts.isEmpty)
             #expect(workspace.turnSelections[chat.id] == nil)
         }
     }
@@ -299,10 +296,9 @@ struct ComposerWithoutPickerTests {
 
     private func checkReferenceAccess(_ view: ChatTimelineFixture, message: Message, expected: Bool) async throws {
         let reference = L10n.text("Reference one message")
-        let remember = L10n.text("Remember…")
         try await view.settle {
             let actions = elements(view.window).flatMap { $0.accessibilityCustomActions?() ?? [] }.map(\.name)
-            return actions.contains(remember) && actions.contains(reference) == expected
+            return actions.contains(reference) == expected
         }
         let field = try #require(view.find(SelectionTextView.self).first { $0.string == message.text })
         _ = try messageMenu(view, field: field, message: message, reference: expected)
@@ -311,8 +307,8 @@ struct ComposerWithoutPickerTests {
     // Ask the actual message container for its menu without posting an event
     // or running a global menu tracking loop. The text selection has its own menu.
     private func messageMenu(_ view: ChatTimelineFixture, field: SelectionTextView, message: Message,
-                             reference: Bool) throws -> NSMenu {
-        let remember = L10n.text("Remember…")
+                             reference: Bool) throws -> NSMenu? {
+        let label = L10n.text("Reference one message")
         // The top/bottom padding of the bubble belongs to the message
         // independently of layout direction. Avoid the text selection menu.
         let y = message.isUser ? field.bounds.minY - 3 : field.bounds.midY
@@ -322,9 +318,9 @@ struct ComposerWithoutPickerTests {
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         var parent = field.superview
         while let current = parent, current.window === view.window {
-            if let menu = current.menu(for: event), menu.item(withTitle: remember) != nil {
+            if let menu = current.menu(for: event), menu.item(withTitle: label) != nil {
                 let items = menu.items.filter { !$0.isHidden }
-                let expected = reference ? [remember, L10n.text("Reference one message")] : [remember]
+                let expected = reference ? [label] : []
                 #expect(items.map(\.title) == expected)
                 #expect(!items.contains { $0.isSeparatorItem })
                 return menu
@@ -332,8 +328,8 @@ struct ComposerWithoutPickerTests {
             if current === view.host { break }
             parent = current.superview
         }
-        Issue.record("The transcript menu must be observable even when the reference action is absent")
-        throw ServerError.invalidResponse
+        if reference { Issue.record("The message must offer its reference action") }
+        return nil
     }
 
     private func checkRestoredSubtasks(_ view: ChatTimelineFixture, workspace: Workspace, target: ChatTurnTarget,

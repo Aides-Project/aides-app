@@ -162,7 +162,6 @@ struct ChatSourceButton<Label: View>: View {
                 .managementSheetSize()
                 .modalBackdropDismiss()
                 .environment(\.chatCitationMarker, nil)
-                .environment(\.chatMemoryEntry, nil)
             }
         }
         .onChange(of: scope) { opened = nil }

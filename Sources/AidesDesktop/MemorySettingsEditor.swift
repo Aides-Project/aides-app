@@ -1,8 +1,8 @@
 import AidesCore
 import Foundation
 
-/// A message can only be saved along its own path. The server checks the
-/// authenticated device, trace and current path again when writing the note.
+/// Workspace settings can choose a scope. Other settings pages stay bound
+/// to their original destination while it exists in the current snapshot.
 struct MemoryScopeOptions {
     let scopes: [ContextScope]
     var canChoose: Bool { scopes.count > 1 }
@@ -36,20 +36,7 @@ struct MemoryScopeOptions {
         return parents(of: scope, in: state)?.first(where: disabled.contains)
     }
 
-    init(state: AppState, initial: ContextScope, message: Message?) {
-        if let message {
-            guard case .chat(let id) = initial,
-                  let chat = state.chats.first(where: { $0.id == id }),
-                  message.privateReplyExpiry == nil, message.handoff == nil, message.role != .system,
-                  chat.messages.contains(message) else { scopes = []; return }
-            var path = [initial]
-            if message.role == .user {
-                guard let parents = Self.parents(of: initial, in: state) else { scopes = []; return }
-                path += parents
-            }
-            scopes = path
-            return
-        }
+    init(state: AppState, initial: ContextScope) {
         let all = [.global] + state.areas.map { ContextScope.area($0.id) }
             + state.projects.map { ContextScope.project($0.id) }
             + state.chats.map { ContextScope.chat($0.id) }
@@ -102,26 +89,15 @@ struct MemorySettingsEditor {
     private var original: ContextNote?
     var draft: ContextNote?
     var pending: Destination?
-    let fromMessage: Bool
 
-    init(initial: ContextScope = .global, message: Message? = nil, excerpt: String? = nil) {
+    init(initial: ContextScope = .global) {
         scope = initial
-        fromMessage = message != nil
-        if let message {
-            // nil means there was no selection. A stale or invalid selection
-            // must never silently broaden the proposal to the whole message.
-            let source = message.text
-            let value = excerpt.map { source.range(of: $0, options: .literal) == nil ? "" : $0 } ?? source
-            let note = ContextNote(scope: initial, value: value, source: message.id)
-            draft = note
-            original = note
-        }
     }
 
     // Older hosts can still return a model preference. It may be
     // removed explicitly, even if the model has since been uninstalled.
     var canClearRefinement: Bool {
-        scope == .global && !fromMessage && settings?.refinementModelID != nil
+        scope == .global && settings?.refinementModelID != nil
     }
 
     var supportsInstructions: Bool {
@@ -164,15 +140,7 @@ struct MemorySettingsEditor {
     }
 
     mutating func navigate(_ destination: Destination, discarding: Bool = false) {
-        if case .scope(let target) = destination {
-            if target == scope { return }
-            if fromMessage {
-                // The short editor retargets the same draft, without destroying it.
-                scope = target
-                draft?.scope = target
-                return
-            }
-        }
+        if case .scope(let target) = destination, target == scope { return }
         if dirty && !discarding { pending = destination; return }
         pending = nil
         switch destination {
@@ -224,7 +192,7 @@ struct MemorySettingsEditor {
     /// Open exactly the cited revision. A stale citation may not redirect
     /// edits to a replacement, a different scope or a candidate.
     mutating func open(_ source: ContextCitation, scopes: [ContextScope]) -> Bool {
-        guard !fromMessage, draft == nil,
+        guard draft == nil,
               let note = settings?.notes.first(where: { $0.id == source.location.id }),
               note.status == .confirmed, note.version == source.location.version,
               (note.expires ?? .distantFuture) > .now, scopes.contains(note.scope),

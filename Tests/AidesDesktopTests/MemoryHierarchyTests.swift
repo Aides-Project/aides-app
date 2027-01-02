@@ -7,13 +7,10 @@ struct MemoryHierarchyTests {
     @Test func onlyRealDestinationChoicesShowAPicker() {
         let area = Area(name: "Work", icon: .briefcase, sortOrder: 1)
         let project = Project(name: "Visit", areaID: area.id)
-        let answer = Message("Response", role: .assistant)
-        let question = Message("Question", role: .user)
-        var chat = Chat(title: "Trip", role: .project, projectID: project.id)
-        chat.messages = [question, answer]
+        let chat = Chat(title: "Trip", role: .project, projectID: project.id)
         var state = AppState()
-        func canChoose(_ scope: ContextScope, _ source: Message? = nil) -> Bool {
-            MemoryScopeOptions(state: state, initial: scope, message: source).canChoose
+        func canChoose(_ scope: ContextScope) -> Bool {
+            MemoryScopeOptions(state: state, initial: scope).canChoose
         }
         #expect(!canChoose(.global))
         state.areas = [area]
@@ -22,24 +19,7 @@ struct MemoryHierarchyTests {
         #expect(canChoose(.global))
         #expect(!canChoose(.area(area.id)))
         #expect(!canChoose(.project(project.id)))
-        #expect(!canChoose(.chat(chat.id), answer))
-        #expect(canChoose(.chat(chat.id), question))
-    }
-
-    @Test func messageExcerptsPreserveSourceWithoutImplicitlySavingSurroundingText() {
-        let source = Message("Private note. 会议 10:00 📆. Unrelated details.", role: .user)
-        let scope = ContextScope.chat(UUID())
-        var editor = MemorySettingsEditor(initial: scope, message: source, excerpt: "会议 10:00 📆")
-        editor.receive(.init(revision: 1, notes: [], disabled: []))
-        editor.navigate(.scope(.global))
-        guard let draft = editor.draft, let request = editor.request(.save(draft)),
-              case .save(let proposed) = request.change else { Issue.record("Expected a scoped excerpt"); return }
-        #expect(proposed.value == "会议 10:00 📆" && proposed.source == source.id)
-        #expect(!proposed.eligible && proposed.scope == .global)
-        for stale in ["", "Other chat", "会议 11:00"] {
-            let blocked = MemorySettingsEditor(initial: scope, message: source, excerpt: stale)
-            #expect(blocked.draft?.value.isEmpty == true && !blocked.valid)
-        }
+        #expect(!canChoose(.chat(chat.id)))
     }
 
     @Test func aDisabledParentPausesCaptureWithoutOverwritingTheLocalChoice() {

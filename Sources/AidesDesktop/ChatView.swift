@@ -89,7 +89,6 @@ struct ChatView: View {
     private let headerHeight: CGFloat = 50
 
     @ViewState private var textRequest: SelectionRequest?
-    @ViewState private var remember: ChatMemoryReview?
     @ViewState private var chatMemory: MemoryOwner?
     @ViewState private var contextFile: ChatContextFileTarget?
     @ViewState private var attachmentOwner = WorkspacePresentation()
@@ -269,12 +268,6 @@ struct ChatView: View {
             .id(review.id)
             .environment(\.desktopTypography, typography)
         }
-        .sheet(item: $remember, onDismiss: editor.restore) { review in
-            MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
-                .environment(\.desktopTypography, typography)
-                .environment(\.locale, L10n.locale)
-                .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)
-        }
         .sheet(item: $chatMemory, onDismiss: editor.restore) { owner in
             MemoryOriginSheet(workspace: workspace, owner: owner)
                 .environment(\.desktopTypography, typography)
@@ -384,10 +377,7 @@ struct ChatView: View {
                                                       reference: {
                                                           stageReference(ChatReferenceRequest(message: message, target: turnTarget,
                                                                                               workspace: workspace))
-                                                      }) { review in
-                                    editor.save()
-                                    remember = review
-                                }
+                                                      })
                                 if let entries = flow.byOrigin[message.id] {
                                     ChatFollowUpSegments(entries:entries)
                                 }
@@ -1447,29 +1437,6 @@ struct ThinkingIndicator: View {
     }
 }
 
-struct ChatMemoryReview: Identifiable {
-    let id = UUID()
-    let message: Message
-    let excerpt: String?
-}
-
-/// Keep selection ownership within a single message. A malformed selection
-/// opens a blank review, never a proposal for the whole message.
-@MainActor
-struct ChatMemoryEntry {
-    let fields: NSHashTable<SelectionTextView>
-    let review: (String?) -> Void
-
-    func reviewCurrent() {
-        let selected = fields.allObjects.filter { field in
-            field.window != nil && field.selectedRanges.contains { $0.rangeValue.length > 0 }
-        }
-        guard let field = selected.first else { review(nil); return }
-        guard selected.count == 1, field.actions?.source == nil else { review(""); return }
-        review(SelectionMenu.excerpt(field)?.text ?? "")
-    }
-}
-
 private struct ChatTranscriptMessage: View {
     let workspace: Workspace
     let chat: Chat
@@ -1481,26 +1448,16 @@ private struct ChatTranscriptMessage: View {
     let canReference: Bool
     let canReview: Bool
     let reference: () -> Void
-    let remember: (ChatMemoryReview) -> Void
     @Environment(\.desktopTypography) private var typography
-    @ViewState private var fields = NSHashTable<SelectionTextView>.weakObjects()
     @ViewState private var sources = ChatSources()
 
     private var hasWithdrawnSource: Bool {
         !sources.allowsCopy(message, in: workspace)
     }
 
-    private var memory: ChatMemoryEntry? {
-        guard !streaming, !hasWithdrawnSource, message.role != .system, message.privateReplyExpiry == nil,
-              message.handoff == nil, target.session != nil else { return nil }
-        return ChatMemoryEntry(fields: fields) { excerpt in
-            guard !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
-            remember(ChatMemoryReview(message: message, excerpt: excerpt))
-        }
-    }
-
     @ViewBuilder private var referenceAction: some View {
-        if canReference, memory != nil, ChatTurnSources.mayReference(message) {
+        if canReference, !streaming, !hasWithdrawnSource, target.session != nil,
+           ChatTurnSources.mayReference(message) {
             Button(L10n.text("Reference one message")) {
                 guard canReview, !hasWithdrawnSource, target.current(in: workspace, message: message) else { return }
                 reference()
@@ -1524,21 +1481,10 @@ private struct ChatTranscriptMessage: View {
         ChatReadingStack(metrics: metrics) {
             ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
         }
-        .environment(\.chatMemoryEntry, memory)
         .environment(\.chatSources, sources)
         .chatSelectionGroup(message.id)
-        .accessibilityActions {
-            if message.isUser, let memory {
-                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
-            }
-            referenceAction
-        }
-        .contextMenu {
-            if let memory {
-                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
-                referenceAction
-            }
-        }
+        .accessibilityActions { referenceAction }
+        .contextMenu { referenceAction }
         if !streaming, message.handoff == nil, message.role == .assistant, message.privateReplyExpiry == nil {
             if let task = results?.progress?.task, task.projectEditAccessNeeded == true {
                 ProjectEditAccessPrompt(workspace: workspace, chat: chat, reply: message, task: task)
@@ -1552,11 +1498,6 @@ private struct ChatTranscriptMessage: View {
                 ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"),
                                canCopy: { target.current(in: workspace, message: message) && !hasWithdrawnSource })
                     .disabled(hasWithdrawnSource)
-                if let memory {
-                    Button(L10n.text("Remember…"), action: memory.reviewCurrent)
-                        .desktopLink().desktopUIFont(.callout).frame(minHeight: 28)
-                        .accessibilityIdentifier("chat-remember")
-                }
                 if ChatPresentationMode.enabled {
                     ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
                 }

@@ -13,7 +13,6 @@ struct SelectionContext {
 
 extension EnvironmentValues {
     @Entry var selectionContext: SelectionContext? = nil
-    @Entry var chatMemoryEntry: ChatMemoryEntry? = nil
     @Entry var selectionSource: ComponentJSON? = nil
 }
 
@@ -123,7 +122,6 @@ struct SelectionMenu {
     let context: SelectionContext?
     let source: ComponentJSON?
     let present: (SelectionRequest) -> Void
-    var memory: ChatMemoryEntry?
 
     static func excerpt(_ view: NSTextView) -> SelectionExcerpt? {
         guard view.isSelectable, !view.hasMarkedText(), view.selectedRanges.count == 1 else { return nil }
@@ -155,17 +153,6 @@ struct SelectionMenu {
             menu.insertItem(copy,at:0)
         }
         var index = (menu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) } ?? 0) + 1
-        if let memory, source == nil, let field = view as? SelectionTextView {
-            let item = SelectionMenuItem(L10n.text("Remember selection…"), id: "remember") {
-                [weak field, weak window = field.window] in
-                guard let field, let window, field.window === window,
-                      field.actions?.memory?.fields === memory.fields, field.actions?.source == nil,
-                      Self.excerpt(field) == excerpt, context?.active() != false else { return }
-                memory.review(excerpt.text)
-            }
-            menu.insertItem(item, at: index)
-            index += 1
-        }
         for command in [SelectionCommand.lookup,.translate,.ask,.card,.note] {
             let request = SelectionRequest(excerpt,command:command,source:source,context:context)
             guard request.allowed else { continue }

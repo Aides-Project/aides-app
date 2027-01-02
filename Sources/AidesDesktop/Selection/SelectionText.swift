@@ -19,7 +19,6 @@ struct SelectionText: View {
     var alignment: NSTextAlignment = .left
     var canCopy: @MainActor () -> Bool = { true }
     var formulas: [Int: ChatInlineFormula] = [:]
-    @Environment(\.chatMemoryEntry) private var memory
     @Environment(\.selectionContext) private var context
     @Environment(\.selectionSource) private var source
     @Environment(\.desktopTypography) private var typography
@@ -80,10 +79,10 @@ struct SelectionText: View {
             font: font, lineHeight: height, alignment: alignment, canCopy: canCopy,
             color:NSColor(foreground ?? palette.text.color), emphasis:emphasis, codeColors:style == .code,
             highlight:NSColor(palette.selection.background), formulas:formulas,
-            actions:SelectionMenu(context:context,source:source,present:{ request = $0 },memory:memory))
+            actions:SelectionMenu(context:context,source:source,present:{ request = $0 }))
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
             .managementFocusRestore(coveredBy: request != nil)
-            .sheet(item: $request) { SelectionSheet(request: $0).environment(\.chatMemoryEntry, nil) }
+            .sheet(item: $request) { SelectionSheet(request: $0) }
             .onChange(of: source) { request = nil }
             .onChange(of:text) { request = nil }
             .onDisappear { request = nil }
@@ -220,10 +219,6 @@ private struct SelectionTextField: NSViewRepresentable {
     }
 
     func updateNSView(_ view: SelectionTextView, context: Context) {
-        if view.actions?.memory?.fields !== actions.memory?.fields {
-            view.actions?.memory?.fields.remove(view)
-            actions.memory?.fields.add(view)
-        }
         let group = !codeColors && rich != nil && actions.source == nil && context.environment.chatParagraphIndex != nil
             ? context.environment.chatParagraphGroup : nil
         if group !== view.paragraphs {
@@ -327,7 +322,6 @@ private struct SelectionTextField: NSViewRepresentable {
 
     static func dismantleNSView(_ view: SelectionTextView, coordinator: ChatTextMeasurement) {
         view.paragraphs?.remove(view)
-        view.actions?.memory?.fields.remove(view)
         view.actions = nil
         view.reading = nil
         view.footnote = nil

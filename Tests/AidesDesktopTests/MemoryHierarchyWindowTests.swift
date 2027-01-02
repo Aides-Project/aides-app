@@ -8,7 +8,7 @@ import Testing
 
 /// The window uses the normal authenticated read path. The entire ephemeral
 /// session terminates here, including any unexpected request during editing.
-final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
+private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let coding = Area(name: "Coding", icon: .book, sortOrder: 0)
     static let area = Area(name: "Atlas", icon: .book, sortOrder: 1)
     static let project = Project(name: "Atlas", areaID: area.id)
@@ -126,6 +126,7 @@ final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
             var note = ContextNote(scope: .area(Self.coding.id),
                                    value: zh ? "第 \(index) 周的项目例会" : "Project review for week \(index)")
             note.version = 1
+            if index == 24 { note.source = Self.fact }
             return note
         }
         let encoder = JSONEncoder()
@@ -242,7 +243,7 @@ struct MemoryHierarchyWindowTests {
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
                         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
-                        for screen in ["project", "chat", "reply", "remember-user", "remember-assistant"] {
+                        for screen in ["project", "chat", "reply"] {
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
@@ -268,12 +269,6 @@ struct MemoryHierarchyWindowTests {
         let type = DesktopTypography(ui: narrow ? 20 : 13)
         let content: AnyView
         switch screen {
-        case "remember-user", "remember-assistant":
-            let user = screen == "remember-user"
-            let message = Message(user ? "Atlas" : "A5", role: user ? .user : .assistant)
-            workspace.state.chats[0].messages = [message]
-            content = AnyView(MemorySettingsView(workspace: workspace, initial: .chat(workspace.state.chats[0].id),
-                                                 message: message))
         case "reply":
             let message = Message("A5", role: .assistant, presentation: .init(blocks: [
                 .init(id: MemoryWindowTransport.pin, kind: "markdown", fallback: "A5", text: "A5")
@@ -377,18 +372,6 @@ struct MemoryHierarchyWindowTests {
                     : ((node as? NSAccessibilityProtocol)?.accessibilityValue() as? String) ?? ""
                 return [label, title, value].contains { $0.contains(text) }
             }
-        }
-        if screen == "remember-user" || screen == "remember-assistant" {
-            try await settle { control("memory-save")?.isAccessibilityEnabled?() == true }
-            let original = try #require(workspace.state.chats.first?.messages.first)
-            let editor = try #require(views(NSTextView.self, in: host).first { $0.isEditable && !$0.isFieldEditor })
-            #expect(editor.string == original.text)
-            #expect((control("memory-scope") != nil) == original.isUser)
-            #expect(control("memory-expiry-toggle") != nil)
-            #expect(control("memory-automatic") == nil)
-            #expect(named(L10n.text("Save full message")) != nil)
-            try capture(screen)
-            return
         }
         if screen == "reply" {
             try await press("chat-source-list")
@@ -514,6 +497,8 @@ struct MemoryHierarchyWindowTests {
         let firstNote = zh ? "第 1 周的项目例会" : "Project review for week 1"
         editor.insertText("24", replacementRange: editor.selectedRange())
         try await settle { named(oldNote) != nil && named(firstNote) == nil }
+        #expect(named(L10n.text("From a chat · Local only")) != nil)
+        #expect(named(L10n.text("Forget")) != nil)
         try capture("found")
         editor.insertText("no-such-memory", replacementRange: NSRange(location: 0, length: 2))
         let noResults = L10n.text("No matching memories.")
@@ -526,6 +511,25 @@ struct MemoryHierarchyWindowTests {
         #expect(control("memory-search") != nil)
         #expect(panel.firstResponder === search.currentEditor())
         try capture("cleared")
+
+        // A memory retained from a previous version is still editable in
+        // its original scope. Opening and cancelling must not upgrade it.
+        let active = try #require(search.currentEditor() as? NSTextView)
+        active.insertText("24", replacementRange: active.selectedRange())
+        try await settle { named(oldNote) != nil && named(firstNote) == nil }
+        let edit = try #require(named(L10n.text("Edit")))
+        try #require(edit.accessibilityPerformPress?() == true)
+        try await settle { control("memory-save")?.isAccessibilityEnabled?() == true }
+        #expect(named(L10n.text("Edit memory")) != nil)
+        #expect(named(L10n.text("Eligible for cloud approval")) == nil)
+        #expect(control("memory-expiry-toggle") != nil)
+        #expect(picker.accessibilityValue() as? String == coding.accessibilityLabel())
+        try capture("legacy-edit")
+        let cancel = try #require(named(L10n.text("Cancel")))
+        try #require(cancel.accessibilityPerformPress?() == true)
+        try await settle { control("memory-save") == nil && named(oldNote) != nil }
+        #expect(named(L10n.text("Forget")) != nil)
+        #expect(search.stringValue == "24")
     }
 }
 #endif

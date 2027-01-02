@@ -4,8 +4,6 @@ import SwiftUI
 struct MemorySettingsView: View {
     let workspace: Workspace
     var initial: ContextScope = .global
-    var message: Message?
-    var excerpt: String?
     var reveal: ContextCitation?
     var fixedScope = false
     @Environment(\.dismiss) private var dismiss
@@ -13,16 +11,15 @@ struct MemorySettingsView: View {
     var body: some View {
         Group {
             if let session = ChatSession(workspace) {
-                MemorySettingsPage(workspace: workspace, initial: initial, message: message, excerpt: excerpt,
+                MemorySettingsPage(workspace: workspace, initial: initial,
                                    session: session, reveal: reveal, fixedScope: fixedScope)
                     .id(workspace.workspaceResetRevision)
                     .id(workspace.deviceID)
                     .id(initial)
-                    .id(message?.id)
                     .id(reveal?.location)
             } else {
                 let unavailable = ContentUnavailableView(L10n.text("Not connected"), systemImage: "wifi.slash")
-                if message != nil || reveal != nil {
+                if reveal != nil {
                     VStack {
                         unavailable
                         Button(L10n.text("Cancel")) { dismiss() }
@@ -73,8 +70,6 @@ extension Binding where Value == MemorySettingsEditor {
 private struct MemorySettingsPage: View {
     let workspace: Workspace
     let initial: ContextScope
-    let message: Message?
-    let excerpt: String?
     let session: ChatSession
     let reveal: ContextCitation?
     let fixedScope: Bool
@@ -85,7 +80,6 @@ private struct MemorySettingsPage: View {
     @ViewState private var search = ""
     @FocusState private var creating: Bool
     @FocusState private var addFocused: Bool
-    @ViewState private var selection: TextSelection?
     @ViewState private var failure: String?
     @ViewState private var readFailure: String?
     @ViewState private var deletion: ContextNote?
@@ -97,20 +91,18 @@ private struct MemorySettingsPage: View {
     @ViewState private var blocked = false
     @ViewState private var saveTask: Task<Void, Never>?
 
-    init(workspace: Workspace, initial: ContextScope, message: Message?, excerpt: String?,
+    init(workspace: Workspace, initial: ContextScope,
          session: ChatSession, reveal: ContextCitation?, fixedScope: Bool) {
         self.reveal = reveal
         self.fixedScope = fixedScope
         self.workspace = workspace
         self.initial = initial
-        self.message = message
-        self.excerpt = excerpt
         self.session = session
-        _editor = ViewState(initialValue: MemorySettingsEditor(initial: initial, message: message, excerpt: excerpt))
+        _editor = ViewState(initialValue: MemorySettingsEditor(initial: initial))
     }
 
     private var options: MemoryScopeOptions {
-        MemoryScopeOptions(state: workspace.state, initial: initial, message: message)
+        MemoryScopeOptions(state: workspace.state, initial: initial)
     }
 
     private var scopes: [ContextScope] { options.scopes }
@@ -126,7 +118,7 @@ private struct MemorySettingsPage: View {
                 .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $editor.pending) { destination in
                     navigate(destination, discarding: true)
                 }
-            } else if message == nil {
+            } else {
                 page
                     .alert(L10n.text("Discard unsaved changes?"), isPresented: Binding(
                         get: { editor.pending != nil }, set: { if !$0 { editor.pending = nil } }
@@ -136,31 +128,20 @@ private struct MemorySettingsPage: View {
                             navigate(destination, discarding: true)
                         }
                     }
-            } else {
-                page
-                    .managementDraftGuard(dirty: $dirty, blocked: $blocked, pending: $editor.pending) { destination in
-                        navigate(destination, discarding: true)
-                    }
-                    .managementSheetSize(messageSize)
-                    .modalBackdropDismiss(lease: WorkspaceRouteLease(workspace),
-                                          disabled: saving || deletion != nil || blocked || editor.pending != nil) {
-                        navigate(.cancel)
-                    }
             }
         }
         .task(id: ReadKey(session: session, revision: workspace.state.revision, refresh: refresh, saving: saving)) {
             if !saving { await reload() }
         }
         .onDisappear { saveTask?.cancel() }
-        .onChange(of: scopes) { previous, options in
-            if !options.contains(editor.scope) || (previous.isEmpty && message != nil) {
+        .onChange(of: scopes) { _, options in
+            if !options.contains(editor.scope) {
                 saveTask?.cancel()
                 saving = false
                 // A removed destination must never redirect an outstanding edit
                 // to the global scope. Keep the leave guard until explicit discard.
-                if message != nil || !editor.dirty {
-                    selection = nil
-                    editor = MemorySettingsEditor(initial: initial, message: options.isEmpty ? nil : message, excerpt: excerpt)
+                if !editor.dirty {
+                    editor = MemorySettingsEditor(initial: initial)
                 } else {
                     editor.pending = nil
                 }
@@ -182,12 +163,6 @@ private struct MemorySettingsPage: View {
         }
     }
 
-    private var messageSize: CGSize {
-        let size = ManagementLayout.preferred(NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow)
-        return CGSize(width: min(size.width, 520 + max(0, typography.uiSize - 13) * 12),
-                      height: min(size.height, 420 + max(0, typography.uiSize - 13) * 16))
-    }
-
     private var page: some View {
         let available = scopes.contains(editor.scope)
         return VStack(alignment: .leading, spacing: 0) {
@@ -197,7 +172,7 @@ private struct MemorySettingsPage: View {
                         DesktopSettingsGroups {
                             if options.canChoose && !fixedScope { scopeControl }
                             if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
-                            if let settings = editor.settings, message == nil { overview(settings) }
+                            if let settings = editor.settings { overview(settings) }
                             if editor.settings == nil && readFailure == nil { ProgressView().controlSize(.small) }
                         }
                         .padding(18)
@@ -207,7 +182,7 @@ private struct MemorySettingsPage: View {
                     .onChange(of: editor.draft?.id) { _, id in
                         if id != nil {
                             proxy.scrollTo("memory-top", anchor: .top)
-                            if editor.draft?.version == 0 && message == nil { creating = true }
+                            if editor.draft?.version == 0 { creating = true }
                         }
                     }
                     .onChange(of: addFocused) { _, focused in
@@ -231,17 +206,15 @@ private struct MemorySettingsPage: View {
                 }
                 .padding(.horizontal, 18).padding(.vertical, 10)
             }
-            if editor.draft != nil || message != nil || saving {
+            if editor.draft != nil || saving {
                 Divider().overlay(palette.edge.color)
                 HStack {
                     if saving { ProgressView().controlSize(.small) }
                     Spacer(minLength: 4)
-                    if editor.draft != nil || message != nil {
+                    if let draft = editor.draft {
                         Button(L10n.text("Cancel")) { navigate(.cancel) }
                             .keyboardShortcut(.cancelAction)
-                        if available, let draft = editor.draft {
-                            saveButton(draft)
-                        }
+                        if available { saveButton(draft) }
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 12)
             }
@@ -279,23 +252,12 @@ private struct MemorySettingsPage: View {
     }
 
     private func saveButton(_ draft: ContextNote) -> some View {
-        let selected = message == nil ? nil : selection?.memoryExcerpt(in: draft.value)
-        var review = editor
-        if let selected { review.draft?.value = selected }
-        let label: String
-        if selected != nil { label = L10n.text("Save selection") }
-        else if let message, message.text == draft.value { label = L10n.text("Save full message") }
-        else { label = L10n.text("Save") }
-        return Button(label) {
+        Button(L10n.text("Save")) {
             guard editor.draft?.id == draft.id, editor.draft?.value == draft.value else { return }
-            if let selected {
-                selection = nil
-                editor.draft?.value = selected
-            }
             submit(.save(draft), savingDraft: draft.id)
         }
         .buttonStyle(.desktopFlatProminent)
-        .disabled(!review.valid || editor.settings == nil)
+        .disabled(!editor.valid || editor.settings == nil)
         .accessibilityIdentifier("memory-save")
     }
 
@@ -499,20 +461,12 @@ private struct MemorySettingsPage: View {
     }
 
     private func fields(_ draft: ContextNote) -> some View {
-        let fixedChat = message != nil && !options.canChoose
-        var reviewed = editor
-        if message != nil, let selected = selection?.memoryExcerpt(in: draft.value) {
-            reviewed.draft?.value = selected
-        }
-        let valid = reviewed.valid
         let title: String
-        if fixedChat { title = scopeTitle(editor.scope) }
-        else if message != nil { title = L10n.text("Review before saving") }
-        else if draft.type == .instruction { title = L10n.text("Standing instructions") }
+        if draft.type == .instruction { title = L10n.text("Standing instructions") }
         else { title = draft.version == 0 ? L10n.text("Add memory") : L10n.text("Edit memory") }
         return DesktopSettingsGroup(title) {
             if draft.type != .instruction {
-                if draft.version == 0 && message == nil {
+                if draft.version == 0 {
                     TextField(L10n.text("Topic"), text: $editor.noteField(\.topic, for: draft))
                         .frame(idealWidth: typography.uiSize * 24, maxWidth: .infinity)
                         .desktopInput(.regular, label: L10n.text("Topic (optional)"))
@@ -525,7 +479,7 @@ private struct MemorySettingsPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 if draft.version == 0 {
                     Text(L10n.text("Content"))
-                    TextEditor(text: $editor.noteField(\.value, for: draft), selection: $selection)
+                    TextEditor(text: $editor.noteField(\.value, for: draft))
                         .focused($creating)
                         .frame(height: typography.uiSize * 6)
                         .desktopInput(.multiline)
@@ -536,10 +490,7 @@ private struct MemorySettingsPage: View {
                                          kind: .multiline, lines: 3...10)
                         .accessibilityIdentifier("memory-content")
                 }
-                if message != nil, excerpt != nil, draft.value.isEmpty {
-                    Text(L10n.text("The selection is unavailable. Enter what you want to remember."))
-                        .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
-                } else if !valid && !editor.conflict && !draft.value.isEmpty {
+                if !editor.valid && !editor.conflict && !draft.value.isEmpty {
                     Text(L10n.text("Enter up to 2,000 characters for the memory and 100 for its topic."))
                         .desktopUIFont(.caption).foregroundStyle(DesktopWarning())
                 }
@@ -584,13 +535,12 @@ private struct MemorySettingsPage: View {
         editor.navigate(destination, discarding: discarding)
         if editor.pending == nil {
             failure = nil
-            if destination == .cancel, message == nil, !scopes.contains(editor.scope) {
+            if destination == .cancel, !scopes.contains(editor.scope) {
                 editor = MemorySettingsEditor(initial: initial)
                 refresh += 1
             }
-            if message == nil { selection = nil }
             if old != editor.scope { search = "" }
-            if (message != nil || reveal != nil) && destination == .cancel { dismiss() }
+            if reveal != nil && destination == .cancel { dismiss() }
         }
     }
 
@@ -638,7 +588,6 @@ private struct MemorySettingsPage: View {
                     let shown = MemorySections(result, scope: editor.scope, search: search)
                     if !shown.contains(savingDraft) { search = "" }
                 }
-                if message != nil, savingDraft != nil { dismiss() }
             } catch {
                 guard !Task.isCancelled, session == ChatSession(workspace) else { return }
                 failure = L10n.error(error.localizedDescription)
@@ -663,25 +612,5 @@ private struct MemoryInstructionText: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
-    }
-}
-
-extension TextSelection {
-    /// A caret leaves the reviewed draft unchanged. Invalid offsets must not
-    /// turn an attempted excerpt into permission to save the whole message.
-    func memoryExcerpt(in value: String) -> String? {
-        let parts: [Range<String.Index>]
-        switch indices {
-        case .selection(let range):
-            guard !range.isEmpty else { return nil }
-            parts = [range]
-        case .multiSelection(let ranges): parts = Array(ranges.ranges)
-        @unknown default: return ""
-        }
-        guard parts.allSatisfy({ range in
-            range.lowerBound >= value.startIndex && range.upperBound <= value.endIndex &&
-                range.lowerBound.samePosition(in: value) != nil && range.upperBound.samePosition(in: value) != nil
-        }) else { return "" }
-        return parts.map { String(value[$0]) }.joined(separator: "\n")
     }
 }
