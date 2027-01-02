@@ -64,11 +64,13 @@ struct NativeWidgetReportTests {
                         invalid: input.updating("currency", .string("USD")))
     }
 
-    @Test func trend() async throws {
+    @Test(arguments: ["", "v1.2.3"], [1, 2])
+    func trend(version: String, page: Int) async throws {
         let h = SentryTileFocusTests.Host()
-        let query = SentryNativeQuery(resource: h.resource)
+        let query = SentryNativeQuery(resource: h.resource, days: 7, version: version, page: page)
         let verified = try #require(SentryNativeResult(h.response, operation: "trend", query: query))
-        let input = try #require(verified.query.input("trend"))
+        let input = try #require(verified.widgetTrendInput)
+        #expect(input == .object(["resource": .string(h.resource), "days": .string("7")]))
         try await check(h.client, h.workspace, h.device, h.view, h.widget, input, h.response,
                         invalid: input.updating("days", .string("14")))
     }

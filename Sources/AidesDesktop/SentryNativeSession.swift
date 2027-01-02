@@ -141,10 +141,8 @@ final class SentryNativeSession {
                     if value.status != "ok" { notice = value.status }
                     if let interval = value.retryAfter { retry = Date.now.addingTimeInterval(Double(interval)) }
                     expiry = min(deadline, Date.now.addingTimeInterval(300))
-                    if operation == "trend", query == SentryNativeQuery(resource: access.resource), let expiry,
-                       let fields = query.input(operation) {
-                        client.publishReport(view: binding, input: fields,
-                                             data: data, until: expiry)
+                    if let expiry, let fields = value.widgetTrendInput {
+                        client.publishReport(view: binding, input: fields, data: data, until: expiry)
                     }
                     if decision == true, operation != "trend", !value.rows.isEmpty {
                         links = linksFor(action,data,key)
@@ -159,5 +157,14 @@ final class SentryNativeSession {
                 } else { notice = ExternalServiceState.classify(error)?.rawValue ?? "failed" }
             }
         }
+    }
+}
+
+extension SentryNativeResult {
+    // Version and page belong only to the issues list. The card rechecks
+    // the trend operation’s actual resource and period against its grant.
+    var widgetTrendInput: ComponentJSON? {
+        guard operation == "trend" else { return nil }
+        return query.input(operation)
     }
 }
