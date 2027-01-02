@@ -144,6 +144,7 @@ func configureRoutes(_ app: Application, service: AidesService) {
     registerChatContentRoutes(api, service: service)
     registerComponentRoutes(api, service: service)
     registerTurnRoutes(api, service: service)
+    registerContextDocumentRoute(api, service: service)
     registerMemoryRoutes(api, service: service)
     registerAboutMeRoutes(api, service: service)
     registerAreaRoutes(api, service: service)
