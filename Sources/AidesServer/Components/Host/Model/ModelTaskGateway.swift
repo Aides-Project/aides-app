@@ -113,16 +113,37 @@ extension ModelGateway {
         default:
             guard reviewer == nil, let connection = target.connection, let key = target.credential,
                   let endpoint = URL(string:connection.method.endpoint) else { throw ComponentAdapterError.denied }
-            output = try await guarded.generate(.init(provider:connection.method.executionProvider,endpoint:endpoint,
-                model:model.model,apiKey:host.apiKey(for:key),context:context,maxOutputTokens:limit,
-                cloudMethod:connection.method,requiresCompleteOutput:true))
+            var inference = ModelRequest(provider:connection.method.executionProvider,endpoint:endpoint,
+                model:model.model,apiKey:try host.apiKey(for:key),context:context,maxOutputTokens:limit,
+                cloudMethod:connection.method,requiresCompleteOutput:true)
+            inference.recordRejectedUsage = { receipt in
+                // The component ledger has its own existing counter range.
+                // Do not turn an unrepresentable amount into a settled call.
+                guard let input = receipt.inputTokens, let generated = receipt.outputTokens,
+                      (0...131072).contains(input), (0...131072).contains(generated) else { return }
+                try await accountComponentUsage(receipt, operation: operation, field: field, call: call)
+            }
+            output = try await guarded.generate(inference)
         }
+        try await accountComponentUsage(output, operation: operation, field: field, call: call)
+        try await check()
+        guard (0...limit).contains(output.outputTokens ?? 0) else { throw ComponentAdapterError.limit }
+        return output
+    }
+
+    private func accountComponentUsage(_ output: ModelOutput, operation: UUID, field: String, call: UUID) async throws {
         // Account even a late response once. Never retain the text in metrics or receipts.
         try await store.update { state in
             guard var row = state.components.receipts[operation]?.objectValue, row[field]?.uuid == call,
                   row[field + "Usage"] == nil else { throw ComponentAdapterError.denied }
             let input = output.inputTokens.flatMap { (0...131072).contains($0) ? $0 : nil }
             let generated = output.outputTokens.flatMap { (0...131072).contains($0) ? $0 : nil }
+            guard state.app.metrics.requests < Int.max,
+                  state.app.metrics.inputTokens <= Int.max - (input ?? 0),
+                  state.app.metrics.outputTokens <= Int.max - (generated ?? 0),
+                  state.app.metrics.networkBytes <= Int.max - max(0,output.networkBytes) else {
+                throw ComponentAdapterError.limit
+            }
             row[field + "Usage"] = .object(["input":input.map(CJ.int) ?? .null,"output":generated.map(CJ.int) ?? .null])
             state.components.receipts[operation] = .object(row)
             state.app.metrics.requests += 1
@@ -131,8 +152,5 @@ extension ModelGateway {
             state.app.metrics.networkBytes += max(0,output.networkBytes)
             state.revise()
         }
-        try await check()
-        guard (0...limit).contains(output.outputTokens ?? 0) else { throw ComponentAdapterError.limit }
-        return output
     }
 }
