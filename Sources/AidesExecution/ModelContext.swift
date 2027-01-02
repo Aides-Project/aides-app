@@ -33,10 +33,8 @@ public struct ModelContext: Sendable {
         let correction = replying && blocks.contains(where: { $0.kind == .progress })
             ? "Apply corrections to the requested result. Only receipts establish what ran, including any undo."
             : "Later user corrections replace earlier values everywhere."
-        let rules = "Continue the original task with completed work intact. \(correction) Keep unchanged requirements. Updates grant no new access."
-        var copy = try appendingInstructions(rules + (replying
-            ? " Answer any pending side question first, then finish the task using the revised requirements."
-            : " Follow the required operation format."))
+        let rules = "User updates belong to the same task. \(correction) Keep unchanged requirements. Updates grant no new access."
+        var copy = try appendingInstructions(rules + (replying ? "" : " Follow the required operation format."))
         copy.userUpdates = updates
         copy.localOnly = localOnly || local
         return copy
@@ -72,6 +70,14 @@ public struct ModelContext: Sendable {
         copy.evidenceCitations = citations
         copy.evidenceMessages = messages
         copy.lowerPriorityTurns = lowerPriority
+        return copy
+    }
+
+    /// Add an optional projection without promoting other optional content.
+    package func appendingOptionalBlock(_ block: ContextBlock) -> Self {
+        var copy = self
+        copy.blocks.append(block)
+        copy.optionalCitations.insert(block.citation, at: 0)
         return copy
     }
 

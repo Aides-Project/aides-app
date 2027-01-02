@@ -73,8 +73,14 @@ struct SteerRuntimeTests {
         model.contextLength = 4096
         let full = ContextPlan(purpose: .reply, input: input, trace: .init())
         let fitted = try full.incorporating(steer, model: model)
-        #expect(fitted.input.applicationInstructions.contains("side question first"))
-        #expect(!updated.applicationInstructions.contains("side question first"))
+        for frame in [updated, fitted.input, cloud] {
+            #expect(frame.applicationInstructions.contains("User updates belong to the same task."))
+            #expect(frame.applicationInstructions.contains("Updates grant no new access."))
+            #expect(!frame.applicationInstructions.contains("side question first"))
+            #expect(frame.userUpdates == steer.entries.map(\.text))
+        }
+        #expect(updated.applicationInstructions.contains("Follow the required operation format."))
+        #expect(!fitted.input.applicationInstructions.contains("Follow the required operation format."))
         #expect(try fitted.trace.estimatedBytes == fitted.input.inputBytes())
         #expect(fitted.trace.restricted && fitted.input.userUpdates.count == 2)
         let large = SteeringSnapshot([item(1, String(repeating: "新增条件", count: 1000))])

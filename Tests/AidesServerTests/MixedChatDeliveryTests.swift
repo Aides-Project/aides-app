@@ -151,7 +151,8 @@ struct MixedChatDeliveryTests {
             let instructions = try #require(body["instructions"] as? String)
             let lookup = instructions.hasPrefix(Lookup.rules)
             let purpose: ContextPurpose = lookup ? .lookup : .reply
-            #expect(body["max_output_tokens"] as? Int == purpose.outputLimit)
+            if route.selectedOnly { #expect(body["max_output_tokens"] as? Int == purpose.outputLimit) }
+            else { #expect(body["max_output_tokens"] == nil) }
             let text = lookup ? plan(instructions, menu: wire) : try answer(instructions)
             let response: [String: Any] = ["status": "completed", "output": [
                 ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": text]]]
@@ -160,6 +161,8 @@ struct MixedChatDeliveryTests {
         }, exchangeLines: { _, _ in throw ModelExecutionError.unavailable }, localGenerate: { request, _, emit in
             #expect(route.usesMLX && request.provider == .mlx)
             #expect(request.context.currentMessage.text == question)
+            if route.selectedOnly { #expect(request.generationBudget == .fixed) }
+            else { #expect(request.generationBudget == .localWindow(model.contextLength ?? 65_536)) }
             if request.context.applicationInstructions.hasPrefix(Lookup.rules) {
                 #expect(request.requiresCompleteOutput && !request.prefersDirectLocalResponse)
                 #expect(request.maxOutputTokens == ContextPurpose.lookup.outputLimit)

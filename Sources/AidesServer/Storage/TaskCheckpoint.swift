@@ -21,6 +21,10 @@ struct TaskCheckpoint: Codable, Sendable {
     // Transaction input only. The independent assignment ledger commits its
     // own projection, never a serialized job in the evidence checkpoint.
     var teamJobs: [SubagentJob]?
+    // Seal the goal actually presented to this planner. A newer amendment
+    // may have arrived after validation but before the checkpoint commits.
+    // Only the existing Continuation proof is persisted.
+    var plannedSequence: Int?
     private enum CodingKeys: String, CodingKey {
         case format, workspace, task, origin, attempt, step, model
         case evidence, operationSeal, decision, accounted, device, continuation
@@ -183,7 +187,8 @@ extension StateStore where State == ServerState {
                 if progressBook == nil, pin.projectWork != nil {
                     progressBook = try ledger.operations(task, in: state)
                 }
-                checkpoint.continuation = try .init(pin, in: state, book: progressBook)
+                checkpoint.continuation = try .init(pin, in: state, book: progressBook,
+                                                    through: checkpoint.plannedSequence)
                 let bytes = try ledger.encoder.encode(checkpoint)
                 guard checkpoint.attempt == claim.owner.attemptID, Int32(exactly: bytes.count) != nil,
                       pin.permitsContinuedPlanning || bytes.count <= TaskCheckpoint.legacyByteLimit

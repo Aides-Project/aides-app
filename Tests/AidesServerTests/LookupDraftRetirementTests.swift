@@ -7,7 +7,7 @@ import Testing
 
 struct LookupDraftRetirementTests {
     enum Scenario: CaseIterable, Sendable {
-        case empty, directory, unconfirmed, read, queue
+        case empty, directory, amendTwice, unconfirmed, unconfirmedAfterChange, read, queue
     }
 
     /// The peer sends its correction after the host reserves the first reply,
@@ -51,14 +51,18 @@ struct LookupDraftRetirementTests {
         let claim = try #require(try await store.claimQueuedReply())
         let plans = Mutex(0)
         let replies = Mutex(0)
-        let replace = scenario == .empty || scenario == .directory
+        let changes = scenario == .amendTwice ? [change, "Now invite nine instead."] :
+            [Scenario.empty, .directory, .unconfirmedAfterChange].contains(scenario) ? [change] : []
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
             localGenerate: { request, _, _ in
-                if request.maxOutputTokens == ContextPurpose.lookup.outputLimit {
+                if Flagship.Frame.isLookup(request.context.applicationInstructions) {
                     let n = plans.withLock { $0 += 1; return $0 }
                     #expect(request.localDraft == nil)
-                    if scenario == .unconfirmed { throw ModelExecutionError.outputLimit }
+                    #expect(request.context.userUpdates == Array(changes.prefix(n - 1)))
+                    if scenario == .unconfirmed || (scenario == .unconfirmedAfterChange && n == 2) {
+                        throw ModelExecutionError.outputLimit
+                    }
                     let proposal = scenario == .read && n == 1
                         ? #"{"requests":[{"op":"search_resources","handle":"r1","query":"Obsidian"}]}"#
                         : #"{"action":"answer"}"#
@@ -66,18 +70,21 @@ struct LookupDraftRetirementTests {
                 }
                 let n = replies.withLock { $0 += 1; return $0 }
                 #expect(request.context.currentMessage.text == goal)
+                #expect(request.context.userUpdates == Array(changes.prefix(n - 1)))
                 #expect(request.context.blocks.contains { $0.text.contains("Obsidian") } == (scenario == .read))
-                if n == 1 && (replace || scenario == .queue) {
-                    let receipt = try await f.sendFollowUp(to: claim, mode: replace ? .steer : .queue, change)
+                let replace = n <= changes.count
+                if replace || (n == 1 && scenario == .queue) {
+                    let receipt = try await f.sendFollowUp(to: claim, mode: replace ? .steer : .queue,
+                                                          replace ? changes[n - 1] : change)
                     #expect((receipt.replacesDraft == true) == replace)
                     #expect((request.localDraft?.isSuperseded == true) == replace)
                     if replace && request.localDraft?.isSuperseded == true {
                         throw StoppedLocalDraft(inputTokens: 11, outputTokens: 2, reachedLimit: false)
                     }
-                } else if n == 1 {
+                } else if n == 1 || scenario == .unconfirmedAfterChange {
                     #expect(request.localDraft == nil)
                 } else {
-                    #expect(replace && n == 2 && request.context.userUpdates == [change])
+                    #expect(n == changes.count + 1 && request.localDraft != nil)
                 }
                 return ModelOutput(text: n == 1 ? "Original." : "Revised.", inputTokens: 13, outputTokens: 5)
             })
@@ -88,15 +95,17 @@ struct LookupDraftRetirementTests {
         let state = await store.snapshot()
         try #require(status == .completed)
         let sent = state.context.calls.values.filter { $0.taskID == claim.run.id }
-        #expect(sent.filter { $0.purpose == .lookup }.count == (scenario == .read ? 2 : 1))
-        #expect(sent.filter { $0.purpose == .reply }.count == (replace ? 2 : 1))
+        #expect(sent.filter { $0.purpose == .lookup }.count == (scenario == .read ? 2 : changes.count + 1))
+        #expect(sent.filter { $0.purpose == .reply }.count == changes.count + 1)
         #expect(audit.opened.count == (scenario == .read ? 1 : 0))
         #expect(state.agentReceipts(claim.run.id).isEmpty)
-        if replace {
+        if !changes.isEmpty && scenario != .unconfirmedAfterChange {
             #expect(sent.allSatisfy { $0.receivedAt != nil })
-            #expect(state.context.traces[claim.run.id]?.calls == 3)
-            #expect(state.context.traces[claim.run.id]?.inputTokens == 41)
-            #expect(state.app.metrics.requests == 3 && state.app.metrics.outputTokens == 10)
+            let count = 2 * (changes.count + 1)
+            let tokens = 17 * (changes.count + 1) + 11 * changes.count + 13
+            #expect(state.context.traces[claim.run.id]?.calls == count)
+            #expect(state.context.traces[claim.run.id]?.inputTokens == tokens)
+            #expect(state.app.metrics.requests == count && state.app.metrics.outputTokens == 5 * changes.count + 8)
             #expect(state.app.chats.first { $0.id == f.chat.id }?.messages.last?.text == "Revised.")
         }
     }

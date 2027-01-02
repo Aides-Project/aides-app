@@ -62,6 +62,26 @@ struct SteeringSnapshot: Sendable, Equatable {
 
 extension ContextRequest {
     var steering: SteeringSnapshot { SteeringSnapshot(followUps) }
+
+    /// Resuming a live planner neither needs nor grants web or terminal
+    /// access. Only the ordinary request that acquired the current grant can
+    /// reuse its own in-memory turn. Dispatch still checks each actual source.
+    var permitsLookupContinuation: Bool {
+        permitsDefaultTools && basis?.defaultTools == true &&
+            (hostActionAttempt == nil || hostActionAttempt == attemptID) &&
+            !hasQuestion && needsNewApproval != true && !steering.noLookup
+    }
+
+    /// A superseded conversation that only discussed tools has no effects
+    /// to reconcile. Revalidate the original offer and start a fresh session.
+    /// Neither a decision nor any terminal state transfers between sessions.
+    func mayReofferHost(in state: ServerState) -> Bool {
+        guard permitsLookupContinuation, hostActionAttempt == nil,
+              let offer = ordinaryHostOffer, state.agentToolOffer(for: deviceID) == offer,
+              let run = state.runs.first(where: { $0.id == taskID && $0.status == .running })
+        else { return false }
+        return run.hostReview == nil && run.hostActionHistory?.isEmpty != false
+    }
 }
 
 extension ServerState {

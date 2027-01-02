@@ -84,10 +84,10 @@ actor AgentRuntime {
                 if model.kind == .mock { ContextFixtureTiming.prepare.record(model.model) }
                 #endif
                 var ceiling: ContextBudget.LocalCeiling?
-                if model.kind == .mlx, model.contextLength == nil,
+                if model.kind == .mlx,
                    request?.basis?.defaultTools == true || request?.continuingTeam == true,
                    let variant = await gateway.localModels.variant(for: model.model) {
-                    ceiling = .init(id: model.id, variant: model.model, window: variant.defaultContextLength)
+                    ceiling = .init(id: model.id, variant: model.model, window: variant.contextLength)
                 }
                 try await ContextBudget.$localCeiling.withValue(ceiling) {
                     var continuation: TurnPreparation.Continuation?
@@ -129,8 +129,7 @@ actor AgentRuntime {
         let policy: DispatchPolicy
         if state.context.requests[claim.run.id]?.homeResearch?.subagents != nil {
             guard useLoop else { throw ObsoleteAttempt() }
-            let session = SubagentSession(runtime: preparation, model: model, parent: original,
-                                          deadline: clock.now() + .seconds(47))
+            let session = SubagentSession(runtime: preparation, model: model, parent: original)
             policy = try await session.compareOriginals(in: state)
         } else {
             policy = DispatchPolicy(claim: claim, model: model, plan: original, registry: registry)
@@ -149,19 +148,26 @@ actor AgentRuntime {
         }
     }
 
-    private func canRetireAfterPlanning(_ initial: ContextPlan, _ pin: ContextRequest?) -> Bool {
+    private func canRetireAfterPlanning(_ initial: ContextPlan, _ pin: ContextRequest?, in state: ServerState) -> Bool {
         if (pin?.lookupCount ?? 0) == 0 {
             return initial.trace.calls == 1 && initial.dependencies.lookup.isEmpty
         }
-        // Exclude edits, analysis and other operations first. With one lookup
-        // charged in this attempt only a received planning call contributes
-        // input tokens to the initial trace. Don't scan the dispatch ledger.
-        guard let pin, pin.lookupCount == 1, pin.attemptID == claim.owner.attemptID,
+        // Multiple drafts can be superseded on the same task. A positive
+        // aggregate does not establish that every lookup has settled.
+        guard let pin, let spent = pin.lookupCount, spent > 0, pin.attemptID == claim.owner.attemptID,
               pin.queuedAfter == nil, pin.selection == nil, pin.handoffDigest == nil,
               pin.editBlock == nil, pin.editWaitID == nil, pin.needsNewApproval != true,
               let basis = pin.basis, basis.agentVersion == 1, basis.operationGrants == nil,
               basis.lookupScope?.canDiscover == true, !basis.isolated, initial.fittedReads == nil,
-              initial.trace.calls == 2, initial.trace.inputTokens > 0 else { return false }
+              initial.trace.calls > 1, initial.trace.calls - 1 == spent, initial.trace.inputTokens > 0 else { return false }
+        var settled = 0
+        for call in state.context.calls.values where call.taskID == pin.taskID && call.purpose == .lookup {
+            guard call.attemptID == claim.owner.attemptID, call.modelID == pin.modelID,
+                  call.subagent == nil, call.dispatchedAt != nil, call.receivedAt != nil,
+                  call.inputTokens != nil, call.outputTokens != nil else { return false }
+            settled += 1
+        }
+        guard settled == spent else { return false }
         // These describe availability, not evidence or an operation. Keep
         // every dependency for the normal policy checks on the new draft.
         return initial.dependencies.lookup.allSatisfy { use in
@@ -174,48 +180,70 @@ actor AgentRuntime {
 
     private func reply(_ model: ModelProfile, plan initial: ContextPlan,
                        continuation: TurnPreparation.Continuation? = nil) async throws {
+        var base = initial
         var plan = initial
-        // A private operation can leave a turn even if no excerpt survived
-        // fitting. Do not infer preview access from the fitted excerpts alone.
-        let snapshot = await gateway.store.snapshot()
-        if useLoop, let pin = snapshot.context.requests[claim.run.id], pin.ordinaryHostOffer != nil {
-            let loop = AgentToolLoop(claim: claim, model: model, gateway: gateway, registry: registry)
-            do {
-                let current = try initial.incorporating(pin.steering, model: model)
-                if let (result, policy) = try await loop.ordinary(pin, base: current, web: web,
-                                                                 terminal: terminal ?? HostTerminal(),
-                                                                 continuation: continuation) {
-                    try await finish(result, policy: policy)
-                    return
-                }
-            } catch is SteeringChanged {
-                // The live session has been closed. Never replay a previously
-                // proposed command while incorporating the new instruction.
-                firstText = nil
-            }
-        }
-        // A preview is readable by paired devices without reopening its
-        // sources. Hold revocable document replies for the final live check.
-        let privateTurn = initial.inlineComparison != nil || initial.input.blocks.contains { $0.citation == "checks" } ||
-            snapshot.context.requests[claim.run.id]?.usesPreferredName == true ||
-            snapshot.context.mail[claim.run.id] != nil || initial.dependencies.uses.contains { use in
-            switch use {
-            case .document(_, _, let access): access != .directory
-            case .workspace(let source): source.kind == .document || source.kind == .file
-            default: false
-            }
-        }
+        var lookup = continuation
+        var offeredFor: SteeringSnapshot?
         while true {
             try Task.checkCancellation()
             let current = await gateway.store.snapshot()
             let pin = current.context.requests[claim.run.id]
             let updates = pin?.steering ?? .init()
+            if let pin, pin.permitsLookupContinuation, var active = lookup,
+               updates != active.turn.request.steering {
+                // The last answer decision belonged to a different question.
+                // Keep the original task, budget, receipts and checkpoint
+                // position. Retire stale page proofs before fitting any frame.
+                do { try claim.validate(in: current, model: model) }
+                catch let error as StorageError { throw ApprovalExpired(error) }
+                _ = try active.turn.syncSteering(in: current)
+                active.listFeedback = nil
+                lookup = active
+                let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
+                                                  clock: active.clock, useLoop: useLoop)
+                do { base = try await preparation.prepare(model, state: current, continuation: &lookup) }
+                catch is SteeringChanged { continue }
+                plan = base
+                firstText = nil
+                // A second supplement, cancellation or revocation may have
+                // arrived while the model was deciding whether to look again.
+                continue
+            }
             if plan.steering != updates {
                 firstText = nil
-                var base = initial
-                if updates.excludesHistory { try base.removePriorContext() }
-                plan = try base.incorporating(updates, model: model)
+                var adjusted = base
+                if updates.excludesHistory { try adjusted.removePriorContext() }
+                plan = try adjusted.incorporating(updates, model: model)
             }
+            if useLoop, let pin, pin.ordinaryHostOffer != nil, offeredFor != updates,
+               offeredFor == nil || pin.mayReofferHost(in: current) {
+                offeredFor = updates
+                let loop = AgentToolLoop(claim: claim, model: model, gateway: gateway, registry: registry)
+                do {
+                    if let (result, policy) = try await loop.ordinary(pin, base: plan, web: web,
+                                                                     terminal: terminal ?? HostTerminal(),
+                                                                     continuation: &lookup) {
+                        try await finish(result, policy: policy)
+                        return
+                    }
+                } catch is SteeringChanged {
+                    // The live host session is closed. Never replay a command
+                    // or carry its approval over to a new proposal.
+                    firstText = nil
+                    continue
+                }
+            }
+            // A later read may add a revocable source to a previously public
+            // draft. Re-evaluate preview eligibility on every replacement.
+            let privateTurn = base.inlineComparison != nil || base.input.blocks.contains { $0.citation == "checks" } ||
+                pin?.usesPreferredName == true || current.context.mail[claim.run.id] != nil ||
+                base.dependencies.uses.contains { use in
+                    switch use {
+                    case .document(_, _, let access): access != .directory
+                    case .workspace(let source): source.kind == .document || source.kind == .file
+                    default: false
+                    }
+                }
             let policy = try DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry).metered(in: current)
             // A structured provider may omit the header, or start with code.
             // Only the final validated answer can safely expose these replies.
@@ -229,7 +257,7 @@ actor AgentRuntime {
                 plan.dependencies.projectTool == nil && plan.dependencies.serviceReceipt == nil &&
                 claim.run.operationSeal == nil && claim.run.editSeal == nil && !claim.run.approvedCloud &&
                 pin?.projectWork == nil && pin?.editIntent == nil && pin?.sensitiveReply == nil &&
-                pin?.basis?.attachmentDigest == nil && canRetireAfterPlanning(initial, pin)
+                pin?.basis?.attachmentDigest == nil && canRetireAfterPlanning(base, pin, in: current)
             let draft = canRetire ? LocalReplyDraft() : nil
             let stream = try await notifications.openStream(claim.owner, previewsText: previewsText,
                                                             steeringSequence: plan.steering.sequence, localDraft: draft)
@@ -245,8 +273,8 @@ actor AgentRuntime {
                 try await finish(result, policy: policy)
                 return
             } catch is SteeringChanged {
-                // No restart of the tool loop. The new generation reuses
-                // the same verified receipts. Every new delivery is metered.
+                // Superseded deliveries still count. Only the current
+                // generation can decide what to read next or finish.
                 firstText = nil
                 continue
             } catch MLXRuntimeError.contextExceeded {
@@ -272,20 +300,20 @@ actor AgentRuntime {
             trace.firstTextMilliseconds = firstText ?? elapsedMilliseconds
             let saved = trace
             let coverage = policy.plan.coverage
+            let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: registry,
+                                              clock: clock, useLoop: useLoop)
             try await gateway.store.update { state in
                 try policy.validate(state, verifyFiles: false)
                 state.context.finalCoverage = (policy.claim.run.id, coverage.verified, coverage.missing)
                 var finalTrace = saved
                 if policy.plan.steering.sequence > 0 {
-                    // A host loop already counted its preceding reply calls.
-                    // Replace that contribution using the actual receipts,
-                    // including superseded replies from this attempt only.
-                    if let steps = policy.plan.ordinaryToolStep {
-                        finalTrace.calls -= steps
-                        finalTrace.inputTokens = state.context.calls.values.lazy.filter {
-                            $0.taskID == policy.claim.run.id && $0.attemptID == policy.claim.owner.attemptID &&
-                                $0.purpose == .lookup && $0.receivedAt != nil
-                        }.reduce(0) { $0 + ($1.inputTokens ?? 0) }
+                    // The host step counts receipts, not model calls. One
+                    // proposal may have several results. Recount the actual
+                    // dispatches, including the current reply exactly once.
+                    if policy.plan.ordinaryToolStep != nil {
+                        let usage = preparation.lookupUsage(in: state)
+                        finalTrace.calls = usage.calls + 1
+                        finalTrace.inputTokens = usage.inputTokens
                     }
                     for (id, call) in state.context.calls where id != result.id &&
                         call.taskID == policy.claim.run.id && call.attemptID == policy.claim.owner.attemptID &&
@@ -299,6 +327,7 @@ actor AgentRuntime {
                 }
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace,
                                         history: policy.plan.input.history, prepared: prepared)
+                DocumentReplay.finish(id: result.id, in: &state)
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
         } catch {

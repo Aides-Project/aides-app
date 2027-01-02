@@ -77,13 +77,15 @@ struct SteeringRecallTests {
         let status = await run(parent, client: client)
         let sent = calls.withLock { $0 }
         try #require(status == .completed)
-        let expected: [ContextPurpose] = streaming ? [.lookup, .reply, .reply] : [.lookup, .reply]
+        let expected: [ContextPurpose] = streaming ? [.lookup, .reply, .lookup, .reply] : [.lookup, .reply]
         try #require(sent.count == expected.count)
-        for (frame, purpose) in zip(sent, expected) {
+        for (index, frame) in sent.enumerated() {
             let body = try frame.reviewableText()
-            let planning = purpose == .lookup
+            let planning = expected[index] == .lookup
             #expect(Flagship.Frame.isLookup(frame.applicationInstructions) == planning)
             #expect(frame.currentMessage.text == prompt)
+            let updates = streaming && index < 2 ? [] : [update, "Use one paragraph."]
+            #expect(frame.userUpdates == updates)
             #expect(!body.contains(memory))
             if planning {
                 #expect(frame.history.isEmpty && frame.preference == nil)
@@ -96,14 +98,12 @@ struct SteeringRecallTests {
                 #expect(body.contains("HG45"))
             }
         }
-        if streaming { #expect(sent[0].userUpdates.isEmpty && sent[1].userUpdates.isEmpty) }
-        let latest = try #require(sent.last)
-        #expect(latest.userUpdates == [update, "Use one paragraph."])
         let snapshot = await store.snapshot()
         let ledger = snapshot.context.calls.values.filter { $0.taskID == parent.run.id }
         #expect(ledger.sorted { $0.reservedAt < $1.reservedAt }.map(\.purpose) == expected)
         #expect(ledger.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 22 && $0.outputTokens == 4 })
         let trace = try #require(snapshot.context.traces[parent.run.id])
+        #expect(trace.calls == expected.count && trace.inputTokens == 22 * expected.count)
         #expect(trace.sources.contains { $0.location.id == rule.id })
         #expect(!trace.sources.contains { $0.location.id == note.id })
         let request = try #require(snapshot.context.requests[parent.run.id])
