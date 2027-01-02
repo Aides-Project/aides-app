@@ -29,6 +29,7 @@ public struct ModelClient: Sendable {
 
     let exchange: Exchange
     let exchangeLines: LineExchange
+    let exchangeResponseEvents: LineExchange
     private let localGenerate: LocalGenerate?
     private var beforeDispatch: @Sendable () async throws -> Void = {}
 
@@ -40,7 +41,10 @@ public struct ModelClient: Sendable {
         }, exchangeLines: { request, receive in
             try await check()
             return try await exchangeLines(request, receive)
-        }, localGenerate: localGenerate)
+        }, localGenerate: localGenerate, exchangeResponseEvents: { request, receive in
+            try await check()
+            return try await exchangeResponseEvents(request, receive)
+        })
         guarded.beforeDispatch = check
         return guarded
     }
@@ -50,16 +54,21 @@ public struct ModelClient: Sendable {
     }
 
     init(exchange: @escaping Exchange) {
-        self.init(exchange: exchange, exchangeLines: ModelTransport.exchangeLines)
+        self.init(exchange: exchange, exchangeLines: ModelTransport.exchangeLines, localGenerate: nil,
+                  exchangeResponseEvents: ModelTransport.exchangeResponseEvents)
     }
 
     init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange) {
         self.init(exchange: exchange, exchangeLines: exchangeLines, localGenerate: nil)
     }
 
-    init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange, localGenerate: LocalGenerate?) {
+    init(exchange: @escaping Exchange, exchangeLines: @escaping LineExchange, localGenerate: LocalGenerate?,
+         exchangeResponseEvents: LineExchange? = nil) {
         self.exchange = exchange
         self.exchangeLines = exchangeLines
+        // A synthetic exchange is authoritative for both modes unless its
+        // fixture explicitly checks which one the admitted request chose.
+        self.exchangeResponseEvents = exchangeResponseEvents ?? exchangeLines
         self.localGenerate = localGenerate
     }
 

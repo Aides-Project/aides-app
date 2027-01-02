@@ -201,6 +201,23 @@ private func finishLocalStream(
     }
 }
 
+@Test func admittedWindowUsesOnlySpaceAfterActualPrefill() throws {
+    for reserve in [512, 2_048] {
+        let legacy = try MLXRuntime.generationLimit(promptTokens: 3_001, contextLength: 16_384, requested: reserve)
+        #expect(legacy == reserve)
+        for approved in [8_192, 16_384, 32_768] {
+            let limit = try MLXRuntime.generationLimit(promptTokens: 3_001, contextLength: 16_384,
+                                                       requested: reserve, budget: .localWindow(approved))
+            #expect(limit > reserve)
+            #expect(limit + 3_001 == min(approved, 16_384))
+        }
+        #expect(throws: MLXRuntimeError.contextExceeded) {
+            try MLXRuntime.generationLimit(promptTokens: 8_193 - reserve, contextLength: 32_768,
+                                           requested: reserve, budget: .localWindow(8_192))
+        }
+    }
+}
+
 @Test func directTemplateOptionIsPerRequestAndSeparateFromTruncationPolicy() throws {
     let endpoint = URL(fileURLWithPath: "/private/tmp/aides-model-fixture")
     let model = MLXModelLocation(modelID: "fixture", directory: endpoint, supportsImages: false,

@@ -97,13 +97,25 @@ extension ModelClient {
         _ endpoint: URL,
         payload: Input,
         headers: [String: String] = [:],
-        expecting: Response.Type
-    ) async throws -> (Response, Int) {
+        for model: ModelRequest,
+        expecting: Response.Type,
+        result: (Response, Int) throws -> ModelOutput
+    ) async throws -> ModelOutput {
         let request = try modelPOST(endpoint, payload: payload, headers: headers)
         let response = try await exchange(request)
-        try Task.checkCancellation()
-        let body = try ModelTransport.decode(expecting, from: response)
-        return (body, (request.httpBody?.count ?? 0) + response.body.count)
+        let bytes = (request.httpBody?.count ?? 0) + response.body.count
+        do {
+            try Task.checkCancellation()
+            return try result(ModelTransport.decode(expecting, from: response), bytes)
+        } catch {
+            if response.statusCode == 200, let record = model.recordRejectedUsage {
+                let usage = model.provider == .anthropic
+                    ? ResponseUsageReceipt(anthropic: response.body)
+                    : ResponseUsageReceipt(chat: response.body)
+                if let usage { try await record(usage.receipt(networkBytes: bytes)) }
+            }
+            throw error
+        }
     }
 
     func modelPOST<Input: Encodable>(

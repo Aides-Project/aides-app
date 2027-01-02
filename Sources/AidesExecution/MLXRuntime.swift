@@ -316,7 +316,7 @@ public actor MLXRuntime {
             // Count the rendered template, native images and assistant prefill before reserving a delivery.
             let promptTokens = input.text.tokens.size
             let outputLimit = try Self.generationLimit(promptTokens: promptTokens, contextLength: local.contextLength,
-                                                       requested: request.maxOutputTokens)
+                                                       requested: request.maxOutputTokens, budget: request.generationBudget)
             var parameters = GenerateParameters(maxTokens: outputLimit, prefill: .init(stepSize: 512))
             if request.greedyLocalDecoding { parameters.temperature = 0 }
             let promptPrimesReasoning = context.configuration.reasoningConfig.map { reasoning in
@@ -362,13 +362,13 @@ public actor MLXRuntime {
             MLXCompetitionEvent.report?(.generated(promptTokens))
             #endif
             return try await Self.consume(events, worker: worker, request: request,
-                                          promptTokens: promptTokens, onText: onText)
+                                          promptTokens: promptTokens, outputLimit: outputLimit, onText: onText)
         }
     }
 
     nonisolated static func consume(
         _ events: AsyncStream<Generation>, worker: Task<Void, Never>, request: ModelRequest, promptTokens: Int,
-        onText: @escaping @Sendable (String) async -> Void
+        outputLimit: Int? = nil, onText: @escaping @Sendable (String) async -> Void
     ) async throws -> ModelOutput {
         // Cancelling an AsyncStream iterator closes the stream before MLX
         // can yield its final usage. Cancel the worker, not this joined reader.
@@ -484,7 +484,7 @@ public actor MLXRuntime {
         if request.requiresCompleteOutput { await onText(text) }
         #if DEBUG
         Self.reviewAnswerBoundary?(completion.stopReason == .stop && !superseded && !worker.isCancelled &&
-                                   generated > 0 && generated < request.maxOutputTokens && responseError == nil &&
+                                   generated > 0 && generated < (outputLimit ?? request.maxOutputTokens) && responseError == nil &&
                                    !text.localizedCaseInsensitiveContains("<think") &&
                                    !text.localizedCaseInsensitiveContains("</think") && !text.contains("<|"))
         #endif
@@ -506,12 +506,20 @@ public actor MLXRuntime {
     }
 
     /// Only the server may reselect a reviewed plan and update its dependencies and citations.
-    nonisolated static func generationLimit(promptTokens: Int, contextLength: Int, requested: Int) throws -> Int {
-        let allowance = min(requested, contextLength / 4)
-        guard promptTokens < contextLength, promptTokens <= contextLength - allowance else {
+    nonisolated static func generationLimit(promptTokens: Int, contextLength: Int, requested: Int,
+                                            budget: ModelRequest.GenerationBudget = .fixed) throws -> Int {
+        let window: Int
+        switch budget {
+        case .localWindow(let approved): window = min(approved, contextLength)
+        case .fixed: window = contextLength
+        case .providerDefault, .subscriptionEvents: throw ModelExecutionError.invalidConfiguration
+        }
+        guard promptTokens >= 0, promptTokens < window, requested > 0,
+              promptTokens <= window - min(requested, window / 4) else {
             throw MLXRuntimeError.contextExceeded
         }
-        return min(requested, contextLength - promptTokens)
+        if case .localWindow = budget { return window - promptTokens }
+        return min(requested, window - promptTokens)
     }
 
     #if canImport(MLX)

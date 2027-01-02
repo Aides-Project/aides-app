@@ -11,6 +11,8 @@ package struct ResponseFunctionCall: Sendable {
 
 package struct ResponseFunctions: Sendable {
     private let extendedTerminal: Bool
+    private let reviewedNavigation: Bool
+    private let multipleCalls: Bool
     private let originalBlockCount: Int?
     private let tools: [ComponentJSON]
     private let replay: [Int: ResponseFunctionCall]
@@ -19,11 +21,40 @@ package struct ResponseFunctions: Sendable {
     #endif
 
     package init(tools: [ComponentJSON], replay: [Int: ResponseFunctionCall], extendedTerminal: Bool = false,
-                 originalBlockCount: Int? = nil) {
+                 originalBlockCount: Int? = nil, reviewedNavigation: Bool = false, multipleCalls: Bool = false) {
         self.originalBlockCount = originalBlockCount
+        self.reviewedNavigation = reviewedNavigation
+        self.multipleCalls = multipleCalls
         self.extendedTerminal = extendedTerminal
         self.tools = tools
         self.replay = replay
+    }
+
+    /// Only the public identifiers in this request. Descriptions, argument
+    /// schemas, continuation handles and provider replay are private.
+    package var publicToolNames: [String] {
+        tools.compactMap { item in
+            guard item["type"] == .string("function"), let name = item["name"]?.stringValue else { return nil }
+            switch name {
+            case "search_web", "open_url", "read_result", "continue_lookup",
+                 "terminal_start", "terminal_start_in", "terminal_read", "terminal_write",
+                 "terminal_stop", "terminal_resize", "terminal_scrollback",
+                 "catalog", "areas", "filter_catalog", "chats", "read", "read_pages",
+                 "find_message", "find_message_pages", "next", "next_pages", "previous", "previous_pages":
+                return name
+            default: return nil
+            }
+        }
+    }
+
+    private func argumentLimit(for name: String) -> Int {
+        // Current hosts validate each argument against the offered action.
+        // Preserve the original wire contract for earlier grants.
+        if reviewedNavigation || multipleCalls { return ModelTransport.maximumResponseBytes }
+        if extendedTerminal && ["terminal_start", "terminal_start_in", "terminal_write"].contains(name) {
+            return 32 * 1024
+        }
+        return 4096
     }
 
     // Used for both local review/fit and the actual provider body. No remote
@@ -73,7 +104,7 @@ package struct ResponseFunctions: Sendable {
         }
         return ["instructions": .string(context.applicationInstructions), "input": .array(items),
                 "tools": .array(tools), "tool_choice": .string(tools.isEmpty ? "none" : "auto"),
-                "parallel_tool_calls": .bool(false), "store": .bool(false)]
+                "parallel_tool_calls": .bool(multipleCalls && !tools.isEmpty), "store": .bool(false)]
     }
 
     func result(_ response: ComponentJSON, bytes: Int) throws -> ModelOutput {
@@ -84,7 +115,9 @@ package struct ResponseFunctions: Sendable {
               response["incomplete_details"] ?? .null == .null, response["refusal"] ?? .null == .null,
               let output = response["output"]?.arrayValue else { throw ModelExecutionError.rejected }
         var answer: String?
-        var call: ResponseFunctionCall?
+        var calls = [ResponseFunctionCall]()
+        var ids = Set(replay.values.map(\.id))
+        var hasCommentary = false
         for item in output {
             guard item["refusal"] ?? .null == .null else { throw ModelExecutionError.rejected }
             switch item["type"]?.stringValue {
@@ -94,7 +127,15 @@ package struct ResponseFunctions: Sendable {
                       item["content"] ?? .null == .null || item["content"] == .array([]),
                       item["arguments"] == nil, item["call_id"] == nil else { throw invalid }
             case "message":
-                guard call == nil, answer == nil, item["role"]?.stringValue == "assistant",
+                if try isResponseCommentary(item) {
+                    // A typed preamble is never a call or the user's answer.
+                    // Older grants do not negotiate additional messages.
+                    guard multipleCalls, answer == nil else { throw invalid }
+                    hasCommentary = true
+                    continue
+                }
+                guard calls.isEmpty, answer == nil, item["role"]?.stringValue == "assistant",
+                      !hasCommentary || item["phase"]?.stringValue == "final_answer",
                       item["status"]?.stringValue == "completed",
                       let parts = item["content"]?.arrayValue, !parts.isEmpty else { throw invalid }
                 answer = try parts.map { part in
@@ -103,22 +144,24 @@ package struct ResponseFunctions: Sendable {
                     return text
                 }.joined(separator: "\n")
             case "function_call":
-                guard call == nil, answer == nil, item["status"]?.stringValue == "completed",
-                      item["content"] == nil, item["text"] == nil, item["role"] == nil,
+                guard (calls.isEmpty || multipleCalls), answer == nil, item["status"]?.stringValue == "completed",
+                      item["content"] == nil, item["text"] == nil, item["role"] == nil, item["phase"] == nil,
                       let name = item["name"]?.stringValue, tools.contains(where: { $0["name"]?.stringValue == name }),
-                      let id = item["call_id"]?.stringValue, id.wholeMatch(of: /[a-zA-Z0-9_-]{1,128}/) != nil,
-                      let arguments = item["arguments"]?.stringValue, arguments.utf8.count <=
-                        (extendedTerminal && (name == "terminal_start" || name == "terminal_start_in" || name == "terminal_write") ? 32 * 1024 : 4096)
+                      let id = item["call_id"]?.stringValue, id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil,
+                      (multipleCalls || id.utf8.count <= 128), ids.insert(id).inserted,
+                      let arguments = item["arguments"]?.stringValue, arguments.utf8.count <= argumentLimit(for: name)
                 else { throw invalid }
-                call = .init(id: id, name: name, arguments: arguments)
+                calls.append(.init(id: id, name: name, arguments: arguments))
             default: throw invalid
             }
         }
-        guard answer != nil || call != nil,
-              call == nil || response["output_text"] ?? .null == .null else { throw invalid }
+        guard answer != nil || !calls.isEmpty,
+              calls.isEmpty || response["output_text"] ?? .null == .null else { throw invalid }
         var result = ModelOutput(text: answer ?? "", inputTokens: response["usage"]?["input_tokens"]?.intValue,
                                  outputTokens: response["usage"]?["output_tokens"]?.intValue, networkBytes: bytes)
-        result.functionCall = call
+        result.providerUsage = ProviderUsageDetails(responses: response["usage"],
+            model: response["model"]?.stringValue, tier: response["service_tier"]?.stringValue)
+        result.functionCalls = calls
         return result
     }
 }
@@ -127,17 +170,21 @@ extension ModelClient {
     func generateWithFunctions(_ request: ModelRequest, endpoint: URL, functions: ResponseFunctions) async throws -> ModelOutput {
         var payload = try functions.payload(in: request.context)
         payload["model"] = .string(request.model)
-        payload["max_output_tokens"] = .number(Double(request.maxOutputTokens))
+        if let limit = request.providerOutputLimit {
+            payload["max_output_tokens"] = .number(Double(limit))
+        }
         let http = try modelPOST(endpoint, payload: payload,
                                  headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())])
         let reply = try await exchange(http)
-        try Task.checkCancellation()
-        // Reject duplicate keys before adopting a function, including at the
-        // envelope level. The arguments string is validated again by the host.
-        try ModelTransport.checkStatus(reply.statusCode)
-        guard let response = try? ComponentJSONDocument.decode(reply.body, path: "responses") else {
-            throw ModelExecutionError.unexpectedResponse
+        let bytes = (http.httpBody?.count ?? 0) + reply.body.count
+        return try await request.decodeResponses(reply, networkBytes: bytes) {
+            // Reject duplicate keys before adopting a function, including at the
+            // envelope level. The arguments string is validated again by the host.
+            try ModelTransport.checkStatus(reply.statusCode)
+            guard let response = try? ComponentJSONDocument.decode(reply.body, path: "responses") else {
+                throw ModelExecutionError.unexpectedResponse
+            }
+            return try functions.result(response, bytes: bytes)
         }
-        return try functions.result(response, bytes: (http.httpBody?.count ?? 0) + reply.body.count)
     }
 }

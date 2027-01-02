@@ -7,7 +7,7 @@ extension ModelClient {
             acceptedBases: ["", "/v1"],
             officialHost: "api.anthropic.com"
         )
-        let (response, networkBytes) = try await post(
+        return try await post(
             endpoint,
             payload: AnthropicInput(
                 model: request.model,
@@ -19,14 +19,20 @@ extension ModelClient {
                 "x-api-key": try request.checkedAPIKey(),
                 "anthropic-version": "2023-06-01"
             ],
-            expecting: AnthropicOutput.self
-        )
+            for: request, expecting: AnthropicOutput.self
+        ) { response, networkBytes in
+            try response.result(networkBytes: networkBytes, rejectRefusal: request.rejectsProviderRefusal)
+        }
+    }
+}
 
-        if request.rejectsProviderRefusal,
-           response.stopReason == "refusal" || response.content.contains(where: { $0.type == "refusal" }) {
+private extension AnthropicOutput {
+    func result(networkBytes: Int, rejectRefusal: Bool) throws -> ModelOutput {
+        if rejectRefusal,
+           stopReason == "refusal" || content.contains(where: { $0.type == "refusal" }) {
             throw ModelExecutionError.rejected
         }
-        switch response.stopReason {
+        switch stopReason {
         case "max_tokens":
             throw ModelExecutionError.outputLimit
         case "model_context_window_exceeded":
@@ -37,16 +43,21 @@ extension ModelClient {
             throw ModelExecutionError.unexpectedResponse
         }
 
-        let text = response.content.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
-        guard response.role == "assistant", !text.isEmpty else {
+        let text = content.filter { $0.type == "text" }.compactMap(\.text).joined(separator: "\n")
+        guard role == "assistant", !text.isEmpty else {
             throw ModelExecutionError.unexpectedResponse
         }
-        return ModelOutput(
+        var result = ModelOutput(
             text: text,
-            inputTokens: response.usage?.totalInputTokens,
-            outputTokens: response.usage?.outputTokens,
+            inputTokens: usage?.totalInputTokens,
+            outputTokens: usage?.outputTokens,
             networkBytes: networkBytes
         )
+        if let usage, usage.inputTokens >= 0 {
+            result.providerUsage = ProviderUsageDetails(input: usage.totalInputTokens,
+                read: usage.cacheReadInputTokens, write: usage.cacheCreationInputTokens, charge: nil)
+        }
+        return result
     }
 }
 

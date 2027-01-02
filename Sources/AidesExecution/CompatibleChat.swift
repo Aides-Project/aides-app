@@ -1,3 +1,4 @@
+import AidesCore
 import Foundation
 
 extension ModelClient {
@@ -17,8 +18,8 @@ extension ModelClient {
         let usesCompletionLimit = request.provider == .xAI || request.provider == .miniMax
         let input = CompatibleChatInput(
             model: request.model, messages: messages,
-            maxTokens: usesCompletionLimit ? nil : request.maxOutputTokens,
-            maxCompletionTokens: usesCompletionLimit ? request.maxOutputTokens : nil,
+            maxTokens: usesCompletionLimit ? nil : request.providerOutputLimit,
+            maxCompletionTokens: usesCompletionLimit ? request.providerOutputLimit : nil,
             reasoningSplit: request.provider == .miniMax ? true : nil,
             stream: onText != nil, streamOptions: onText.map { _ in .init() }
         )
@@ -26,21 +27,33 @@ extension ModelClient {
         // assistants, file references, hosted search, or upstream chat ID.
         if let onText {
             let http = try modelPOST(endpoint, payload: input, headers: headers, accept: "text/event-stream")
-            let events = CompatibleChatStream(onText: onText)
-            let bytes = try await exchangeLines(http) { line in
-                try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+            let events = CompatibleChatStream(onText: onText, meterFailures: request.recordRejectedUsage != nil)
+            let sent = http.httpBody?.count ?? 0
+            var received: Int?
+            do {
+                let bytes = try await exchangeLines(http) { line in
+                    try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+                }
+                received = bytes
+                return try await events.result(networkBytes: bytes + sent)
+            } catch {
+                if let record = request.recordRejectedUsage,
+                   let usage = await events.failedReceipt(sent: sent, received: received) {
+                    try await record(usage)
+                }
+                throw error
             }
-            return try await events.result(networkBytes: bytes + (http.httpBody?.count ?? 0))
         }
-        let (response, bytes) = try await post(
-            endpoint, payload: input, headers: headers, expecting: CompatibleChatOutput.self
-        )
-        try response.checkError()
-        if request.rejectsProviderRefusal { try response.checkForRefusal() }
-        guard let choice = response.choices?.first, let message = choice.message, message.role == "assistant" else {
-            throw ModelExecutionError.unexpectedResponse
+        return try await post(
+            endpoint, payload: input, headers: headers, for: request, expecting: CompatibleChatOutput.self
+        ) { response, bytes in
+            try response.checkError()
+            if request.rejectsProviderRefusal { try response.checkForRefusal() }
+            guard let choice = response.choices?.first, let message = choice.message, message.role == "assistant" else {
+                throw ModelExecutionError.unexpectedResponse
+            }
+            return try response.result(text: message.content ?? message.refusal ?? "", reason: choice.finishReason, bytes: bytes)
         }
-        return try response.result(text: message.content ?? message.refusal ?? "", reason: choice.finishReason, bytes: bytes)
     }
 }
 
@@ -88,6 +101,15 @@ private struct CompatibleChatOutput: Decodable {
     struct Usage: Decodable {
         let input: Int?
         let output: Int?
+        let providerUsage: ProviderUsageDetails?
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            input = try fields.decodeIfPresent(Int.self, forKey: .input)
+            output = try fields.decodeIfPresent(Int.self, forKey: .output)
+            providerUsage = ProviderUsageDetails(usage: decoder)
+        }
+
         enum CodingKeys: String, CodingKey {
             case input = "prompt_tokens"
             case output = "completion_tokens"
@@ -121,7 +143,9 @@ private struct CompatibleChatOutput: Decodable {
         case "length": throw ModelExecutionError.outputLimit
         case "stop":
             guard !text.isEmpty else { throw ModelExecutionError.unexpectedResponse }
-            return .init(text: text, inputTokens: usage?.input, outputTokens: usage?.output, networkBytes: bytes)
+            var result = ModelOutput(text: text, inputTokens: usage?.input, outputTokens: usage?.output, networkBytes: bytes)
+            result.providerUsage = usage?.providerUsage
+            return result
         case "content_filter", "tool_calls", "function_call": throw ModelExecutionError.rejected
         default: throw ModelExecutionError.unexpectedResponse
         }
@@ -130,23 +154,76 @@ private struct CompatibleChatOutput: Decodable {
 
 private actor CompatibleChatStream {
     let onText: @Sendable (String) async -> Void
+    let meterFailures: Bool
     private var text = ""
     private var finishReason: String?
     private var resultEvent: CompatibleChatOutput?
     private var usageEvent: CompatibleChatOutput?
 
-    init(onText: @escaping @Sendable (String) async -> Void) { self.onText = onText }
+    private var receipt: ResponseUsageReceipt?
+    private var observedBytes = 0
+    private var acceptsTrailer = false
+    private var terminal = false
+    private var refused = false
+    private var done = false
+    private var terminalID: String?
+
+    init(onText: @escaping @Sendable (String) async -> Void, meterFailures: Bool) {
+        self.onText = onText
+        self.meterFailures = meterFailures
+    }
+
+    func failedReceipt(sent: Int, received: Int?) -> ModelOutput? {
+        receipt?.receipt(networkBytes: sent + (received ?? observedBytes))
+    }
+
+    /// Some services put the only usage in the empty-choices trailer after
+    /// finish_reason. Earlier chunks may carry running totals, never bills.
+    private func observe(_ event: CompatibleChatOutput, payload: Data) {
+        let ending = event.choices?.contains { $0.finishReason?.isEmpty == false } == true
+        guard meterFailures, ending || (terminal && event.usage != nil) else { return }
+        let frame = try? ComponentJSONDocument.decode(payload, path: "chat terminal")
+        if ending && !terminal {
+            terminal = true
+            guard let frame, ResponseUsageReceipt.chatTerminal(frame) else { return }
+            terminalID = frame["id"]?.stringValue
+            acceptsTrailer = event.usage == nil
+            if !acceptsTrailer { receipt = ResponseUsageReceipt(chat: payload) }
+        } else {
+            defer { acceptsTrailer = false }
+            guard !ending, acceptsTrailer, let frame,
+                  terminalID == nil || frame["id"] == nil || frame["id"]?.stringValue == terminalID else {
+                receipt = nil
+                return
+            }
+            receipt = ResponseUsageReceipt(chat: payload, trailer: true)
+        }
+    }
 
     func consume(_ line: Data, rejectRefusal: Bool) async throws {
+        observedBytes += line.count
         let prefix = Data("data:".utf8)
-        guard line.starts(with: prefix) else { return }
+        guard !done, line.starts(with: prefix) else { return }
         let payload = Data(line.dropFirst(prefix.count))
-        if String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return }
+        if String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" {
+            done = true
+            return
+        }
         guard let event = try? JSONDecoder().decode(CompatibleChatOutput.self, from: payload) else {
             throw ModelExecutionError.unexpectedResponse
         }
         try event.checkError()
-        if rejectRefusal { try event.checkForRefusal() }
+        observe(event, payload: payload)
+        try Task.checkCancellation()
+        guard !refused else { return }
+        if rejectRefusal {
+            do { try event.checkForRefusal() }
+            catch {
+                guard meterFailures else { throw error }
+                refused = true
+                return
+            }
+        }
         if event.usage != nil { usageEvent = event }
         if let choice = event.choices?.first {
             if let chunk = choice.delta?.content ?? choice.delta?.refusal, !chunk.isEmpty {
@@ -161,6 +238,7 @@ private actor CompatibleChatStream {
     }
 
     func result(networkBytes: Int) throws -> ModelOutput {
+        if refused { throw ModelExecutionError.rejected }
         guard let event = usageEvent ?? resultEvent, finishReason != nil else {
             throw ModelExecutionError.unavailable
         }

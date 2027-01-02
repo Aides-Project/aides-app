@@ -17,26 +17,27 @@ extension ModelClient {
                 model: request.model,
                 instructions: request.context.applicationInstructions,
                 input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
-                maxOutputTokens: request.maxOutputTokens
+                maxOutputTokens: request.providerOutputLimit
             ),
             headers: ["Authorization": "Bearer " + (try request.checkedAPIKey())]
         )
         let payload = try await exchange(http)
-        try Task.checkCancellation()
-        let response = try ModelTransport.decode(OpenAIOutput.self, from: payload)
-        if request.requiresSingleDecision && response.status == "completed" {
-            guard let frame = try? ComponentJSONDocument.decode(payload.body, path: "decision") else {
+        let networkBytes = (http.httpBody?.count ?? 0) + payload.body.count
+        return try await request.decodeResponses(payload, networkBytes: networkBytes) {
+            let response = try ModelTransport.decode(OpenAIOutput.self, from: payload)
+            if request.requiresSingleDecision && response.status == "completed" {
+                guard let frame = try? ComponentJSONDocument.decode(payload.body, path: "decision") else {
+                    throw ModelExecutionError.rejected
+                }
+                try validateSingleMessage(frame, requireItemStatus: false, allowCommentary: true)
+            }
+            // Never flatten a typed refusal into a possible JSON instruction
+            // or evidence report, even if another content item looks valid.
+            if request.rejectsProviderRefusal && response.output?.contains(where: \.refused) == true {
                 throw ModelExecutionError.rejected
             }
-            try validateSingleMessage(frame, requireItemStatus: false)
+            return try response.modelOutput(networkBytes: networkBytes)
         }
-        let networkBytes = (http.httpBody?.count ?? 0) + payload.body.count
-        // Never flatten a typed refusal into a possible JSON instruction
-        // or evidence report, even if another content item looks valid.
-        if request.rejectsProviderRefusal && response.output?.contains(where: \.refused) == true {
-            throw ModelExecutionError.rejected
-        }
-        return try response.modelOutput(networkBytes: networkBytes)
     }
 
     func generateChatGPT(
@@ -53,26 +54,64 @@ extension ModelClient {
             input: try WireMessage.encodeConversation(request.context, textBlockType: .inputText),
             maxOutputTokens: nil, stream: true
         ))
-        let events = OpenAIStream(onText: onText,
+        let events = OpenAIStream(onText: onText, meterFailures: request.recordRejectedUsage != nil,
                                   singleMessage: request.requiresSingleToolMessage || request.requiresSingleDecision,
                                   requireItemStatus: request.requiresSingleToolMessage)
-        let bytes = try await exchangeLines(http) { line in
-            try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+        let sent = http.httpBody?.count ?? 0
+        let stream = request.generationBudget == .subscriptionEvents ? exchangeResponseEvents : exchangeLines
+        var received: Int?
+        do {
+            let bytes = try await stream(http) { line in
+                try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
+            }
+            received = bytes
+            return try await events.result(networkBytes: bytes + sent)
+        } catch {
+            if let record = request.recordRejectedUsage,
+               let usage = await events.failedReceipt(sent: sent, received: received) {
+                try await record(usage)
+            }
+            throw error
         }
-        return try await events.result(networkBytes: bytes + (http.httpBody?.count ?? 0))
     }
+}
+
+/// Responses distinguishes intermediate assistant updates from the final
+/// answer using the message's phase. Never infer a phase from the text.
+func isResponseCommentary(_ message: ComponentJSON) throws -> Bool {
+    guard message["type"]?.stringValue == "message", let phase = message["phase"], phase != .null
+    else { return false }
+    if phase.stringValue == "final_answer" { return false }
+    guard phase.stringValue == "commentary", message["status"]?.stringValue == "completed",
+          message["role"]?.stringValue == "assistant", message["refusal"] ?? .null == .null,
+          message["arguments"] == nil, message["call_id"] == nil, message["text"] == nil,
+          let parts = message["content"]?.arrayValue, !parts.isEmpty,
+          parts.allSatisfy({ $0["type"]?.stringValue == "output_text" && $0["text"]?.stringValue != nil &&
+                             ($0["refusal"] ?? .null) == .null })
+    else { throw ModelExecutionError.rejected }
+    return true
 }
 
 /// A text command has exactly one author and one content part. Provider
 /// tools, typed refusals and partial siblings are not text to concatenate.
 private func validateSingleMessage(_ response: ComponentJSON, requireItemStatus: Bool,
-                                   accumulated: String = "") throws {
+                                   allowCommentary: Bool = false, accumulated: String = "") throws {
     guard response["status"]?.stringValue == "completed",
           response["error"] ?? .null == .null, response["refusal"] ?? .null == .null,
           response["incomplete_details"] ?? .null == .null,
           let output = response["output"]?.arrayValue else { throw ModelExecutionError.rejected }
-    let visible = output.filter { $0["type"]?.stringValue != "reasoning" }
-    guard visible.count == 1, let item = visible.first,
+    var decision: ComponentJSON?
+    var hasCommentary = false
+    for item in output where item["type"]?.stringValue != "reasoning" {
+        guard decision == nil else { throw ModelExecutionError.rejected }
+        if try isResponseCommentary(item) {
+            guard allowCommentary else { throw ModelExecutionError.rejected }
+            hasCommentary = true
+        } else {
+            decision = item
+        }
+    }
+    guard let item = decision, !hasCommentary || item["phase"]?.stringValue == "final_answer",
           item["type"]?.stringValue == "message", item["role"]?.stringValue == "assistant",
           item["refusal"] ?? .null == .null,
           item["status"]?.stringValue == "completed" || (!requireItemStatus && item["status"] == nil),
@@ -92,23 +131,74 @@ private actor OpenAIStream {
     }
 
     let onText: @Sendable (String) async -> Void
+    let meterFailures: Bool
     let singleMessage: Bool
     let requireItemStatus: Bool
     private var completed: OpenAIOutput?
     private var accumulated = ""
+    private var receipt: ResponseUsageReceipt?
+    private var terminalReceived = false
+    private var observedBytes = 0
+    private var visibleBytes = 0
+    private var rejected: ModelExecutionError?
 
-    init(onText: @escaping @Sendable (String) async -> Void, singleMessage: Bool, requireItemStatus: Bool) {
+    init(onText: @escaping @Sendable (String) async -> Void, meterFailures: Bool,
+         singleMessage: Bool, requireItemStatus: Bool) {
         self.requireItemStatus = requireItemStatus
         self.onText = onText
+        self.meterFailures = meterFailures
         self.singleMessage = singleMessage
     }
 
+    func failedReceipt(sent: Int, received: Int?) -> ModelOutput? {
+        receipt?.receipt(networkBytes: sent + (received ?? observedBytes))
+    }
+
     func consume(_ line: Data, rejectRefusal: Bool) async throws {
+        observedBytes += line.count
         let prefix = Data("data:".utf8)
         guard line.starts(with: prefix) else { return }
         let payload = Data(line.dropFirst(prefix.count))
         if String(decoding: payload, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return }
-        let event = try JSONDecoder().decode(Event.self, from: payload)
+        let event: Event
+        do {
+            event = try JSONDecoder().decode(Event.self, from: payload)
+        } catch {
+            if meterFailures && receipt == nil { receipt = ResponseUsageReceipt(payload, event: true) }
+            throw error
+        }
+        let terminal = ["response.completed", "response.incomplete", "response.failed"].contains(event.type)
+        if terminal {
+            guard !terminalReceived else {
+                // Never pair one result's usage with a different terminal response.
+                receipt = nil
+                throw ModelExecutionError.unexpectedResponse
+            }
+            terminalReceived = true
+            receipt = ResponseUsageReceipt(payload, event: true)
+        }
+        try Task.checkCancellation()
+        guard rejected == nil else { return }
+        do {
+            try await accept(event, payload: payload, rejectRefusal: rejectRefusal)
+        } catch let issue as ModelExecutionError {
+            // A refusal delta can precede the only usage receipt. Permanently
+            // discard output while draining this same bounded transport.
+            guard meterFailures, terminal || issue == .outputLimit || (rejectRefusal && event.type.hasPrefix("response.")) else {
+                throw issue
+            }
+            rejected = issue
+        }
+    }
+
+    private func accept(_ event: Event, payload: Data, rejectRefusal: Bool) async throws {
+        if event.type == "response.output_text.delta" || event.type == "response.refusal.delta" {
+            // A stream can contain many small frames. Keep both accumulated
+            // command text and the visible draft within the buffer budget.
+            let n = event.delta?.utf8.count ?? 0
+            guard n <= ModelTransport.maximumResponseBytes - visibleBytes else { throw ModelExecutionError.outputLimit }
+            visibleBytes += n
+        }
         if singleMessage {
             guard completed == nil, !event.type.hasPrefix("response.function_call_arguments."),
                   let frame = try? ComponentJSONDocument.decode(payload, path: "subscription") else {
@@ -163,8 +253,11 @@ private actor OpenAIStream {
     }
 
     func result(networkBytes: Int) throws -> ModelOutput {
+        if let rejected { throw rejected }
         guard let completed else { throw ModelExecutionError.unavailable }
-        return try completed.modelOutput(networkBytes: networkBytes)
+        var output = try completed.modelOutput(networkBytes: networkBytes)
+        output.providerUsage = receipt?.details
+        return output
     }
 }
 
@@ -193,6 +286,7 @@ private struct OpenAIOutput: Decodable {
 
         let type: String
         let role: String?
+        let phase: String?
         let content: [Content]?
         var refused: Bool { type == "refusal" || content?.contains(where: \.refused) == true }
     }
@@ -232,7 +326,7 @@ private struct OpenAIOutput: Decodable {
         }
         guard status == "completed" else { throw ModelExecutionError.rejected }
         let text = (output ?? [])
-            .filter { $0.type == "message" && $0.role == "assistant" }
+            .filter { $0.type == "message" && $0.role == "assistant" && $0.phase != "commentary" }
             .flatMap { $0.content ?? [] }
             .compactMap { content in
                 switch content.type {

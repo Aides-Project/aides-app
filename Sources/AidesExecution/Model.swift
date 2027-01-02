@@ -68,14 +68,40 @@ package struct StoppedLocalDraft: Error {
     package let reachedLimit: Bool
 }
 
+extension CloudConnectionMethod {
+    /// Routes with an optional numeric output field. Subscription requests
+    /// have no such field and Anthropic Messages requires a numeric maximum.
+    package var allowsDefaultOutputLimit: Bool {
+        switch self {
+        case .openAIKey, .xAIKey, .geminiKey, .deepSeekKey, .qwenKey, .qwenTokenPlan,
+             .miniMaxKey, .miniMaxMPlan: true
+        case .anthropicKey, .chatGPTSubscription: false
+        }
+    }
+}
+
 public struct ModelRequest: Sendable {
     public let provider: ModelProvider
     public let endpoint: URL
     public let model: String
     public let apiKey: String?
     public let context: ModelContext
-    static let maximumInputBytes = 1_048_576
-    static let maximumMessages = 1_024
+    package static let maximumInputBytes = 1_048_576
+    package static let maximumMessages = 1_024
+    /// An ordinary fixed request keeps its original numeric bound. The
+    /// server may choose a different policy only after checking admission.
+    package enum GenerationBudget: Sendable, Equatable {
+        case fixed
+        case localWindow(Int)
+        case providerDefault
+        case subscriptionEvents
+    }
+    package var generationBudget: GenerationBudget = .fixed
+    package var providerOutputLimit: Int? {
+        generationBudget == .providerDefault ? nil : maxOutputTokens
+    }
+    /// For a local window this is the fitting reserve, not the generation
+    /// ceiling. The latter requires the tokenizer's actual rendered input.
     public let maxOutputTokens: Int
     public let cloudMethod: CloudConnectionMethod?
     public let localModel: MLXModelLocation?
@@ -100,6 +126,9 @@ public struct ModelRequest: Sendable {
     // The host can settle a failed call even when its draft is not replaceable.
     // Direct inference callers retain their ordinary model/cancellation errors.
     package var recordsLocalFailureUsage = false
+    // The provider can report usage for a rejected or incomplete response.
+    // Pass only its receipt back to the dispatch that incurred the charge.
+    package var recordRejectedUsage: (@Sendable (ModelOutput) async throws -> Void)?
     package var homePurpose: HomeInferencePurpose?
     // A research report must be a completed answer. Ordinary conversations
     // can still show the provider's refusal as a reply.
@@ -131,6 +160,22 @@ public struct ModelRequest: Sendable {
     }
 
     func validate() throws {
+        switch generationBudget {
+        case .fixed: break
+        case .localWindow(let window):
+            guard provider == .mlx, window > 0,
+                  homePurpose == nil || (homePurpose == .conversation && window == localModel?.contextLength) else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        case .providerDefault:
+            guard cloudMethod?.allowsDefaultOutputLimit == true else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        case .subscriptionEvents:
+            guard provider == .chatGPT, cloudMethod == .chatGPTSubscription else {
+                throw ModelExecutionError.invalidConfiguration
+            }
+        }
         if context.responseFunctions != nil {
             guard provider == .openAI, requiresCompleteOutput, rejectsProviderRefusal else {
                 throw ModelExecutionError.invalidConfiguration
@@ -198,7 +243,13 @@ public struct ModelRequest: Sendable {
 }
 
 public struct ModelOutput: Sendable {
-    package var functionCall: ResponseFunctionCall?
+    package var providerUsage: ProviderUsageDetails?
+    package var functionCalls: [ResponseFunctionCall] = []
+    // Single-step consumers must never execute a prefix of a batch.
+    package var functionCall: ResponseFunctionCall? {
+        get { functionCalls.count == 1 ? functionCalls[0] : nil }
+        set { functionCalls = newValue.map { [$0] } ?? [] }
+    }
     public let text: String
     public let inputTokens: Int?
     public let outputTokens: Int?

@@ -176,8 +176,9 @@ struct CloudModelTests {
         #expect(models.map(\.id) == ["claude-sonnet-4-6"])
     }
 
-    @Test(arguments: compatibleMethods)
-    func streamsOnlySelectedTextAndKeepsTheCredentialBoundToItsRoute(method: CloudConnectionMethod) async throws {
+    @Test(arguments: compatibleMethods, [false, true])
+    func streamsOnlySelectedTextAndKeepsTheCredentialBoundToItsRoute(method: CloudConnectionMethod,
+                                                                   useDefault: Bool) async throws {
         let key = Self.key(for: method)
         let model = Self.model(for: method)
         let client = ModelClient(exchange: { _ in
@@ -195,7 +196,11 @@ struct CloudModelTests {
             #expect(body["model"] as? String == model)
             #expect(body["stream"] as? Bool == true)
             let usesCompletionLimit = method.provider == .xAI || method.provider == .miniMax
-            #expect(body[usesCompletionLimit ? "max_completion_tokens" : "max_tokens"] as? Int == 2_048)
+            if useDefault {
+                #expect(body["max_completion_tokens"] == nil && body["max_tokens"] == nil)
+            } else {
+                #expect(body[usesCompletionLimit ? "max_completion_tokens" : "max_tokens"] as? Int == 2_048)
+            }
             #expect(body[usesCompletionLimit ? "max_tokens" : "max_completion_tokens"] == nil)
             #expect(body["messages"] as? [[String: String]] == [
                 ["role": "system", "content": "Approved instruction"],
@@ -211,10 +216,19 @@ struct CloudModelTests {
             for line in lines { try await receive(Data(line.utf8)) }
             return 323
         })
-        let result = try await client.generateStreaming(Self.request(for: method)) { _ in }
+        var request = Self.request(for: method)
+        if useDefault { request.generationBudget = .providerDefault }
+        let result = try await client.generateStreaming(request) { _ in }
         #expect(result.text == "Hello!")
         #expect(result.inputTokens == 8)
         #expect(result.outputTokens == 2)
+    }
+
+    @Test(arguments: [CloudConnectionMethod.anthropicKey, .chatGPTSubscription])
+    func providerDefaultRequiresAnOptionalOutputField(_ method: CloudConnectionMethod) {
+        var request = Self.request(for: method)
+        request.generationBudget = .providerDefault
+        #expect(throws: ModelExecutionError.invalidConfiguration) { try request.validate() }
     }
 
     @Test func miniMaxReportsEmbeddedAuthenticationFailureBeforeListingModels() async {

@@ -59,6 +59,45 @@ enum ModelTransport {
     static func exchangeLines(
         _ request: URLRequest, receive: @escaping @Sendable (Data) async throws -> Void
     ) async throws -> Int {
+        try await readLines(request, perEvent: false, receive: receive)
+    }
+
+    static func exchangeResponseEvents(
+        _ request: URLRequest, receive: @escaping @Sendable (Data) async throws -> Void
+    ) async throws -> Int {
+        try await readLines(request, perEvent: true, receive: receive)
+    }
+
+    /// Responses can send a separate JSON envelope per token, then repeat
+    /// the text in a terminal event. Keep a bound on the resident frame and
+    /// count all bytes on the wire, even when the stream exceeds that bound.
+    struct LineBuffer {
+        let perEvent: Bool
+        private(set) var count = 0
+        private(set) var pending = Data()
+
+        init(perEvent: Bool, expected: Int64) throws {
+            guard perEvent || expected <= maximumResponseBytes else { throw ModelExecutionError.outputLimit }
+            self.perEvent = perEvent
+        }
+
+        mutating func append(_ byte: UInt8) throws -> Data? {
+            count += 1
+            guard perEvent || count <= maximumResponseBytes else { throw ModelExecutionError.outputLimit }
+            if byte == 10 {
+                guard !pending.isEmpty else { return nil }
+                let line = pending
+                pending = Data()
+                return line
+            }
+            guard pending.count < maximumResponseBytes else { throw ModelExecutionError.outputLimit }
+            pending.append(byte)
+            return nil
+        }
+    }
+
+    private static func readLines(_ request: URLRequest, perEvent: Bool,
+                                  receive: @escaping @Sendable (Data) async throws -> Void) async throws -> Int {
         do {
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
@@ -66,25 +105,16 @@ enum ModelTransport {
                 throw ModelExecutionError.unexpectedResponse
             }
             try checkStatus(response.statusCode)
-            guard response.expectedContentLength <= maximumResponseBytes else {
-                throw ModelExecutionError.outputLimit
-            }
-
-            var line = Data()
-            var count = 0
+            var lines = try LineBuffer(perEvent: perEvent, expected: response.expectedContentLength)
             for try await byte in bytes {
-                count += 1
-                guard count <= maximumResponseBytes else { throw ModelExecutionError.outputLimit }
-                if byte == 10 {
-                    if !line.isEmpty { try await receive(line) }
-                    line.removeAll(keepingCapacity: true)
-                } else {
-                    line.append(byte)
+                if let line = try lines.append(byte) {
+                    try await receive(line)
+                    try Task.checkCancellation()
                 }
             }
-            if !line.isEmpty { try await receive(line) }
+            if !lines.pending.isEmpty { try await receive(lines.pending) }
             try Task.checkCancellation()
-            return count
+            return lines.count
         } catch let error as ModelExecutionError {
             throw error
         } catch {
