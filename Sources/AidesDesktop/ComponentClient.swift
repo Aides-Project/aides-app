@@ -239,6 +239,7 @@ final class ComponentClient {
             }
             pendingGrants.removeAll()
             catalog = next.updating("installations",.array(packages))
+            pruneWidgetReports()
             pruneMastoBookmarks()
             if reconcilesLocalDrafts && !languagesOnly && project == nil && area != nil {
                 MastoDrafts.shared.reconcile(client: self)

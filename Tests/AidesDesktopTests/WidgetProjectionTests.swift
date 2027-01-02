@@ -28,6 +28,12 @@ private final class WidgetEventPeer: URLProtocol, @unchecked Sendable {
         Self.slot.lock.withLock { if Self.slot.value === self { Self.slot.value = nil } }
     }
 
+    @MainActor static func interrupt() throws {
+        let current = try #require(listener)
+        listener = nil
+        current.client?.urlProtocol(current, didFailWithError: URLError(.networkConnectionLost))
+    }
+
     @MainActor static func publish(_ page: SyncPage) throws {
         let current = try #require(listener)
         let url = try #require(current.request.url)
@@ -84,8 +90,16 @@ struct WidgetProjectionTests {
         var title: String?
         var failed = false, revoked = false
         var actions = [String]()
+        let began = Date()
+        var stage = "initial"
+        var state: () -> String = { "-" }
+        func record(_ event: String) {
+            let elapsed = Int(Date().timeIntervalSince(began) * 1000)
+            print("t=\(elapsed)ms \(event) stage=\(stage) cursor=\(position) \(state())")
+        }
         var reads: Int { actions.filter { $0 == "invoke" }.count }
         var pages: Int { actions.filter { $0 == "page" }.count }
+        var catalogs: Int { actions.filter { $0 == "catalog" }.count }
         var position: Int64 = 0
         var hold = false
         var delayed: CheckedContinuation<Void, Never>?
@@ -100,6 +114,7 @@ struct WidgetProjectionTests {
         func respond(_ fields: ComponentClient.Payload) async throws -> JSON {
             let action = fields["action"]?.stringValue ?? ""
             actions.append(action)
+            record(action)
             switch action {
             case "catalog":
                 let binding: JSON = .object(["id": .string(id), "area": .string(area.uuidString),
@@ -200,6 +215,9 @@ struct WidgetProjectionTests {
         try await ServerClient.$testSession.withValue(session) {
             try workspace.activateTestPeer(.init(state: AppState(), cursor: host.cursor, progress: [],
                                                  components: host.notice(0)), device: UUID())
+            host.state = {
+                "session=\(workspace.connectionRevision) interrupted=\(workspace.connectionError != nil) pub=\(workspace.componentPublication?.revision ?? -1)"
+            }
             let client = ComponentClient(area: host.area) { try await host.respond($0) }
             defer { client.invalidate() }
             try await verify(host, workspace, client)
@@ -242,8 +260,10 @@ struct WidgetProjectionTests {
             try bytes.write(to: URL(fileURLWithPath: root).appending(path: name + ".png"), options: .withoutOverwriting)
             print("state=\(name), pages=\(host.pages), reads=\(host.reads), AX=\(labels())")
         }
-        func emit(_ notice: ComponentPublication?) async throws {
+        func emit(_ notice: ComponentPublication?, reconnect: Bool = false) async throws {
             try await wait("Subscription") { WidgetEventPeer.listener != nil }
+            host.stage = host.revoked ? "revocation" : (notice == nil ? "unrelated" : "change")
+            if reconnect { host.stage = "reconnect" }
             host.position += 1
             try WidgetEventPeer.publish(.init(cursor: host.cursor, revision: 0, hasMore: false, reset: false,
                 commits: [.init(position: host.position, previousRevision: 0, revision: 0, events: [], patches: [],
@@ -253,7 +273,27 @@ struct WidgetProjectionTests {
         func idle() async throws {
             let before = host.actions
             let seconds = Int(ProcessInfo.processInfo.environment["AIDES_WIDGET_IDLE_SECONDS"] ?? "") ?? 0
-            try await Task.sleep(for: .milliseconds(300) + .seconds(seconds))
+            host.stage = host.failed ? "failure-idle" : "idle"
+            host.record("begin")
+            let connection = workspace.connectionRevision
+            var remaining = seconds
+            while remaining >= 15 {
+                try await Task.sleep(for: .seconds(15))
+                remaining -= 15
+                let cursor = host.cursor
+                try await wait("Subscription") { WidgetEventPeer.listener != nil }
+                try WidgetEventPeer.publish(.init(cursor: cursor, revision: 0, hasMore: false,
+                    reset: false, commits: [], components: nil))
+                try await wait("Continued") { WidgetEventPeer.listener != nil }
+                host.record("unchanged")
+                #expect(workspace.connectionRevision == connection && workspace.connectionError == nil)
+                let url = try #require(WidgetEventPeer.listener?.request.url)
+                let after = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }
+                #expect(after?.value == cursor.token)
+                #expect(host.actions == before)
+            }
+            try await Task.sleep(for: .milliseconds(300) + .seconds(remaining))
+            host.record("end")
             #expect(host.actions == before)
             print("idle=\(seconds)s delta=\(host.actions.count - before.count)")
         }
@@ -294,12 +334,27 @@ struct WidgetProjectionTests {
         host.title = "Orchid"
         try await emit(host.notice(6))
         try await wait("Recovery") { count("Orchid") == 3 }
+        #expect(host.reads == 7 && host.pages == 7 && host.catalogs == 1)
+        host.stage = "disconnect"
+        try WidgetEventPeer.interrupt()
+        try await wait("Disconnected") {
+            workspace.connectionError != nil && count("No access") == 1 && count("Orchid") == 0
+        }
+        host.record("interrupted")
+        #expect(host.reads == 7 && host.pages == 7 && host.catalogs == 1)
+        host.title = "Violet"
+        try await emit(host.notice(7), reconnect: true)
+        try await wait("Reconnected") {
+            workspace.connectionError == nil && count("Violet") == 3 && count("Orchid") == 0
+        }
+        host.record("recovered")
+        #expect(host.reads == 8 && host.pages == 8 && host.catalogs == 2)
         host.revoked = true
-        try await emit(host.notice(7))
-        try await wait("Revoked") { count("No access") == 1 && count("Orchid") == 0 }
+        try await emit(host.notice(8))
+        try await wait("Revoked") { count("No access") == 1 && count("Violet") == 0 }
         try capture("revoked")
-        #expect(host.reads == 7 && host.pages == 7)
-        #expect(host.actions.filter { $0 == "catalog" }.count == 2)
+        host.record("revoked")
+        #expect(host.reads == 8 && host.pages == 8 && host.catalogs == 3)
         #expect(!host.actions.contains("revision"))
     }
 }

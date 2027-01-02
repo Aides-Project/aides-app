@@ -141,8 +141,9 @@ final class SentryNativeSession {
                     if value.status != "ok" { notice = value.status }
                     if let interval = value.retryAfter { retry = Date.now.addingTimeInterval(Double(interval)) }
                     expiry = min(deadline, Date.now.addingTimeInterval(300))
-                    if operation == "trend", query == SentryNativeQuery(resource: access.resource), let expiry {
-                        client.publishReport(view: binding, input: .object(["resource": .string(query.resource)]),
+                    if operation == "trend", query == SentryNativeQuery(resource: access.resource), let expiry,
+                       let fields = query.input(operation) {
+                        client.publishReport(view: binding, input: fields,
                                              data: data, until: expiry)
                     }
                     if decision == true, operation != "trend", !value.rows.isEmpty {

@@ -31,7 +31,7 @@ import Observation
         }
     }
 
-    private func clearReport(_ id: String) {
+    func clearReport(_ id: String) {
         expirations.removeValue(forKey: id)?.cancel()
         reports[id] = nil
     }

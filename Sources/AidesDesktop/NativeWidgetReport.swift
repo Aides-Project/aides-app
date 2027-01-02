@@ -97,12 +97,15 @@ struct NativeWidgetReport {
         guard let resource = input["resource"]?.stringValue else { return nil }
         switch grant {
         case .xero(let g):
-            guard g.tenant == resource, let week = XeroTileWeek(data) else { return nil }
+            guard input == .object(["resource": .string(g.tenant)]), let week = XeroTileWeek(data) else { return nil }
             sample = .week(week)
         case .stripe(let g):
             // The typed report independently checks the full rolling 30 UTC days.
-            guard g.resource == resource, input.text("currency").isEmpty,
-                  let report = StripeTileReport(data) else { return nil }
+            guard g.resource == resource, let report = StripeTileReport(data),
+                  input.objectValue?.keys.allSatisfy({ StripeNativeAccess.inputs["overdue"]?[$0] != nil }) == true,
+                  input["currency"] == nil || input["currency"] == .string(""),
+                  ["from", "to"].allSatisfy({ input[$0] == nil || input[$0] == .string("") || input[$0] == data[$0] })
+            else { return nil }
             sample = .overdue(report)
         case .analytics(let g):
             var expected = ComponentJSON.object(["resource": .string(g.resource), "days": .number(Double(g.days))])
@@ -114,14 +117,15 @@ struct NativeWidgetReport {
             else { return nil }
             sample = .analytics(report)
         case .sentry(let g):
-            guard g.access.resource == resource, let trend = SentryTileTrend(data, resource: resource) else { return nil }
+            guard input == SentryNativeQuery(resource: g.access.resource).input("trend"),
+                  let trend = SentryTileTrend(data, resource: resource) else { return nil }
             switch trend.outcome {
             case .counts, .partial, .empty: sample = .trend(trend)
             default: return nil
             }
         case .shop(let g):
-            guard resource == g.filter.shop, input["page"]?.intValue == 1,
-                  input.text("location") == g.filter.location, input["threshold"]?.intValue == g.filter.threshold,
+            guard input == ShopNativeRead.low(shop: g.filter.shop, location: g.filter.location,
+                                              threshold: String(g.filter.threshold))?.input,
                   let stock = ShopTileStock(data, filter: g.filter) else { return nil }
             sample = .stock(stock.asOf, matches: stock.variants.count,
                             partial: stock.hasMore || stock.untracked > 0 || stock.unknown > 0)
@@ -142,6 +146,18 @@ struct NativeWidgetReport {
 }
 
 extension ComponentClient {
+    func pruneWidgetReports() {
+        guard !widgetValues.reports.isEmpty else { return }
+        let host = mediaHost?()
+        for (id, report) in widgetValues.reports {
+            guard let widget = pages("widget").first(where: { $0.fieldID == id }),
+                  report.current(self, widget: widget, host: host) else {
+                widgetValues.clearReport(id)
+                continue
+            }
+        }
+    }
+
     /// Called only by a native renderer after its own checks, never from
     /// transport, review history, a combined report or an automatic refresh.
     func publishReport(view: ComponentJSON, input: ComponentJSON, data: ComponentJSON, until: Date) {

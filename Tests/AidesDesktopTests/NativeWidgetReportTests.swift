@@ -26,6 +26,8 @@ struct NativeWidgetReportTests {
         #expect(!sample.current(client, widget: widget.updating("connectorVersion", .number(5)), host: host, now: now))
         #expect(NativeWidgetReport(host: host, view: view, grant: grant, input: input.updating("resource", .string("foreign")),
                                    data: data, until: limit, now: now) == nil)
+        #expect(NativeWidgetReport(host: host, view: view, grant: grant, input: input.updating("other", .string("filter")),
+                                   data: data, until: limit, now: now) == nil)
         if let invalid {
             #expect(NativeWidgetReport(host: host, view: view, grant: grant, input: invalid, data: data,
                                        until: limit, now: now) == nil)
@@ -36,22 +38,39 @@ struct NativeWidgetReportTests {
 
     @Test func weekly() async throws {
         let h = XeroTileFocusTests.Host()
-        try await check(h.client, h.workspace, h.device, h.view, h.widget,
-                        .object(["resource": .string(h.tenant)]), h.response)
+        var form = ComponentActionForm()
+        form.fields = .object(["resource": .string(h.tenant), "page": .string("2")])
+        let action = J.object(["id": .string("week"), "operation": .string("week"),
+                               "input": .object(["resource": .string("$state.resource")])])
+        let input = try form.begin(action, row: .null, data: [:])
+        form.result = h.response
+        let verified = try #require(XeroNativeResult(form))
+        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, verified.value)
         #expect(!h.calls.contains("invoke"))
     }
 
     @Test func overdue() async throws {
         let h = StripeTileFocusTests.Host()
-        let input = J.object(["resource": .string(h.resource)])
-        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, h.response,
+        var form = ComponentActionForm()
+        let inputs = try #require(StripeNativeAccess.inputs["overdue"])
+        form.fields = .object(["resource": .string(h.resource), "from": .string(""), "to": .string(""),
+                               "currency": .string(""), "paymentState": .string("all")])
+        let action = J.object(["id": .string("overdue"), "operation": .string("overdue"),
+                               "input": .object(inputs.mapValues { .string("$state." + $0) })])
+        let input = try form.begin(action, row: .null, data: [:])
+        form.result = h.response
+        let verified = try #require(StripeNativeResult(form, account: h.resource))
+        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, verified.output,
                         invalid: input.updating("currency", .string("USD")))
     }
 
     @Test func trend() async throws {
         let h = SentryTileFocusTests.Host()
-        try await check(h.client, h.workspace, h.device, h.view, h.widget,
-                        .object(["resource": .string(h.resource)]), h.response)
+        let query = SentryNativeQuery(resource: h.resource)
+        let verified = try #require(SentryNativeResult(h.response, operation: "trend", query: query))
+        let input = try #require(verified.query.input("trend"))
+        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, h.response,
+                        invalid: input.updating("days", .string("14")))
     }
 
     @Test(arguments: ["ga4","searchconsole"])
@@ -79,12 +98,21 @@ struct NativeWidgetReportTests {
 
     @Test func onlyFirstStockPage() async throws {
         let h = ShopTileFocusTests.Host()
-        let input = h.settings.updating("page", .number(1))
+        let request = try #require(ShopNativeRead.low(shop: h.shop, location: "10", threshold: "-1"))
+        let keys = try #require(ShopNativeAccess.inputs["low"])
+        let refs = Dictionary(uniqueKeysWithValues: keys.map { ($0, J.string("$state." + $0)) })
+        let prepared = try #require(request.prepare(.object(["id": .string("low"), "operation": .string("low"),
+                                                            "input": .object(refs)])))
+        var form = ComponentActionForm()
+        let input = try form.begin(prepared.action, row: prepared.row, data: [:])
         let data = J.object(["source": .string("Shopify"), "resource": .string(h.shop), "location": .string("10"),
                              "threshold": .number(-1), "warehouse": .string("West"), "page": .number(1),
                              "status": .string("empty"), "checked": .number(5), "unknown": .number(0),
                              "untracked": .number(0), "items": .array([]), "asOf": .string("2026-11-01T23:45:00Z")])
-        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, data,
+        form.result = data
+        let verified = try #require(ShopNativeSelection(form, shop: h.shop))
+        #expect(verified.ready && input == verified.read.input)
+        try await check(h.client, h.workspace, h.device, h.view, h.widget, input, verified.result,
                         invalid: input.updating("page", .number(2)))
     }
 }

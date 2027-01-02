@@ -46,17 +46,29 @@ private struct ComponentRefresh: ViewModifier {
             .onChange(of: phase) {
                 if phase == .active {
                     foreground += 1
-                    if publications { client?.widgetValues.calendarChanged() }
+                    if publications {
+                        client?.widgetValues.calendarChanged()
+                        client?.pruneWidgetReports()
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                if publications { client?.widgetValues.calendarChanged() }
+                if publications {
+                    client?.widgetValues.calendarChanged()
+                    client?.pruneWidgetReports()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
-                if publications { client?.widgetValues.calendarChanged() }
+                if publications {
+                    client?.widgetValues.calendarChanged()
+                    client?.pruneWidgetReports()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange)) { _ in
-                if publications { client?.widgetValues.calendarChanged() }
+                if publications {
+                    client?.widgetValues.calendarChanged()
+                    client?.pruneWidgetReports()
+                }
             }
             .onChange(of: key.connection) { client?.invalidate() }
             .onChange(of: key.session, initial: true) { old, current in

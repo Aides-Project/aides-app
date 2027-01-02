@@ -2927,8 +2927,9 @@ struct ComponentPanel: View {
                               form.submittedFields == submitted else { discardPage(); return }
                         form.result = response["data"]
                         guard XeroNativeResult(form) != nil else { throw ServerError.invalidResponse }
-                        if id == "week", let output = form.result {
-                            client.publishReport(view: binding, input: submitted, data: output, until: lease.deadline(in: client))
+                        if id == "week", let output = form.result, let resource = submitted["resource"] {
+                            client.publishReport(view: binding, input: .object(["resource": resource]),
+                                                 data: output, until: lease.deadline(in: client))
                         }
                         return
                     }
@@ -3001,7 +3002,10 @@ struct ComponentPanel: View {
                               let read = StripeNativeResult(form,account:access.account),
                               access.allowed.contains(read.operation) else { discardPage(); return }
                         if read.operation == "overdue", let lease = serviceDraft {
-                            client.publishReport(view: binding, input: read.fields, data: read.output, until: lease.deadline(in: client))
+                            // This view has one form for several independent actions.
+                            let fields = (read.fields.objectValue ?? [:]).filter { StripeNativeAccess.inputs["overdue"]?[$0.key] != nil }
+                            client.publishReport(view: binding, input: .object(fields), data: read.output,
+                                                 until: lease.deadline(in: client))
                         }
                         return
                     }
