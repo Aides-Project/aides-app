@@ -79,14 +79,14 @@ struct AgentToolPolicyTests {
         }
     }
 
-    @Test func boundedReadWaitIsNotAGeneralTimeout() throws {
+    @Test func readWaitIsAnExactObservationDuration() throws {
         let access = try #require(AgentToolAccess(grant: .init(offer: offer, web: false, terminal: true)))
-        for seconds in ["1", "5", "15", "30", "null"] {
+        for seconds in ["0", "1", "2", "5", "15", "30", "60", "1801", "9007199254740991", "null"] {
             let raw = #"{"action":"terminal_read","session":"T1","waitSeconds":\#(seconds)}"#
             let action = try AgentHostAction(raw, access: access)
             #expect(action.waitSeconds == Int(seconds))
         }
-        for invalid in ["0", "-1", "2", "1.0", "1e0", "true", "false", #""5""#, "60"] {
+        for invalid in ["-1", "1.0", "1e0", "true", "false", #""5""#, "9007199254740992", "9007199254740993"] {
             let raw = #"{"action":"terminal_read","session":"T1","waitSeconds":\#(invalid)}"#
             let action = try? AgentHostAction(raw, access: access)
             #expect(action == nil)
@@ -94,6 +94,65 @@ struct AgentToolPolicyTests {
         let stop = #"{"action":"terminal_stop","session":"T1","waitSeconds":1}"#
         let action = try? AgentHostAction(stop, access: access)
         #expect(action == nil)
+    }
+
+    @Test func waitingDoesNotCreateANewLaunchIdentityOrBroadenAnOldGrant() throws {
+        let current = try #require(AgentToolAccess(ordinary: offer))
+        let prior = try #require(AgentToolAccess(grant: .init(offer: offer, web: false, terminal: true)))
+        let web = try #require(AgentToolAccess(grant: .init(offer: offer, web: true, terminal: false)))
+        for raw in [#"{"action":"terminal_start","command":"pwd"}"#,
+                    #"{"action":"terminal_start_in","command":"pwd","directory":"/tmp","columns":80,"rows":24}"#] {
+            let key = try AgentHostAction(raw, access: current).fingerprint()
+            let waiting = raw.dropLast() + #","waitSeconds":45,"waitForExit":true}"#
+            let observation = try AgentHostAction(String(waiting), access: current)
+            #expect(try observation.fingerprint() == key)
+            #expect(observation.waitForExit == true)
+            #expect((try? AgentHostAction(String(waiting), access: prior)) == nil)
+            #expect((try? AgentHostAction(String(waiting), access: web)) == nil)
+            for wait in ["0", "2", "59", "3601", "null"] {
+                let timed = raw.dropLast() + #","waitSeconds":\#(wait)}"#
+                let action = try AgentHostAction(String(timed), access: current)
+                #expect(try action.fingerprint() == key)
+                #expect(action.waitSeconds == Int(wait))
+                #expect((try? AgentHostAction(String(timed), access: prior)) == nil)
+                #expect((try? AgentHostAction(String(timed), access: web)) == nil)
+            }
+        }
+        for invalid in [
+            #"{"action":"terminal_write","session":"T1","input":"line","waitSeconds":0}"#,
+            #"{"action":"terminal_resize","session":"T1","columns":90,"rows":22,"waitSeconds":5}"#,
+            #"{"action":"terminal_start","command":"pwd","waitSeconds":1,"waitSeconds":2}"#,
+            #"{"action":"terminal_start","command":"pwd","waitSeconds":true}"#,
+            #"{"action":"terminal_start_in","columns":80,"rows":24,"command":"pwd","waitSeconds":1}"#
+        ] {
+            #expect((try? AgentHostAction(invalid, access: current)) == nil)
+        }
+    }
+
+    @Test func exitWaitRequiresAPositiveDeadlineAndAnUnambiguousFrame() throws {
+        let current = try #require(AgentToolAccess(ordinary: offer))
+        let old = try #require(AgentToolAccess(grant: .init(offer: offer, web: false, terminal: true)))
+        let request = #"{"action":"terminal_read","session":"T1","waitSeconds":45,"waitForExit":true}"#
+        #expect((try? AgentHostAction(request, access: old)) == nil)
+        let observe = try AgentHostAction(request, access: current)
+        let wake = try AgentHostAction(request.replacing("true", with: "false"), access: current)
+        let interactive = try wake.fingerprint()
+        #expect(try observe.fingerprint() != interactive)
+        for invalid in [
+            request.replacing("45", with: "0"), request.replacing("45", with: "null"),
+            request.replacing("true", with: "1"), request.replacing("true", with: "null"),
+            request.replacing("true", with: #""true""#),
+            request.replacing("true", with: #"false,"waitForExit":true"#),
+            request.replacing("true", with: #"true,"other":true"#),
+            request + request,
+            #"{"action":"terminal_start","command":"pwd","waitForExit":true}"#,
+            #"{"action":"terminal_write","session":"T1","input":"a","waitForExit":false}"#,
+            #"{"action":"terminal_stop","session":"T1","waitForExit":false}"#,
+            #"{"action":"terminal_resize","session":"T1","columns":80,"rows":32,"waitForExit":true}"#,
+            #"{"action":"terminal_scrollback","session":"T1","offset":0,"waitForExit":true}"#
+        ] {
+            #expect((try? AgentHostAction(invalid, access: current)) == nil)
+        }
     }
 
     @Test func toolsNeverExpandAnExclusiveSelection() {

@@ -1,5 +1,6 @@
 #if DEBUG
 import AidesCore
+@testable import AidesExecution
 @testable import AidesServer
 import Foundation
 import Testing
@@ -50,6 +51,121 @@ struct AgentTerminalControlTests {
         }
     }
 
+    @Test func textAndNativeWaitSharePolicyAndLaunchReceipt() async throws {
+        try await HostTerminalTests().isolated { terminal, root in
+            let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "", workspace: UUID())
+            let access = try #require(AgentToolAccess(ordinary: offer))
+            var turn = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
+            func checkWait(_ name: String, in session: AgentToolSession) throws {
+                let tool = try #require(session.functions().first { $0["name"]?.stringValue == name })
+                let field = try #require(tool["parameters"]?["properties"]?["waitSeconds"])
+                #expect(field["enum"] == nil && field["minimum"]?.intValue == 0)
+                #expect(field["maximum"]?.intValue == TerminalWait.seconds.upperBound)
+                #expect(field["type"]?.arrayValue == [.string("integer"), .string("null")])
+                #expect(tool["parameters"]?["properties"]?["waitForExit"]?["type"]?.stringValue == "boolean")
+                #expect(tool["parameters"]?["required"]?.arrayValue?.contains(.string("waitForExit")) == true)
+            }
+            try checkWait("terminal_start", in: turn)
+            try checkWait("terminal_start_in", in: turn)
+            let prompt = try turn.input("Fixture", origin: UUID(), local: true)
+            #expect(prompt.applicationInstructions.contains("waitSeconds"))
+            #expect(prompt.applicationInstructions.contains("waitForExit"))
+            let spec: [String: Any] = ["action":"terminal_start_in", "directory":root.path,
+                "command":"printf once >> launches; /bin/sleep 2; exit 18", "columns":82, "rows":33, "waitSeconds":1]
+            let start = try AgentHostAction(String(decoding: JSONSerialization.data(withJSONObject: spec), as: UTF8.self), access: access)
+            let first = try await turn.execute(start, local: true, authorize: {})
+            try #require(first.running == true && first.session == "T1" && first.waitSeconds == 1)
+            #expect(first.directory == root.path && first.columns == 82 && first.rows == 33)
+            #expect((first.elapsedMilliseconds ?? 0) >= 990)
+            turn.receipts.append(first)
+            try checkWait("terminal_read", in: turn)
+            let read = try AgentHostAction(#"{"action":"terminal_read","session":"T1","waitSeconds":1827}"#, access: access)
+            let end = try await turn.execute(read, local: true, authorize: {})
+            #expect(end.running == false && end.session == first.session && end.exitCode == 18)
+            #expect(end.waitSeconds == 1827 && (end.elapsedMilliseconds ?? Int.max) < 5_000)
+            #expect(try Data(contentsOf: root.appending(path: "launches")) == Data("once".utf8))
+        }
+    }
+
+    @Test func exitWaitNativeLaunchAndTextReadUseTheSameLiveSession() async throws {
+        try await HostTerminalTests().isolated { terminal, _ in
+            let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "", workspace: UUID())
+            let access = try #require(AgentToolAccess(ordinary: offer))
+            var turn = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
+            let invalid = ResponseFunctionCall(id: "fixture", name: "terminal_start",
+                arguments: #"{"command":"printf ready","waitSeconds":0,"waitForExit":true}"#)
+            #expect((try? AgentHostAction(invalid, access: access)) == nil)
+            let call = ResponseFunctionCall(id: "fixture", name: "terminal_start",
+                arguments: #"{"command":"printf ready; /bin/sleep 1.7; printf progress; /bin/sleep 0.4; exit 23","waitSeconds":1,"waitForExit":true}"#)
+            let start = try AgentHostAction(call, access: access)
+            let first = try await turn.execute(start, local: true, authorize: {})
+            try #require(first.session == "T1" && first.running == true && first.exitCode == nil)
+            #expect(first.text == "ready" && first.waitForExit == true && first.waitSeconds == 1)
+            #expect(first.awaitingInput == "unknown" && (first.elapsedMilliseconds ?? 0) >= 990)
+            turn.receipts.append(first)
+            let read = try AgentHostAction(#"{"action":"terminal_read","session":"T1","waitSeconds":45,"waitForExit":true}"#, access: access)
+            let last = try await turn.execute(read, local: true, authorize: {})
+            #expect(last.session == "T1" && last.running == false && last.exitCode == 23)
+            #expect(last.waitForExit == true && last.text == "progress" && last.waitSeconds == 45)
+            #expect(await terminal.retainedIDs().count == 1)
+        }
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func revocationInterruptsLongObservationAndReapsTheChild(_ duringLaunch: Bool, _ waitForExit: Bool) async throws {
+        try await HostTerminalTests().isolated { terminal, root in
+            let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "", workspace: UUID())
+            let access = try #require(AgentToolAccess(ordinary: offer))
+            var turn = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
+            let timed = #"{"action":"terminal_start","command":"exec /bin/sleep 15","waitSeconds":3601,"waitForExit":\#(waitForExit)}"#
+            let read = #"{"action":"terminal_read","session":"T1","waitSeconds":3601,"waitForExit":\#(waitForExit)}"#
+            if !duringLaunch {
+                let launch = try launch(root, extended: false, access: access)
+                let first = try await turn.execute(launch, local: true, authorize: {})
+                try #require(first.running == true && first.session == "T1")
+                turn.receipts.append(first)
+            }
+            let action = try AgentHostAction(duringLaunch ? timed : read, access: access)
+            let started = ContinuousClock.now
+            do {
+                _ = try await turn.execute(action, local: true) {
+                    if started.duration(to: .now) >= .milliseconds(150) {
+                        throw ApprovalExpired(TerminalAccessError.closed)
+                    }
+                }
+                Issue.record("A revoked operation cannot return output.")
+            } catch is ApprovalExpired {}
+            #expect(started.duration(to: .now) < .seconds(3))
+            let id = try #require(await terminal.retainedIDs().first)
+            let observed = try await terminal.read(id: id)
+            #expect(!observed.running && observed.exitCode == 137)
+        }
+    }
+
+    @Test func rejectedWorkingDirectoryDoesNotConsumeLaunchOrPauseOtherActions() async throws {
+        try await HostTerminalTests().isolated { terminal, root in
+            let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "", workspace: UUID())
+            let access = try #require(AgentToolAccess(ordinary: offer))
+            var turn = AgentToolSession(access: access, web: NoWeb(), terminal: terminal)
+            func action(_ directory: URL) throws -> AgentHostAction {
+                let spec: [String: Any] = ["action":"terminal_start_in", "directory":directory.path,
+                    "command":"printf once >> launches; exit 17", "columns":82, "rows":33, "waitSeconds":7]
+                return try AgentHostAction(String(decoding: JSONSerialization.data(withJSONObject: spec), as: UTF8.self), access: access)
+            }
+            let file = root.appending(path: "launches")
+            let failed = try await turn.execute(action(root.appending(path: "absent")), local: true, authorize: {})
+            #expect(failed.error?.contains("No process launched") == true && failed.outcomeUnknown == nil)
+            #expect(!turn.effectsPaused && turn.live.isEmpty && turn.retained.isEmpty)
+            #expect(await terminal.retainedIDs().isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            let corrected = try action(root)
+            try #require(turn.canRun(corrected))
+            let receipt = try await turn.execute(corrected, local: true, authorize: {})
+            #expect(receipt.session == "T1" && receipt.exitCode == 17)
+            #expect(try Data(contentsOf: file) == Data("once".utf8))
+        }
+    }
+
     @Test func quietLaunchCanOnlyBeReadOrStoppedUntilReady() async throws {
         try await HostTerminalTests().isolated { terminal, root in
             let offer = AgentToolOffer(host: UUID(), account: "test", searchProvider: "Mwmbl", workspace: UUID())
@@ -67,10 +183,25 @@ struct AgentTerminalControlTests {
             let input = try turn.input("Synthetic", origin: UUID(), local: true)
             #expect(input.applicationInstructions.contains("Starting: T1"))
             let names = Set(turn.functions().compactMap { $0["name"]?.stringValue })
-            for name in ["terminal_start", "terminal_start_in", "terminal_write", "terminal_resize"] {
+            for name in ["terminal_write", "terminal_resize"] {
                 #expect(!names.contains(name) && !input.applicationInstructions.contains(name))
             }
             #expect(names.contains("terminal_read") && names.contains("terminal_stop"))
+            #expect(names.contains("terminal_start") && names.contains("terminal_start_in"))
+            let replay = try AgentHostAction(#"{"action":"terminal_start","command":"exec /bin/sleep 15","waitSeconds":0}"#, access: access)
+            let changedMode = try AgentHostAction(#"{"action":"terminal_start","command":"exec /bin/sleep 15","waitSeconds":45,"waitForExit":true}"#, access: access)
+            #expect(!turn.canRun(changedMode))
+            let independent = try AgentHostAction(#"{"action":"terminal_start","command":"exit 41","waitSeconds":7}"#, access: access)
+            #expect(!turn.canRun(replay) && turn.canRun(independent))
+            let second = try await turn.execute(independent, local: true, authorize: {})
+            #expect(second.session == "T2" && second.exitCode == 41 && second.running == false)
+            #expect(turn.starting["T1"] != nil && !turn.canRun(replay))
+            var paused = turn
+            paused.effectsPaused = true
+            #expect(!paused.canRun(independent) && !paused.canRun(start))
+            let pausedText = try paused.input("Synthetic", origin: UUID(), local: true).applicationInstructions
+            #expect(!pausedText.contains(#""action":"terminal_start""#) && !pausedText.contains(#""action":"terminal_stop""#))
+            #expect(pausedText.contains(#""action":"terminal_read""#))
             let write = try AgentHostAction(#"{"action":"terminal_write","session":"T1","input":"no"}"#, access: access)
             let resize = try AgentHostAction(#"{"action":"terminal_resize","session":"T1","columns":80,"rows":24}"#, access: access)
             let stop = try AgentHostAction(#"{"action":"terminal_stop","session":"T1"}"#, access: access)

@@ -117,7 +117,7 @@ extension HostTerminalTests {
                 }
             }
             let absent = root.appending(path: "absent").path
-            await #expect(throws: TerminalAccessError.failed) {
+            await #expect(throws: TerminalAccessError.notStarted) {
                 try await terminal.start(command: "printf unexpected", directory: absent, columns: 80, rows: 24)
             }
         }

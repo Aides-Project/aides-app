@@ -171,12 +171,12 @@ struct AgentPublicFrameTests {
             guard step < 2, !report.blocked, !report.revoked, let data = request.httpBody else { try reject() }
             let frame = try ComponentJSONDocument.decode(data, path: "request")
             guard frame["model"]?.stringValue == "gpt-example", frame["store"]?.boolValue == false,
-                  frame["parallel_tool_calls"]?.boolValue == false,
-                  let tools = frame["tools"]?.arrayValue, tools.count == 2,
+                  frame["parallel_tool_calls"]?.boolValue == true,
+                  let tools = frame["tools"]?.arrayValue,
                   tools.allSatisfy({ $0["strict"]?.boolValue == true }),
-                  Set(tools.compactMap { $0["name"]?.stringValue }) == Set(["search_web", "open_url"]),
                   let items = frame["input"]?.arrayValue, items.first?["role"]?.stringValue == "user",
                   items.first?["content"]?.stringValue == target.question else { throw Invalid.transport }
+            var expected: Set<String> = ["search_web", "open_url"]
             if step == 0 {
                 guard items.count == 1 else { throw Invalid.transport }
             } else {
@@ -189,7 +189,10 @@ struct AgentPublicFrameTests {
                 guard receipt["resultNumber"]?.intValue == 1, receipt["action"]?.stringValue == target.name
                 else { throw Invalid.receipt }
                 report.receipt = receipt
+                if (receipt["linksRemaining"]?.intValue ?? 0) > 0 { expected.insert("read_result") }
             }
+            guard tools.count == expected.count,
+                  Set(tools.compactMap { $0["name"]?.stringValue }) == expected else { throw Invalid.transport }
             report.frames.append(LocalImport.digest(data))
             let proposal = try await ProbeExchange.exchange(data: data, request: io.file(step, "request"),
                                                            proposal: io.file(step, "proposal"), script: script(step))

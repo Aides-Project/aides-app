@@ -15,8 +15,8 @@ struct AgentHostAction: Sendable {
     let value: String
     let offset: Int?
     let session: String?
-    static let waitOptions = [1, 5, 15, 30]
     private(set) var waitSeconds: Int?
+    private(set) var waitForExit: Bool?
     struct Window: Encodable, Sendable {
         let columns: Int
         let rows: Int
@@ -25,6 +25,10 @@ struct AgentHostAction: Sendable {
     }
     private(set) var window: Window?
     private(set) var reviewValue: String?
+
+    // A pending launch is still the same command if its observation time or
+    // initial PTY dimensions change. The literal directory is part of the job.
+    var launchKey: String { Host.digest((window?.directory ?? "") + "\0" + value) }
 
     var hasSideEffect: Bool {
         switch kind {
@@ -42,9 +46,13 @@ struct AgentHostAction: Sendable {
             let value: String
             let session: String?
             let offset, waitSeconds: Int?
+            let waitForExit: Bool?
         }
+        // A different observation time cannot turn a completed launch into
+        // a new command when recovering after an interrupted attempt.
         return try TaskBasis.fingerprint(Parameters(kind: kind, value: reviewValue ?? value, session: session,
-                                                   offset: offset, waitSeconds: waitSeconds))
+                                                   offset: offset, waitSeconds: kind == .read ? waitSeconds : nil,
+                                                   waitForExit: kind == .read && waitForExit == true ? true : nil))
     }
 
     init(_ text: String, access: AgentToolAccess) throws {
@@ -63,15 +71,30 @@ struct AgentHostAction: Sendable {
         try self.init(data, access: access)
     }
 
-    private init(_ data: [String: CJ], access: AgentToolAccess) throws {
+    private init(_ fields: [String: CJ], access: AgentToolAccess) throws {
         let invalid = SubagentProtocol.Invalid()
-        guard let action = data["action"]?.stringValue, let kind = Kind(rawValue: action) else { throw invalid }
+        guard let action = fields["action"]?.stringValue, let kind = Kind(rawValue: action) else { throw invalid }
+        var data = fields
+        if let mode = data.removeValue(forKey: "waitForExit") {
+            guard access.extended, kind == .start || kind == .startIn || kind == .read,
+                  let enabled = mode.boolValue else { throw invalid }
+            waitForExit = enabled
+        }
         func string(_ key: String, limit: Int = 3072) throws -> String {
             guard let raw = data[key]?.stringValue, !raw.isEmpty, raw.utf8.count <= limit,
                   !raw.utf8.contains(0) else { throw invalid }
             return raw
         }
         self.kind = kind
+        let wait = data["waitSeconds"]
+        if let wait {
+            guard kind == .read || (access.extended && (kind == .start || kind == .startIn)) else { throw invalid }
+            if wait != .null {
+                guard let seconds = wait.intValue else { throw invalid }
+                waitSeconds = seconds
+            }
+        }
+        guard TerminalWait.valid(waitSeconds, waitForExit: waitForExit == true) else { throw invalid }
         session = data["session"]?.stringValue
         offset = kind == .open && data["offset"] == nil ? 0 : data["offset"]?.intValue
         func validSession() -> Bool {
@@ -108,7 +131,7 @@ struct AgentHostAction: Sendable {
                   (1...1000).contains(columns), (1...1000).contains(rows) else { throw invalid }
             let dimensions: Window
             if kind == .startIn {
-                guard data.count == 5 else { throw invalid }
+                guard data.count == (wait == nil ? 5 : 6) else { throw invalid }
                 let directory = try string("directory", limit: 4096)
                 guard directory.hasPrefix("/") else { throw invalid }
                 value = try command()
@@ -128,17 +151,9 @@ struct AgentHostAction: Sendable {
                   data["offset"] == nil || data["offset"] == .null || (offset ?? -1) >= 0 else { throw invalid }
             value = ""
         case .start:
-            guard access.terminal, data.count == 2 else { throw invalid }
+            guard access.terminal, data.count == (wait == nil ? 2 : 3) else { throw invalid }
             value = try command()
         case .read, .write, .stop:
-            let wait = data["waitSeconds"]
-            if let wait {
-                guard kind == .read else { throw invalid }
-                if wait != .null {
-                    guard let seconds = wait.intValue, Self.waitOptions.contains(seconds) else { throw invalid }
-                    waitSeconds = seconds
-                }
-            }
             guard access.terminal, validSession(),
                   data.count == (kind == .write || wait != nil ? 3 : 2) else { throw invalid }
             value = kind == .write ? try string("input", limit: access.inputLimit) : ""
@@ -176,6 +191,9 @@ struct AgentToolReceipt: Encodable, Sendable {
     var fromStep: Int?
     var provider: String?
     var links: [Link]?
+    var linksRemaining: Int?
+    var cached: Bool?
+    var unchangedSinceStep: Int?
     var title: String?
     var url: String?
     var text: String?
@@ -188,6 +206,7 @@ struct AgentToolReceipt: Encodable, Sendable {
     var endOfPage: Bool?
     var session: String?
     var waitSeconds: Int?
+    var waitForExit: Bool?
     var elapsedMilliseconds: Int?
     var newOutputBytes: Int?
     var awaitingInput: String?
@@ -238,8 +257,8 @@ struct AgentToolSession: Sendable {
     var touchedWeb = false
     var touchedTerminal = false
     var live = [String: UUID]()
-    var starting = Set<String>()
-    var interactive: [String] { live.keys.filter { !starting.contains($0) }.sorted() }
+    var starting = [String: String]() // alias to pending launch key
+    var interactive: [String] { live.keys.filter { starting[$0] == nil }.sorted() }
     var buffered = [String: UUID]()
     var retained = [String: UUID]()
     var blockedReplay = Set<UUID>()
@@ -247,8 +266,14 @@ struct AgentToolSession: Sendable {
     var control: (any TerminalSessionControl)? {
         access.extended ? terminal as? any TerminalSessionControl : nil
     }
+    var timedLaunch: (any TerminalLaunchWait)? { control as? any TerminalLaunchWait }
+    var exitWait: (any TerminalExitWait)? { control as? any TerminalExitWait }
     var sequence = 0
-    var continuations = [String: Int]()
+    var continuations = [String: Set<Int>]()
+    // Only the authorized, not-yet-shown suffix of a search. Each step with
+    // linksRemaining offers read_result; it never repeats the search.
+    var linkRemainders = [Int: ArraySlice<AgentToolReceipt.Link>]()
+    var webResults = [String: (step: Int, digest: String)]()
     // Only post-delivery-policy text. Never store PTY input or unapproved output.
     var originals = [Int: String]()
     var openedGaps = Set<Int>()
@@ -289,34 +314,43 @@ struct AgentToolSession: Sendable {
             try Task.checkCancellation()
             switch action.kind {
             case .result:
-                guard let n = Int(action.value), let omitted = gap(n), openedGaps.insert(n).inserted else {
-                    throw WebAccessError.invalidOffset
+                guard let n = Int(action.value) else { throw WebAccessError.invalidOffset }
+                if let links = linkRemainders.removeValue(forKey: n) {
+                    receipt.fromStep = n
+                    receipt.links = Array(links)
+                } else {
+                    guard let omitted = gap(n) else { throw WebAccessError.invalidOffset }
+                    openedGaps.insert(n)
+                    receipt.gapOf = n
+                    receipt.offset = omitted.start
+                    receipt.text = omitted.text
                 }
-                receipt.gapOf = n
-                receipt.offset = omitted.start
-                receipt.text = omitted.text
+                receipt.cached = true
             case .search:
                 touchedWeb = true
                 receipt.query = action.value
                 receipt.provider = access.grant.offer.searchProvider
                 let hits = try await web.search(query: action.value)
-                receipt.links = hits.prefix(6).compactMap { hit in
+                receipt.links = try hits.compactMap { hit in
+                    try Task.checkCancellation()
                     guard AgentHostAction.publicLink(hit.url) else { return nil }
-                    return .init(title: String(hit.title.prefix(240)), url: hit.url, snippet: String(hit.snippet.prefix(512)))
+                    return .init(title: MwmblSearch.clipped(hit.title, to: 240), url: hit.url,
+                                 snippet: MwmblSearch.clipped(hit.snippet, to: 768))
                 }
                 if !hits.isEmpty && receipt.links?.isEmpty == true { receipt.error = "no safe result links" }
                 receipt.truncated = hits.count != receipt.links?.count
             case .open:
-                guard let start = action.offset, start == 0 || continuations[action.value] == start else {
-                    throw WebAccessError.invalidOffset
-                }
+                guard let start = action.offset else { throw WebAccessError.invalidOffset }
                 touchedWeb = true
                 let page = try await web.open(url: action.value, offset: start)
                 let (end, overflow) = start.addingReportingOverflow(page.text.utf8.count)
                 guard AgentHostAction.publicLink(page.url), !overflow, page.text.utf8.count <= 6144,
                       page.nextOffset.map({ $0 == end && $0 > start }) ?? true else { throw WebAccessError.denied }
-                continuations[action.value] = nil
-                continuations[page.url] = page.nextOffset
+                if start == 0 {
+                    continuations[action.value] = nil
+                    continuations[page.url] = nil
+                }
+                if page.cached { receipt.cached = true }
                 receipt.title = String(page.title.prefix(240))
                 receipt.url = page.url
                 receipt.text = page.text
@@ -350,7 +384,7 @@ struct AgentToolSession: Sendable {
                 if let next = receipt.nextOffset { cursors.insert(next) }
                 scrollOffsets[name] = cursors
             case .resize:
-                guard let control, let name = action.session, !starting.contains(name), let id = live[name],
+                guard let control, let name = action.session, starting[name] == nil, let id = live[name],
                       let window = action.window else { throw TerminalAccessError.missing }
                 try await control.resize(id: id, columns: window.columns, rows: window.rows)
                 receipt.session = name
@@ -362,9 +396,28 @@ struct AgentToolSession: Sendable {
                 let frame: TerminalFrame
                 let name: String
                 let terminal = self.terminal
+                let exitWait = self.exitWait
+                receipt.waitForExit = action.waitForExit
                 if action.kind == .start || action.kind == .startIn {
-                    guard starting.isEmpty else { throw TerminalAccessError.busy }
-                    if action.kind == .startIn {
+                    guard !starting.values.contains(action.launchKey) else { throw TerminalAccessError.busy }
+                    if let seconds = action.waitSeconds {
+                        guard let timedLaunch else { throw TerminalAccessError.invalid }
+                        let window = action.window
+                        receipt.waitSeconds = seconds
+                        receipt.directory = window?.directory
+                        receipt.columns = window?.columns
+                        receipt.rows = window?.rows
+                        frame = try await terminal.monitoredFrame(authorize: check) {
+                            if let exitWait, let enabled = action.waitForExit {
+                                return try await exitWait.start(command: action.value, directory: window?.directory,
+                                                                columns: window?.columns ?? 100, rows: window?.rows ?? 32,
+                                                                waitSeconds: seconds, waitForExit: enabled)
+                            }
+                            return try await timedLaunch.start(command: action.value, directory: window?.directory,
+                                                               columns: window?.columns ?? 100, rows: window?.rows ?? 32,
+                                                               waitSeconds: seconds)
+                        }
+                    } else if action.kind == .startIn {
                         guard let control, let window = action.window, let directory = window.directory else {
                             throw TerminalAccessError.invalid
                         }
@@ -398,19 +451,22 @@ struct AgentToolSession: Sendable {
                         if let seconds = action.waitSeconds {
                             receipt.waitSeconds = seconds
                             frame = try await terminal.monitoredFrame(authorize: check) {
-                                try await terminal.read(id: id, waitSeconds: seconds)
+                                if let exitWait, let enabled = action.waitForExit {
+                                    return try await exitWait.read(id: id, waitSeconds: seconds, waitForExit: enabled)
+                                }
+                                return try await terminal.read(id: id, waitSeconds: seconds)
                             }
                         } else {
                             frame = try await terminal.read(id: id)
                         }
                     case .write:
-                        guard !starting.contains(name) else { throw TerminalAccessError.busy }
+                        guard starting[name] == nil else { throw TerminalAccessError.busy }
                         frame = try await terminal.write(id: id, input: action.value)
                     case .stop: frame = try await terminal.stop(id: id)
                     default: throw TerminalAccessError.invalid
                     }
                     guard frame.id == id, !frame.running || buffered[name] == nil,
-                          !frame.starting || starting.contains(name) else { throw TerminalAccessError.failed }
+                          !frame.starting || starting[name] != nil else { throw TerminalAccessError.failed }
                     if buffered[name] != nil,
                        let previous = receipts.last(where: { $0.session == name && $0.exitCode != nil }),
                        previous.exitCode != frame.exitCode { throw TerminalAccessError.failed }
@@ -423,9 +479,9 @@ struct AgentToolSession: Sendable {
                 else { throw TerminalAccessError.failed }
                 live[name] = frame.running ? frame.id : nil
                 if frame.running && frame.starting {
-                    starting.insert(name)
+                    if action.kind == .start || action.kind == .startIn { starting[name] = action.launchKey }
                     receipt.starting = true
-                } else { starting.remove(name) }
+                } else { starting[name] = nil }
                 buffered[name] = !frame.running && frame.truncated ? frame.id : nil
                 if let control, action.kind == .start || action.kind == .startIn {
                     let kept = await control.retainedIDs()
@@ -460,11 +516,16 @@ struct AgentToolSession: Sendable {
         catch let lost as ApprovalExpired { throw lost }
         catch let lost as ObsoleteAttempt { throw lost }
         catch let issue as WebAccessError where !action.hasSideEffect {
+            if issue == .invalidOffset && action.kind == .open { continuations[action.value] = nil }
             receipt.error = AgentToolReceipt.webError(issue)
         } catch let issue as TerminalAccessError {
             switch issue {
             case .missing: receipt.error = "session not running"
-            case .closed, .failed:
+            case .notStarted where action.kind == .start || action.kind == .startIn:
+                // Only failure before posix_spawn returned a child has this
+                // guarantee. Missing receipts after dispatch remain unknown.
+                receipt = .init(action: receipt.action, error: "Could not start the terminal command. No process launched.")
+            case .closed, .failed, .notStarted:
                 receipt = .init(action: receipt.action, error: "terminal outcome unknown",
                                 outcomeUnknown: action.hasSideEffect ? true : nil)
             case .busy: receipt.error = "terminal busy"
@@ -499,6 +560,20 @@ struct AgentToolSession: Sendable {
             }
             receipt = .init(action: receipt.action, error: "result withheld by model delivery policy",
                             outcomeUnknown: action.hasSideEffect ? true : nil)
+        }
+        // A URL or cursor in a withheld receipt must not enter a later menu.
+        if action.kind == .open, let url = receipt.url, let next = receipt.nextOffset {
+            continuations[url, default: []].insert(next)
+        }
+        if (action.kind == .search || action.kind == .open), receipt.error == nil {
+            // Compare the same authorized query or exact URL and byte offset.
+            // Identical text at a different cursor is a distinct observation.
+            let key = try action.fingerprint()
+            let digest = try receipt.fingerprint()
+            if let earlier = webResults[key], earlier.step <= receipts.count, earlier.digest == digest {
+                receipt.unchangedSinceStep = earlier.step
+            }
+            webResults[key] = (receipts.count + 1, digest)
         }
         if receipt.outcomeUnknown == true { effectsPaused = true }
         return receipt

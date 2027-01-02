@@ -15,7 +15,7 @@ struct ContinuousMixedToolsTests {
     enum Recovery: CaseIterable, Sendable { case readTable, newApproval, rotatedHost }
     enum Path: Sendable {
         case tableFirst, webFirst, decline, longSession, repair, idleReads, changingReads
-        case limited, resumedTable, resumedAction
+        case repeatedLookup, limited, resumedTable, resumedAction
 
         var checksProgress: Bool { self == .idleReads || self == .changingReads }
     }
@@ -76,6 +76,9 @@ struct ContinuousMixedToolsTests {
             [.page(0), .handoff, .searchWeb, .start, .finish]
         case .repair:
             [.handoff, .start, .resume, .load, .page(0), .handoff, .revise, .finish]
+        case .repeatedLookup:
+            [.handoff, .resume, .page(0), .handoff, .resume, .page(1), .handoff,
+             .resume, .page(2), .handoff, .finish]
         case .limited:
             [.handoff, .searchWeb, .finish]
         case .resumedTable:
@@ -138,7 +141,7 @@ struct ContinuousMixedToolsTests {
             reads += 1
             effects.append(.read(reads))
             if path.checksProgress {
-                try #require(reads <= (path == .idleReads ? 2 : 3))
+                try #require(reads <= 3)
                 // The same empty first read in both runs. Only actual output
                 // changes on the second poll, not the action or session.
                 let text = path == .idleReads || reads == 1 ? "" : "FRAME-T\(reads)."
@@ -209,11 +212,10 @@ struct ContinuousMixedToolsTests {
                 if path.checksProgress {
                     let canRead = route == .api ? native.contains("terminal_read") :
                         rules.contains(#""action":"terminal_read""#)
-                    #expect(canRead == (path == .changingReads))
+                    #expect(canRead)
                     if path == .idleReads {
-                        #expect(native.isEmpty && !rules.contains("continue_lookup"))
-                        #expect(!rules.contains(#""action":"terminal_start""#))
-                        #expect(text.contains("This action did not run."))
+                        #expect(text.contains("unchangedReads"))
+                        #expect(!text.contains("This action did not run."))
                     } else { #expect(text.contains("FRAME-T3.")) }
                 }
                 if path == .decline {
@@ -302,7 +304,7 @@ struct ContinuousMixedToolsTests {
                 && script[frames] == .finish {
                 let items = try #require(body["input"]?.arrayValue)
                 let reads = items.filter { $0["name"]?.stringValue == "terminal_read" }
-                try #require(reads.count == (path == .idleReads ? 2 : 3))
+                try #require(reads.count == 3)
                 for (index, call) in reads.enumerated() {
                     let id = try #require(call["call_id"]?.stringValue)
                     let output = try #require(items.first {
@@ -508,7 +510,6 @@ struct ContinuousMixedToolsTests {
         #expect(await probe.frames == script.count)
         let effects = script.filter { move in
             if path == .decline && move == .start { return false }
-            if path == .idleReads && move == .read(3) { return false }
             if case .read = move { return true }
             return move.approval != nil
         }
@@ -555,8 +556,13 @@ struct ContinuousMixedToolsTests {
         try await exercise(.repair, .api)
     }
 
+    @Test(arguments: Route.allCases)
+    func successiveLookupReturnsRetainEveryPage(_ route: Route) async throws {
+        try await exercise(.repeatedLookup, route)
+    }
+
     @Test(arguments: Route.allCases, [Path.idleReads, .changingReads])
-    func thirdIdenticalReadDependsOnObservedOutput(_ route: Route, _ path: Path) async throws {
+    func thirdIdenticalReadIsStillAvailableAfterQuietPolls(_ route: Route, _ path: Path) async throws {
         try await exercise(path, route)
     }
 

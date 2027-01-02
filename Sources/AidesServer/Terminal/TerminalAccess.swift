@@ -20,7 +20,7 @@ struct TerminalFrame: Sendable {
 }
 
 enum TerminalAccessError: Error, Sendable {
-    case invalid, missing, busy, failed, closed
+    case invalid, missing, busy, notStarted, failed, closed
 }
 
 extension TerminalAccess {
@@ -52,4 +52,30 @@ protocol TerminalSessionControl: TerminalAccess {
     func resize(id: UUID, columns: Int, rows: Int) async throws
     func scrollback(id: UUID, offset: Int?) async throws -> TerminalScrollback
     func retainedIDs() async -> Set<UUID>
+}
+
+/// A single launch and observation. Never emulate a timed launch by retrying
+/// start or by discarding the first frame and issuing another tool call.
+protocol TerminalLaunchWait: TerminalSessionControl {
+    func start(command: String, directory: String?, columns: Int, rows: Int,
+               waitSeconds: Int?) async throws -> TerminalFrame
+}
+
+/// Opt in only when the same observation can drain progress without resolving
+/// on it. A launch followed by a polling loop cannot provide this guarantee.
+protocol TerminalExitWait: TerminalLaunchWait {
+    func start(command: String, directory: String?, columns: Int, rows: Int,
+               waitSeconds: Int?, waitForExit: Bool) async throws -> TerminalFrame
+    func read(id: UUID, waitSeconds: Int, waitForExit: Bool) async throws -> TerminalFrame
+}
+
+enum TerminalWait {
+    // CJ numbers pass through Double. Reject ambiguous integers before an
+    // operation can start instead of rounding a requested observation time.
+    static let seconds = 0...((1 << 53) - 1)
+
+    static func valid(_ duration: Int?, waitForExit: Bool) -> Bool {
+        guard let duration else { return !waitForExit }
+        return seconds.contains(duration) && (!waitForExit || duration > 0)
+    }
 }

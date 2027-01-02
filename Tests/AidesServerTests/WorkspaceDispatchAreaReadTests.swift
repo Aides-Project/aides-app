@@ -57,7 +57,7 @@ struct WorkspaceDispatchAreaReadTests {
                     let hostTools: Set<String> = ["search_web", "open_url", "terminal_start", "terminal_start_in"]
                     #expect(names.count == functions.count && names.subtracting(["continue_lookup"]) == hostTools)
                     #expect(functions.allSatisfy { $0["type"] == .string("function") && $0["strict"] == .bool(true) })
-                    #expect(frame["tool_choice"] == .string("auto") && frame["parallel_tool_calls"] == .bool(false))
+                    #expect(frame["tool_choice"] == .string("auto") && frame["parallel_tool_calls"] == .bool(true))
                 }
                 if mode == "retry" && !dropped {
                     dropped = true

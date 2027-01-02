@@ -136,7 +136,7 @@ struct AgentTerminalFrameTests {
                   let body = request.httpBody else { throw Invalid.transport }
             let frame = try ComponentJSONDocument.decode(body, path: "request")
             guard frame["model"]?.stringValue == "gpt-example",
-                  frame["parallel_tool_calls"]?.boolValue == false,
+                  frame["parallel_tool_calls"]?.boolValue == true,
                   let tools = frame["tools"]?.arrayValue,
                   tools.allSatisfy({ $0["strict"]?.boolValue == true &&
                       $0["name"]?.stringValue?.hasPrefix("terminal_") == true }),

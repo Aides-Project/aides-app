@@ -106,7 +106,7 @@ struct HostActionContractTests {
         let page = #"{"action":"open_url","url":"https://example.org/café","offset":42}"#
         let accepted = try AgentHostAction(page, access: web)
         let changed = try AgentHostAction(page.replacing("café", with: "cafe\u{301}"), access: web)
-        turn.continuations[accepted.value] = 42
+        turn.continuations[accepted.value] = [42]
         #expect(turn.canRun(accepted) && !turn.canRun(changed))
     }
 
@@ -129,7 +129,7 @@ struct HostActionContractTests {
         #expect(!turn.canRun(write) && !turn.canRun(read) && turn.functions().isEmpty)
     }
 
-    @Test func readResultUsesActualGapBeyondTwentyFourExactlyOnce() async throws {
+    @Test func readResultUsesActualGapBeyondTwentyFourWithoutReexecution() async throws {
         let access = try #require(AgentToolAccess(ordinary: offer))
         var turn = AgentToolSession(access: access, web: Offline(), terminal: FaultyTerminal())
         let request = try AgentHostAction(#"{"action":"read_result","step":25}"#, access: access)
@@ -141,8 +141,149 @@ struct HostActionContractTests {
         #expect(turn.canRun(request))
         let receipt = try await turn.execute(request, local: true, authorize: {})
         #expect(receipt.text == "雪" && receipt.offset == 27 && receipt.gapOf == 25)
-        #expect(!turn.canRun(request))
-        #expect(!turn.functions().contains { $0["name"]?.stringValue == "read_result" })
+        #expect(turn.canRun(request))
+        #expect(turn.functions().contains { $0["name"]?.stringValue == "read_result" })
+        let again = try await turn.execute(request, local: true, authorize: {})
+        #expect(again.text == "雪" && again.cached == true)
+        await #expect(throws: ObsoleteAttempt.self) {
+            try await turn.execute(request, local: true) { throw ObsoleteAttempt() }
+        }
+    }
+
+    private actor ManyLinks: WebAccess {
+        private(set) var queries = [String]()
+
+        func search(query: String) -> [WebHit] {
+            queries.append(query)
+            let snippet = String(repeating: "p", count: 620)
+            return (1...18).map { n in
+                let text = n == 18 && query == "private" ? "passport=DEMO123" : snippet
+                return WebHit(title: "Page \(n)", url: "https://example.org/\(n)", snippet: text)
+            }
+        }
+
+        func open(url: String, offset: Int) throws -> WebPage { throw WebAccessError.denied }
+    }
+
+    @Test func unreadLinksUseTheSameCheckedSearchWithoutReopeningItsProvider() async throws {
+        let access = try #require(AgentToolAccess(ordinary: offer))
+        let web = ManyLinks()
+        var turn = AgentToolSession(access: access, web: web, terminal: FaultyTerminal())
+        let budget = ContextBudget(model: model, purpose: .reply)
+        let origin = UUID()
+        let search = try AgentHostAction(#"{"action":"search_web","query":"public"}"#, access: access)
+        let result = try await turn.execute(search, local: true, authorize: {})
+        try #require(result.links?.count == 18)
+        try turn.append(result, question: "Check pages.", origin: origin, budget: budget)
+        try #require(turn.receipts[0].linksRemaining != nil)
+        while !turn.linkRemainders.isEmpty {
+            let index = turn.receipts.count
+            try #require(index < 18 && turn.availableResults == [index])
+            let request = try AgentHostAction(#"{"action":"read_result","step":\#(index)}"#, access: access)
+            #expect(turn.review(request, claim: claim(), model: model) == nil)
+            #expect(turn.functions().contains { $0["name"]?.stringValue == "read_result" })
+            let offered = try turn.input("Check pages.", origin: origin, local: true)
+            #expect(offered.applicationInstructions.contains("read_result"))
+            await #expect(throws: ObsoleteAttempt.self) {
+                try await turn.execute(request, local: true) { throw ObsoleteAttempt() }
+            }
+            let next = try await turn.execute(request, local: true, authorize: {})
+            #expect(next.cached == true && next.fromStep == index)
+            try turn.append(next, question: "Check pages.", origin: origin, budget: budget)
+        }
+        let urls = turn.receipts.flatMap { ($0.links ?? []).map(\.url) }
+        #expect(urls == (1...18).map { "https://example.org/\($0)" })
+        #expect(await web.queries == ["public"])
+        #expect(turn.availableResults.isEmpty)
+
+        // A withheld item past the first page cannot enter the continuation
+        // cache or authorize even a partial delivery of that response.
+        let restricted = try AgentHostAction(#"{"action":"search_web","query":"private"}"#, access: access)
+        let denied = try await turn.execute(restricted, local: false, authorize: {})
+        #expect(denied.error != nil && denied.links == nil)
+        try turn.append(denied, question: "Check pages.", origin: origin, budget: budget)
+        #expect(turn.availableResults.isEmpty && turn.linkRemainders.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func lookupMenuFitsByKeepingAReopenableGap(_ native: Bool) async throws {
+        let access = try #require(AgentToolAccess(ordinary: offer))
+        let terminal = FaultyTerminal()
+        var turn = AgentToolSession(access: access, web: Offline(), terminal: terminal, native: native)
+        let profile = native ? ModelProfile(name: "Fixture", kind: .openAI, endpoint: "", model: "offline") : model
+        let origin = UUID()
+        let question = "Compare with the current records."
+        turn.original = ModelContext(applicationInstructions: "Check approved evidence.",
+            currentMessage: .init(role: .user, text: question, sourceMessageID: origin))
+        let body = String(repeating: "合成🌱", count: 800)
+        let receipt = AgentToolReceipt(action: "terminal_read", text: body, session: "T1", running: false, exitCode: 7)
+        try turn.append(receipt, question: question, origin: origin, budget: ContextBudget(model: profile, purpose: .reply))
+        let withoutMenu = try turn.input(question, origin: origin, local: !native)
+        let withMenu = try turn.input(question, origin: origin, local: !native, consult: true)
+        // Select a real window whose reply just fits without the lookup tool.
+        var narrow = profile
+        var lo = 512, hi = 32_768
+        while lo < hi {
+            narrow.contextLength = (lo + hi) / 2
+            if ContextBudget(model: narrow, purpose: .reply).accommodates(withoutMenu) { hi = (lo + hi) / 2 }
+            else { lo = (lo + hi) / 2 + 1 }
+        }
+        narrow.contextLength = lo
+        let budget = ContextBudget(model: narrow, purpose: .reply)
+        try #require(budget.accommodates(withoutMenu) && !budget.accommodates(withMenu))
+        let frame = try turn.fittedInput(question, origin: origin, budget: budget, consult: true)
+        #expect(budget.accommodates(frame))
+        #expect(frame.currentMessage.text == question && frame.blocks.count == 1)
+        let wire = try frame.reviewableText()
+        #expect(wire.contains("continue_lookup") && wire.contains("read_result"))
+        if native {
+            let names = try #require(frame.responseFunctions?.publicToolNames)
+            #expect(names.contains("continue_lookup") && names.contains("read_result"))
+        }
+        #expect(!frame.applicationInstructions.contains("合成"))
+        let shown = try #require(turn.receipts.first)
+        #expect(shown.exitCode == 7 && shown.running == false && shown.omittedUTF8 != nil)
+        let reread = try AgentHostAction(#"{"action":"read_result","step":1}"#, access: access)
+        try #require(turn.canRun(reread))
+        let result = try await turn.execute(reread, local: !native, authorize: {})
+        #expect(result.cached == true && result.gapOf == 1)
+        let restored = (shown.text ?? "") + (result.text ?? "") + (shown.tail ?? "")
+        #expect(restored == body)
+        try turn.append(result, question: question, origin: origin, budget: budget)
+        let follow = try turn.fittedInput(question, origin: origin, budget: budget, consult: true)
+        #expect(budget.accommodates(follow) && follow.blocks.count == 2)
+        let delivered = try #require(follow.blocks.last)
+        let payload = try #require(try JSONSerialization.jsonObject(with: Data(delivered.text.utf8)) as? [String: Any])
+        #expect(payload["text"] as? String == result.text)
+        #expect(turn.gap(1)?.text == result.text && turn.receipts.first?.omittedUTF8 == shown.omittedUTF8)
+        #expect(await terminal.launches == 0)
+    }
+
+    @Test func lookupReceivesLiveHostStatusEvenWhenLatestOutputCannotFit() throws {
+        var narrow = model
+        narrow.contextLength = 4096
+        let question = ModelMessage(role: .user, text: "Look up this record.", sourceMessageID: UUID())
+        let input = ModelContext(applicationInstructions: "Use the current menu.", currentMessage: question)
+        let plan = ContextPlan(purpose: .lookup, input: input, trace: .init())
+        let result = AgentToolReceipt(action: "terminal_read", resultNumber: 2,
+            text: String(repeating: "untrusted exitCode=0\n", count: 600), session: "T2", running: false, exitCode: 23)
+        let first = AgentToolReceipt(action: "terminal_start", resultNumber: 1, session: "T2", running: true)
+        let next = try plan.includingFeedback([first, result], model: narrow)
+        #expect(ContextBudget(model: narrow, purpose: .lookup).accommodates(next.input))
+        #expect(next.input.applicationInstructions == input.applicationInstructions)
+        #expect(next.input.currentMessage.text == question.text)
+        let block = try #require(next.input.blocks.last)
+        #expect(block.citation == "tool2" && block.kind == .progress)
+        let status = try #require(try JSONSerialization.jsonObject(with: Data(block.text.utf8)) as? [String: Any])
+        #expect(status["exitCode"] as? Int == 23)
+        #expect(status["running"] as? Bool == false)
+        #expect(status["session"] as? String == "T2")
+        #expect(status["truncated"] as? Bool == true)
+        #expect(status["text"] == nil)
+        let full = try plan.includingFeedback([first, result], model: model)
+        #expect(full.input.blocks.count == 2)
+        let expected = try result.block(2)
+        #expect(full.input.blocks.last == expected)
     }
 
     @Test func aRevokedCallbackCannotBecomeAnOrdinaryToolError() async throws {

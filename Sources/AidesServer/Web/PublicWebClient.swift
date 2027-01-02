@@ -12,8 +12,11 @@ actor PublicWebClient: WebAccess {
     private var snapshots = [String:Snapshot]()
     private var aliases = [String:String]()
     private var pending = Set<String>()
+    // Bound private, task-local storage by occupied bytes. A small page does
+    // not reserve a maximum-sized response for the remainder of the task.
+    private var snapshotBytes = 0
+    private var cacheLimit = 16 << 20
     private let pageLimit = 2 << 20
-    private let searchLimit = 512 << 10
 
     init() {
         fetch = PublicWebHTTP.get
@@ -30,7 +33,8 @@ actor PublicWebClient: WebAccess {
     }
 
     #if DEBUG
-    init(testFetch: @escaping Fetch, authorize: @escaping Check = {}) {
+    init(testFetch: @escaping Fetch, authorize: @escaping Check = {}, cacheLimit: Int = 16 << 20) {
+        self.cacheLimit = cacheLimit
         fetch = testFetch
         self.authorize = authorize
         pacer = MwmblPacer()
@@ -76,14 +80,13 @@ actor PublicWebClient: WebAccess {
         do {
             let url = try MwmblSearch.url(query)
             try await Self.check(authorize,deadline)
-            let reply = try await fetch(url,searchLimit,deadline) { [authorize,pacer] in
+            let reply = try await fetch(url,MwmblSearch.responseBytes,deadline) { [authorize,pacer] in
                 try await pacer.wait(until: deadline) { try await Self.check(authorize, deadline) }
             }
             let type = try Self.contentType(reply).split(separator:";",maxSplits:1).first
             guard type?.trimmingCharacters(in:.whitespaces).lowercased() == "application/json" else {
                 throw WebAccessError.unsupported
             }
-            guard reply.body.count <= searchLimit else { throw WebAccessError.tooLarge }
             let hits = try MwmblSearch.hits(reply.body,query:query)
             try await Self.check(authorize,deadline)
             return hits
@@ -97,24 +100,44 @@ actor PublicWebClient: WebAccess {
             let deadline = ContinuousClock.now + .seconds(12)
             try await Self.check(authorize,deadline)
             let key = request.absoluteString
-            if let saved = snapshots[aliases[key] ?? key] {
-                return try saved.read(at:offset)
+            if offset != 0 {
+                // An expired cursor must never fetch a replacement response.
+                guard let saved = snapshots[aliases[key] ?? key] else { throw WebAccessError.invalidOffset }
+                var page = try saved.read(at: offset)
+                saved.lastRead = .now
+                page.cached = true
+                return page
             }
-            guard offset == 0 else { throw WebAccessError.invalidOffset }
-            guard snapshots.count + pending.count < 8 else { throw WebAccessError.tooLarge }
+            // An explicit, separately authorized start can refresh a page.
+            // Bound simultaneous in-flight bodies independently of the cache.
+            let previous = snapshots[aliases[key] ?? key]
+            guard pending.count < max(1, cacheLimit / pageLimit) else { throw WebAccessError.tooLarge }
             guard pending.insert(key).inserted else { throw WebAccessError.blocked }
             defer { pending.remove(key) }
             let item = try await load(request,deadline:deadline)
             try await Self.check(authorize,deadline)
             // Two canonical aliases may converge. Never splice pages from
             // a different response, even when the final URL is identical.
-            guard snapshots[key] == nil, aliases[key] == nil, aliases[item.url] == nil,
-                  snapshots[item.url] == nil else { throw WebAccessError.blocked }
+            guard snapshots[aliases[key] ?? key] === previous, aliases[item.url] == nil,
+                  snapshots[item.url] == nil || snapshots[item.url] === previous else { throw WebAccessError.blocked }
             let page = try item.read(at:0)
+            guard item.bytes <= cacheLimit else { throw WebAccessError.tooLarge }
+            if let previous { discard(previous) }
+            while snapshotBytes > cacheLimit - item.bytes,
+                  let oldest = snapshots.values.min(by: { $0.lastRead < $1.lastRead }) {
+                discard(oldest)
+            }
             snapshots[item.url] = item
+            snapshotBytes += item.bytes
             if item.url != key { aliases[key] = item.url }
             return page
         } catch { throw Self.map(error) }
+    }
+
+    private func discard(_ item: Snapshot) {
+        snapshots[item.url] = nil
+        aliases[item.request] = nil
+        snapshotBytes -= item.bytes
     }
 
     private func load(_ request: URL, deadline: ContinuousClock.Instant) async throws -> Snapshot {
@@ -138,7 +161,7 @@ actor PublicWebClient: WebAccess {
             guard response.body.count <= pageLimit else { throw WebAccessError.tooLarge }
             let article = try PublicWebText.extract(response.body,contentType:type)
             guard article.text.utf8.count <= pageLimit else { throw WebAccessError.tooLarge }
-            return Snapshot(url:current.absoluteString,
+            return Snapshot(request: request.absoluteString, url:current.absoluteString,
                             title:MwmblSearch.clipped(article.title.isEmpty ? current.host(percentEncoded:true) ?? "" : article.title,to:320),
                             text:article.text)
         }
@@ -147,9 +170,12 @@ actor PublicWebClient: WebAccess {
     /// Actor-confined. Only issued boundaries are readable. A repeated
     /// request for the same offset is stable and does not advance a cursor.
     private final class Snapshot {
-        let url, title, text: String
+        let request, url, title, text: String
+        var lastRead = ContinuousClock.now
+        var bytes: Int { request.utf8.count + url.utf8.count + title.utf8.count + text.utf8.count }
         private var positions: [Int:String.Index]
-        init(url: String, title: String, text: String) {
+        init(request: String, url: String, title: String, text: String) {
+            self.request = request
             self.url = url
             self.title = title
             self.text = text

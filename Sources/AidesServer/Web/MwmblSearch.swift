@@ -3,6 +3,8 @@ import Foundation
 /// The anonymous endpoint receives one query, never a chat or a page body.
 /// https://developer.mwmbl.org/ and https://developer.mwmbl.org/terms/
 enum MwmblSearch {
+    static let responseBytes = 512 << 10
+
     private struct Result: Decodable {
         let title: String?
         let url: String
@@ -27,10 +29,10 @@ enum MwmblSearch {
     }
 
     static func hits(_ data: Data, query: String) throws -> [WebHit] {
+        guard data.count <= responseBytes else { throw WebAccessError.tooLarge }
         guard let envelope = try? JSONDecoder().decode(Envelope.self,from:data),
               envelope.query.utf8.elementsEqual(query.utf8),
-              envelope.number_of_results >= envelope.results.count,
-              envelope.results.count <= 512 else { throw WebAccessError.unavailable }
+              envelope.number_of_results >= envelope.results.count else { throw WebAccessError.unavailable }
         guard !envelope.results.isEmpty else {
             guard envelope.number_of_results == 0 else { throw WebAccessError.unavailable }
             return []
@@ -45,7 +47,6 @@ enum MwmblSearch {
             let name = title.isEmpty ? url.host(percentEncoded:true) ?? "" : title
             let snippet = PublicWebText.plain(row.content ?? "")
             output.append(WebHit(title:clipped(name,to:240),url:url.absoluteString,snippet:clipped(snippet,to:768)))
-            if output.count == 6 { break }
         }
         guard !output.isEmpty else { throw WebAccessError.blocked }
         return output

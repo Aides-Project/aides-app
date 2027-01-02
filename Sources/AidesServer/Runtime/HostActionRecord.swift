@@ -19,6 +19,8 @@ struct HostActionRecord: Codable, Sendable {
     let arguments: String
     let promptDigest: String
     var expires: Date
+    var proposalBatch: UUID?
+    var proposalIndex: Int?
     var status: Status = .pending
     var reviewer: UUID?
     var decision: Bool?
@@ -43,7 +45,7 @@ extension ServerState {
     /// Validate a proposed step against the received model call. A client
     /// decision contains only the opaque ID and cannot substitute arguments.
     mutating func beginHostReview(_ proposal: AgentActionPrompt, owner: AttemptToken, call: UUID,
-                                  action: AgentHostAction) throws -> AgentActionPrompt {
+                                  action: AgentHostAction, position: HostProposalPosition? = nil) throws -> AgentActionPrompt {
         guard workspaceID == owner.workspaceID, let pin = context.requests[owner.taskID],
               pin.attemptID == owner.attemptID, proposal.attempt == owner.attemptID,
               proposal.task == owner.taskID, proposal.modelID == pin.modelID,
@@ -60,15 +62,30 @@ extension ServerState {
         try validateRequest(runs[index], model: model)
         var prompt = proposal
         prompt.requester = pin.deviceID
+        let fingerprint = try action.fingerprint()
+        if let position {
+            guard position.call == call, position.fingerprint == fingerprint, position.index >= 0,
+                  model.kind == .openAI, let offer = pin.ordinaryHostOffer,
+                  let access = AgentToolAccess(ordinary: offer), access.stepLimit == nil else { throw ObsoleteAttempt() }
+        }
         let next = HostActionRecord(id: prompt.id, attempt: owner.attemptID, call: call,
             requester: pin.deviceID, executor: prompt.offer.host, sequence: pin.steering.sequence, action: action.kind,
-            arguments: try action.fingerprint(), promptDigest: try TaskBasis.fingerprint(prompt),
-            expires: AgentActionReviews.wallNow.addingTimeInterval(120))
+            arguments: fingerprint, promptDigest: try TaskBasis.fingerprint(prompt),
+            expires: AgentActionReviews.wallNow.addingTimeInterval(120),
+            proposalBatch: position?.batch, proposalIndex: position?.index)
         if let prior = runs[index].hostReview {
             guard ![.pending, .dispatching, .unknown].contains(prior.status),
-                  prior.id != next.id, prior.call != call,
-                  runs[index].hostActionHistory?.contains(where: { $0.call == call || $0.id == next.id }) != true
+                  prior.id != next.id,
+                  runs[index].hostActionHistory?.contains(where: { $0.id == next.id }) != true
             else { throw ObsoleteAttempt() }
+            if prior.call == call {
+                guard let position, position.batch == prior.proposalBatch,
+                      let previous = prior.proposalIndex, position.index > previous,
+                      prior.attempt == owner.attemptID, prior.status == .returned,
+                      prior.decision == true else { throw ObsoleteAttempt() }
+            } else if runs[index].hostActionHistory?.contains(where: { $0.call == call }) == true {
+                throw ObsoleteAttempt()
+            }
             if runs[index].hostActionHistory == nil { runs[index].hostActionHistory = [] }
             runs[index].hostActionHistory?.append(prior)
         }

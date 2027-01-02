@@ -38,20 +38,24 @@ final class TerminalProcess {
         var master: Int32 = -1
         var slave: Int32 = -1
         var size = try Self.size(columns: columns, rows: rows)
-        guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw TerminalAccessError.failed }
+        // Kernel PTY / descriptor exhaustion happens before any child exists.
+        guard openpty(&master, &slave, nil, nil, &size) == 0 else {
+            if [EAGAIN, EMFILE, ENFILE, ENOSPC].contains(errno) { throw TerminalAccessError.busy }
+            throw TerminalAccessError.notStarted
+        }
         // Darwin flushes unread output on the last slave close, including short-lived commands.
         self.slave = slave
         do {
             // Text frames already handle CR and LF. Avoid Darwin inserting a
             // second CR when the kernel retries a newline at a PTY queue boundary.
             var mode = termios()
-            guard tcgetattr(slave, &mode) == 0 else { throw TerminalAccessError.failed }
+            guard tcgetattr(slave, &mode) == 0 else { throw TerminalAccessError.notStarted }
             mode.c_oflag &= ~tcflag_t(ONLCR)
-            guard tcsetattr(slave, TCSANOW, &mode) == 0 else { throw TerminalAccessError.failed }
+            guard tcsetattr(slave, TCSANOW, &mode) == 0 else { throw TerminalAccessError.notStarted }
             let current = fcntl(master, F_GETFL)
             guard current >= 0, fcntl(master, F_SETFL, current | O_NONBLOCK) == 0,
                   fcntl(master, F_SETFD, FD_CLOEXEC) == 0, fcntl(slave, F_SETFD, FD_CLOEXEC) == 0
-            else { throw TerminalAccessError.failed }
+            else { throw TerminalAccessError.notStarted }
             self.pid = try Self.spawn(command, slave, home: home.path, cwd: directory,
                                       tmp: temporary.path, executable: executable.path)
             self.master = master
@@ -66,9 +70,9 @@ final class TerminalProcess {
                               tmp: String, executable: String) throws -> pid_t {
         var actions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
-        guard posix_spawn_file_actions_init(&actions) == 0 else { throw TerminalAccessError.failed }
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw TerminalAccessError.notStarted }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        guard posix_spawnattr_init(&attributes) == 0 else { throw TerminalAccessError.failed }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw TerminalAccessError.notStarted }
         defer { posix_spawnattr_destroy(&attributes) }
         let changed: Int32
         if #available(macOS 26, *) {
@@ -88,7 +92,7 @@ final class TerminalProcess {
               posix_spawn_file_actions_adddup2(&actions, slave, 0) == 0,
               posix_spawn_file_actions_adddup2(&actions, slave, 1) == 0,
               posix_spawn_file_actions_adddup2(&actions, slave, 2) == 0
-        else { throw TerminalAccessError.failed }
+        else { throw TerminalAccessError.notStarted }
 
         // No login profiles, host process environment, agent sockets or extra descriptors.
         let arguments = [executable, "terminal-session", command]
@@ -100,12 +104,13 @@ final class TerminalProcess {
         var argv = arguments.map { strdup($0) }
         var envp = environment.map { strdup($0) }
         defer { (argv + envp).forEach { free($0) } }
-        guard !argv.contains(nil), !envp.contains(nil) else { throw TerminalAccessError.failed }
+        guard !argv.contains(nil), !envp.contains(nil) else { throw TerminalAccessError.notStarted }
         argv.append(nil)
         envp.append(nil)
         var child: pid_t = 0
-        guard posix_spawn(&child, arguments[0], &actions, &attributes, &argv, &envp) == 0
-        else { throw TerminalAccessError.failed }
+        let result = posix_spawn(&child, arguments[0], &actions, &attributes, &argv, &envp)
+        if [EAGAIN, EMFILE, ENFILE].contains(result) { throw TerminalAccessError.busy }
+        guard result == 0 else { throw TerminalAccessError.notStarted }
         return child
     }
 

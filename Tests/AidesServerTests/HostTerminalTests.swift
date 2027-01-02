@@ -5,7 +5,7 @@ import Testing
 
 @Suite(.serialized)
 struct HostTerminalTests {
-    func isolated(timeout: Duration = .seconds(10),
+    func isolated(timeout: Duration? = .seconds(10),
                           _ run: (HostTerminal, URL) async throws -> Void) async throws {
         let root = URL(fileURLWithPath: "/private/tmp/aides-terminal-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
@@ -206,17 +206,16 @@ struct HostTerminalTests {
         }
     }
 
-    @Test func malformedCommandsAndConcurrentCapacity() async throws {
+    @Test func malformedCommandsAndParallelPTYs() async throws {
         try await isolated { terminal, _ in
             for command in [" ", "exit 0\0", String(repeating: "x", count: 65_537)] {
                 await #expect(throws: TerminalAccessError.invalid) { try await terminal.start(command: command) }
             }
             try await withThrowingTaskGroup(of: TerminalFrame.self) { group in
-                for _ in 0..<4 { group.addTask { try await terminal.start(command: "exec sleep 15") } }
+                for _ in 0..<5 { group.addTask { try await terminal.start(command: "exec sleep 15") } }
                 var sessions = Set<UUID>()
                 for try await frame in group { sessions.insert(frame.id) }
-                #expect(sessions.count == 4)
-                await #expect(throws: TerminalAccessError.busy) { try await terminal.start(command: "exit 0") }
+                #expect(sessions.count == 5)
                 let id = try #require(sessions.first)
                 let large = String(repeating: "x", count: 16_385)
                 await #expect(throws: TerminalAccessError.invalid) { try await terminal.write(id: id, input: large) }
@@ -328,6 +327,98 @@ struct HostTerminalTests {
 }
 
 extension HostTerminalTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_AGENT_TOOL_PTY_LONG"] == "fixed"))
+    func launchWaitBeyondThirtySecondsIsOneCommand() async throws {
+        try await isolated(timeout: nil) { terminal, root in
+            let start = ContinuousClock.now
+            let done = try await terminal.start(command: "printf once >> launches; /bin/sleep 31; exit 17",
+                                                directory: nil, columns: 100, rows: 32, waitSeconds: 45)
+            let elapsed = start.duration(to: .now)
+            #expect(!done.running && done.text.isEmpty && done.exitCode == 17)
+            #expect(elapsed >= .seconds(30) && elapsed < .seconds(45))
+            #expect(try Data(contentsOf: root.appending(path: "launches")) == Data("once".utf8))
+        }
+    }
+
+    @Test func timedLaunchReturnsOnFirstOutputAndShortWaitKeepsTheOriginalPTY() async throws {
+        try await isolated { terminal, _ in
+            let start = ContinuousClock.now
+            let ready = try await terminal.start(command: """
+                stty -echo; /bin/sleep 0.65; printf ready; IFS= read -r line; printf '%s' "$line"
+                """, directory: nil, columns: 100, rows: 32, waitSeconds: 73)
+            let elapsed = start.duration(to: .now)
+            #expect(elapsed >= .milliseconds(600) && elapsed < .seconds(4))
+            try #require(ready.running && ready.text == "ready" && !ready.starting)
+            let read = try await terminal.read(id: ready.id, waitSeconds: 0)
+            #expect(read.id == ready.id && read.text.isEmpty && read.running)
+            let final = try await terminal.write(id: read.id, input: "submitted\n")
+            let (text, code) = try await collect(terminal, final)
+            #expect(text == "submitted" && code == 0)
+        }
+    }
+
+    @Test func exitObservationDrainsProgressAndKeepsEveryBufferedPage() async throws {
+        try await isolated { terminal, _ in
+            let command = "printf ready; /bin/sleep 0.25; printf '%032768d' 0; /bin/sleep 0.65; printf end; exit 13"
+            let started = ContinuousClock.now
+            async let complete = terminal.start(command: command, directory: nil, columns: 80, rows: 24,
+                                                waitSeconds: 45, waitForExit: true)
+            let early = try await terminal.start(command: command, directory: nil, columns: 80, rows: 24, waitSeconds: 45)
+            try #require(early.running && early.text == "ready")
+            try await Task.sleep(for: .milliseconds(450))
+            let progress = try await terminal.scrollback(id: early.id, offset: nil)
+            try #require(progress.endOffset > 6_000)
+            let resumed = try await terminal.read(id: early.id, waitSeconds: 45, waitForExit: true)
+            let finished = try await complete
+            #expect(started.duration(to: .now) < .seconds(5))
+            for first in [resumed, finished] {
+                try #require(first.exitCode == 13 && !first.running && first.truncated)
+                let (text, code) = try await collect(terminal, first)
+                let full = first.id == early.id ? early.text + text : text
+                #expect(full == "ready" + String(repeating: "0", count: 32_768) + "end")
+                #expect(code == 13)
+            }
+        }
+    }
+
+    @Test func waitingThroughPromptDoesNotInventExitOrSubmitInput() async throws {
+        try await isolated { terminal, _ in
+            for seconds: Int? in [nil, 0, -1] {
+                await #expect(throws: TerminalAccessError.invalid) {
+                    try await terminal.start(command: "printf ready", directory: nil, columns: 80, rows: 24,
+                                             waitSeconds: seconds, waitForExit: true)
+                }
+            }
+            #expect(await terminal.retainedIDs().isEmpty)
+            let began = ContinuousClock.now
+            let prompt = try await terminal.start(command: """
+                stty -echo; printf ready; IFS= read -r word; printf '%s' "$word"; exit 9
+                """, directory: nil, columns: 80, rows: 24, waitSeconds: 1, waitForExit: true)
+            try #require(prompt.text == "ready" && prompt.running && prompt.exitCode == nil)
+            #expect(began.duration(to: .now) >= .seconds(1))
+            let silent = try await terminal.read(id: prompt.id, waitSeconds: 1, waitForExit: true)
+            try #require(silent.running && silent.exitCode == nil && silent.text.isEmpty)
+            let result = try await terminal.write(id: silent.id, input: "ok\n")
+            let (text, code) = try await collect(terminal, result)
+            #expect(text == "ok" && code == 9)
+        }
+    }
+
+    @Test func smallCompletedSessionsDoNotEvictOneAnotherByCount() async throws {
+        try await isolated { terminal, _ in
+            var first: UUID?
+            for _ in 0..<13 {
+                let job = try await terminal.start(command: "printf sample")
+                let (text, code) = try await collect(terminal, job)
+                #expect(text == "sample" && code == 0)
+                first = first ?? job.id
+            }
+            let id = try #require(first)
+            let original = try await terminal.scrollback(id: id, offset: 0)
+            #expect(original.text == "sample")
+        }
+    }
+
     @Test func readDeadlinePreservesTheSameProcessAndPendingInput() async throws {
         try await isolated { terminal, _ in
             let first = try await terminal.start(command: """
@@ -337,15 +428,17 @@ extension HostTerminalTests {
             let pid = try #require(pid_t(ready.prefix(while: \.isNumber)))
             let partial = try await terminal.write(id: first.id, input: "left")
             try #require(partial.running && partial.text.isEmpty)
-            for invalid in [Int.min, -1, 0, 2, 31, Int.max] {
+            for invalid in [Int.min, -1, Int.max] {
                 await #expect(throws: TerminalAccessError.invalid) {
                     try await terminal.read(id: first.id, waitSeconds: invalid)
                 }
             }
+            let immediate = try await terminal.read(id: first.id, waitSeconds: 0)
+            #expect(immediate.id == first.id && immediate.running && immediate.text.isEmpty)
             let begin = ContinuousClock.now
-            let quiet = try await terminal.read(id: first.id, waitSeconds: 1)
+            let quiet = try await terminal.read(id: first.id, waitSeconds: 2)
             let elapsed = begin.duration(to: .now)
-            #expect(elapsed >= .milliseconds(990) && elapsed < .seconds(3))
+            #expect(elapsed >= .milliseconds(1990) && elapsed < .seconds(4))
             #expect(quiet.id == first.id && quiet.running && quiet.exitCode == nil)
             #expect(quiet.text.isEmpty && !quiet.truncated)
             let submitted = try await terminal.write(id: quiet.id, input: " right\n")
@@ -362,7 +455,7 @@ extension HostTerminalTests {
             let begin = ContinuousClock.now
             var text = ""
             while text.utf8.count < 13_000 {
-                let frame = try await terminal.read(id: first.id, waitSeconds: 5)
+                let frame = try await terminal.read(id: first.id, waitSeconds: 123)
                 try #require(frame.running && !frame.text.isEmpty)
                 #expect(frame.text.utf8.count <= 6000)
                 text += frame.text
@@ -388,7 +481,8 @@ extension HostTerminalTests {
         }
     }
 
-    @Test func cancelStopAndRevokePendingReadsAreScopedToTheirOwners() async throws {
+    @Test(arguments: [false, true])
+    func cancelStopAndRevokePendingReadsAreScopedToTheirOwners(_ waitForExit: Bool) async throws {
         try await isolated { terminal, root in
             let one = try await terminal.start(command: "printf '%s ready' $$; exec sleep 15")
             let two = try await terminal.start(command: "printf '%s ready' $$; exec sleep 15")
@@ -399,11 +493,11 @@ extension HostTerminalTests {
                 children.append(try #require(pid_t(text.prefix(while: \.isNumber))))
             }
             let other = HostTerminal(directory: root)
-            await #expect(throws: TerminalAccessError.missing) { try await other.read(id: one.id, waitSeconds: 30) }
+            await #expect(throws: TerminalAccessError.missing) { try await other.read(id: one.id, waitSeconds: 3601) }
             await other.close()
-            let cancelled = Task { try await terminal.read(id: one.id, waitSeconds: 30) }
-            let stopped = Task { try await terminal.read(id: two.id, waitSeconds: 30) }
-            let revoked = Task { try await terminal.read(id: three.id, waitSeconds: 30) }
+            let cancelled = Task { try await terminal.read(id: one.id, waitSeconds: 9007199254740991, waitForExit: waitForExit) }
+            let stopped = Task { try await terminal.read(id: two.id, waitSeconds: 3601, waitForExit: waitForExit) }
+            let revoked = Task { try await terminal.read(id: three.id, waitSeconds: 3601, waitForExit: waitForExit) }
             try await Task.sleep(for: .milliseconds(100))
             await #expect(throws: TerminalAccessError.busy) { try await terminal.read(id: one.id) }
             let begin = ContinuousClock.now

@@ -16,6 +16,7 @@ struct WebPage: Sendable {
     let url: String
     let text: String
     let nextOffset: Int?
+    var cached: Bool = false
 }
 
 enum WebAccessError: Error, Sendable {

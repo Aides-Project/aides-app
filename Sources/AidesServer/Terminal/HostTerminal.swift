@@ -6,23 +6,21 @@ import Foundation
 actor HostTerminal: TerminalAccess {
     private final class Session {
         let process: TerminalProcess
-        let deadline: ContinuousClock.Instant
+        let started = ContinuousClock.now
         var output = TerminalOutput()
         var input = Data()
         var starting = true
         var busy = false
         var failed = false
+        var deliveredExit = false
         var monitor: Task<Void, Never>?
-        var readTimer: Task<Void, Error>?
+        var observation: (timer: Task<Void, Error>, waitForExit: Bool)?
 
-        init(_ process: TerminalProcess, deadline: ContinuousClock.Instant) {
-            self.process = process
-            self.deadline = deadline
-        }
+        init(_ process: TerminalProcess) { self.process = process }
 
         func stop(timeout: Bool = false) {
             monitor?.cancel()
-            readTimer?.cancel()
+            observation?.timer.cancel()
             process.terminate(timeout: timeout)
             process.closeDescriptors()
             output.finish()
@@ -34,7 +32,7 @@ actor HostTerminal: TerminalAccess {
 
     private let home: URL
     private let temporary: URL
-    private let timeout: Duration
+    private let timeout: Duration?
     private var closed = false
     private var sessions: [UUID: Session] = [:]
     private var buffer = [UInt8](repeating: 0, count: 8192)
@@ -42,10 +40,10 @@ actor HostTerminal: TerminalAccess {
     init() {
         home = FileManager.default.homeDirectoryForCurrentUser
         temporary = FileManager.default.temporaryDirectory
-        timeout = .seconds(30 * 60)
+        timeout = nil
     }
 
-    init(directory: URL, timeout: Duration = .seconds(10)) {
+    init(directory: URL, timeout: Duration? = nil) {
         home = directory
         self.temporary = directory
         self.timeout = timeout
@@ -57,32 +55,36 @@ actor HostTerminal: TerminalAccess {
 
     /// The working directory is a literal host path, never a shell fragment.
     func start(command: String, directory: String?, columns: Int, rows: Int) async throws -> TerminalFrame {
+        try await start(command: command, directory: directory, columns: columns, rows: rows, waitSeconds: nil)
+    }
+
+    func start(command: String, directory: String?, columns: Int, rows: Int,
+               waitSeconds: Int?) async throws -> TerminalFrame {
+        try await start(command: command, directory: directory, columns: columns, rows: rows,
+                        waitSeconds: waitSeconds, waitForExit: false)
+    }
+
+    func start(command: String, directory: String?, columns: Int, rows: Int,
+               waitSeconds: Int?, waitForExit: Bool) async throws -> TerminalFrame {
         guard !closed else { throw TerminalAccessError.closed }
         try Task.checkCancellation()
+        guard TerminalWait.valid(waitSeconds, waitForExit: waitForExit) else { throw TerminalAccessError.invalid }
         guard !command.utf8.contains(0), command.utf8.count <= 64 * 1024,
               !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw TerminalAccessError.invalid }
         if let directory {
             guard directory.hasPrefix("/"), !directory.utf8.contains(0) else { throw TerminalAccessError.invalid }
         }
-        guard sessions.values.count(where: { $0.process.exitCode == nil }) < 4 else { throw TerminalAccessError.busy }
-        var eviction: UUID?
-        if sessions.count >= 12 {
-            guard let expired = sessions.filter({
-                !$0.value.busy && $0.value.process.exitCode != nil && !$0.value.output.hasOutput
-            }).min(by: { $0.value.deadline < $1.value.deadline }) else { throw TerminalAccessError.busy }
-            eviction = expired.key
-        }
         let bundle = Bundle(for: TerminalProcess.self)
         let executable = bundle.bundleURL.pathExtension == "xctest"
             ? bundle.bundleURL.deletingLastPathComponent().appending(path: "AidesServer")
             : Bundle.main.executableURL
-        guard let executable else { throw TerminalAccessError.failed }
+        guard let executable else { throw TerminalAccessError.notStarted }
         let process = try TerminalProcess(command: command, home: home, directory: directory ?? home.path,
                                           temporary: temporary, executable: executable, columns: columns, rows: rows)
         let id = UUID()
-        let session = Session(process, deadline: .now + timeout)
-        if let eviction { sessions[eviction] = nil }
+        let session = Session(process)
+        reclaimHistory()
         sessions[id] = session
         session.monitor = Task { [weak self] in
             while !Task.isCancelled, let delay = await self?.service(id) {
@@ -90,7 +92,22 @@ actor HostTerminal: TerminalAccess {
                 catch { return }
             }
         }
-        return try await exchange(id: id, launching: true)
+        return try await exchange(id: id, launching: true, readWait: waitSeconds.map { .seconds($0) },
+                                  waitForExit: waitForExit)
+    }
+
+    /// Keep the former 1.5 MiB of completed scrollback by actual byte cost.
+    /// Never make a launch fail because of the number of earlier commands,
+    /// or discard an exit code or sequential output before delivery.
+    private func reclaimHistory() {
+        var remaining = 1536 * 1024
+        let completed = sessions.filter {
+            !$0.value.busy && $0.value.deliveredExit && !$0.value.output.hasOutput
+        }
+        for (id, session) in completed.sorted(by: { $0.value.started > $1.value.started }) {
+            remaining -= session.output.retainedBytes
+            if remaining < 0 { sessions[id] = nil }
+        }
     }
 
     /// Resizing may prompt a foreground program to redraw. Leave its output for read.
@@ -114,10 +131,14 @@ actor HostTerminal: TerminalAccess {
         return try session.output.scrollback(offset: offset)
     }
 
-    /// A read deadline does not extend the session or terminate a quiet command.
+    /// A read deadline never terminates a quiet command.
     func read(id: UUID, waitSeconds: Int) async throws -> TerminalFrame {
-        guard [1, 5, 15, 30].contains(waitSeconds) else { throw TerminalAccessError.invalid }
-        return try await exchange(id: id, readWait: .seconds(waitSeconds))
+        try await read(id: id, waitSeconds: waitSeconds, waitForExit: false)
+    }
+
+    func read(id: UUID, waitSeconds: Int, waitForExit: Bool) async throws -> TerminalFrame {
+        guard TerminalWait.valid(waitSeconds, waitForExit: waitForExit) else { throw TerminalAccessError.invalid }
+        return try await exchange(id: id, readWait: .seconds(waitSeconds), waitForExit: waitForExit)
     }
 
     /// Exact PTY bytes. Callers must include a newline to submit a line.
@@ -126,7 +147,7 @@ actor HostTerminal: TerminalAccess {
     }
 
     private func exchange(id: UUID, input: String? = nil, launching: Bool = false,
-                          readWait: Duration? = nil) async throws -> TerminalFrame {
+                          readWait: Duration? = nil, waitForExit: Bool = false) async throws -> TerminalFrame {
         guard !closed else { throw TerminalAccessError.closed }
         guard let session = sessions[id] else { throw TerminalAccessError.missing }
         guard !session.busy else { throw TerminalAccessError.busy }
@@ -134,7 +155,7 @@ actor HostTerminal: TerminalAccess {
         defer { session.busy = false }
         do {
             try Task.checkCancellation()
-            if launching {
+            if launching && readWait == nil {
                 // Once spawned, timing out the first observation cannot undo
                 // the command. Return its live ID without granting input yet.
                 let startup = ContinuousClock.now + .seconds(3)
@@ -150,18 +171,25 @@ actor HostTerminal: TerminalAccess {
                 session.input.append(contentsOf: input.utf8)
             }
             if let readWait {
-                if session.process.exitCode == nil && !session.output.hasOutput {
+                if readWait > .zero && session.process.exitCode == nil && (waitForExit || !session.output.hasOutput) {
                     // The existing PTY monitor wakes this one reader. Cancelling
                     // its timer on output is distinct from cancelling the caller.
                     let deadline = ContinuousClock.now + readWait
-                    let timer = Task { try await Task.sleep(until: deadline, clock: .continuous) }
-                    session.readTimer = timer
+                    let timer = Task {
+                        // One platform timer need not represent the whole JSON
+                        // integer range in nanoseconds. No intermediate frame.
+                        while ContinuousClock.now < deadline {
+                            try await Task.sleep(until: min(deadline, ContinuousClock.now + .seconds(Int64.max / 2_000_000_000)),
+                                                 clock: .continuous)
+                        }
+                    }
+                    session.observation = (timer, waitForExit)
                     await withTaskCancellationHandler {
                         _ = await timer.result
                     } onCancel: {
                         timer.cancel()
                     }
-                    session.readTimer = nil
+                    session.observation = nil
                 }
             } else if !launching || !session.starting {
                 let until = ContinuousClock.now + .milliseconds(250)
@@ -212,16 +240,17 @@ actor HostTerminal: TerminalAccess {
             // Latch readiness even if a short-lived foreground group is missed.
             if session.starting && (active || session.process.hasForegroundGroup) {
                 session.starting = false
-                session.readTimer?.cancel()
             }
-            if session.output.hasOutput { session.readTimer?.cancel() }
+            if let observation = session.observation, !observation.waitForExit, session.output.hasOutput {
+                observation.timer.cancel()
+            }
             try session.process.poll()
             if session.process.exitCode != nil {
                 _ = drain(session)
                 session.stop()
                 return nil
             }
-            if .now >= session.deadline {
+            if let timeout, session.started.duration(to: .now) >= timeout {
                 session.stop(timeout: true)
                 return nil
             }
@@ -249,11 +278,12 @@ actor HostTerminal: TerminalAccess {
     private func frame(_ id: UUID, _ session: Session) -> TerminalFrame {
         let (text, truncated) = session.output.take()
         let code = session.process.exitCode
+        session.deliveredExit = code != nil
         return TerminalFrame(id: id, text: text, running: code == nil, exitCode: code, truncated: truncated,
                              starting: code == nil && session.starting)
     }
 }
 
-extension HostTerminal: TerminalSessionControl {
+extension HostTerminal: TerminalExitWait {
     func retainedIDs() -> Set<UUID> { Set(sessions.keys) }
 }

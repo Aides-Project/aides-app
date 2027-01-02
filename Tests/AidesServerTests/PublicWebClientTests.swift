@@ -42,8 +42,18 @@ struct PublicWebClientTests {
         }
         let hits = try await client.search(query: query)
         #expect(await wire.writes == [target])
-        #expect(hits.map(\.url) == (0...5).map { "https://example.com/\($0)" })
+        #expect(hits.map(\.url) == (0...9).map { "https://example.com/\($0)" })
         #expect(hits.allSatisfy { $0.title == "Result" && $0.snippet.hasPrefix("Text & ") && $0.snippet.utf8.count <= 768 })
+    }
+
+    @Test func shortSearchRecordsAreBoundedByResponseBytesNotARowQuota() throws {
+        let rows = (1...513).map { ["url": "https://example.com/\($0)"] }
+        let data = try JSONSerialization.data(withJSONObject: ["query": "public", "number_of_results": rows.count, "results": rows])
+        let hits = try MwmblSearch.hits(data, query: "public")
+        #expect(hits.map(\.url) == rows.compactMap { $0["url"] })
+        #expect(throws: WebAccessError.tooLarge) {
+            try MwmblSearch.hits(Data(repeating: 32, count: MwmblSearch.responseBytes + 1), query: "public")
+        }
     }
 
     @Test func genuineNoMatchIsDifferentFromRefusalAndFailure() async throws {
@@ -215,20 +225,48 @@ struct PublicWebClientTests {
         await #expect(throws: WebAccessError.timedOut) { try await pacer.wait(until: .now) }
     }
 
-    @Test func taskScopedLimitNeverEvictsLiveContinuationOrLeaksIntoAnotherTask() async throws {
+    @Test func pressureExpiresOnlyOldSnapshotsAndNeverRefetchesForACursor() async throws {
+        let wire = Wire()
+        let client = PublicWebClient(testFetch: { url, _, _, write in
+            try await write()
+            await wire.record(url)
+            return Self.reply(text: String(repeating: "a", count: 6144) + url.path)
+        }, authorize: { try await wire.check() }, cacheLimit: 13_000)
+        let base = "https://example.com/"
+        for n in 1...2 {
+            let page = try await client.open(url: base + String(n), offset: 0)
+            #expect(!page.cached && page.nextOffset == 6144)
+        }
+        #expect(try await client.open(url: base + "1", offset: 6144).text == "/1")
+        _ = try await client.open(url: base + "3", offset: 0)
+        await #expect(throws: WebAccessError.invalidOffset) {
+            try await client.open(url: base + "2", offset: 6144)
+        }
+        #expect(try await client.open(url: base + "1", offset: 6144).text == "/1")
+        #expect(await wire.writes.count == 3)
+        let refreshed = try await client.open(url: base + "1", offset: 0)
+        #expect(!refreshed.cached)
+        #expect(await wire.writes.count == 4)
+        await wire.revoke()
+        await #expect(throws: WebAccessError.denied) {
+            try await client.open(url: base + "1", offset: 6144)
+        }
+        #expect(await wire.writes.count == 4)
+    }
+
+    @Test func moreThanEightPagesKeepTheirOwnCursorsOnlyInThisTask() async throws {
         let wire = Wire()
         let base = "https://example.com/"
         let client = Self.fixture(wire) { _ in Self.reply(text: String(repeating: "a", count: 6144) + "end") }
-        for i in 0..<8 {
+        for i in 0..<12 {
             let first = try await client.open(url: base + String(i), offset: 0)
             #expect(first.nextOffset == 6144)
         }
-        await #expect(throws: WebAccessError.tooLarge) { try await client.open(url: base + "8", offset: 0) }
         let page = try await client.open(url: base + "0", offset: 6144)
-        #expect(page.text == "end" && page.nextOffset == nil)
+        #expect(page.text == "end" && page.nextOffset == nil && page.cached)
         let other = Self.fixture(wire) { _ in Self.reply(text: "updated") }
         await #expect(throws: WebAccessError.invalidOffset) { try await other.open(url: base + "0", offset: 6144) }
-        #expect(await wire.writes.count == 8)
+        #expect(await wire.writes.count == 12)
         #expect(try await other.open(url: base + "0", offset: 0).text == "updated")
     }
 }

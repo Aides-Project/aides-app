@@ -145,7 +145,7 @@ struct AgentTerminalWorkflowTests {
             guard !closed, !stopped, proposed == nil, let body = request.httpBody else { throw Invalid.transport }
             let payload = try ComponentJSONDocument.decode(body, path: "request")
             guard payload["model"]?.stringValue == "gpt-example",
-                  payload["parallel_tool_calls"]?.boolValue == false,
+                  payload["parallel_tool_calls"]?.boolValue == true,
                   let tools = payload["tools"]?.arrayValue,
                   tools.allSatisfy({ $0["strict"]?.boolValue == true }),
                   let items = payload["input"]?.arrayValue,

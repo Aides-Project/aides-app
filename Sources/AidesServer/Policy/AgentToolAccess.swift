@@ -40,7 +40,7 @@ struct AgentToolAccess: Sendable {
     var extended: Bool { grant.terminalVersion == 2 }
     var stepLimit: Int? { grant.maxSteps }
     var inputLimit: Int { extended ? 16 * 1024 : 3072 }
-    var argumentLimit: Int { extended ? 32 * 1024 : 4096 }
+    var argumentLimit: Int? { stepLimit == nil ? nil : (extended ? 32 * 1024 : 4096) }
 
     init?(grant: AgentToolGrant) {
         guard grant.offer.version == AgentToolOffer.currentVersion, grant.validToolVersion, grant.web || grant.terminal else { return nil }

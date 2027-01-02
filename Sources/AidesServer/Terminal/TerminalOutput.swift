@@ -28,6 +28,7 @@ struct TerminalOutput {
     init(capacity: Int = 512 * 1024) { self.capacity = capacity }
 
     var hasOutput: Bool { !pending.isEmpty || overflow }
+    var retainedBytes: Int { history.count }
 
     mutating func append(_ bytes: ArraySlice<UInt8>) {
         var data = partial
@@ -143,7 +144,10 @@ struct TerminalOutput {
         let text = String(decoding: pending[start..<end], as: UTF8.self)
         pending.removeFirst(end - start)
         let truncated = hasOutput
-        if pending.isEmpty { overflow = false }
+        if pending.isEmpty {
+            pending = Data()
+            overflow = false
+        }
         return (text, truncated)
     }
 }
