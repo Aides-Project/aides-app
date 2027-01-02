@@ -6,6 +6,9 @@ import NIOTLS
 import Security
 
 struct ServiceTransport: Sendable {
+    /// Even public, anonymous and specialized adapters cannot initiate a
+    /// connection while projecting a widget. Check before DNS or TLS.
+    @TaskLocal static var projectionOnly = false
     static let maximum = 64 * 1024 * 1024
     private let anchor: Data?
 
@@ -60,6 +63,7 @@ struct ServiceTransport: Sendable {
         configure: @escaping @Sendable (ChannelPipeline.SynchronousOperations) throws -> Void,
         perform: @escaping @Sendable (NIOAsyncChannelInboundStream<Input>, NIOAsyncChannelOutboundWriter<Output>) async throws -> Value
     ) async throws -> Value {
+        guard !Self.projectionOnly else { throw ComponentAdapterError.unavailable }
         guard (1...120).contains(timeout) else { throw ServiceTransportError.limit }
         if discordGateway { try Self.requireDiscordGateway(endpoint) }
         let deadline = NIODeadline.now() + .seconds(Int64(timeout))

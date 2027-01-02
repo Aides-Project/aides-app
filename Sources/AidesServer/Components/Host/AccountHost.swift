@@ -50,6 +50,7 @@ extension HostRequest {
     /// resource identity, and re-check the lease at each network boundary.
     func accountSecret(_ principal: HostAccount, requiring scopes: Set<String>,
                        workspace: WorkspaceMCPClient.DrivePermit? = nil) async throws -> String {
+        guard caller != "widget" else { throw ComponentAdapterError.unavailable }
         guard WorkspaceMCPProduct.permitsCredential(entry:principal.entry,profile:profile,
             caller:caller,capability:capability,localModel:localModel,specialized:workspace != nil)
         else { throw ComponentAdapterError.denied }

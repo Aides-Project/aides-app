@@ -68,3 +68,26 @@ actor WidgetReads {
         }
     }
 }
+
+extension WidgetReads {
+    /// Widget rendering consumes component-owned data. HTTP is handled only
+    /// by the authorized published-cache branch; scripts may read local storage.
+    static func requireLocalProjection(_ operation: CJ, child: Bool) throws {
+        let effects = Set(operation["effects"]?.strings ?? [])
+        guard let execution = operation["execution"], effects.contains("read"),
+              effects.isSubset(of: ["read", "outbound"]) else { throw ComponentAdapterError.denied }
+        switch execution["adapter"]?.text {
+        case "storage" where effects == ["read"]: return
+        case "javascript" where !child && effects == ["read"]: return
+        case "http" where !child && execution["refresh"] == .bool(true): return
+        case "host" where !child:
+            // Some service readers can project an existing sync checkpoint.
+            // They get neither an outbound transport nor account secrets.
+            if execution["capability"] == .string("service"), execution["action"] == .string("read") { return }
+            if effects == ["read"], ["file", "system", "format", "command", "content", "account"]
+                .contains(execution["capability"]?.text ?? "") { return }
+            fallthrough
+        default: throw ComponentAdapterError.denied
+        }
+    }
+}

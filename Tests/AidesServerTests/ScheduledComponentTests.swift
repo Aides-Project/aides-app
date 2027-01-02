@@ -69,6 +69,29 @@ struct ScheduledComponentTests {
         }
     }
 
+    @Test func widgetReadsStayWithinPublishedOrLocalData() throws {
+        func operation(_ adapter: String, _ capability: String = "", _ action: String = "",
+                       _ effects: [String] = ["read"], cached: Bool = false) -> CJ {
+            .object(["effects": .array(effects.map(CJ.string)), "execution": .object([
+                "adapter": .string(adapter), "capability": .string(capability),
+                "action": .string(action), "refresh": .bool(cached)
+            ])])
+        }
+        try WidgetReads.requireLocalProjection(operation("storage"), child: true)
+        try WidgetReads.requireLocalProjection(operation("javascript"), child: false)
+        try WidgetReads.requireLocalProjection(operation("host", "service", "read"), child: false)
+        try WidgetReads.requireLocalProjection(operation("http", cached: true), child: false)
+        for op in [operation("http"), operation("host", "sync", "read"),
+                   operation("host", "service", "write"), operation("storage", "", "", ["read", "write"]),
+                   operation("javascript", "", "", ["read", "outbound"]),
+                   operation("host", "model", "read"), operation("unknown")] {
+            #expect(throws: ComponentAdapterError.denied) { try WidgetReads.requireLocalProjection(op, child: false) }
+        }
+        for op in [operation("javascript"), operation("http", cached: true), operation("host", "service", "read")] {
+            #expect(throws: ComponentAdapterError.denied) { try WidgetReads.requireLocalProjection(op, child: true) }
+        }
+    }
+
     @Test func strictClockAndBoundaries() throws {
         #expect(NoticePlan.date(day:"2026-10-04",time:"02:30",zone:"Australia/Melbourne") == nil)
         #expect(NoticePlan.date(day:"2026-04-05",time:"02:30",zone:"Australia/Melbourne") ==
@@ -188,15 +211,15 @@ struct ScheduledComponentTests {
         _ = try await service.triggerAutomation(.object(["action":.string("runRule"), "rule":.id(id),
             "requestID":.id(UUID())]), device:f.peer.id)
         try await service.automationTick(gateway:gateway,delivery:io)
-        @Sendable func read(_ device: UUID) async throws -> CJ {
+        @Sendable func read(_ device: UUID, from widget: ComponentBinding) async throws -> CJ {
             let response = try await service.invokePage(.object(["action":.string("invoke"), "binding":.id(widget.id),
                 "version":.int(widget.version), "area":.id(widget.area), "operation":.string("forecast"),
                 "readOnly":.bool(true), "input":.object([:]), "presentationVersion":.int(4),
                 "requestID":.id(UUID()), "hostCapabilities":HostCapability.advertisement]), device:device, delivery:io)
             return try #require(response["data"])
         }
-        async let shared = read(f.device.id)
-        async let peer = read(f.peer.id)
+        async let shared = read(f.device.id, from: widget)
+        async let peer = read(f.peer.id, from: widget)
         let (first, second) = try await (shared, peer)
         #expect(first == second && first["cacheState"] == .string("cached"))
         #expect(await mock.calls == 1)
@@ -211,10 +234,12 @@ struct ScheduledComponentTests {
             fields["result"] = .object(result)
             state.components.rules[id] = .object(fields)
         }
-        async let original = read(f.device.id)
-        async let independent = read(f.peer.id)
-        let (cached, live) = try await (original, independent)
+        async let original = read(f.device.id, from: widget)
+        await #expect(throws: (any Error).self) { try await read(f.peer.id, from: widget) }
+        let cached = try await original
         #expect(cached["temp"] == .number(-25) && cached["cacheState"] == .string("cached"))
+        #expect(await mock.calls == 1)
+        let live = try await read(f.peer.id, from: f.page)
         #expect(live["temp"] == .number(18.2) && live["cacheState"] == .string("live"))
         #expect(await mock.calls == 2)
     }

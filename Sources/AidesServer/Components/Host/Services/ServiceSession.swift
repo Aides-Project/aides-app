@@ -80,6 +80,7 @@ struct ServiceSession: Sendable {
     func send(_ command: ServiceCommand, path: [String], query: [URLQueryItem] = [],
               headers: [String: String] = [:], limit: Int = 2_097_152,
               trailingSlash: Bool = false, wikipediaLanguage: String? = nil) async throws -> ServiceResponse {
+        guard request.caller != "widget" else { throw ComponentAdapterError.unavailable }
         var endpoint = try endpoint()
         // The HubSpot grant is restricted to the interactive MCP transport.
         // Reject before reading credentials, including aliased destinations.

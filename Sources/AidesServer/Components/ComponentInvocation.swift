@@ -229,8 +229,10 @@ struct ComponentInvocation: Sendable {
                   try state.pageConnector(page).id == binding.id,
                   let definition = package.definition(page),
                   NativePresentation.accepts(definition, capability: payload["presentationVersion"]) else { throw invalid }
-            // Includes both sides of a joined widget read, even when this
-            // caller did not perform the underlying network exchange.
+            if page.kind == .widget && payload["readOnly"] == .bool(true) {
+                try WidgetReads.requireLocalProjection(op, child: child)
+            }
+            // Includes both sides of a joined widget read.
             if privateDataset || DataPurposePolicy.managed(execution) {
                 _ = try ServiceDisplayUse(op, binding: binding, input: input, in: state)
             }
@@ -560,6 +562,10 @@ struct ComponentInvocation: Sendable {
             }
             return cached
         }
+        // A cache miss is not permission to invoke the external provider.
+        // Apply the same rule to script dependencies before reaching a client.
+        if source.name == "widget", payload["readOnly"] == .bool(true),
+           adapter != "storage" && adapter != "javascript" { throw ComponentAdapterError.unavailable }
         let result:CJ
         if let github = try await performGitHub(op,args:args,state:state,child:child) {
             result = github

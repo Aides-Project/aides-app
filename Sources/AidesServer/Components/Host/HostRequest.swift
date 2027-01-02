@@ -49,9 +49,10 @@ struct HostRequest: Sendable {
         case .content: try await ContentHost.execute(self)
         case .sync: try await SyncHost.execute(self)
         case .service:
-            // Use one host-controlled transport for identity, refresh and API reads.
-            try await ServiceHost.execute(self, transport: profile?.hasPrefix("oauth.") == true || profile == "googledrive"
-                ? OAuthCoordinator.current.transport : .init())
+            try await ServiceTransport.$projectionOnly.withValue(caller == "widget" || ServiceTransport.projectionOnly) {
+                try await ServiceHost.execute(self, transport: profile?.hasPrefix("oauth.") == true || profile == "googledrive"
+                    ? OAuthCoordinator.current.transport : .init())
+            }
         case .system: try await SystemHost.execute(self)
         case .command: try await CommandHost.execute(self)
         case .model: try await ModelHost.execute(self)
