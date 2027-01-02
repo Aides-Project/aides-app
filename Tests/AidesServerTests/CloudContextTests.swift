@@ -47,6 +47,12 @@ import Synchronization
                 // Only a newly advertised handle is valid after the interrupted claim.
                 let range = try #require(body.range(of: "r1-[0-9A-Fa-f]{8}", options: .regularExpression))
                 reply = replies[0].replacingOccurrences(of: "r1", with: String(body[range]))
+            } else if mode == "pausedRetry" && bodies.count == 4 {
+                // The new attempt can keep planning after the verified read.
+                let instructions = try #require((payload as? [String: Any])?["instructions"] as? String)
+                #expect(Flagship.Frame.isLookup(instructions))
+                #expect(body.contains("Offline evidence"))
+                reply = replies[1]
             } else { reply = replies[min(2, bodies.count - 1)] }
             let json: [String: Any] = ["status": "completed", "output": [
                 ["type":"message", "role":"assistant", "content":[["type":"output_text", "text":reply]]]
@@ -211,12 +217,14 @@ import Synchronization
         #expect(calls.allSatisfy { $0.dispatchedAt != nil })
         if mode == "pausedRetry" {
             #expect(Set(calls.map(\.attemptID)).count == 2)
-            #expect(bodies.count == 4 && calls.filter { $0.purpose == .lookup }.count == 3)
-            #expect(calls.filter { $0.receivedAt != nil }.count == 3)
-            #expect(final.context.requests[work.id]?.lookupCount == 3)
+            let ordered = calls.sorted { $0.reservedAt < $1.reservedAt }
+            #expect(ordered.map(\.purpose) == [.lookup, .lookup, .lookup, .lookup, .reply])
+            #expect(ordered.map { $0.receivedAt != nil } == [true, false, true, true, true])
+            #expect(final.context.requests[work.id]?.lookupCount == 4)
             #expect(final.runs.first?.status == .completed && final.runs.count == 1)
             #expect(final.app.chats.first?.messages.map(\.text) == ["Review the fixture", "Final [R1]"])
-            #expect(final.app.metrics.inputTokens == 303 && final.context.traces[work.id]?.inputTokens == 202)
+            #expect(final.app.metrics.inputTokens == 404)
+            #expect(final.context.traces[work.id]?.inputTokens == 303)
             #expect(bodies.last?.contains("Offline evidence") == true)
             return
         }
