@@ -6,8 +6,6 @@ final class AppleMapsAdapter: AppleServiceAdapter {
     let profile = MapControl.profile
     private let provider: any AppleMapProvider
     private var pending: Pending?
-    private var calls = [ContinuousClock.Instant]()
-    private var throttledUntil: ContinuousClock.Instant?
 
     init(provider: any AppleMapProvider = AppleMapKit()) {
         self.provider = provider
@@ -53,7 +51,7 @@ final class AppleMapsAdapter: AppleServiceAdapter {
         case .authorizeLocation: throw AppleFailure.invalid
         case .locate: try requireLocation()
         case .open: guard provider.canOpen else { throw AppleFailure.unavailable }
-        case .search, .route: try reserveRead()
+        case .search, .route: break
         }
         let reply = try await perform(action, expires: request.expires)
         do {
@@ -69,15 +67,6 @@ final class AppleMapsAdapter: AppleServiceAdapter {
     private func requireLocation() throws {
         guard provider.locationEligible else { throw AppleFailure.unavailable }
         guard provider.locationAccess == .authorized else { throw AppleFailure.unauthorized }
-    }
-
-    // No result cache. A rejected or failed network attempt still counts.
-    private func reserveRead() throws {
-        let now = ContinuousClock.now
-        if let until = throttledUntil, now < until { throw AppleFailure.busy }
-        calls.removeAll { $0.duration(to: now) >= .seconds(60) }
-        guard calls.count < 20 else { throw AppleFailure.busy }
-        calls.append(now)
     }
 
     private struct Pending {
@@ -108,11 +97,8 @@ final class AppleMapsAdapter: AppleServiceAdapter {
                 }
                 pending = Pending(id: id, opened: opening, continuation: continuation, timer: timer)
                 let cancel = provider.start(action) { [weak self] result in
-                    guard let self, self.pending?.id == id else { return }
-                    if case .failure(.busy) = result {
-                        self.throttledUntil = ContinuousClock.now.advanced(by: .seconds(60))
-                    }
-                    self.finish(id, result, cancel: false)
+                    // Surface MapKit throttling to this caller. Another request needs its own approval.
+                    self?.finish(id, result, cancel: false)
                 }
                 if pending?.id == id { pending?.cancel = cancel }
             }

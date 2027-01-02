@@ -170,7 +170,7 @@ struct AppleServiceRegistryTests {
         #expect(await run(r, make("create", mutation: true, approver: UUID())).failure == .unknown)
     }
 
-    @Test func refusesOverlapAndRateLimitsOneService() async throws {
+    @Test func refusesOverlapButAcceptsIndependentAgentReadsBeyondNinety() async {
         let r = registry()
         probe.behavior = { _ in
             #expect(await run(r, make()).failure == .busy)
@@ -178,10 +178,24 @@ struct AppleServiceRegistryTests {
         }
         #expect(await run(r, make()).value != nil)
         probe.behavior = { _ in .object([:]) }
-        for _ in 1..<90 {
-            #expect(await run(r, make()).value != nil)
+        for _ in 1...91 {
+            #expect(await run(r, make(caller: "agent")).value != nil)
         }
-        #expect(await run(r, make()).failure == .busy)
-        #expect(probe.calls.count == 90)
+        #expect(probe.calls.count == 92)
+    }
+
+    @Test func fullDeliveryLedgerNeverEvictsAnUnexpiredID() async throws {
+        let r = registry()
+        func invoke(_ call: AppleInvocation) async -> AppleResult {
+            await r.invoke(call, workspace: workspace, device: device, expires: .distantFuture) {}
+        }
+        let first = make("create", mutation: true, approver: UUID())
+        try #require(await invoke(first).value != nil)
+        for _ in 1..<512 {
+            try #require(await invoke(make()).value != nil)
+        }
+        #expect(await invoke(make()).failure == .busy)
+        #expect(await invoke(first).failure == .conflict)
+        #expect(probe.calls.count == 512)
     }
 }

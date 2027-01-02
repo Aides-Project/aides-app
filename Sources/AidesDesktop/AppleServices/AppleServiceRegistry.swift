@@ -11,7 +11,6 @@ final class AppleServiceRegistry {
     private let permits: @MainActor (String, String) -> Bool
     private var active: [String: UUID] = [:]
     private var delivered: [UUID: Date] = [:]
-    private var recent: [String: [ContinuousClock.Instant]] = [:]
     private var probing = Set<String>()
     private var disconnected = false
 
@@ -161,10 +160,8 @@ final class AppleServiceRegistry {
         guard expires > .now else { throw AppleFailure.timeout }
         delivered = delivered.filter { $0.value > .now }
         guard delivered[call.id] == nil else { throw AppleFailure.conflict }
-        let now = ContinuousClock.now
-        let history = (recent[call.profile] ?? []).filter { $0.duration(to: now) < .seconds(60) }
-        guard history.count < 90, delivered.count < 512, active[call.profile] == nil else { throw AppleFailure.busy }
-        recent[call.profile] = history + [now]
+        // Never evict a live delivery ID to make room for a new operation.
+        guard delivered.count < 512, active[call.profile] == nil else { throw AppleFailure.busy }
         active[call.profile] = call.id
         delivered[call.id] = expires
     }
