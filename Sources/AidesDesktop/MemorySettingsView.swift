@@ -195,9 +195,6 @@ private struct MemorySettingsPage: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         DesktopSettingsGroups {
-                            if let message, message.isUser, let excluded = editor.settings?.excluded {
-                                automaticContext(message, excluded: excluded.contains(message.id))
-                            }
                             if options.canChoose && !fixedScope { scopeControl }
                             if let draft = editor.draft { fields(draft).id(draft.version).id(draft.id) }
                             if let settings = editor.settings, message == nil { overview(settings) }
@@ -319,14 +316,7 @@ private struct MemorySettingsPage: View {
             effect = L10n.text("Future replies here will no longer use these instructions. Existing chats are kept.")
         } else if note.source != nil {
             let kept = L10n.text("The original chat and separately saved entries remain. Suggestions and summaries from this message are cleared.")
-            if editor.settings?.excluded != nil, let chat = workspace.state.chats.first(where: {
-                $0.archivedAt == nil && $0.messages.contains { $0.id == note.source && ChatTurnSources.mayReference($0) }
-            }) {
-                let name = scopeTitle(.chat(chat.id))
-                effect = kept + "\n" + L10n.text("To stop automatic reuse, open the user message’s menu in \(name). Choose Memory and automatic context and turn off automatic use.")
-            } else {
-                effect = kept + "\n" + L10n.text("Forgetting this memory does not exclude the original exchange from future replies.")
-            }
+            effect = kept + "\n" + L10n.text("Future replies may still use the original exchange.")
         } else {
             effect = L10n.text("Forgetting a memory keeps the original chat.")
         }
@@ -464,18 +454,6 @@ private struct MemorySettingsPage: View {
                     }
                 }
             }
-        }
-    }
-
-    private func automaticContext(_ message: Message, excluded: Bool) -> some View {
-        DesktopSettingsGroup {
-            Toggle(L10n.text("Use this exchange in automatic context"),
-                   isOn: Binding(get: { !excluded }, set: { submit(.exclude(message.id, !$0)) }))
-                .toggleStyle(.switch).disabled(saving)
-                .accessibilityIdentifier("memory-exchange-automatic")
-            Text(L10n.text("Turning this off permanently deletes Home history that depends on this exchange and clears its existing automatic suggestions and summaries. The chat and separately saved memories remain. You can still reference eligible originals manually on this Mac."))
-                .desktopUIFont(.caption).foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

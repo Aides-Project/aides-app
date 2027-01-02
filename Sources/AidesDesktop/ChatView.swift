@@ -271,9 +271,15 @@ struct ChatView: View {
         }
         .sheet(item: $remember, onDismiss: editor.restore) { review in
             MemorySettingsView(workspace: workspace, initial: .chat(chat.id), message: review.message, excerpt: review.excerpt)
+                .environment(\.desktopTypography, typography)
+                .environment(\.locale, L10n.locale)
+                .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)
         }
         .sheet(item: $chatMemory, onDismiss: editor.restore) { owner in
             MemoryOriginSheet(workspace: workspace, owner: owner)
+                .environment(\.desktopTypography, typography)
+                .environment(\.locale, L10n.locale)
+                .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)
         }
         .sheet(item: $contextFile, onDismiss: editor.restore) { file in
             ChatContextFileSheet(workspace: workspace, target: file,
@@ -1529,8 +1535,7 @@ private struct ChatTranscriptMessage: View {
         }
         .contextMenu {
             if let memory {
-                Button(message.isUser ? L10n.text("Memory and automatic context…") :
-                    L10n.text("Remember…"), action: memory.reviewCurrent)
+                Button(L10n.text("Remember…"), action: memory.reviewCurrent)
                 referenceAction
             }
         }

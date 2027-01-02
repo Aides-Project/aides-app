@@ -8,7 +8,7 @@ import Testing
 
 /// The window uses the normal authenticated read path. The entire ephemeral
 /// session terminates here, including any unexpected request during editing.
-private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
+final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
     static let coding = Area(name: "Coding", icon: .book, sortOrder: 0)
     static let area = Area(name: "Atlas", icon: .book, sortOrder: 1)
     static let project = Project(name: "Atlas", areaID: area.id)
@@ -71,9 +71,7 @@ private final class MemoryWindowTransport: URLProtocol, @unchecked Sendable {
         local.id = Self.caption
         local.version = 2
         if request.httpMethod == "GET", url.path == "/api/v1/context/memory" {
-            var settings = MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global])
-            settings.excluded = []
-            return try encoder.encode(settings)
+            return try encoder.encode(MemorySettings(revision: 6, notes: [global, broad, local], disabled: [.global]))
         }
         if request.httpMethod == "GET", url.path.hasPrefix("/api/v1/context/trace/") {
             var trace = ContextTrace()
@@ -244,7 +242,7 @@ struct MemoryHierarchyWindowTests {
                         let chat = Chat(title: zh ? "画册" : "Booklet", role: .task, projectID: project.id, areaID: area.id)
                         workspace.state.chats = [chat]
                         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
-                        for screen in ["project", "chat", "reply", "exchange"] {
+                        for screen in ["project", "chat", "reply", "remember-user", "remember-assistant"] {
                             do {
                                 try await exercise(workspace, scope: screen == "chat" ? .chat(chat.id) : .project(project.id),
                                                    prefs: preferences, theme: theme, narrow: narrow, zh: zh,
@@ -270,8 +268,9 @@ struct MemoryHierarchyWindowTests {
         let type = DesktopTypography(ui: narrow ? 20 : 13)
         let content: AnyView
         switch screen {
-        case "exchange":
-            let message = Message("Atlas", role: .user)
+        case "remember-user", "remember-assistant":
+            let user = screen == "remember-user"
+            let message = Message(user ? "Atlas" : "A5", role: user ? .user : .assistant)
             workspace.state.chats[0].messages = [message]
             content = AnyView(MemorySettingsView(workspace: workspace, initial: .chat(workspace.state.chats[0].id),
                                                  message: message))
@@ -379,9 +378,15 @@ struct MemoryHierarchyWindowTests {
                 return [label, title, value].contains { $0.contains(text) }
             }
         }
-        if screen == "exchange" {
-            try await settle { control("memory-exchange-automatic") != nil }
-            #expect(containsText(zh ? "主页历史记录将永久删除" : "permanently deletes Home history"))
+        if screen == "remember-user" || screen == "remember-assistant" {
+            try await settle { control("memory-save")?.isAccessibilityEnabled?() == true }
+            let original = try #require(workspace.state.chats.first?.messages.first)
+            let editor = try #require(views(NSTextView.self, in: host).first { $0.isEditable && !$0.isFieldEditor })
+            #expect(editor.string == original.text)
+            #expect((control("memory-scope") != nil) == original.isUser)
+            #expect(control("memory-expiry-toggle") != nil)
+            #expect(control("memory-automatic") == nil)
+            #expect(named(L10n.text("Save full message")) != nil)
             try capture(screen)
             return
         }

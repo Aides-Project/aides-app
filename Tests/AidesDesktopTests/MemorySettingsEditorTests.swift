@@ -35,24 +35,30 @@ struct MemorySettingsEditorTests {
         #expect(ChatCitation.caption(suggestion, language: .simplifiedChinese).contains("助手之前的建议"))
     }
 
-    @Test func onlyAnOpenedMessageCanChangeItsOwnAutomaticContext() throws {
-        let user = Message("Example", role: .user)
-        var editor = MemorySettingsEditor(initial: .chat(UUID()), message: user)
-        var old = snapshot(1,[])
-        editor.receive(old)
-        #expect(editor.request(.exclude(user.id,true)) == nil)
-        old.excluded = []
-        editor.receive(old)
-        #expect(editor.request(.exclude(UUID(),true)) == nil)
-        #expect(editor.request(.exclude(user.id,false)) == nil)
-        #expect(editor.request(.exclude(user.id,true))?.revision == 1)
-        var other = snapshot(2,[])
-        other.excluded = [user.id]
-        editor.receive(other)
-        editor.receive(old)
-        #expect(editor.request(.exclude(user.id,true)) == nil)
-        #expect(editor.request(.exclude(user.id,false))?.revision == 2)
-        #expect(editor.draft?.value == user.text)
+    @Test func rememberingEitherSpeakerKeepsOnlyTheChosenTextAndItsSource() throws {
+        let scope = ContextScope.chat(UUID())
+        let text = "Atlas · Thursday · 09:00"
+        for message in [Message(text, role: .user), Message(text, role: .assistant)] {
+            for excerpt: String? in [nil, "Thursday"] {
+                var editor = MemorySettingsEditor(initial: scope, message: message, excerpt: excerpt)
+                let draft = try #require(editor.draft)
+                #expect(editor.request(.save(draft)) == nil)
+                editor.receive(snapshot(2, []))
+                editor.receive(snapshot(1, []))
+                let edit = try #require(editor.request(.save(draft)))
+                guard case .save(let note) = edit.change else {
+                    Issue.record("Expected an explicit memory save")
+                    return
+                }
+                #expect(edit.revision == 2 && note.scope == scope && note.source == message.id)
+                #expect(note.value == (excerpt ?? text) && !note.automatic && !note.eligible)
+                #expect(editor.draft?.id == draft.id && !editor.dirty)
+            }
+            var stale = MemorySettingsEditor(initial: scope, message: message, excerpt: "Friday")
+            stale.receive(snapshot(2, []))
+            let empty = try #require(stale.draft)
+            #expect(empty.value.isEmpty && !stale.valid && stale.request(.save(empty)) == nil)
+        }
     }
     private func snapshot(_ revision: Int, _ notes: [ContextNote]) -> MemorySettings {
         MemorySettings(revision: revision, notes: notes, disabled: [])
