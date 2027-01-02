@@ -8,6 +8,9 @@ struct DesktopPickerStyle: Equatable {
     let typography: DesktopTypography
     let rtl: Bool
     var componentSettings = false
+    // Page source menus can wrap full details, but the trigger is a single
+    // line. Keep both ends of the name when the account suffix matters.
+    var compactSource = false
 
     var font: NSFont { .systemFont(ofSize: typography.uiSize, weight: .regular) }
     var detailFont: NSFont {
@@ -23,7 +26,7 @@ struct DesktopPickerStyle: Equatable {
 
     func height(_ item: DesktopPickerItem, width: CGFloat, trigger: Bool) -> CGFloat {
         let minimum = trigger ? triggerHeight : rowHeight(item)
-        guard componentSettings else { return minimum }
+        guard componentSettings, !(trigger && compactSource) else { return minimum }
         let text = SettingsText(item, style: self, width: width, trigger: trigger)
         return max(minimum, text.height + 12)
     }
@@ -94,7 +97,7 @@ struct DesktopPickerStyle: Equatable {
             symbol(name, color: ink, in: icon)
         }
         let x = rtl ? trailing + glyph + 12 : leading + inset
-        if componentSettings {
+        if componentSettings && !(trigger && compactSource) {
             let title = trigger ? ink : NSColor(palette.text.color)
             SettingsText(item, style: self, width: bounds.width, trigger: trigger,
                          ink: item.disabled ? secondary : title).draw(x: x, center: bounds.midY)
@@ -130,7 +133,7 @@ struct DesktopPickerStyle: Equatable {
     private func label(_ title: String, font: NSFont, ink: NSColor, x: CGFloat, center: CGFloat, width: CGFloat) {
         guard width > 0 else { return }
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = compactSource ? .byTruncatingMiddle : .byTruncatingTail
         paragraph.alignment = rtl ? .right : .left
         let text = NSAttributedString(string: title, attributes: [
             .font: font, .foregroundColor: ink, .paragraphStyle: paragraph

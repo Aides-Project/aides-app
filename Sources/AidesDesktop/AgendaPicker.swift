@@ -50,7 +50,7 @@ struct AgendaPicker: View {
                                  let scope = lines.dropFirst().joined(separator: ", ")
                                  return DesktopOption(source.id, scope.isEmpty ? source.label : scope,
                                      detail: scope.isEmpty ? nil : lines.first)
-                             }, showsLabel: false, allowsReselection: true)
+                             }, showsLabel: false, allowsReselection: true, compactSource: true)
             .accessibilityIdentifier("agenda-picker")
             .help(current.label)
     }

@@ -51,7 +51,7 @@ final class DesktopPickerTrigger: DesktopPickerButton {
                                                                  disabled: style.componentSettings))
         // When an authorized subtitle is the only visible difference, keep it
         // on the closed button as well. Never fall back to displaying a raw ID.
-        if style.componentSettings, let selected, let detail = selected.detail, !detail.isEmpty,
+        if style.componentSettings, !style.compactSource, let selected, let detail = selected.detail, !detail.isEmpty,
            items.contains(where: { $0.id != selected.id && $0.title == selected.title }) {
             display = DesktopPickerItem(DesktopOption(selection, selected.title + " (" + detail + ")",
                 systemImage: selected.systemImage, swatch: selected.swatch, disabled: selected.disabled))

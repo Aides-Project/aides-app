@@ -26,7 +26,7 @@ struct AnalyticsComparison: View {
             }
             .onChange(of: choices) { presented = false }
             if choices.isEmpty {
-                Text(L10n.text("Check report access for a property or site in Manage sources."))
+                Text(L10n.text("Check report access for a property or site in Manage features."))
                     .desktopUIFont(.callout).foregroundStyle(DesktopSecondary())
             }
         }

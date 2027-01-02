@@ -178,9 +178,22 @@ struct BotChannelSourcePicker: View {
                       let target = displayed.first(where: { $0.fieldID == id }), choices.contains(target) else { return }
                 open(id)
             })
-            DesktopPicker(title, selection: selection,
-                          options: displayed.map { DesktopOption($0.fieldID, session.client.pagePresentation($0).label) },
-                          showsLabel: false)
+            // Presentation.label also contains the package provenance. Keep
+            // that in the menu and help, not in the single-line trigger.
+            let options = displayed.map { page in
+                let presentation = session.client.pagePresentation(page)
+                let name = session.client.entryTitle(page)
+                let parts = [name, presentation.sourceSummary]
+                    .flatMap { $0.split(whereSeparator: \.isNewline).map(String.init) }
+                let unique = parts.reduce(into: [String]()) { names, part in
+                    if !names.contains(where: { $0.caseInsensitiveCompare(part) == .orderedSame }) { names.append(part) }
+                }
+                let details = presentation.label.split(whereSeparator: \.isNewline).map(String.init)
+                    .filter { !unique.contains($0) }
+                return DesktopOption(page.fieldID, unique.joined(separator: "  "),
+                                     detail: details.isEmpty ? nil : details.joined(separator: "\n"))
+            }
+            DesktopPicker(title, selection: selection, options: options, showsLabel: false, compactSource: true)
                 .accessibilityIdentifier("bot-source-picker")
                 .disabled(session.busy || session.pending != nil)
         }

@@ -437,6 +437,24 @@ struct ComponentPageLayoutTests {
         try #require(picker.accessibilityPerformShowMenu())
         let popup = try #require(window.childWindows?.compactMap { $0 as? DesktopPickerPanel }.first)
         try #require(popup.highlightedID == AnyHashable("view"))
+        try #require(window.firstResponder === picker && picker.isAccessibilityExpanded())
+        let displayed = try #require(picker.accessibilityValue() as? String)
+        #expect(!displayed.contains(where: \.isNewline) && displayed.contains("account"))
+        #expect(picker.bounds.height <= 42)
+        let original = f.client.pagePresentation(f.binding).label
+        let tip = try #require(picker.toolTip)
+        for line in original.split(whereSeparator: \.isNewline).map(String.init) {
+            #expect(tip.localizedCaseInsensitiveContains(line))
+            #expect(displayed.localizedCaseInsensitiveContains(line) ||
+                    picker.accessibilityHelp()?.localizedCaseInsensitiveContains(line) == true)
+        }
+        let menu = try #require(popup.contentView)
+        menu.layoutSubtreeIfNeeded()
+        let sheet = try #require(menu.bitmapImageRepForCachingDisplay(in: menu.bounds))
+        menu.cacheDisplay(in: menu.bounds, to: sheet)
+        let bytes = try #require(sheet.representation(using: .png, properties: [:]))
+        try bytes.write(to: URL(fileURLWithPath: path.path + "-channels-open.png"), options: .withoutOverwriting)
+
         for (key, chars) in [(125, "\u{F701}"), (36, "\r")] {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
@@ -444,6 +462,7 @@ struct ComponentPageLayoutTests {
             NSApplication.shared.sendEvent(event)
         }
         try #require(navigation.page == .component("view2"))
+        #expect(!picker.isAccessibilityExpanded() && window.firstResponder === picker)
         #expect(f.log.isEmpty)
         live.close()
         try await Task.sleep(for: .milliseconds(200))

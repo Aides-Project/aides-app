@@ -36,15 +36,18 @@ struct DesktopPicker<Value: Hashable>: View {
     let placeholder: String?
     let showsLabel: Bool
     let allowsReselection: Bool
+    let compactSource: Bool
 
     init(_ title: String, selection: Binding<Value>, options: [DesktopOption<Value>],
-         placeholder: String? = nil, showsLabel: Bool = true, allowsReselection: Bool = false) {
+         placeholder: String? = nil, showsLabel: Bool = true, allowsReselection: Bool = false,
+         compactSource: Bool = false) {
         self.title = title
         _selection = selection
         self.options = options
         self.placeholder = placeholder
         self.showsLabel = showsLabel
         self.allowsReselection = allowsReselection
+        self.compactSource = compactSource
     }
 
     fileprivate var identifier: String?
@@ -143,7 +146,8 @@ private struct DesktopPickerBridge<Value: Hashable>: NSViewRepresentable {
         let style = DesktopPickerStyle(palette: environment.desktopPalette,
                                        typography: environment.desktopTypography,
                                        rtl: environment.layoutDirection == .rightToLeft,
-                                       componentSettings: environment.componentSettingsPicker)
+                                       componentSettings: environment.componentSettingsPicker || picker.compactSource,
+                                       compactSource: picker.compactSource)
         view.setAccessibilityIdentifier(picker.identifier)
         view.configure(title: picker.title, placeholder: picker.placeholder ?? picker.title,
                        items: options.map { DesktopPickerItem($0) }, selection: AnyHashable(picker.selection),

@@ -68,7 +68,7 @@ struct AnalyticsNativePanel: View {
                     Button(L10n.text("Reload")) { reload = UUID() }.disabled(session.locked)
                 }
             } else if session != nil || failed {
-                Text(L10n.text("Check the connection and display permissions in Manage sources, then reload."))
+                Text(L10n.text("Check the connection and display permissions in Manage features, then reload."))
                 Button(L10n.text("Reload")) { reload = UUID() }
             } else { ProgressView().controlSize(.small) }
         }
