@@ -48,10 +48,12 @@ struct HistoryCostTests {
         case "one": requests = [search]
         case "retry": requests = [search.replacingOccurrences(of:"Offline",with:"AbsentWord"),search]
         case "method": requests = [method,search]
-        default: requests = []
+        case "memory": requests = [#"{"requests":[{"op":"search_memory","query":"hello"}]}"#]
+        default: requests = [#"{"action":"answer"}"#]
         }
+        let readsFile = requests.contains(search)
         let question = scenario == "blocked" ? "Do not open files. What is Standard?" :
-            requests.isEmpty ? "hello" : "Review the fixture"
+            readsFile ? "Review the fixture" : "hello"
         let note = scenario == "memory" ? ContextNote(scope:.global,value:"hello example") : nil
         var f = try LookupFixture(root,question:question,note:note,manual:scenario != "method")
         if scenario == "otherChats" {
@@ -67,7 +69,8 @@ struct HistoryCostTests {
             let start = ContinuousClock.now
             var turn = try await f.session()
             let ready = ContinuousClock.now
-            #expect(turn.needsLookup == !requests.isEmpty)
+            // Discovery is available even when the model elects not to read.
+            try #require(turn.needsLookup)
             var lookupBytes = 0
             for response in requests {
                 let plan = try turn.plan(.lookup,model:f.model)
@@ -82,9 +85,10 @@ struct HistoryCostTests {
             let end = ContinuousClock.now
             let count = f.audit.opened.count - reads
             let body = try response.input.reviewableText()
-            #expect(count == (scenario == "retry" ? 2 : requests.isEmpty ? 0 : 1))
-            #expect(!body.contains("ZM81") && body.contains("Offline evidence") == !requests.isEmpty)
+            #expect(count == (scenario == "retry" ? 2 : readsFile ? 1 : 0))
+            #expect(!body.contains("ZM81") && body.contains("Offline evidence") == readsFile)
             #expect(body.contains("hello example") == (note != nil))
+            if let note { #expect(response.trace.sources.map(\.location.id) == [note.id]) }
             #expect(response.trace.sources.contains { $0.kind == .skill } == (scenario == "method"))
             func us(_ time:ContinuousClock.Instant) -> Int {
                 let elapsed = start.duration(to:time).components
