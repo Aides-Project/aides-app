@@ -64,9 +64,12 @@ extension TurnSession {
                 result = offered
                 delivery.nonce = nonce
                 if !tools.isEmpty {
-                    result = try fitToolDocument(result, dependencies: &dependencies, budget: budget)
+                    result = try fitToolDocument(result, dependencies: &dependencies, trace: &trace, budget: budget)
                 }
             }
+        }
+        if !lookup {
+            result = try retainingOpenedToolPages(result, dependencies: &dependencies, budget: budget, trace: &trace)
         }
         var missing = false
         // A read reopens these bytes for this turn. Only an explicit

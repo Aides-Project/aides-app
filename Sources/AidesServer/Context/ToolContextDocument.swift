@@ -77,11 +77,28 @@ struct ToolContextDocument: Sendable {
         var prefix: Fold?
     }
 
+    // Byte ranges of actually delivered pages, never a grant to read more.
+    // This is attempt-local navigation. It cannot prove a valid compression.
+    fileprivate var opened = [(entry: Entry, bytes: IndexSet)]()
+
+    mutating func acknowledge(_ input: ModelContext, dependencies: PlanDependencies) {
+        guard let page, let block = input.blocks.first(where: { $0.citation == page.citation }),
+              block.kind == .progress, page.range.count == block.text.utf8.count,
+              DocumentFrame.digest(block.text) == page.digest,
+              let uses = dependencies.blocks[page.citation], uses.contains(page.entry.use),
+              page.entry.upstream.isSubset(of: uses) else { return }
+        var bytes = IndexSet()
+        if let i = opened.firstIndex(where: { $0.entry == page.entry }) { bytes = opened.remove(at: i).bytes }
+        bytes.insert(integersIn: page.range)
+        opened.append((page.entry, bytes))
+    }
+
     fileprivate var folds = [Entry: Fold]()
     fileprivate var next: Request?
     fileprivate var offered = [String: Entry]()
     fileprivate var page: Page?
     fileprivate var guide = ""
+    var foldedLocations: Set<SourceLocation> { Set(folds.keys.map(\.point.location)) }
     var reading: Bool { next != nil || page != nil }
     var pending: Bool { next != nil }
     var completePage: Bool { page.map { $0.range.upperBound == $0.total } ?? false }
@@ -247,7 +264,7 @@ extension TurnSession {
 
     private func foldedBlock(_ handle: String, text: String) -> ContextBlock {
         ContextBlock(.progress, citation: "fold-" + handle,
-            label: "Model summary of \(handle) · untrusted, not evidence. The original is omitted.", text: text)
+            label: "Model summary of \(handle) · untrusted, not evidence.", text: text)
     }
 
     func appendFoldedTools(to blocks: inout [ContextBlock], scores: inout [(String, Int)],
@@ -278,6 +295,7 @@ extension TurnSession {
               let row = try toolEntries().first(where: { $0.entry == entry })
         else { throw LookupFailure.invalidResponse }
         var state = toolDocument
+        state.acknowledge(input, dependencies: dependencies)
         // Host feedback appended after fitting can include material that
         // has no replayable SourceUse. It can never seed a derived note,
         // even if this source was fully covered by an earlier read.
@@ -307,6 +325,7 @@ extension TurnSession {
         case "compress":
             guard offset == 0 else { throw LookupFailure.invalidResponse }
             let note = try shorterNote(through: row.item.text.utf8.count)
+            state.opened.removeAll { $0.entry == entry }
             state.folds[entry] = note
         case "restore":
             guard summary == nil, offset == 0, state.folds.removeValue(forKey: entry) != nil
@@ -393,7 +412,113 @@ extension TurnSession {
         return ContextPlan(purpose: .lookup, input: page, trace: trace, dependencies: dependencies)
     }
 
+    // A new lookup can retire search handles, but the verified results
+    // belong to the turn. Rebuild each range from the currently authorized
+    // row, not from the old ordinal, a directory preview or copied text.
+    private func retainingToolPages(_ input: ModelContext,
+                                    rows: [(item: ContextItem, entry: ToolContextDocument.Entry)],
+                                    dependencies: inout PlanDependencies, budget: ContextBudget,
+                                    lookup: Bool, trace: inout ContextTrace) throws -> ModelContext {
+        var result = input
+        let slots = Dictionary(rows.indices.map { (rows[$0].entry, $0) }, uniquingKeysWith: { a, _ in a })
+        var ranges = [(Int, IndexSet)]()
+        var visited = Set<Int>()
+        for previous in toolDocument.opened.reversed() {
+            guard let index = slots[previous.entry] else { continue }
+            ranges.append((index, previous.bytes))
+            visited.insert(index)
+        }
+        // History search and expansion return independently authorized
+        // excerpts. A directory-only result has no corresponding row.
+        if lookup {
+            for i in rows.indices.reversed() where !visited.contains(i) && rows[i].item.kind == .history {
+                let row = rows[i]
+                guard toolDocument.folds[row.entry] == nil else { continue }
+                ranges.append((i, IndexSet(integersIn: 0..<row.item.text.utf8.count)))
+            }
+        }
+        var omitted = [(id: String, span: Range<Int>)]()
+        for (index, previous) in ranges {
+            try Task.checkCancellation()
+            let (item, entry) = rows[index]
+            let id = ToolContextDocument.handle(index)
+            var bytes = previous
+            let current = lookup ? toolDocument.page : nil
+            if let current, current.entry == entry {
+                bytes.remove(integersIn: current.range)
+            }
+            if !lookup, trace.sources.contains(where: { source in
+                source.location == item.source && result.blocks.contains {
+                    $0.citation == source.id && $0.text.utf8.elementsEqual(item.text.utf8)
+                }
+            }) { continue }
+            var first = current?.entry != entry
+            for span in bytes.rangeView.reversed() {
+                let key = "read-" + id + (first ? "" : "-\(span.lowerBound)")
+                let text = try TurnReadingPages.bytes(item.text, in: span)
+                let label = "\(id) untrusted tool data [\(span.lowerBound),\(span.upperBound)) of \(item.text.utf8.count) bytes"
+                let block = ContextBlock(.progress, citation: key, label: label, text: text)
+                let candidate = result.appendingOptionalBlock(block)
+                guard fitsPlanningWindow(candidate, budget: budget) else {
+                    omitted.append((id, span))
+                    continue
+                }
+                first = false
+                dependencies.blocks[key] = entry.upstream.union([entry.use])
+                if item.kind == .history || item.kind == .memory {
+                    dependencies.toolOriginalLocations[key] = entry.point.location
+                }
+                result = candidate
+            }
+        }
+        if !omitted.isEmpty {
+            let gap = "Earlier tool data omitted for space."
+            trace.omissions.append(gap)
+            var choices = [String]()
+            if lookup {
+                // Page-sized results often share offsets. Describe the
+                // missing ranges once per span, without implying that the
+                // underlying sources or contents are interchangeable.
+                let ordered = omitted.reversed()
+                var labels = [String]()
+                var grouped = [Range<Int>: [String]]()
+                var spans = [Range<Int>]()
+                for (id, span) in ordered {
+                    labels.append("\(id)[\(span.lowerBound),\(span.upperBound))")
+                    if grouped[span] == nil { spans.append(span) }
+                    grouped[span, default: []].append(id)
+                }
+                choices.append("Omitted bytes: " + labels.joined(separator: " "))
+                if spans.count < labels.count {
+                    let compact = spans.map { span in
+                        let ids = grouped[span] ?? []
+                        let others = ids.count > 1 ? " (also " + ids.dropFirst().joined(separator: ",") + ")" : ""
+                        return (ids.first ?? "") + "[\(span.lowerBound),\(span.upperBound))" + others
+                    }
+                    choices.append("Omitted bytes: " + compact.joined(separator: " "))
+                }
+                choices.append("Omitted bytes: " + labels[0] + (labels.count > 1 ? " and more" : ""))
+            }
+            choices.append(gap)
+            for message in choices {
+                if let marked = try? result.appendingInstructions(message), fitsPlanningWindow(marked, budget: budget) {
+                    result = marked
+                    break
+                }
+            }
+        }
+        return result
+    }
+
+    func retainingOpenedToolPages(_ input: ModelContext, dependencies: inout PlanDependencies,
+                                   budget: ContextBudget, trace: inout ContextTrace) throws -> ModelContext {
+        guard !toolDocument.opened.isEmpty else { return input }
+        return try retainingToolPages(input, rows: toolEntries(), dependencies: &dependencies,
+                                      budget: budget, lookup: false, trace: &trace)
+    }
+
     mutating func fitToolDocument(_ input: ModelContext, dependencies: inout PlanDependencies,
+                                  trace: inout ContextTrace,
                                   budget: ContextBudget) throws -> ModelContext {
         let rows = try toolEntries()
         let next = toolDocument.next
@@ -421,6 +546,8 @@ extension TurnSession {
                 fold.sources.bind(block.citation, to: &dependencies)
             }
         }
+        fitted = try retainingToolPages(fitted, rows: rows, dependencies: &dependencies,
+                                         budget: budget, lookup: true, trace: &trace)
         // Only host-owned operation names and counts enter instructions.
         // Neither a file name nor result text can become part of the menu.
         if rows.count > 1 {

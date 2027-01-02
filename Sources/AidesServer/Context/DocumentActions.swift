@@ -25,6 +25,13 @@ extension TurnSession {
         let isolated = plan.dependencies.document?.isolated == true
         let toolPage = plan.dependencies.document?.toolPage == true
         let separatePage = isolated || toolPage
+        // Record the last requested range even when the next decision
+        // is an ordinary query, resume, or a direct answer.
+        if toolDocument.reading, let frame = await store.snapshot().context.calls[result.id],
+           frame.taskID == claim.run.id, frame.attemptID == claim.owner.attemptID, frame.receivedAt != nil,
+           frame.documentFrame?.toolWitness == ToolContextDocument.witness(plan.input) {
+            toolDocument.acknowledge(plan.input, dependencies: plan.dependencies)
+        }
         documentCursor.message = nil
         guard separatePage || root?["context"] != nil else { return nil }
         guard let sent = plan.dependencies.document, let nonce = sent.nonce, let book = workingDocument,

@@ -631,7 +631,25 @@ struct TurnSession: Sendable {
         }
         advertised = Set(offered.map(\.handle))
         hadPlanningOffers = !advertised.isEmpty
-        offers = offered.map { .init($0.handle,$0.name,op:$0.operation.rawValue) }
+        // A folded source stays addressable. Its generated menu label must
+        // not reinsert the same passage through the directory preview.
+        let folded = toolDocument.foldedLocations
+        offers = offered.map { entry in
+            let key = entry.handle
+            let name: String
+            if entry.operation == .read_resource, let hit = handles[key], folded.contains(hit.location) {
+                name = hit.displayPosition + " · folded"
+            } else if entry.operation == .read_history, let hit = historyHandles[key],
+                      folded.contains(where: { $0.id == hit.message.id }) {
+                name = hit.message.role.rawValue + " " + hit.navigation + " · folded"
+            } else if entry.operation == .read_workspace, let source = workspaceHandles[key],
+                      folded.contains(source.location) {
+                name = source.kind.rawValue + " · folded"
+            } else {
+                name = entry.name
+            }
+            return .init(key, name, op: entry.operation.rawValue)
+        }
         return available.filter { !$0.available }.map(\.name)
     }
 
@@ -1114,7 +1132,11 @@ struct TurnSession: Sendable {
     private mutating func addHistory(_ hit: HistoryExcerpt, explicit: Bool) {
         let message = hit.message
         if explicit {
-            items.removeAll { $0.kind == .history && $0.source.id == message.id && !$0.source.position.hasPrefix("bytes/") }
+            let preserve = request.recordsDocument
+            items.removeAll {
+                $0.kind == .history && $0.source.id == message.id && !$0.source.position.hasPrefix("bytes/") &&
+                    (!preserve || hit.covers($0.source))
+            }
         }
         let partial = hit.text != message.text
         let label = HistoryExcerpt.label(for: message, partial: partial,

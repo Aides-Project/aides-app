@@ -45,6 +45,45 @@ struct WorkingDocumentTests {
         return last.claim.origin
     }
 
+    @Test func differentHistoryQueriesAndExplicitReadsStayTogetherAtTheReceiver() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let clues = ["Prairie481 Tide42", "Barley532 Post86", "Orchid963 Dock25",
+                     "Parcel284 Crate54", "Forest135 Beacon14"]
+        for clue in clues {
+            _ = try await chat.reply(String(repeating: "Ordinary papers in the workshop. ", count: 74) +
+                clue + String(repeating: " More folders.", count: 176), answer: "OK")
+        }
+        _ = try await seed(f)
+        let searches = clues.map { clue in
+            #"{"requests":[{"op":"search_history","query":"\#(clue.split(separator: " ")[0])"}]}"#
+        }
+        let reads = ["g4", "g5", "g4"].map { id in
+            #"{"context":{"version":"$V","read":"\#(id)","offset":0}}"#
+        }
+        let (id, frames) = try await run(f, service: f.service, text: "Compare my workshop records.",
+                                       script: searches + reads + [answer, "Done."])
+        for (index, input) in frames.enumerated() where index >= searches.count {
+            let actual = try input.reviewableText()
+            for clue in clues { #expect(actual.contains(clue), "missing in frame \(index)") }
+            if index < frames.count - 1 {
+                #expect(input.currentMessage.text == "Compare my workshop records.")
+                let pages = input.blocks.filter { $0.citation.hasPrefix("read-g") }
+                #expect(Set(pages.map(\.citation)).count == pages.count)
+            }
+        }
+        let state = await f.service.store.snapshot()
+        for device in [f.owner, f.peer] {
+            let calls = try state.contextDocumentCalls(for: id, device: device)
+            let call = try #require(calls.dropLast().last)
+            let view = try state.contextDocument(for: id, device: device, call: call)
+            for clue in clues {
+                #expect(view.sections.contains { $0.loaded && $0.detail == .toolResult && $0.text?.contains(clue) == true })
+            }
+        }
+    }
+
     @Test func compressOwnVersionRestoreAfterReloadAndProveEveryReader() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

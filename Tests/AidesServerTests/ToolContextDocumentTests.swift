@@ -114,6 +114,67 @@ struct ToolContextDocumentTests {
         return turn
     }
 
+    @Test(arguments: [false, true])
+    func readingAFoldReopensOnlyTheRequestedBytesWithoutUndoingTheFold(resume: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let body = "Offline evidence for the archive. Tail611 完整原件。"
+        let f = try LookupFixture(root, contents: body)
+        var turn = try await search(f)
+        let menu = try turn.plan(.lookup, model: f.model)
+        try turn.manageToolDocument("g1", action: "read", input: menu.input, dependencies: menu.dependencies)
+        let read = try turn.plan(.lookup, model: f.model)
+        let original = try #require(read.input.blocks.first { $0.citation == "read-g1" })
+        let offset = try #require(original.text.range(of: "Tail611")).lowerBound
+        let start = original.text[..<offset].utf8.count
+        try turn.manageToolDocument("g1", action: "compress", summary: "Archive",
+                                    input: read.input, dependencies: read.dependencies)
+        let folded = try turn.plan(.lookup, model: f.model)
+        #expect(!folded.input.blocks.contains { $0.text.contains("Tail611") })
+        try turn.manageToolDocument("g1", action: "read", offset: start, input: folded.input,
+                                    dependencies: folded.dependencies)
+        let reopened = try turn.plan(.lookup, model: f.model)
+        turn.toolDocument.acknowledge(reopened.input, dependencies: reopened.dependencies)
+        var plans = [ContextPlan]()
+        if resume { plans.append(try turn.plan(.lookup, model: f.model)) }
+        plans.append(try turn.plan(.reply, model: f.model))
+        var revoked = f.state
+        revoked.bindings?.removeAll { $0.id == f.first.binding }
+        for plan in plans {
+            #expect(plan.input.blocks.contains { $0.citation == "fold-g1" && $0.text == "Archive" })
+            let pages = plan.input.blocks.filter { $0.citation.hasPrefix("read-g") }
+            #expect(pages.map(\.text) == [String(original.text[offset...])])
+            try plan.dependencies.validate(f.pin, state: f.state, registry: f.registry)
+            #expect(throws: StorageError.self) {
+                try plan.dependencies.validate(f.pin, state: revoked, registry: f.registry)
+            }
+        }
+        #expect(f.audit.opened == [f.first.id])
+    }
+
+    @Test func disjointHitsOfTheSameMessageSurviveAnUnrelatedDirectoryWithoutOpeningSiblings() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root)
+        let space = String(repeating: "Ordinary paper. ", count: 120)
+        let source = Message("Orchard166 crate. " + space + "Hidden912. " + space + "Forest294 dock. " + space, role: .user)
+        f.state.app.chats[0].messages.insert(source, at: 0)
+        var turn = try await f.session()
+        turn.workingDocument = WorkingDocument(f.pin, state: f.state, history: turn.history, device: f.pin.deviceID)
+        for query in ["Orchard166", "Forest294", "*"] {
+            _ = try turn.plan(.lookup, model: f.model)
+            _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"\#(query)"}]}"#,
+                                        latest: fixedState(f.state))
+        }
+        for purpose in [ContextPurpose.lookup, .reply] {
+            let plan = try turn.plan(purpose, model: f.model)
+            let text = try plan.input.reviewableText()
+            #expect(text.contains("Orchard166") && text.contains("Forest294"))
+            #expect(!text.contains("Hidden912"))
+            try plan.dependencies.validate(f.pin, state: f.state, registry: f.registry)
+        }
+    }
+
     @Test func optionalReadFoldAndRestoreKeepTheReceiptAndOriginalAuthority() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -293,6 +354,42 @@ struct ToolContextDocumentTests {
             #expect(visible(Message("X" + body.dropFirst(), role: .user, id: message.id)) == nil)
             #expect(visible(Message(body, role: .assistant, id: message.id)) == nil)
         }
+    }
+
+    @Test func aFullWindowShowsTheMissingRangeWithoutInventingAnotherRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var f = try LookupFixture(root)
+        for n in 1...5 {
+            let text = "OfficeBadge\(n) " + String(repeating: "office documents. ", count: 180) + "Dock\(n)"
+            f.state.app.chats[0].messages.insert(Message(text, role: .user), at: 0)
+        }
+        var turn = try await f.session()
+        turn.workingDocument = WorkingDocument(f.pin, state: f.state, history: turn.history, device: f.pin.deviceID)
+        _ = try turn.plan(.lookup, model: f.model)
+        _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"*"}]}"#,
+                                    latest: fixedState(f.state))
+        for n in 1...5 {
+            _ = try turn.plan(.lookup, model: f.model)
+            _ = try await turn.evaluate(#"{"requests":[{"op":"read_history","handle":"h\#(n)","offset":0}]}"#,
+                                        latest: fixedState(f.state))
+        }
+        let receipts = turn.checked.map(\.fingerprint)
+        try #require(try turn.toolDocumentHandles().count == 5)
+        var small = f.model
+        small.contextLength = 4096
+        let menu = try turn.plan(.lookup, model: small)
+        #expect(ContextBudget(model: small, purpose: .lookup).accommodates(menu.input))
+        #expect(menu.input.applicationInstructions.contains("g1[0,"))
+        #expect(menu.trace.omissions.contains("Earlier tool data omitted for space."))
+        #expect(!menu.input.blocks.contains { $0.citation == "read-g1" })
+        try turn.manageToolDocument("g1", action: "read", input: menu.input, dependencies: menu.dependencies)
+        let read = try turn.plan(.lookup, model: f.model)
+        let pages = read.input.blocks.filter { $0.citation.hasPrefix("read-g") }
+        #expect(pages.count == 5 && Set(pages.map(\.citation)).count == 5)
+        #expect(!read.input.applicationInstructions.contains("Earlier tool data omitted"))
+        #expect(turn.checked.map(\.fingerprint) == receipts)
+        try read.dependencies.validate(f.pin, state: f.state, registry: f.registry)
     }
 
     @Test func smallWindowNeedsAPrefixNoteFromEachContiguousPage() async throws {

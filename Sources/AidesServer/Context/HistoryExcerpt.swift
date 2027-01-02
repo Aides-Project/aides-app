@@ -38,6 +38,16 @@ struct HistoryExcerpt: Sendable {
         return status
     }
 
+    /// Multiple search terms can hit disjoint ranges of one message. Only
+    /// retire an older excerpt if this hit covers each of its original spans.
+    func covers(_ source: SourceLocation) -> Bool {
+        guard let previous = HistoryExcerpt(restoring: message, version: location.version, at: source)
+        else { return false }
+        return previous.spans.allSatisfy { prior in
+            spans.contains { $0.lowerBound <= prior.lowerBound && prior.upperBound <= $0.upperBound }
+        }
+    }
+
     static func label(for message: Message, partial: Bool, dated: Bool) -> String {
         var label = message.role == .user ? "Earlier user" : "Earlier assistant proposal (unverified)"
         if partial { label += " excerpt" }
