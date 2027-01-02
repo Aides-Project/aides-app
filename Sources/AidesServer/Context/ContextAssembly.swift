@@ -335,9 +335,11 @@ extension TurnSession {
         // Only fitted reply candidates have a claim on the local evidence budget.
         // Keep one checked excerpt per document when they fit, regardless of wording.
         if !lookup { try appendFoldedTools(to: &blocks, scores: &optional, dependencies: &dependencies) }
-        let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
-                                    readOrder: readOrder,
-                                    comparisonSources: local && !lookup ? dependencies.blocks : [:])
+        let scores = Dictionary(uniqueKeysWithValues: optional)
+        let chosen = try readingPages.fitReply(blocks, scores: scores, trace: &trace, budget: budget) { candidate in
+            try budget.fit(input, blocks: candidate, scores: scores, readOrder: readOrder,
+                           comparisonSources: local && !lookup ? dependencies.blocks : [:])
+        }
         var fitted = dependencies.compactTask(in: chosen, trace: &trace, budget: budget)
         if !readOrder.isEmpty, !Set(readOrder.keys).isSubset(of: Set(fitted.blocks.map(\.citation))),
            let marked = try? fitted.appendingInstructions(

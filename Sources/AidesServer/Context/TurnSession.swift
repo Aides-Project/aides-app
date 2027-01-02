@@ -115,7 +115,7 @@ struct TurnSession: Sendable {
     private var handles = [String: Passage]()
     private var historyHandles = [String: HistoryExcerpt]()
     private var workspaceHandles = [String: WorkspaceSource]()
-    private var readingPages = TurnReadingPages()
+    private(set) var readingPages = TurnReadingPages()
     private(set) var orderedMessagePicks: [WorkspaceSource]?
     private var workspaceDirectory = [String]()
     private(set) var workspaceCoverage = Set<String>()
@@ -959,6 +959,7 @@ struct TurnSession: Sendable {
         var status = PlanningStatus()
         var links = [Int: String]()
         var listPreviews = Set<Int>()
+        var workspacePreviews = Set<Int>()
         let previewStart = evidence.count
         let selectedDocuments = allowsDelegation && request.steering.sequence == 0 && readBarrier == .ready
             ? delegatedDocuments : []
@@ -1002,8 +1003,12 @@ struct TurnSession: Sendable {
                     if request.permitsListPaging && preview == content.text {
                         listPreviews.insert(evidence.count)
                     }
-                } else if let page = readingPages.planningExcerpt(item) {
-                    preview = page
+                } else if let pages = try readingPages.planningExcerpts(item) {
+                    for page in pages {
+                        workspacePreviews.insert(evidence.count)
+                        evidence.append(alias + page)
+                    }
+                    continue
                 } else {
                     preview = String(content.text.prefix(100))
                 }
@@ -1030,6 +1035,9 @@ struct TurnSession: Sendable {
             earlierPages.removeAll()
         }
         status.rows = (ops + workspaceDirectory).map(PlanningStatus.Row.current)
+        let opened = readingPages.openedStatus
+        status.rows += opened.dropLast().map(PlanningStatus.Row.earlier)
+        if let current = opened.last { status.rows.append(.current(current)) }
         if readBarrier == .ready, componentPages.last?.call == calls - 1 {
             status.rows += componentPages.map(\.row)
         }
@@ -1046,7 +1054,7 @@ struct TurnSession: Sendable {
         var previewIndex = status.optionalCounts.previews
         for (index, text) in evidence.enumerated() {
             if let cell = links[index] { status.rows.append(.editor(cell, text)) }
-            else if listPreviews.contains(index) {
+            else if listPreviews.contains(index) || workspacePreviews.contains(index) {
                 if let cell = links[index + 1] { status.editor[cell]?.preview = previewIndex }
                 status.rows.append(.preview(text))
                 previewIndex += 1
@@ -2829,9 +2837,7 @@ private extension TurnSession {
                 source, selected: pinned == nil ? nil : orderedMessagePicks) + " · read-only"
                 : workspaceLabel(source, in: current)
             let slice = try readingPages.open(original, source: source, handle: handle, key: key,
-                offset: start, window: request.contextLength ?? 16_384, label: name,
-                keepOpening: pinned != nil)
-            // A shorter last page must replace a folded, longer prefix.
+                offset: start, label: name)
             // A separately selected mandatory original must never be evicted.
             let use = SourceUse.workspace(source)
             consulted.insert(use)
@@ -2844,7 +2850,6 @@ private extension TurnSession {
                 items.removeAll { $0.kind == .reference && $0.source == source.location }
                 add(.reference, source.location, slice.label, slice.shown, use: use, score: 51)
             }
-            if readingPages.hasFolded { workspaceCoverage.insert("Earlier pages folded. Cite only the supplied byte ranges.") }
             workspaceDirectory = readingPages.status(handles: workspaceHandles)
             var receipt = Read(operation: op.op, target: target, fingerprint: key,
                                outcome: start + slice.page.utf8.count < original.utf8.count ? .partial : .expanded,

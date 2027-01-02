@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 /// A single TurnSession owns the capabilities below. A response can request
@@ -28,14 +29,13 @@ struct TurnReadingPages: Sendable {
     private var pages = [WorkspaceSource: Original]()
 
     func toolSpans(_ source: WorkspaceSource) -> [Range<Int>] { pages[source]?.visible ?? [] }
-    private var recent = [(source: WorkspaceSource, range: Range<Int>, page: String)]()
-    private(set) var hasFolded = false
+    var openedStatus: [String] { observations.map(\.status) }
 
     var moreMatches: Bool { !incomplete.isEmpty }
 
     func shows(_ handle: String, operation: Lookup.Operation) -> Bool {
         switch operation {
-        case .read_workspace: listing.contains(handle) || observations.contains { $0.handle == handle }
+        case .read_workspace: listing.contains(handle) || activeReads[handle] != nil
         case .read_history: historyPages.shows(handle)
         default: true
         }
@@ -121,12 +121,13 @@ struct TurnReadingPages: Sendable {
             else { continue }
             lines.append("\(handle) C\(chat) P\(pair) \(source.position)")
         }
-        lines += observations.map(\.status)
         return lines
     }
 
     private struct Original: Sendable {
         let total: Int
+        let handle: String
+        let name: String
         var offsets: Set<Int> = [0]
         var visible: [Range<Int>] = []
     }
@@ -143,14 +144,17 @@ struct TurnReadingPages: Sendable {
         return next == record.total
     }
 
-    /// The latest page can be far beyond the head of the merged reference.
-    /// Show the opened bytes on the next decision, never a directory hit or
-    /// another projection of a mandatory reference.
-    func planningExcerpt(_ item: ContextItem) -> String? {
-        guard item.kind == .reference,
-              let source = item.source.workspaceSource,
-              let latest = recent.first(where: { $0.source == source }) else { return nil }
-        return "Latest open [\(latest.range.lowerBound),\(latest.range.upperBound)):\n" + latest.page
+    /// Use only the verified, currently selected item's bytes. A separate
+    /// row per opening lets the planning window fold a page without dropping
+    /// the entire source. Reopens change recency, never byte positions.
+    func planningExcerpts(_ item: ContextItem) throws -> [String]? {
+        guard item.kind == .reference, let source = item.source.workspaceSource,
+              let record = pages[source] else { return nil }
+        return try record.visible.map { range in
+            try Task.checkCancellation()
+            let header = "\(record.name) · \(record.handle) UTF-8 [\(range.lowerBound),\(range.upperBound)) of \(record.total)"
+            return header + "\n" + (try Self.bytes(item.text, in: range))
+        }
     }
 
     struct Slice: Sendable {
@@ -172,10 +176,9 @@ struct TurnReadingPages: Sendable {
     }
 
     mutating func open(_ original: String, source: WorkspaceSource, handle: String, key: String,
-                       offset: Int, window: Int, label: String,
-                       keepOpening: Bool = false) throws -> Slice {
+                       offset: Int, label: String) throws -> Slice {
         let size = original.utf8.count
-        var record = pages[source] ?? Original(total: size)
+        var record = pages[source] ?? Original(total: size, handle: handle, name: label)
         guard size == record.total, offset >= 0, offset < size || (offset == 0 && size == 0),
               record.offsets.contains(offset) else { throw LookupFailure.invalidResponse }
         var end = min(offset + ReviewedInterval.messageBytes, size)
@@ -193,19 +196,10 @@ struct TurnReadingPages: Sendable {
         if end < size { record.offsets.insert(end) }
         record.visible.removeAll { $0 == range }
         record.visible.append(range)
-        // Preserve recent pages together, keeping space for other sources.
-        // ContextBudget still fits this candidate with the actual request.
-        let cap = max(ReviewedInterval.messageBytes * (keepOpening ? 2 : 1), window / 2)
-        var used = record.visible.reduce(0) { $0 + $1.count }
-        while used > cap, record.visible.count > 1 {
-            let first = keepOpening && record.visible[0].lowerBound == 0 ? 1 : 0
-            used -= record.visible.remove(at: first).count
-            hasFolded = true
-        }
+        // Every nonzero offset was issued as the previous page's end.
+        // Keep the complete opened prefix in the authenticated item. Only
+        // the final request fit can decide which older ranges are too large.
         pages[source] = record
-        recent.removeAll { $0.source == source }
-        recent.append((source, range, page))
-        recent = Array(recent.suffix(LookupLimits.batchSize.upperBound))
         activeReads[handle] = key
         var line = "\(handle) opened UTF-8 [\(offset),\(end)) of \(size)."
         if let previous = record.offsets.filter({ $0 < offset }).max() {
@@ -214,19 +208,91 @@ struct TurnReadingPages: Sendable {
         line += end == size ? " End of original." : " Next offset \(end)."
         observations.removeAll { $0.handle == handle }
         observations.append((handle, line))
-        observations = Array(observations.suffix(Self.pageSize))
+        let opened = record.visible.map(\.upperBound).max() ?? 0
+        let span = 0..<opened
+        let partial = opened < size
+        return Slice(page: page, shown: try Self.bytes(original, in: span),
+                     label: Self.label(label, ranges: [span], partial: partial), partial: partial)
+    }
+
+    private static func label(_ name: String, ranges: [Range<Int>], partial: Bool) -> String {
+        let location = ranges.map { "\($0.lowerBound)..<\($0.upperBound)" }.joined(separator: ",")
+        return name + (partial ? " · excerpt" : " · full text") + " · UTF-8 " + location
+    }
+
+    /// Each range must be a page that was actually opened. A required
+    /// original keeps its opening even when a distant page was revisited.
+    private func project(_ block: ContextBlock, record: Original, depth: Int, required: Bool) throws -> ContextBlock {
+        var kept = Array(record.visible.suffix(depth))
+        if required, !kept.contains(where: { $0.lowerBound == 0 }),
+           let first = record.visible.first(where: { $0.lowerBound == 0 }) {
+            kept.append(first)
+        }
+        if kept.count == record.visible.count { return block }
         var ranges = [Range<Int>]()
-        for span in record.visible.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        for span in kept.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = ranges.last, last.upperBound == span.lowerBound {
                 ranges[ranges.count - 1] = last.lowerBound..<span.upperBound
             } else { ranges.append(span) }
         }
-        let partial = ranges != [0..<size]
-        let body = try Self.render(original, ranges)
-        let location = ranges.map { "\($0.lowerBound)..<\($0.upperBound)" }.joined(separator: ",")
-        return Slice(page: page, shown: body,
-                     label: label + (partial ? " · excerpt" : " · full text") + " · UTF-8 " + location,
-                     partial: partial)
+        return ContextBlock(.reference, citation: block.citation,
+                            label: Self.label(record.name, ranges: ranges, partial: true),
+                            text: try Self.render(block.text, ranges))
+    }
+
+    /// Try the ordinary whole-original fit first. If a merged reference
+    /// itself would disappear, shrink at issued page boundaries and fit
+    /// again. Never change the original, its read set or the granted scope.
+    func fitReply(_ blocks: [ContextBlock], scores: [String: Int], trace: inout ContextTrace,
+                  budget: ContextBudget, fit: ([ContextBlock]) throws -> ModelContext) throws -> ModelContext {
+        guard !pages.isEmpty else { return try fit(blocks) }
+        var originals = [String: Original]()
+        for citation in trace.sources where citation.kind == .reference {
+            guard let source = citation.location.workspaceSource, let record = pages[source],
+                  record.visible.count > 1 else { continue }
+            originals[citation.id] = record
+        }
+        guard let maximum = originals.values.map({ $0.visible.count }).max() else { return try fit(blocks) }
+
+        // One reference per source, in the same order, with the exact
+        // ranges sent to the model also recorded for citation reopening.
+        var low = 1, high = maximum
+        var accepted: ModelContext?
+        while low <= high {
+            try Task.checkCancellation()
+            let depth = high == maximum ? maximum : low + (high - low) / 2
+            let candidate = try blocks.map { block -> ContextBlock in
+                guard let record = originals[block.citation] else { return block }
+                return try project(block, record: record, depth: depth, required: scores[block.citation] == nil)
+            }
+            do {
+                let projected = try fit(candidate)
+                let visible = Set(projected.blocks.map(\.citation))
+                if originals.keys.allSatisfy(visible.contains), budget.accommodates(projected) {
+                    accepted = projected
+                    low = depth + 1
+                    continue
+                }
+                if depth == 1 { accepted = projected }
+            } catch ModelExecutionError.inputLimit where depth > 1 {}
+            high = depth - 1
+        }
+        guard let result = accepted else { throw ModelExecutionError.inputLimit }
+        var partial = false
+        for i in trace.sources.indices {
+            let source = trace.sources[i]
+            guard originals[source.id] != nil,
+                  let shown = result.blocks.first(where: { $0.citation == source.id }),
+                  shown.label != source.label else { continue }
+            partial = true
+            trace.sources[i] = .init(id: source.id, kind: source.kind, location: source.location, label: shown.label)
+        }
+        if partial {
+            let notice = "Earlier workspace pages did not fit. Cite only the supplied byte ranges."
+            trace.omissions.append(notice)
+            if let marked = try? result.appendingInstructions(notice), budget.accommodates(marked) { return marked }
+        }
+        return result
     }
 
     static func render(_ original: String, _ ranges: [Range<Int>]) throws -> String {

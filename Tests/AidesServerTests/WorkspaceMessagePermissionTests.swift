@@ -33,6 +33,111 @@ struct WorkspaceMessagePermissionTests {
         return try #require(try await f.service.store.claimQueuedReply())
     }
 
+    @Test func workspaceLookupCarriesEarlierOpenPagesAcrossDifferentSearches() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let conversation = ContinuityConversation(fixture: f)
+        let destination = try await seed(f)
+        let names = ["Riverside", "Brambles", "Glendale", "Clover"]
+        let tokens = ["POND186", "EDGE405", "LIME027", "JET843", "SAGE612", "PINK104"]
+        let pages = tokens.map { marker in
+            String(repeating: "x", count: ReviewedInterval.messageBytes - marker.utf8.count) + marker
+        }
+        // The first original contains three complete 4 KiB pages. The others
+        // put the useful detail beyond both a search hit and a short preview.
+        let bodies = [pages.prefix(3).joined()] + tokens.dropFirst(3).map {
+            String(repeating: "y", count: 600) + $0
+        }
+        for (name, body) in zip(names, bodies) {
+            try await conversation.reply("Report for \(name)", answer: body)
+        }
+        let claim = try await submit(f, in: destination)
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[claim.run.id])
+        let live = fixedState(state)
+        var model = f.model
+        model.contextLength = 16_384
+        var turn = try await session(conversation, pin: pin, work: claim.run, state: state)
+        var seen = 0
+        var first = ""
+        var initialReply: ContextPlan?
+        func inspect(_ plan: ContextPlan, count: Int) throws {
+            let text = try plan.input.reviewableText()
+            for (index, token) in tokens.enumerated() {
+                let visible = text.contains(token)
+                #expect(visible == (index < count), "after \(count) reads, marker \(index)")
+            }
+            try plan.dependencies.validate(pin, state: state, registry: conversation.registry)
+        }
+        _ = try turn.plan(.lookup, model: model)
+        for (index, name) in names.enumerated() {
+            let query = #"{"requests":[{"op":"search_workspace","query":"\#(name)","pairs":true}]}"#
+            _ = try await turn.evaluate(query, latest: live)
+            let directory = try turn.plan(.lookup, model: model)
+            try inspect(directory, count: seen)
+            let text = try directory.input.reviewableText()
+            let handle = try #require(turn.offers.first {
+                $0.op == "read_workspace" && text.contains("\($0.handle) C1 P\(index + 1) assistant")
+            }?.handle)
+            if index == 0 { first = handle }
+            for page in 0..<(index == 0 ? 3 : 1) {
+                let start = page * ReviewedInterval.messageBytes
+                let open = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)","offset":\#(start)}]}"#
+                _ = try await turn.evaluate(open, latest: live)
+                seen += 1
+                try inspect(turn.plan(.lookup, model: model), count: seen)
+                let reply = try turn.plan(.reply, model: model)
+                try inspect(reply, count: seen)
+                if seen == 3 {
+                    initialReply = reply
+                    #expect(reply.input.blocks.contains { $0.kind == .reference && $0.text == bodies[0] })
+
+                    // Use the same verified reads, without a g-page action.
+                    // Only request fitting changes. An omitted older page is
+                    // still available at its exact previously issued offset.
+                    var small = model
+                    small.contextLength = 8192
+                    var narrow = turn
+                    let partial = try narrow.plan(.lookup, model: small)
+                    let preview = try partial.input.reviewableText()
+                    #expect(!preview.contains(tokens[0]) && preview.contains(tokens[2]))
+                    #expect(preview.contains("Previous offset 4096") && preview.contains("folded"))
+                    #expect(narrow.offers.contains { $0.handle == handle })
+                    let limited = try narrow.plan(.reply, model: small)
+                    let citation = try #require(limited.trace.sources.first { $0.location.workspaceSource != nil })
+                    let block = try #require(limited.input.blocks.first { $0.citation == citation.id })
+                    #expect(block.text.hasSuffix(pages[2]) && !block.text.contains(tokens[0]))
+                    var snapshot = state
+                    snapshot.context.traces[claim.run.id] = limited.trace
+                    #expect(try snapshot.receivedOrdinaryPage(task: claim.run.id, key: citation.id,
+                                                              original: bodies[0]) == block.text)
+                    let earlier = #"{"requests":[{"op":"read_workspace","handle":"\#(handle)","offset":4096}]}"#
+                    _ = try await narrow.evaluate(earlier, latest: live)
+                    let previous = try narrow.plan(.lookup, model: small).input.reviewableText()
+                    #expect(previous.contains(tokens[1]) && previous.contains("Previous offset 0"))
+                    try inspect(narrow.plan(.reply, model: model), count: 3)
+                }
+            }
+        }
+        let full = try turn.plan(.reply, model: model)
+        #expect(full.trace.sources.filter { $0.location.workspaceSource != nil }.count == 4)
+        var changed = state
+        let record = try #require(initialReply?.trace.sources.first { $0.location.workspaceSource != nil })
+        let sourceChat = try #require(state.app.chats.first { $0.id == f.chat.id })
+        let origin = try #require(sourceChat.messages.firstIndex { $0.id == record.location.id })
+        try #require(origin > 0 && sourceChat.messages[origin - 1].role == .user)
+        try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(sourceChat.messages[origin - 1].id, true)),
+                               device: f.owner)
+        #expect(throws: (any Error).self) {
+            try full.dependencies.validate(pin, state: changed, registry: conversation.registry)
+        }
+        let retained = try turn.plan(.lookup, model: model)
+        #expect(throws: (any Error).self) {
+            try retained.dependencies.validate(pin, state: changed, registry: conversation.registry)
+        }
+        #expect(turn.offers.contains { $0.handle == first })
+    }
+
     @Test func pairedSearchNeedsAnOpenForEachSideAndIssuesExactContinuationBytes() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
