@@ -116,15 +116,14 @@ class Counts(unittest.TestCase):
         self.assertEqual(trace["firstTextMS"], "unknown")
         self.assertNotIn(sentinel, json.dumps(trace))
 
-    def test_no_citation_does_not_mean_no_replay_dependency(self):
-        for links, expected in [(["p", sentinel, "q", sentinel], 1), ({"q": sentinel}, 0),
-                                (None, "unknown"), ([sentinel], "unknown")]:
-            trace = probe["committed_trace"](dict(completedAtRevision=5, sources=[], localHistory=links,
-                                                   candidateCount=11, estimatedBytes=470), {"p"})
-            self.assertEqual(trace["parentHistorySources"], 0)
-            self.assertEqual(trace["parentReplayDependencies"], expected)
-            self.assertEqual((trace["candidateCount"], trace["estimatedBytes"]), (11, 470))
-            self.assertNotIn(sentinel, json.dumps(trace))
+    def test_recent_chat_needs_no_citation_or_legacy_private_links(self):
+        row = dict(completedAtRevision=5, sources=[], candidateCount=11, estimatedBytes=470)
+        trace = probe["committed_trace"](row, {"p"})
+        self.assertEqual(trace["parentHistorySources"], 0)
+        self.assertEqual((trace["candidateCount"], trace["estimatedBytes"]), (11, 470))
+        for retired in (["p", sentinel, "q", sentinel], {"q": sentinel}, None, [sentinel]):
+            self.assertEqual(probe["committed_trace"](dict(row, localHistory=retired), {"p"}), trace)
+        self.assertNotIn(sentinel, json.dumps(trace))
 
     def test_early_failure_preserves_exit_status_and_redacts_exception(self):
         def broken(server, root, seconds, log, *args):
