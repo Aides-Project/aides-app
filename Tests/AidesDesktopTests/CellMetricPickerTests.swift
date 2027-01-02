@@ -30,7 +30,7 @@ struct CellMetricPickerTests {
         #expect(grant.pin.name == "Private.xlsx")
     }
 
-    @Test func foregroundValidityRequiresLiveWidgetAndPositiveHostReply() async throws {
+    @Test func cellIdentificationAndRevocationNeverPollTheHost() async throws {
         let area = UUID()
         let definition = try JSONDecoder().decode(ComponentJSON.self, from: Data(#"""
         {"resources":[{"id":"selected","type":"directory"}],"operations":[{
@@ -53,17 +53,14 @@ struct CellMetricPickerTests {
                 return .object(["revision":.number(1), "installations":.array([package]), "bindings":.array([connector,shown])])
             }
             requests.append(payload)
-            return requests.count == 1 ? .object(["current":.bool(true)]) : .object([:])
+            throw ServerError.invalidResponse
         }
         await client.refresh()
         #expect(client.usesCellMetric(widget) && !client.usesCellMetric(connector))
-        try await client.checkCellMetric(widget)
-        #expect(requests.first?["action"] == .string("page") && requests.first?["checkMetric"] == .bool(true))
-        #expect(requests.first?["input"] == nil && requests.first?["operation"] == nil)
-        await #expect(throws:(any Error).self) { try await client.checkCellMetric(widget) }
+        #expect(try client.visibleWidget(matching: widget) == widget)
         shown = widget.updating("widgetLayout",.object(["hidden":.bool(true)]))
-        await client.refresh(force:true)
-        await #expect(throws:CancellationError.self) { try await client.checkCellMetric(widget) }
-        #expect(requests.count == 2)
+        await client.refresh(force: true)
+        #expect(throws: CancellationError.self) { try client.visibleWidget(matching: widget) }
+        #expect(requests.isEmpty)
     }
 }

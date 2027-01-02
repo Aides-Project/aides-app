@@ -41,6 +41,7 @@ extension ServerState {
     func publishedComponents(after previous: Self) -> Bool {
         if context.widgetSignals != previous.context.widgetSignals ||
             context.widgetSnapshots != previous.context.widgetSnapshots ||
+            !context.hubSpotCounters.hasSamePublishedCounts(as: previous.context.hubSpotCounters) ||
             contextRevision != previous.contextRevision ||
             components.widgetRevision != previous.components.widgetRevision ||
             components.datasets.count != previous.components.datasets.count ||
@@ -74,6 +75,13 @@ extension ServerState {
         let resources = settings?["resources"]?.strings ?? []
         let selected = configuration?["resource"]?.stringValue ?? (resources.count == 1 ? resources.first : nil)
         let operations = Set(declared.compactMap { $0["operation"]?.stringValue })
+        var snapshotAvailable: Bool?
+        if connector.entry == "hubspot", operations.contains("due"), let selected {
+            let id = context.hubSpotCounters.publication(binding: connector.id, device: device,
+                                                         portal: selected, state: self)
+            snapshotAvailable = id != nil
+            if let id { content.append(id.uuidString) }
+        }
         if let signal = context.widgetSignals[connector.id] { content.append(signal.uuidString) }
         if let selected, let snapshot = try? WidgetSnapshotKey(connector, reader: device, resource: selected, state: self),
            let value = context.widgetSnapshots[snapshot] {
@@ -112,6 +120,6 @@ extension ServerState {
         let calendar = local && used.contains { $0["execution"]?["adapter"] == .string("javascript") }
         return .init(access: access, content: try TaskBasis.fingerprint([access] + content.sorted()),
                      calendar: calendar, shareable: local,
-                     timeZone: calendar ? settings?["timeZone"]?.stringValue : nil)
+                     timeZone: calendar ? settings?["timeZone"]?.stringValue : nil, snapshotAvailable: snapshotAvailable)
     }
 }

@@ -79,6 +79,17 @@ struct GroupS13RevocationTests {
             let id = try pending.beginHubSpotCount(key, deadline: now.addingTimeInterval(60))
             var saved = pending
             try saved.finishHubSpotCount(result, key: key, lease: id, scope: scope)
+            let counts = saved.context.hubSpotCounters
+            #expect(pending.context.hubSpotCounters.hasSamePublishedCounts(as: base.context.hubSpotCounters))
+            #expect(!counts.hasSamePublishedCounts(as: pending.context.hubSpotCounters))
+            #expect(saved.publishedComponents(after: pending))
+            #expect(!saved.publishedComponents(after: saved))
+            #expect(counts.publication(binding: key.binding, device: key.device, portal: "11", state: saved) == id)
+            #expect(counts.publication(binding: key.binding, device: UUID(), portal: "11", state: saved) == nil)
+            #expect(counts.publication(binding: UUID(), device: key.device, portal: "11", state: saved) == nil)
+            #expect(counts.publication(binding: key.binding, device: key.device, portal: "12", state: saved) == nil)
+            #expect(counts.publication(binding: key.binding, device: key.device, portal: "11",
+                                       state: saved, now: now.addingTimeInterval(60)) == nil)
             saved.revise()
             #expect(saved.context.hubSpotCounters.get(key, now: now) == result)
             #expect(!String(decoding: try saved.workspaceSnapshot(), as: UTF8.self).contains("\"count\":37"))

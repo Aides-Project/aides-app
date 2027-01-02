@@ -115,6 +115,15 @@ struct SystemSamplingHostTests {
         let second = try await fixture.call(small: true, collecting: true)
         #expect(second["items"]?.list.count == 1)
         #expect(second["items"]?.list.first == next["items"]?.list.first)
+        let expired = try MonitorFixture.sample(age: 16)
+        try await fixture.service.store.update { state in
+            let key = try WidgetSnapshotKey(fixture.connector, reader: fixture.peer.id,
+                                            resource: fixture.selector.selector, state: state)
+            state.publishWidget(.system(expired), for: key)
+        }
+        // A new widget has the same empty projection as one already on screen.
+        // The supplied local test sampler would otherwise contain a fresh row.
+        #expect(try await fixture.call(small: true)["items"] == .array([]))
     }
 
     @Test func gatewayOnlyExposesAggregateRowsAndIsolatesHistory() async throws {

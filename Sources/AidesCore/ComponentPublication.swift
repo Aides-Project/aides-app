@@ -10,7 +10,13 @@ public struct ComponentPublication: Codable, Sendable, Equatable {
         package let shareable: Bool
         package let timeZone: String?
 
-        package init(access: String, content: String, calendar: Bool, shareable: Bool, timeZone: String? = nil) {
+        /// For sources with only an ephemeral native projection. Absence
+        /// means this hint does not apply to the source.
+        package let snapshotAvailable: Bool?
+
+        package init(access: String, content: String, calendar: Bool, shareable: Bool, timeZone: String? = nil,
+                     snapshotAvailable: Bool? = nil) {
+            self.snapshotAvailable = snapshotAvailable
             self.access = access
             self.content = content
             self.calendar = calendar

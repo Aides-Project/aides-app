@@ -43,6 +43,20 @@ struct HubSpotCounters: Sendable {
         entries.count == previous.entries.count && entries.allSatisfy { previous.entries[$0.key]?.id == $0.value.id }
     }
 
+    // A pending lease is not a result. finish() publishes exactly once per
+    // lease, so its opaque ID identifies a committed, row-free projection.
+    func hasSamePublishedCounts(as previous: Self) -> Bool {
+        entries.filter { $0.value.result != nil }.mapValues(\.id) ==
+            previous.entries.filter { $0.value.result != nil }.mapValues(\.id)
+    }
+
+    func publication(binding: UUID, device: UUID, portal: String, state: ServerState, now: Date = .now) -> UUID? {
+        entries.first { key, entry in
+            key.device == device && key.binding == binding && key.portal == portal &&
+            entry.result != nil && entry.deadline > now && key.valid(in: state)
+        }?.value.id
+    }
+
     mutating func prune(in state: ServerState, now: Date = .now) {
         entries = entries.filter { $0.value.deadline > now && $0.key.valid(in: state) }
     }
