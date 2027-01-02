@@ -8,7 +8,7 @@ python3 -B test-fitted-history.py check /private/tmp/UNIQUE/export.json
 
 Edits run after N expanded pairs, before the next submission. The target
 turn is one-based. Offsets in the export count individual messages from zero.
-Only an existing candidate can be confirmed. No answer key goes to the host.
+Use the manual save action before forgetting a note. No answer key goes to the host.
 """
 import argparse
 import json
@@ -18,15 +18,12 @@ from pathlib import Path
 def cases():
     pause = dict(after=0, action="pause")
     resume = dict(after=1, action="resume")
-    confirm = dict(after=2, action="confirm", turn=1)
-    exclude = dict(after=2, action="exclude", turn=1)
-    restore = dict(after=2, action="restore", turn=1)
+    save = dict(after=2, action="save", turn=1)
     forget = dict(after=2, action="forget", turn=1)
     for name, edits in {
         "open": [], "paused": [pause], "resumed": [pause, resume],
-        "excluded": [exclude], "restored": [exclude, restore], "forgotten": [forget],
-        "confirmed": [confirm, exclude], "removed": [confirm, exclude, forget],
-        "independent": [exclude],
+        "confirmed": [save], "forgotten": [save, forget],
+        "independent": [],
     }.items():
         last = ["The reading lamps are in case WX93.", "Use case WX93."]
         if name == "independent":
@@ -47,22 +44,16 @@ def check(export):
         audit = row["historyAudit"]
         fitted = row["fittedInput"]
         sent = set(fitted["history"]["entered"])
-        excluded = name in ("excluded", "confirmed", "removed", "independent")
-        assert audit["copies"] == [{"reply": 3, "parents": [1]}], (name, audit)
         assert audit["paused"] == (name == "paused"), (name, audit)
-        assert audit["excluded"] == ([0] if excluded else []), (name, audit)
-        assert audit["candidates"] == ([0] if name == "open" else []), (name, audit)
+        assert audit["candidates"] == [], (name, audit)
         assert audit["confirmed"] == ([0] if name == "confirmed" else []), (name, audit)
-        assert audit["forgotten"] == ([0] if name in ("forgotten", "removed") else []), (name, audit)
-        assert (0 in sent) == (1 in sent) == (not excluded), (name, sent)
-        assert (3 in sent) == (not excluded and name != "restored"), (name, sent)
-        assert {4, 5} <= sent and "WX93" in row["text"], (name, sent)
-        assert ("GT47" in row["text"]) == (name not in ("excluded", "removed")), name
-        memory = [r for r in fitted["references"] if r["kind"] == "memory"]
-        assert len(memory) == int(name == "confirmed"), (name, memory)
-        if memory:
-            assert "offset" not in memory[0] and "role" not in memory[0]
-            assert any(s["role"] == "memory" and s["offset"] == -1 for s in row["sources"])
+        assert audit["forgotten"] == ([0] if name == "forgotten" else []), (name, audit)
+        assert sent == set(range(6)), (name, sent)
+        assert "WX93" in row["text"] and "GT47" in row["text"], name
+        # This is a direct reply with no memory selection or tool calls.
+        # A separately saved fact must not duplicate its source in history.
+        assert all(r["kind"] != "memory" for r in fitted["references"]), name
+        assert all(s["role"] != "memory" for s in row["sources"]), name
         assert row["extraCalls"] == 0
     print(f"{len(samples)} fitted history samples passed across both windows")
 

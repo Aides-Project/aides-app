@@ -511,9 +511,6 @@ private enum HistoryProbe {
                 headers: headers, collectedBody: ByteBuffer(bytes: body), on: app.eventLoopGroup.next())
             let response = try await app.responder.current.respond(to: request).get()
             try #require(response.status == .ok)
-            if path.contains("/context-document?") {
-                try #require(response.headers.first(name: .cacheControl) == "no-store")
-            }
             return try #require(response.body.data)
         }
 
@@ -526,42 +523,42 @@ private enum HistoryProbe {
             return thread.messages.first { $0.id == task && $0.role == .assistant && $0.privateReplyExpiry == nil }
         }
 
-        /// Both devices independently follow host-issued selectors. Neither
-        /// may reuse the other's revision. The client never sends message text.
+        /// Reconstruct each dispatched frame in the test process under the
+        /// respective live pairing. The public viewer reads only current state.
         func document(_ task: UUID, calls: [UUID], chat: Chat, origin: UUID, workspace: UUID, model: UUID,
                       client: PairingResult, audit: Audit) async throws -> [PageSet] {
-            let path = "threads/\(chat.id)/context-document?task=\(task)"
-            func get(_ suffix: String) async throws -> ChatContextDocument {
-                let data = try await send(.GET, path + suffix, client: client)
-                let page = try AppJSON.decoder().decode(ChatContextDocument.self, from: data)
-                try #require(page.format == ChatContextDocument.version && page.workspaceID == workspace)
+            func get(_ query: FrameInspectionQuery) async throws -> InspectedContextFrame {
+                let page = try await service.inspectFrame(in: chat.id, client: client, query: query)
+                try #require(page.format == InspectedContextFrame.version && page.workspaceID == workspace)
                 try #require(page.taskID == task && page.chatID == chat.id && page.originID == origin && page.modelID == model)
                 return page
             }
             guard let latest = calls.last else { return [] }
-            let current = try await get("")
+            let current = try await get(.init(task: task))
             try #require(current.callID == latest && current.page == 0 && current.originals == nil)
             var documents = [PageSet]()
             for (index, id) in calls.enumerated() {
-                let first = try await get("&call=\(id)")
+                let first = try await get(.init(task: task, call: id))
                 try #require(first.callID == id && first.ordinal == index + 1 && first.page == 0 && first.originals == nil)
                 try #require(first.earlier == (index > 0 ? calls[index - 1] : nil))
                 try #require(first.later == (index + 1 < calls.count ? calls[index + 1] : nil))
                 if id == latest { try #require(first == current) }
-                let suffix = "&call=\(id)&revision=\(first.revision)"
                 let bodies = audit.context[id].map {
                     $0.history.map(\.text) + $0.blocks.map(\.text) + [$0.currentMessage.text]
                 } ?? []
                 let frame = audit.frames.first { $0.id == id }
                 func rows(_ originals: Int?) async throws -> ([Section], Int) {
-                    let query = suffix + (originals.map { "&originals=\($0)" } ?? "")
+                    var query = FrameInspectionQuery(task: task, call: id, revision: first.revision, originals: originals)
                     var page = first
-                    if originals != nil { page = try await get(query + "&page=0") }
+                    if originals != nil { page = try await get(query) }
                     let count = page.pageCount
                     try #require(count > 0)
-                    var result = [(ChatContextDocument.Section, String?)]()
+                    var result = [(InspectedContextFrame.Section, String?)]()
                     for i in 0..<count {
-                        if i > 0 { page = try await get(query + "&page=\(i)") }
+                        if i > 0 {
+                            query.page = i
+                            page = try await get(query)
+                        }
                         try #require(page.callID == id && page.revision == first.revision && page.pageCount == count)
                         try #require(page.page == i && page.originals == originals && page.ordinal == first.ordinal)
                         for part in page.sections {

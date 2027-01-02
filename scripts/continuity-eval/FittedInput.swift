@@ -52,8 +52,7 @@ private struct FittedInput: Encodable {
             let required: Bool
         }
         let queryBytes: Int
-        let deviceAction, attachment, restrictedReply, echo: [Int]
-        let derived, blockedHistory: [Int]
+        let deviceAction, attachment, restrictedReply: [Int]
         let rank: [Rank]
         let priority, lowerPriority, priorityReferences: [Int]?
 
@@ -65,10 +64,6 @@ private struct FittedInput: Encodable {
             deviceAction = offsets(pins.filter { $0.deviceTurn?.action != nil }.map(\.origin))
             attachment = offsets(pins.filter { $0.basis?.attachmentDigest != nil }.map(\.origin))
             restrictedReply = offsets(pins.filter { state.context.traces[$0.taskID]?.restricted == true }.map(\.taskID))
-            echo = offsets(pins.filter { $0.echoOrigins != nil }.map(\.taskID))
-            let history = turn.history
-            derived = offsets(history.localPairs.compactMap { $1.derived ? $0 : nil })
-            blockedHistory = offsets(Array(history.restrictedIDs))
             queryBytes = plan.input.currentMessage.text.utf8.count
             rank = turn.items.compactMap { item in
                 guard item.kind == .history, let offset = index[item.source.id] else { return nil }

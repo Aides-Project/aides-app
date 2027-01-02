@@ -43,7 +43,7 @@ struct OfflineContinuityExport {
 
     #if __FITTED_HISTORY__
     struct Edit: Decodable, Sendable {
-        enum Action: String, Decodable, Sendable { case pause, resume, exclude, restore, confirm, forget }
+        enum Action: String, Decodable, Sendable { case pause, resume, save, confirm, forget }
         let action: Action
         let after: Int
         let turn: Int?
@@ -59,10 +59,11 @@ struct OfflineContinuityExport {
                 let users = thread.messages.filter { $0.role == .user }
                 try #require(number > 0 && number <= users.count && users.count == after)
                 let origin = users[number - 1].id
-                if action == .exclude || action == .restore {
-                    change = .exclude(origin, action == .exclude)
+                let matches = settings.notes.filter { $0.source == origin }
+                if action == .save {
+                    try #require(matches.isEmpty)
+                    change = .save(ContextNote(scope: .chat(chat), value: users[number - 1].text, source: origin))
                 } else {
-                    let matches = settings.notes.filter { $0.source == origin }
                     try #require(matches.count == 1)
                     var item = matches[0]
                     if action == .confirm {
@@ -81,26 +82,17 @@ struct OfflineContinuityExport {
     // Durable provenance and controls immediately before the final reply.
     // No source text, workspace UUIDs or evaluator answers are added here.
     private struct HistoryAudit: Encodable {
-        struct Copy: Encodable { let reply: Int; let parents: [Int] }
-        let copies: [Copy]
         let paused: Bool
-        let excluded, forgotten, candidates, confirmed: [Int]
+        let forgotten, candidates, confirmed: [Int]
 
-        init(state: ServerState, chat: UUID, messages: [Message]) throws {
+        init(state: ServerState, chat: UUID, messages: [Message]) {
             let settings = state.memorySettings
             let offsets = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($1.id, $0) })
             func positions(_ ids: [UUID]) -> [Int] { ids.compactMap { offsets[$0] }.sorted() }
             paused = settings.disabled.contains(.chat(chat))
-            excluded = positions(Array(settings.excluded ?? []))
             forgotten = positions(Array(state.context.forgotten.keys))
             candidates = positions(settings.notes.compactMap { $0.status == .candidate ? $0.source : nil })
             confirmed = positions(settings.notes.compactMap { $0.status == .confirmed ? $0.source : nil })
-            copies = try messages.enumerated().compactMap { index, item in
-                guard item.role == .assistant, let parents = state.context.requests[item.id]?.echoOrigins else { return nil }
-                let locations = positions(parents)
-                try #require(locations.count == parents.count)
-                return Copy(reply: index, parents: locations)
-            }
         }
     }
     #endif
@@ -243,7 +235,7 @@ struct OfflineContinuityExport {
                         }
                     }
                     #if __FITTED_HISTORY__
-                    let audit = try HistoryAudit(state: state, chat: f.chat.id, messages: messages)
+                    let audit = HistoryAudit(state: state, chat: f.chat.id, messages: messages)
                     for index in samples.indices.suffix(2) { samples[index].historyAudit = audit }
                     #endif
                     #endif

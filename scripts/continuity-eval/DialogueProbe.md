@@ -34,7 +34,7 @@ printf '%s' '{"action":"read","start":1,"count":2}' > "$D/proposal.txt"
 python3 -B scripts/continuity-eval/dialogue_probe.py respond --out "$D/trial" --step 0 --request-sha256 "$REQUEST_HASH" --text-file "$D/proposal.txt" --input-tokens 0 --output-tokens 0
 ```
 
-A plain-text answer completes the task. A leading brace is reserved for a strict command. A response for a different body, an attempted cross-chat argument, or an out-of-bounds read is invalid. `result.json` distinguishes `complete` from a refusal at admission, scope validation, fit, dispatch, recheck, proposal, or commit. A successful test process means the trial was recorded. Verify stage, frames, raw bytes, receipts and answer separately. Set `lookup:false` to test missing permission. Use `revoke:"grant"`, `"forget"` or `"exclude"` to change the host state after frame zero.
+A plain-text answer completes the task. A leading brace is reserved for a strict command. A response for a different body, an attempted cross-chat argument, or an out-of-bounds read is invalid. `result.json` distinguishes `complete` from a refusal at admission, scope validation, fit, dispatch, recheck, proposal, or commit. A successful test process means the trial was recorded. Verify stage, frames, raw bytes, receipts and answer separately. Set `lookup:false` to test missing permission. The optional revoke value can be grant, forget or withdraw. These simulate loss of the current grant, forgetting a saved note, or pausing the chat source after the first frame.
 
 ## Interpretation
 

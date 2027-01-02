@@ -372,10 +372,10 @@ extension AstraContextProbe {
             recorded: state.context.calls[frame.id]?.documentFrame != nil)
         do {
             try client.session.validate(in: state)
-            let query = try ContextDocumentQuery("task=\(pin.taskID)&call=\(frame.id)")
+            let query = FrameInspectionQuery(task: pin.taskID, call: frame.id)
             let projection = try state.contextPage(chatID: pin.scope.chatID, device: client.id, query: query)
             let wire = try AppJSON.encoder().encode(projection)
-            let page = try AppJSON.decoder().decode(ChatContextDocument.self, from: wire)
+            let page = try AppJSON.decoder().decode(InspectedContextFrame.self, from: wire)
             guard page.callID == frame.id, page.taskID == pin.taskID, page.modelID == pin.modelID,
                   page.chatID == pin.scope.chatID, page.originID == pin.origin, page.pageCount == 1,
                   page.workspaceID == pin.scope.workspaceID else { return check }

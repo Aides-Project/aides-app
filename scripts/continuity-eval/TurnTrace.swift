@@ -69,11 +69,6 @@ private struct TurnTrace: Encodable {
         let plan = policy.plan
         if plan.trace.restricted {
             reasons.append("restrictedTrace")
-            if plan.trace.localHistory != nil { reasons.append("localHistory") }
-            if plan.trace.localReplayRevision != nil { reasons.append("localReplay") }
-            if plan.trace.localMemory != nil { reasons.append("localMemory") }
-            let active = Set(plan.input.history.compactMap(\.sourceMessageID))
-            if !active.isDisjoint(with: history.restrictedIDs) { reasons.append("inherited") }
             for name in Set(plan.trace.sources.map { $0.kind.rawValue }).sorted() { reasons.append("source." + name) }
         }
         if !plan.input.attachments.isEmpty { reasons.append("attachment") }
@@ -100,18 +95,12 @@ private struct TurnTrace: Encodable {
             mark("lostInitialReference", citations.subtracting(first.references.values))
         }
         mark("notIndexed", flags.indices.filter { !indexed.contains($0) })
-        mark("restrictedPair", s.blockedHistory)
         mark("restrictedReply", s.restrictedReply)
         mark("attachment", s.attachment)
         mark("deviceAction", s.deviceAction)
-        mark("echo", s.echo)
-        mark("derived", s.derived)
         mark("recent", start.recent.compactMap { offsets[$0] })
         mark("earlier", start.earlier.compactMap { offsets[$0] })
         mark("prepared", start.prepared.compactMap { offsets[$0] })
-        if let count = history.recentSinceGap {
-            mark("beforeRecentGap", start.prepared.dropLast(count).compactMap { offsets[$0] })
-        }
         mark("ranked", s.rank.map(\.offset))
         mark("required", s.rank.filter(\.required).map(\.offset))
         mark("decisionGroup", policy.plan.dependencies.decisionGroup.compactMap { offsets[$0] })
@@ -130,7 +119,6 @@ private struct TurnTrace: Encodable {
             let user = start.transcript[i], reply = start.transcript[i + 1]
             try #require(user.role == .user && reply.role == .assistant)
             try #require(state.context.requests[reply.id]?.origin == user.id)
-            if !state.includesOriginal(user.id, through: pin.cutoff) { flags[i].append("excluded") }
             let priority: String
             if !first.messages.contains(i) && !first.messages.contains(i + 1) { priority = "absent" }
             else if let high = s.priority, let low = s.lowerPriority, first.messages.contains(i) {

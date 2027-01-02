@@ -35,7 +35,7 @@ AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aid
 
 ## 区分预检与本次实际指令
 
-测试在 DEBUG 下给这一个模拟网关装入只读观察器。它在发出前完成权限复验后接收正文结构，不接触令牌、请求头或回答。普通自动历史仍限最近六对合格的云端问答。eligible 只表示通过初筛，recent、prepared、fitted、sent 依次给出各步位置。earlier 记录自动可补的更早消息，lookupAuthorized 和 lookupNeeded 记录本轮查找授权与规划决定。omittedUserPositions、unresolvedOmission 及 sinceGap 单列局部排除、无法定位和历史中断。
+测试在 DEBUG 下给这一个模拟网关装入只读观察器。它在发出前完成权限复验后接收正文结构，不接触令牌、请求头或回答。本组模拟订阅请求的近期区先取最近六对。`eligible` 是聊天可见正文的位置索引。`recent`、`prepared`、`fitted`、`sent` 分别给出近期、准备、拟合和实收位置。`earlier` 记录更早的消息，`lookupAuthorized` 和 `lookupNeeded` 记录本轮查找授权与规划决定。`messageOnly` 和 `excludedHistory` 表示本次请求的范围，`gap` 记录前文中断。
 
 - executionWireMatches 要求接收端实际消息的每一个角色、每段历史、参考资料顺序、当前问题及指令均与本次执行计划逐字节匹配。contentCount、questionBytesMatch、orderedReferenceBytesMatch 分别核对内容块、原问题和参考资料。
 - rawInstructionsMatch 单列另一次预检与本次收到的原指令是否一样。两次都由主机签发单一展示头时，另报 singleIssuedHeaderEach、distinctIssuedNonces 和 instructionsMatchExceptIssuedNonce。仅在各自头与各自计划签发的标识完全一致时，才把两份预检和执行指令里的该段标识等长替换后比较。此对照不放宽本次执行与接收器的原文一致性。用户消息或引用里的类似字样不会作为主机头。可选输入报告对该标识作等长占位。
@@ -45,16 +45,6 @@ AIDES_ENABLE_MLX=0 GIT_ALLOW_PROTOCOL=file /Users/yijiang/Desktop/aides/with-aid
 
 用同一份自拟合成输入分别运行两次，使用不同输出文件。第一遍不加开关，第二遍增加 `--allow-lookups`，模拟这一次明确允许额外查找。不能同时使用 `--review-position`。测试主机仅有当前对话，发送端仅为进程内模拟接收器。出现额外规划调用、未完成或最终请求对不上执行计划均会报错。
 
-在没有其他选择的受支持请求中，主机最多用四对仍有权重放的较早问答替换近期背景，合计最多六对。范围限当前对话、同一模型和接收方。遇到不明确的对象、局部排除或无法复核的许可时放弃补选。查看 `earlierGroup` 中的成组位置，再对照 `sent` 中真正发送的位置。模拟暂停自动记忆、重新启用后的新版本、排除原问答、撤回回复和旧授权失效后，`rechecks` 五项应全部为真，表示原计划已不可用。此处没有真实订阅调用，无法据此判断模型能否答对。
+比较 `earlier` 与 `recent`、`prepared`、`fitted`、`sent`，并核 `executionWireMatches`。允许查找不表示模型已经查找。原文由聊天内仍可见的问答与生效更正决定。旧调用凭据、旧的受限标记、单独保存或忘记记忆都不会剔除同聊中仍可见的原问答。
 
-## 排查早期依据没有进入第一版计划
-
-DEBUG 版的批处理在主机准备这一次新问题时记录 `recallStatus`、`recallStages` 和 `recallPositions`。三者仅包含固定类别和从零开始的消息位置。观察器不修改选择，不记录名称、问题、正文或授权信息。请勿把任何一个字段单独视为已经发送。
-
-| 检查位置 | 读法 |
-|---|---|
-| 能否补选 | `withinTail` 没有更多可选整轮，`consentOff` 未开启查找，`requestScope` 请求不适用，`selectionConflict` 与现有选择冲突，`noGrant` 无该聊天的可查依据。未进入时另记 `turnOmission`、`excludedHistory` 或 `outsidePreparation`。 |
-| 这次问题 | `questionSize`、`sensitive`、`negativeScope`、`notFollowUp`、`multipleIDs`、`weakSubject` 依次指长度、内容边界、排除、追问依据不足、多编号或主题不充分。 |
-| 检查过哪些原话 | 在 `recallPositions` 对照 `inspected`、`directHit`、`quotedHit`、`anchors` 和 `linked`。从近到远遇到 `discontinuity`、`topicBoundary`、`textBudget` 或 `pairBudget` 即停。缺口位置只表示预期的前一轮所在位置。 |
-| 能否认定同一主题 | `noHit` 无直接命中，`singleNameHit` 只有一轮，`sharedName` 没有连续主题，`tiedNames` 有多个同强度解释，`uniqueExactHit` 最长短语仅见一次。另列不同编号、近邻有其他编号、命中过多或成组超限。 |
-| 是否送达 | `tailOnly` 只在近期，`unreplayable` 原轮未通过复核，`selected` 仅表示主机已选。继续核 `earlierGroup`、`beforeFit`、`fitted`、`sent` 和 `executionWireMatches`，区分选中、装配、裁剪和模拟接收。 |
+有实际投递历史且启用复核时，`rechecks` 每项为真表示对应断言通过。移除当前调用设备或所用原问应让先前计划失效。改变跨聊天自动记忆的暂停状态或版本、改动历史调用的标记或凭据，不应让本聊天原问答消失。另看 `changedOnRestore`、`invalidAfterSave` 与 `validAfterForget` 对应的实际位置。此处只验证模拟传输，不调用真实订阅。

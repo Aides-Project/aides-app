@@ -97,7 +97,7 @@ def validate_edits(row, fitted_history):
         if action in ("pause", "resume") and set(edit) == {"after", "action"}:
             continue
         target = edit.get("turn")
-        if (action not in ("exclude", "restore", "confirm", "forget") or
+        if (action not in ("save", "confirm", "forget") or
                 set(edit) != {"after", "action", "turn"} or type(target) is not int or not 1 <= target <= after):
             raise SystemExit("Expected a supported edit and a one-based completed turn number.")
 

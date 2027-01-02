@@ -638,17 +638,17 @@ private struct ListTrial: Sendable {
             records = try end.contextDocumentCalls(for: pin.taskID, device: device)
             try #require(records == calls)
             for call in records {
-                let path = "task=\(pin.taskID)&call=\(call)"
-                var page = try end.contextPage(chatID: chatID, device: device, query: ContextDocumentQuery(path))
+                let query = FrameInspectionQuery(task: pin.taskID, call: call)
+                var page = try end.contextPage(chatID: chatID, device: device, query: query)
                 let revision = page.revision
                 let count = page.pageCount
                 for n in 0..<count {
                     if n > 0 {
-                        let query = try ContextDocumentQuery(path + "&revision=\(revision)&page=\(n)")
+                        let query = FrameInspectionQuery(task: pin.taskID, call: call, revision: revision, page: n)
                         page = try end.contextPage(chatID: chatID, device: device, query: query)
                     }
                     let data = try AppJSON.encoder().encode(page)
-                    let result = try AppJSON.decoder().decode(ChatContextDocument.self, from: data)
+                    let result = try AppJSON.decoder().decode(InspectedContextFrame.self, from: data)
                     try #require(result.callID == call && result.revision == revision && result.page == n)
                     try #require(result.originID == pin.origin && result.modelID == pin.modelID)
                     clean = clean && allowed(String(decoding: data, as: UTF8.self))

@@ -1,4 +1,9 @@
-"""Opt-in paired memory lifecycle against a debug server in an empty temporary home."""
+"""Paired memory lifecycle against a debug server in an empty temporary home.
+
+The default exercises the current manual save path. --legacy-suggestions
+also runs the historical natural-language candidate and selection scenarios
+for builds that create those suggestions.
+"""
 import os
 from pathlib import Path
 import runpy
@@ -14,7 +19,7 @@ def uid():
     return str(uuid.uuid4()).upper()
 
 
-def run(server):
+def run(server, legacy=False):
     anon = server.start()
     a, b = [Client(server.port, anon.post("/pair", {"code": server.invite(), "name": "Fixture "+s})["token"])
             for s in ["A", "B"]]
@@ -33,7 +38,7 @@ def run(server):
             action: {"_"+str(i): arg for i, arg in enumerate(args)}}}, status=status)
 
     def ask(client, text):
-        key = client.post("/chats/"+chat+"/messages", {"text":text, "modelID":model})["tasks"][-1]["id"]
+        key = client.submit("/chats/"+chat+"/messages", {"text":text, "modelID":model})["tasks"][-1]["id"]
         fixtures["wait_for_task"](client, key, "completed")
         messages = fixtures["find"](client.state()["threads"], id=chat)["messages"]
         return messages[-2]["id"], key, client.request("GET", "/context/trace/"+key)
@@ -61,26 +66,71 @@ def run(server):
     require(not any(s["kind"]=="instruction" for s in ask(a,"下一封。")[2]["sources"]), "Stale requirement")
     print("PASS two peers, revision conflict, source invalidation, relaunch, correction and withdrawal")
 
-    text = "请记住，" + "装订材料。"*88 + "例外 K45"
+    text = "请记住，" + "装订材料。" * 88 + "例外 K45"
     origin, key, _ = ask(a, text)
-    proposed = fixtures["find"](snapshot(b)["notes"],id=key)
-    require(proposed["status"]=="candidate" and proposed["value"]==text, "Truncated suggestion")
-    confirmed = dict(proposed,status="confirmed",value="书脊例外 K45")
-    edit(b,"save",confirmed)
-    edit(a,"forget",key)
+    if legacy:
+        proposed = fixtures["find"](snapshot(b)["notes"], id=key)
+        require(proposed and proposed["status"] == "candidate" and proposed["value"] == text,
+                "Legacy host did not offer the full suggestion")
+        edit(b, "save", dict(proposed, status="confirmed", value="书脊例外 K45"))
+    else:
+        key = uid()
+        edit(b, "save", dict(note, id=key, type="fact", source=origin, value=text))
+    server.stop()
+    server.start()
+    confirmed = fixtures["find"](snapshot(a)["notes"], id=key)
+    require(confirmed and confirmed["source"] == origin and not confirmed["eligible"] and
+            confirmed["value"] == ("书脊例外 K45" if legacy else text), "Saved note changed after restart")
+    edit(a, "forget", key)
     plain, _, _ = ask(b, "Blue token Q73.")
-    edit(b,"exclude",plain,True)
+    before = snapshot(a)
+    edit(b, "exclude", plain, True, status=400)
+    require(snapshot(a) == before, "Retired edit changed memory state")
     server.stop()
     server.start()
     current = snapshot(a)
-    require(plain in current["excluded"] and not current["notes"], "Lost exclusion or restored a memory")
-    require(ask(a, "继续。")[2]["omissions"], "Missing context gap")
-    messages = fixtures["find"](b.state()["threads"],id=chat)["messages"]
-    require(fixtures["find"](messages,id=origin)["text"] == text, "Original was changed")
-    require(fixtures["find"](messages,id=plain)["text"] == "Blue token Q73.", "Original was removed")
-    edit(a,"exclude",plain,False)
-    require(plain not in snapshot(b).get("excluded",[]), "Exclusion did not clear")
-    print("PASS full suggestion, confirmation, forget, exclusion, restart, retained chat and explicit restoration")
+    require("excluded" not in current and not current["notes"], "Retired field or forgotten note returned")
+    messages = fixtures["find"](b.state()["threads"], id=chat)["messages"]
+    require(fixtures["find"](messages, id=origin)["text"] == text, "Original was changed")
+    require(fixtures["find"](messages, id=plain)["text"] == "Blue token Q73.", "Original was removed")
+    edit(a, "exclude", plain, False, status=400)
+    require(snapshot(b) == current, "Retired edit changed memory state")
+    for client in (a, b):
+        doc = client.request("GET", f"/threads/{chat}/current-context?model={model}")
+        require(doc["pageCount"] == 1 and doc["chatID"] == chat and doc["modelID"] == model, "Wrong binding")
+        body = [row["text"] for row in doc["sections"] if row.get("role") == "user"]
+        require(text in body and "Blue token Q73." in body, "Saved conversation changed")
+    print("PASS save, forget, rejected legacy edits and paired chat context after restart")
+
+    chat = uid()
+    a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
+    board = "请记住，纸板编号是 QY73。"
+    origin, key, trace = ask(a, board)
+    if legacy:
+        entry = fixtures["find"](snapshot(b)["notes"], id=key)
+        require(entry is not None, "Missing direct candidate after " + str(trace["calls"]) + " calls")
+        edit(b,"save",dict(entry,status="confirmed"))
+    else:
+        key = uid()
+        edit(b, "save", dict(note, id=key, type="fact", source=origin, value=board))
+    server.stop()
+    server.start()
+    workspace = a.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
+    page = a.post("/context/search",{"workspace":workspace,"draft":{"id":chat,"project":project},"kind":"memory",
+                                      "query":"QY73","limit":10})
+    selected = next(x["source"] for x in page["hits"] if x["source"]["id"]==key)
+    selection = {"revision":snapshot(b)["revision"], "workspaceSources":[selected],
+                 "modelID":model,"documents":[],"approved":[],"lookup":False}
+    accepted = b.submit("/chats/"+chat+"/messages",{"text":"Use this saved fact QY73.", "modelID":model,"selection":selection})
+    task = accepted["tasks"][-1]["id"]
+    fixtures["wait_for_task"](a,task,"completed")
+    uses = [x["kind"] for x in b.request("GET","/context/trace/"+task)["sources"] if x["location"]["id"]==key]
+    print("Manual fact appeared as",uses,flush=True)
+    require("excluded" not in snapshot(b), "Retired field returned")
+    require(uses == ["reference"],"A manual reference must not duplicate a memory")
+    edit(b, "forget", key)
+    if not legacy:
+        return
 
     # Keep the first failure from hiding an independent test of the other path.
     paper = dict(note,id=uid(),type="fact",topic="纸张代号",value="本项目的纸张代号是 HY14。")
@@ -124,7 +174,7 @@ def run(server):
     chat = uid()
     a.post("/chats", {"id":chat,"title":"Document","role":"task","projectID":project})
     def document(query):
-        data = a.post("/chats/"+chat+"/attachment-messages", {"text":query,"modelID":model,
+        data = a.submit("/chats/"+chat+"/attachment-messages", {"text":query,"modelID":model,
             "attachments":[{"id":uid(),"kind":"file","name":"page.txt","text":"Invoice WD19."}]})
         task = data["tasks"][-1]["id"]
         fixtures["wait_for_task"](a,task,"completed")
@@ -146,27 +196,6 @@ def run(server):
     print("Material exclusions",exclusions,flush=True)
 
     chat = uid()
-    a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
-    origin, key, trace = ask(a,"请记住，纸板编号是 QY73。")
-    entry = fixtures["find"](snapshot(b)["notes"], id=key)
-    require(entry is not None, "Missing direct candidate after " + str(trace["calls"]) + " calls")
-    edit(b,"save",dict(entry,status="confirmed"))
-    edit(b,"exclude",origin,True)
-    server.stop()
-    server.start()
-    workspace = a.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
-    page = a.post("/context/search",{"workspace":workspace,"draft":{"id":chat,"project":project},"kind":"memory",
-                                      "query":"QY73","limit":10})
-    selected = next(x["source"] for x in page["hits"] if x["source"]["id"]==key)
-    selection = {"revision":snapshot(b)["revision"], "workspaceSources":[selected],
-                 "modelID":model,"documents":[],"approved":[],"lookup":False}
-    accepted = b.post("/chats/"+chat+"/messages",{"text":"Use this saved fact QY73.", "modelID":model,"selection":selection})
-    task = accepted["tasks"][-1]["id"]
-    fixtures["wait_for_task"](a,task,"completed")
-    uses = [x["kind"] for x in b.request("GET","/context/trace/"+task)["sources"] if x["location"]["id"]==key]
-    print("Manual fact appeared as",uses,flush=True)
-    require(origin in snapshot(b)["excluded"],"Manual selection restored an exchange")
-    chat = uid()
     a.post("/chats", {"id":chat,"title":"New reminder","role":"task","projectID":project})
     _, english, _ = ask(a,"Remember this project currently uses proofing board V47.")
     require(fixtures["find"](snapshot(b)["notes"], id=english) is not None,"English reminder performed an empty lookup")
@@ -175,8 +204,7 @@ def run(server):
     require(all(r==[code["id"]] for r in (initial,same,other,short)),"Lost or crowded out a current fact")
     require(not auto and direct == [extra["id"]],"Document expanded the user's scope or explicit request lost")
     require(not any(exclusions),"Memory used despite a veto or quotation")
-    require(uses == ["reference"],"A manual reference must not duplicate a memory")
-    print("PASS independent selected fact after exclusion and immediate direct question after correction")
+    print("PASS selected fact after restart and immediate direct question after correction")
 
     # Saving through the message menu creates a new fact. It must also close
     # the pending automatic decision for that exact source, across devices.
@@ -314,6 +342,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="aides-memory-") as root:
         server = Server(Path(sys.argv[1]).resolve(), Path(root))
         try:
-            run(server)
+            run(server, legacy="--legacy-suggestions" in sys.argv[2:])
         finally:
             server.stop()
