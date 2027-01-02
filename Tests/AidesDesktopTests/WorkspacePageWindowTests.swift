@@ -14,6 +14,27 @@ struct WorkspacePageWindowTests {
         override var isKeyWindow: Bool { true }
     }
 
+    @Test func snapshotOnlyConnectionShowsSavedAideButCannotBeginSetup() async throws {
+        let snapshot = Workspace(preview: true)
+        snapshot.state.supportsAide = true
+        snapshot.state.chats = []
+        #expect(snapshot.isConnected && snapshot.currentWorkspaceID == nil)
+        #expect(!snapshot.offersAide)
+        let peer = try FollowWindowPeer()
+        defer { peer.close() }
+        peer.state.supportsAide = true
+        peer.publish()
+        #expect(peer.workspace.offersAide && peer.workspace.currentWorkspaceID != nil)
+        let route = try #require(ChatModelRoute(peer.model, in: peer.state))
+        let setup = AideSetup(workspaceID: peer.cursor.workspaceID, expectedRoute: route, name: "Atlas", language: "fr")
+        await #expect(throws: CancellationError.self) { try await snapshot.createAide(setup) }
+        #expect(snapshot.state.chats.isEmpty)
+        snapshot.state.chats = [.aide(name: "Atlas", modelID: peer.model.id, greeting: "Hello")]
+        #expect(snapshot.offersAide)
+        snapshot.state.supportsAide = false
+        #expect(snapshot.offersAide)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_PAGE_TEMPLATE"] == "1"))
     func workspacePagesUseTheChatHeader() async throws {
         let env = ProcessInfo.processInfo.environment
@@ -36,13 +57,28 @@ struct WorkspacePageWindowTests {
         if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
             app.finishLaunching()
         }
-        for (tag, width) in [("en", 1320), ("zh-Hans", 900), ("ar", 750)] {
+        for (tag, width) in [("en", 1320), ("zh-Hans", 900), ("ar", 750), ("zh-Hant", 830), ("fr", 760), ("es", 790), ("ja", 815)] {
             let language = try #require(AppLanguage(rawValue: tag))
             DesktopLocalization.shared.language = language
             preferences.set(tag == "ar" ? "dark" : "light", forKey: "aides.appearance")
             preferences.set(width == 750 ? 20 : 13, forKey: DesktopTypography.uiKey)
             preferences.set(width == 750 ? 20 : 16, forKey: DesktopTypography.contentKey)
-            for route in Route.allCases where tag == "en" || route == .calendar || route == .thread || route == .draft {
+            if tag == "en" {
+                try await inspect(.draft, width: 820, language: language, preferences: preferences,
+                                  folder: folder, short: true)
+                preferences.set(20, forKey: DesktopTypography.uiKey)
+                preferences.set(20, forKey: DesktopTypography.contentKey)
+                for route in [Route.draft, .aide] {
+                    try await inspect(route, width: 820, language: language, preferences: preferences,
+                                      folder: folder, connection: .snapshot)
+                }
+                preferences.set(13, forKey: DesktopTypography.uiKey)
+                preferences.set(16, forKey: DesktopTypography.contentKey)
+                try await inspect(.draft, width: 1040, language: language, preferences: preferences,
+                                  folder: folder, connection: .downgrade)
+            }
+            for route in Route.allCases where tag == "en" || route == .draft ||
+                (["zh-Hans", "ar"].contains(tag) && [.calendar, .thread, .areaDraft, .projectDraft, .aide].contains(route)) {
                 try await inspect(route, width: CGFloat(width), language: language,
                                   preferences: preferences, folder: folder)
             }
@@ -50,11 +86,14 @@ struct WorkspacePageWindowTests {
     }
 
     private enum Route: String, CaseIterable {
-        case draft, empty, thread, archived, calendar, offline, missing
+        case draft, areaDraft, projectDraft, empty, thread, archived, calendar, offline, missing, aide
     }
 
+    private enum Connection: String { case ordinary, snapshot, downgrade }
+
     private func inspect(_ route: Route, width: CGFloat, language: AppLanguage,
-                         preferences: UserDefaults, folder: URL) async throws {
+                         preferences: UserDefaults, folder: URL, short: Bool = false,
+                         connection: Connection = .ordinary) async throws {
         let peer = try FollowWindowPeer()
         defer { peer.close() }
         let title = ["ar": "التقويم", "zh-Hans": "日历"][language.rawValue] ?? "Calendar"
@@ -70,6 +109,12 @@ struct WorkspacePageWindowTests {
                 chat.messages.append(Message("Notes \(index) · Wednesday and Friday, 09:00–10:30.", role: .assistant))
             }
         }
+        if route == .aide {
+            chat = .aide(name: "Atlas", modelID: peer.model.id, greeting: "Hello, **Atlas** [[1]]!")
+            peer.state.supportsAide = true
+        }
+        let project = Project(name: "Sketch", directory: nil, areaID: area.id)
+        peer.state.projects = route == .projectDraft ? [project] : []
         peer.state.areas = [area]
         peer.state.chats = [chat]
         peer.state.tasks = []
@@ -80,7 +125,9 @@ struct WorkspacePageWindowTests {
         defer { session.invalidate() }
         let page: WorkspacePage = switch route {
         case .draft: .compose(.home)
-        case .thread, .empty, .archived: .chat(chat.id)
+        case .areaDraft: .compose(.init(location: .area(area.id), projectID: nil))
+        case .projectDraft: .compose(.init(location: .area(area.id), projectID: project.id))
+        case .aide, .thread, .empty, .archived: .chat(chat.id)
         case .calendar, .offline: .component("one")
         case .missing: .chat(UUID())
         }
@@ -106,19 +153,37 @@ struct WorkspacePageWindowTests {
                 throw ServerError.invalidResponse
             }
         }
-        let shell = WorkspaceView(canvasWorkspace: peer.workspace, updates: DesktopUpdates(),
-                                 location: route == .draft ? .home : .area(area.id),
-                                 page: page, settings: nil, search: false, previewSession: session)
+        // Reopen an old setup route without a sync cursor, or remove the
+        // capability while the model picker is mounted at the same revision.
+        let workspace = connection == .snapshot ? Workspace(preview: true) : peer.workspace
+        if connection != .ordinary {
+            workspace.state = peer.state
+            workspace.state.supportsAide = true
+            try #require(ChatSession(workspace) != nil)
+            try #require((workspace.currentWorkspaceID == nil) == (connection == .snapshot))
+        }
+        let shell = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(),
+                                 location: [.draft, .aide].contains(route) ? .home : .area(area.id),
+                                 page: connection == .ordinary ? page : .homeAgent,
+                                 settings: nil, search: false, previewSession: connection == .snapshot ? nil : session)
         // Archived rooms are shown outside active navigation.
         let view = Group {
-            if route == .archived {
+            if short {
+                // The scene minimum is 522. Exercise a smaller composer allocation
+                // in isolation so the navigation rail cannot set its height.
+                ChatView(workspace: peer.workspace, chat: DraftChatLocation.home.makeChat(),
+                         draft: .constant(""), draftAttachments: .constant([]),
+                         composition: .init(selectModel: { _ in }, send: { _, _, _, _ in
+                             Issue.record("A layout check must not send a message")
+                         }))
+            } else if route == .archived {
                 ChatView(workspace: peer.workspace, chat: chat, draft: .constant(""),
                          draftAttachments: .constant([]), composition: nil)
             } else {
                 shell
             }
         }
-        let size = CGSize(width: width, height: 750)
+        let size = CGSize(width: width, height: short ? 270 : (connection == .snapshot ? 522 : 750))
         let host = NSHostingView(rootView: view.frame(width: width, height: size.height)
             .environment(\.appearsActive, true).desktopWindowStyle().defaultAppStorage(preferences))
         let panel = Panel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .nonactivatingPanel],
@@ -131,7 +196,8 @@ struct WorkspacePageWindowTests {
         defer { panel.close() }
 
 
-        let prefix = "\(language.rawValue)-\(route.rawValue)"
+        let prefix = "\(language.rawValue)-\(route.rawValue)" + (short ? "-short" : "")
+            + (connection == .ordinary ? "" : "-" + connection.rawValue)
         func nodes(in surface: NSView? = nil) -> [AnyObject] {
             let host = surface ?? host
             var windows: CFTypeRef?
@@ -156,6 +222,7 @@ struct WorkspacePageWindowTests {
             let rect = try #require(item.accessibilityFrame?())
             return host.convert(panel.convertFromScreen(rect), from: nil)
         }
+        var hasFirstMessage = false
         func check(_ name: String, folded: Bool = false) async throws {
             try await Task.sleep(for: .milliseconds(480))
             host.layoutSubtreeIfNeeded()
@@ -165,7 +232,7 @@ struct WorkspacePageWindowTests {
             try png.write(to: folder.appending(path: "\(prefix)-\(name).png"), options: .withoutOverwriting)
             let titleFrame = try frame("workspace-page-title")
             let list = ChatSidebarSize(windowWidth: width)
-            let offset: CGFloat = route == .archived ? 0 : (folded ? 52 : 53 + list.clampedWidth(list.minimum * ChatSidebarSize.defaultScale))
+            let offset: CGFloat = route == .archived || short ? 0 : (folded ? 52 : 53 + list.clampedWidth(list.minimum * ChatSidebarSize.defaultScale))
             let rtl = language.layoutDirection == .rightToLeft
             let edge = rtl ? width - titleFrame.maxX : titleFrame.minX
             let center: CGFloat = folded ? 64 : 25
@@ -174,15 +241,37 @@ struct WorkspacePageWindowTests {
             let heading = try single("workspace-page-title")
             let value: String? = heading.accessibilityValue?()
             let expected = switch route {
-            case .draft: L10n.text("New Chat")
+            case .draft, .areaDraft, .projectDraft: L10n.text("New Chat")
             case .calendar: client.destinations().first { $0.id == "one" }?.name ?? title
             case .missing: L10n.text("Dashboard")
             case .offline: L10n.text("Components")
             default: chat.title
             }
             #expect(value == expected || heading.accessibilityLabel?() == expected)
+            if !hasFirstMessage, [.draft, .areaDraft, .projectDraft, .empty].contains(route) {
+                let welcome = try single("chat-welcome")
+                let hint: String? = welcome.accessibilityValue?()
+                #expect(hint == L10n.text("What can I help you with?") ||
+                    welcome.accessibilityLabel?() == L10n.text("What can I help you with?"))
+                let mark = try frame("chat-welcome")
+                let expectedMid = rtl ? (width - offset) / 2 : (width + offset) / 2
+                #expect(abs(mark.midX - expectedMid) < 3)
+                let send = try frame("chat-send-draft")
+                #expect(mark.maxY < send.minY)
+                if short {
+                    print(prefix, "compact", mark, "send", send)
+                    #expect(mark.minY > 50 && send.maxY < size.height)
+                }
+            } else {
+                #expect(matches("chat-welcome").isEmpty)
+            }
+            if route == .aide {
+                let pins = matches("home-aide").filter { $0.accessibilityRole?() == .button }
+                #expect(pins.count == 1)
+                #expect(matches("aide-greeting").count == 1)
+            }
             switch route {
-            case .draft, .missing, .offline:
+            case .draft, .areaDraft, .projectDraft, .missing, .offline:
                 #expect(matches("chat-options").isEmpty)
             case .calendar:
                 let footer = try frame("component-footer")
@@ -190,14 +279,58 @@ struct WorkspacePageWindowTests {
                 let manage = try frame("component-page-manage-one")
                 #expect(footer.contains(manage.insetBy(dx: 1, dy: 1)))
                 #expect(calendar.reads == ["one"])
-            case .thread, .empty, .archived:
+            case .aide, .thread, .empty, .archived:
                 let actions = try frame("chat-options")
                 #expect(abs(actions.midY - center) < 3)
                 #expect(!titleFrame.intersects(actions))
             }
         }
 
+        if connection == .downgrade {
+            try await Task.sleep(for: .milliseconds(480))
+            try #require(!matches("aide-setup-next").isEmpty)
+            workspace.state.supportsAide = false
+        }
         try await check("expanded")
+        if connection != .ordinary {
+            #expect(matches("aide-setup-next").isEmpty && matches("chat-model-picker").isEmpty)
+            #expect(matches("home-aide").isEmpty == (route == .draft))
+            #expect(workspace.state.chats.map(\.id) == [chat.id])
+        }
+        let longDraft = route == .draft && connection == .snapshot
+        if longDraft || route == .empty || (route == .projectDraft && language.rawValue == "ar") {
+            func composer(_ view: NSView) -> ComposerTextView? {
+                if let input = view as? ComposerTextView { return input }
+                for child in view.subviews {
+                    if let input = composer(child) { return input }
+                }
+                return nil
+            }
+            let input = try #require(composer(host))
+            try #require(panel.makeFirstResponder(input))
+            let draft = longDraft ? (1...16).map { "Paragraph \($0) of the draft" }.joined(separator: "\n")
+                : "Water the garden\nSaturday 13:30\nBring the hose"
+            input.insertText(draft, replacementRange: NSRange(location: 0, length: 0))
+            try await check("draft-lines")
+            #expect(composer(host) === input && input.string == draft && panel.firstResponder === input)
+            let send = try frame("chat-send-draft")
+            #expect(send.maxY <= size.height && send.minY > 50)
+            if longDraft {
+                let picker = try frame("chat-model-button")
+                let field = input.convert(input.visibleRect, to: host)
+                print(prefix, "multiline editor", field, "model", picker, "send", send)
+                #expect(!field.isEmpty && field.minY > 50 && field.maxY <= send.minY)
+                #expect(host.bounds.contains(picker.insetBy(dx: 1, dy: 1)) && !picker.intersects(send))
+                #expect(try single("chat-model-button").isAccessibilityEnabled?() == true)
+            }
+            if route == .empty {
+                hasFirstMessage = true
+                peer.state.chats[0].messages = [Message("First message on the other device", role: .user)]
+                peer.publish()
+                try await check("first-message")
+                #expect(composer(host)?.string == draft)
+            }
+        }
         if route == .offline {
             let status = try frame("workspace-connection-status")
             #expect(status.minY >= 49)
