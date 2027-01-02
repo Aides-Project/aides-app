@@ -60,9 +60,9 @@ struct WidgetGridPerformanceTests {
             for i in 0..<count {
                 let id = UUID().uuidString
                 let model = samples[i % samples.count]
-                models[id] = model
+                models[id + ":" + model.size.rawValue] = model
                 items.append(.object([
-                    "id": .string(id), "generation": .string(UUID().uuidString),
+                    "id": .string(id + ":" + model.size.rawValue), "binding": .string(id), "generation": .string(UUID().uuidString),
                     "version": .number(1), "placeholder": .bool(false),
                     "name": .string(""), "size": .string(model.size.rawValue), "hidden": .bool(false),
                     "order": .number(Double(i))
@@ -80,14 +80,14 @@ struct WidgetGridPerformanceTests {
                     "workspaceID": .string(workspace.uuidString), "revision": .number(1),
                     "installations": .array([]), "widgetRevision": revision,
                     "widgetGrid": .object([
-                        "version": .number(2), "areaRevision": revision,
+                        "version": .number(3), "areaRevision": revision,
                         "columns": .number(4), "items": .array(items)
                     ])
                 ])
             case "widgetLayout":
                 let request = try #require(fields["items"]?.arrayValue)
                 items = request.enumerated().map { index, value in
-                    value.updating("order", .number(Double(index))).updating("placeholder", .bool(false))
+                    value.updating("name", .string("")).updating("order", .number(Double(index))).updating("placeholder", .bool(false))
                 }
                 return .object([
                     "area": .string(area.uuidString), "requestID": fields["requestID"] ?? .null,
@@ -273,7 +273,7 @@ struct WidgetGridPerformanceTests {
         try #require(previewed > initialMounted && previewed >= count * 3 / 4)
         try #require(dragMounts == 0 && newPanels == 0 && session.maxMounted <= 20)
         try #require(session.requests == ["catalog", "widgetLayout", "catalog"])
-        try #require(!layout.busy && layout.canUndo && layout.grid != initial)
+        try #require(!layout.busy && layout.grid != initial)
     }
 }
 #endif

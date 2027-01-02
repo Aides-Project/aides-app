@@ -93,11 +93,23 @@ struct WidgetGridDragTests {
         #expect(drag.nextScroll(tall, elapsed: 0.016) == nil)
     }
 
-    @Test func rowBufferAndMinimumKeyboardScroll() {
+    @Test func rowBuffer() {
         let rect = CGRect(x: 0, y: 600, width: 320, height: 384)
         #expect(geometry.bufferedRows(in: rect) == 2..<6)
-        #expect(geometry.reveal(.init(row: 4, column: 0), size: .small, in: rect) == rect.origin)
-        #expect(geometry.reveal(.init(row: 5, column: 1), size: .small, in: rect) == CGPoint(x: 64, y: 800))
-        #expect(geometry.reveal(.init(row: 0, column: 0), size: .large, in: rect) == .zero)
+    }
+
+    @Test func firstRowFromAnyGrabPointAfterBriefOvershoot() throws {
+        let tall = CGRect(x: 0, y: 0, width: 784, height: 1240)
+        let initial = try WidgetGrid(validating: [
+            .init(id: "large", size: .large, position: .init(row: 2, column: 1))
+        ], columns: 4)
+        for y in [8, 192, 376] {
+            var drag = try #require(WidgetGridDrag(grid: initial, geometry: geometry, token: UUID(),
+                press: CGPoint(x: 240, y: 400 + y), viewport: tall))
+            #expect(drag.track(CGPoint(x: 240, y: -6), in: tall) == .cancel)
+            #expect(drag.track(CGPoint(x: 240, y: y), in: tall) == .preview)
+            #expect(drag.destination.minY == 0)
+            #expect(drag.preview["large"]?.position == .init(row: 0, column: 1))
+        }
     }
 }

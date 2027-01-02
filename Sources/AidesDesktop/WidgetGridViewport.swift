@@ -3,17 +3,6 @@ import AppKit
 import OSLog
 import SwiftUI
 
-private enum WidgetRevealKey: EnvironmentKey {
-    static let defaultValue: @MainActor (WidgetGridPosition, WidgetGridSize) -> Void = { _, _ in }
-}
-
-extension EnvironmentValues {
-    var widgetReveal: @MainActor (WidgetGridPosition, WidgetGridSize) -> Void {
-        get { self[WidgetRevealKey.self] }
-        set { self[WidgetRevealKey.self] = newValue }
-    }
-}
-
 struct WidgetGridViewport<Content: View>: View {
     let layout: WidgetLayoutQueue
     let grid: WidgetGrid
@@ -22,6 +11,7 @@ struct WidgetGridViewport<Content: View>: View {
     var canMove: (String) -> Bool = { _ in true }
     @ViewBuilder let content: (WidgetGridItem) -> Content
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.layoutDirection) private var direction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var motion = WidgetGridMotion()
     @GestureState private var tracking = false
@@ -34,7 +24,7 @@ struct WidgetGridViewport<Content: View>: View {
                             editable: editable, title: title, canMove: canMove, content: content)
                 .background { WidgetGridWindow(motion: motion).allowsHitTesting(false).accessibilityHidden(true) }
                 .contentShape(.rect)
-                .gesture(gesture(token: token), isEnabled: editable)
+                .highPriorityGesture(gesture(token: token), isEnabled: editable)
         }
         .coordinateSpace(name: motion.space)
         .overlay(alignment: .topLeading) {
@@ -42,10 +32,8 @@ struct WidgetGridViewport<Content: View>: View {
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
         .clipped()
-        .environment(\.widgetReveal) { target, size in
-            motion.reveal(target, size: size, geometry: geometry)
-        }
         .onChange(of: geometry) { motion.cancel() }
+        .onChange(of: direction) { motion.cancel() }
         .onChange(of: token) { motion.cancel() }
         .onChange(of: editable) { if !editable { motion.cancel() } }
         .onChange(of: tracking) { if !tracking { motion.reset() } }
@@ -53,16 +41,24 @@ struct WidgetGridViewport<Content: View>: View {
     }
 
     // Attach once to the document, not the source tile. Scrolling can recycle
-    // that tile without terminating the drag. Child controls get first refusal.
+    // that tile without terminating the drag. The movement threshold leaves
+    // ordinary presses to the card's controls, including its whole-face button.
+    // The card layout uses leading-edge coordinates. Named gesture points
+    // in AppKit, unlike SwiftUI offsets, are measured from the physical left.
+    private func leading(_ location: CGPoint) -> CGPoint {
+        guard direction == .rightToLeft else { return location }
+        return CGPoint(x: motion.viewport.width - location.x, y: location.y)
+    }
+
     private func gesture(token: UUID) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named(motion.space))
+        DragGesture(minimumDistance: 5, coordinateSpace: .named(motion.space))
             .updating($tracking) { _, active, _ in active = true }
             .onChanged { event in
-                motion.change(press: event.startLocation, point: event.location, grid: grid,
+                motion.change(press: leading(event.startLocation), point: leading(event.location), grid: grid,
                               geometry: geometry, layout: layout, token: token, canMove: canMove)
             }
             .onEnded { event in
-                motion.finish(at: event.location, layout: layout, reduceMotion: reduceMotion, canMove: canMove)
+                motion.finish(at: leading(event.location), layout: layout, reduceMotion: reduceMotion, canMove: canMove)
             }
     }
 }
@@ -70,17 +66,31 @@ struct WidgetGridViewport<Content: View>: View {
 /// ScrollPosition and the floating outline have separate observers. Neither
 /// pointer events nor every pixel scrolled invalidates the card collection.
 private struct WidgetGridScroll<Content: View>: View {
+    @Environment(\.layoutDirection) private var direction
     @Bindable var motion: WidgetGridMotion
     let geometry: WidgetGridGeometry
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView([.horizontal, .vertical]) { content }
-            .scrollPosition($motion.position)
-            .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
-                motion.scrolled(rect, geometry: geometry)
+        GeometryReader { viewport in
+            ScrollView([.horizontal, .vertical]) {
+                // Make the document itself reach the viewport's lower edge.
+                // A short two-axis document must not center as drag rows come and go.
+                content.frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
             }
-            .onChange(of: geometry) { motion.scrolled(motion.viewport, geometry: geometry) }
+            .defaultScrollAnchor(.topLeading, for: .alignment)
+            .scrollPosition($motion.position)
+            .onScrollGeometryChange(for: CGRect.self) { [direction] info in
+                var origin = info.visibleRect.origin
+                if direction == .rightToLeft {
+                    origin.x = max(0, info.contentSize.width - info.visibleRect.maxX)
+                }
+                return CGRect(origin: origin, size: info.containerSize)
+            } action: { _, rect in
+                motion.scrolled(rect, geometry: geometry, rtl: direction == .rightToLeft)
+            }
+            .onChange(of: geometry) { motion.scrolled(motion.viewport, geometry: geometry, rtl: direction == .rightToLeft) }
+        }
     }
 }
 
@@ -130,7 +140,6 @@ private struct WidgetGridCards<Content: View>: View {
                     }
                         .frame(width: frame.width, height: frame.height)
                         .clipped()
-                        .modifier(WidgetMoveGrip(editable: editable && drag == nil, canMove: { canMove(item.id) }))
                         .opacity(lifted ? 0 : 1)
                         .allowsHitTesting(drag == nil)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: lifted)
@@ -162,31 +171,6 @@ private struct WidgetGridCards<Content: View>: View {
             .frame(width: frame.width, height: frame.height)
             .offset(x: frame.minX, y: frame.minY)
             .allowsHitTesting(false).accessibilityHidden(true)
-    }
-}
-
-/// Whole-tile navigation buttons still have a non-button drag origin.
-private struct WidgetMoveGrip: ViewModifier {
-    let editable: Bool
-    let canMove: () -> Bool
-    @ViewState private var hovered = false
-    @Environment(\.desktopPalette) private var palette
-
-    func body(content: Content) -> some View {
-        content.overlay(alignment: .leading) {
-            if editable && hovered && canMove() {
-                Image(systemName: "line.3.horizontal")
-                    .rotationEffect(.degrees(90))
-                    .desktopUIFont(.callout)
-                    .foregroundStyle(palette.glyph.color)
-                    .frame(width: 14, height: 40)
-                    .background(palette.surface.color, in: .capsule)
-                    .contentShape(.rect)
-                    .help(L10n.text("Drag to move"))
-                    .accessibilityHidden(true)
-            }
-        }
-        .onHover { hovered = $0 }
     }
 }
 
@@ -233,11 +217,13 @@ private final class WidgetGridMotion: NSObject {
     @ObservationIgnored private weak var owner: WidgetLayoutQueue?
     @ObservationIgnored private var press: WidgetGridDrag?
     @ObservationIgnored private var handling = false
-    @ObservationIgnored private var armed = false
     @ObservationIgnored private var escape: Any?
     @ObservationIgnored private var display: CADisplayLink?
 
-    func scrolled(_ rect: CGRect, geometry: WidgetGridGeometry) {
+    @ObservationIgnored private var rightToLeft = false
+
+    func scrolled(_ rect: CGRect, geometry: WidgetGridGeometry, rtl: Bool) {
+        rightToLeft = rtl
         viewport = rect
         let range = geometry.bufferedRows(in: rect)
         if range != rows { rows = range }
@@ -247,11 +233,6 @@ private final class WidgetGridMotion: NSObject {
             pruneResidents(in: press.preview, geometry: geometry)
             track(press.pointer)
         }
-    }
-
-    func reveal(_ target: WidgetGridPosition, size: WidgetGridSize, geometry: WidgetGridGeometry) {
-        let point = geometry.reveal(target, size: size, in: viewport)
-        if point != viewport.origin { position.scrollTo(point: point) }
     }
 
     func change(press start: CGPoint, point: CGPoint, grid: WidgetGrid,
@@ -267,22 +248,21 @@ private final class WidgetGridMotion: NSObject {
             owner = layout
             press = session
             observe(window)
-            // When a child button rejects a click on mouse-up, SwiftUI can
-            // deliver the entire rejected gesture in that same event. Require
-            // a subsequent event before a press can ever become a move.
-            Task { @MainActor [weak self] in
-                guard let self, self.press?.token == token else { return }
-                self.armed = true
-            }
         }
-        if armed { track(point) }
+        track(point)
     }
 
     private func track(_ point: CGPoint) {
         guard var session = press else { return }
         guard let owner, owner.token == session.token, owner.canEdit, !owner.busy else { cancel(); return }
         let result = session.track(point, in: viewport)
-        guard result != .cancel else { cancel(); return }
+        guard result != .cancel else {
+            // Leave the last valid preview intact while outside. A release
+            // there cancels, but crossing the top edge and returning is safe.
+            display?.invalidate()
+            display = nil
+            return
+        }
         press = session
         guard result != .waiting else { return }
         origin = session.origin
@@ -325,7 +305,8 @@ private final class WidgetGridMotion: NSObject {
             let clip = scroll.contentView
             let origin = anchor.convert(anchor.bounds, to: document).origin
             var bounds = clip.bounds
-            bounds.origin = CGPoint(x: origin.x + next.x, y: origin.y + next.y)
+            let x = rightToLeft ? max(0, session.geometry.width - viewport.width - next.x) : next.x
+            bounds.origin = CGPoint(x: origin.x + x, y: origin.y + next.y)
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
         } else {
@@ -335,8 +316,8 @@ private final class WidgetGridMotion: NSObject {
 
     func finish(at point: CGPoint, layout: WidgetLayoutQueue, reduceMotion: Bool, canMove: (String) -> Bool) {
         defer { reset() }
-        guard armed, owner === layout, var session = press, session.lifted,
-              session.track(point, in: viewport) != .cancel, session.target == preview?.target,
+        guard owner === layout, let session = preview, session.lifted,
+              CGRect(origin: .zero, size: viewport.size).contains(point),
               layout.canEdit, !layout.busy, layout.token == session.token, canMove(session.item.id) else { return }
         // Commit precisely the visible projection. A late mouse-up must not
         // resnap to a different cell that was never previewed.
@@ -361,7 +342,6 @@ private final class WidgetGridMotion: NSObject {
         display = nil
         press = nil
         owner = nil
-        armed = false
         preview = nil
         if residents.count != 0 { residents = WidgetDragResidents() }
     }

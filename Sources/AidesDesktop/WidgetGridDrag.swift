@@ -89,10 +89,4 @@ extension WidgetGridGeometry {
         let last = max(first, Int(ceil(viewport.maxY / pitch)) + 1)
         return first..<last
     }
-
-    func reveal(_ target: WidgetGridPosition, size: WidgetGridSize, in viewport: CGRect) -> CGPoint {
-        let rect = frame(at: target, size: size)
-        return CGPoint(x: min(rect.minX, max(viewport.minX, rect.maxX - viewport.width)),
-                       y: min(rect.minY, max(viewport.minY, rect.maxY - viewport.height)))
-    }
 }

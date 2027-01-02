@@ -20,7 +20,7 @@ struct WidgetGridReadWindowTests {
     @MainActor private final class Host {
         let workspaceID = UUID(), area = UUID()
         let generation = UUID().uuidString
-        let grip = UUID().uuidString
+        let movedSource = UUID().uuidString
         var items = [JSON]()
         var widgets = [String: JSON]()
         var rows = [[String]]()
@@ -32,14 +32,14 @@ struct WidgetGridReadWindowTests {
         init() {
             func add(_ id: String, _ row: Int, _ column: Int) {
                 items.append(.object([
-                    "id": .string(id), "generation": .string(generation), "version": .number(1),
+                    "id": .string(id + ":small"), "binding": .string(id), "generation": .string(generation), "version": .number(1),
                     "placeholder": .bool(false), "name": .string(""), "size": .string("small"),
                     "hidden": .bool(false), "order": .number(Double(items.count)),
                     "row": .number(Double(row)), "column": .number(Double(column))
                 ]))
             }
             // A neutral origin avoids a child control consuming the mouse-down.
-            add(grip, 0, 0)
+            add(movedSource, 0, 0)
             for row in 0..<6 {
                 let pair = [UUID().uuidString, UUID().uuidString]
                 rows.append(pair)
@@ -76,7 +76,7 @@ struct WidgetGridReadWindowTests {
             ])
             return .object([
                 "workspaceID": .string(workspaceID.uuidString), "revision": .number(1),
-                "widgetRevision": revision, "widgetGrid": .object(["version": .number(2),
+                "widgetRevision": revision, "widgetGrid": .object(["version": .number(3),
                     "columns": .number(4), "areaRevision": revision, "items": .array(items)]),
                 "installations": .array([.object(["id": .string("package"), "generation": .string(generation),
                     "connectors": .object(["miro": definition])])]),
@@ -109,7 +109,7 @@ struct WidgetGridReadWindowTests {
                 writes += 1
                 let request = try #require(fields["items"]?.arrayValue)
                 items = request.enumerated().map { index, value in
-                    value.updating("order", .number(Double(index))).updating("placeholder", .bool(false))
+                    value.updating("name", .string("")).updating("order", .number(Double(index))).updating("placeholder", .bool(false))
                 }
                 return .object(["area": .string(area.uuidString), "requestID": fields["requestID"] ?? .null,
                     "areaRevision": .number(Double(writes + 1)), "widgetRevision": .number(Double(writes + 1))])
@@ -128,7 +128,7 @@ struct WidgetGridReadWindowTests {
         var body: some View {
             if let grid = layout.grid {
                 WidgetGridViewport(layout: layout, grid: grid, geometry: .init(width: 784), title: { _ in "Count" }) { item in
-                    if let binding = host.widgets[item.id] {
+                    if let binding = host.widgets[item.bindingID] {
                         BoundComponentPanel(workspace: workspace, client: client, item: binding, inbox: nil, scroll: nil,
                                             daySelection: .constant(nil), show: { _ in Issue.record("Unexpected navigation") },
                                             widgetTitle: "Count")
@@ -227,8 +227,8 @@ struct WidgetGridReadWindowTests {
         let expected = first + host.rows[5]
         try #require(host.pages.sorted() == expected.sorted())
         try #require(host.invocations.sorted() == expected.sorted())
-        try #require(host.writes == 1 && layout.canUndo)
-        try #require(layout.grid?[host.grip]?.position == .init(row: 6, column: 1))
+        try #require(host.writes == 1)
+        try #require(layout.grid?[WidgetGridItem.instanceID(bindingID: host.movedSource, size: .small)]?.position == .init(row: 6, column: 1))
     }
 }
 #endif

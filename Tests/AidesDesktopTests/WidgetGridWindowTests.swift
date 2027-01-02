@@ -12,8 +12,9 @@ struct WidgetGridWindowTests {
     @MainActor private final class Host {
         let workspace = UUID(), area = UUID()
         var items: [ComponentJSON] = (0..<24).map { i in
-            .object([
-                "id": .string(UUID().uuidString), "generation": .string(UUID().uuidString),
+            let binding = UUID().uuidString
+            return .object([
+                "id": .string(binding + ":small"), "binding": .string(binding), "generation": .string(UUID().uuidString),
                 "version": .number(1), "placeholder": .bool(false),
                 "name": .string(""), "size": .string("small"), "hidden": .bool(false),
                 "order": .number(Double(i)), "row": .number(Double(i / 4)), "column": .number(Double(i % 4))
@@ -31,14 +32,14 @@ struct WidgetGridWindowTests {
                     "workspaceID": .string(workspace.uuidString), "revision": .number(1),
                     "installations": .array([]), "widgetRevision": .number(Double(writes + 1)),
                     "widgetGrid": .object([
-                        "version": .number(2), "areaRevision": .number(Double(writes + 1)),
+                        "version": .number(3), "areaRevision": .number(Double(writes + 1)),
                         "columns": .number(4), "items": .array(items)
                     ])
                 ])
             case .string("widgetLayout"):
                 let request = try #require(fields["items"]?.arrayValue)
                 items = request.enumerated().map { index, value in
-                    value.updating("order", .number(Double(index))).updating("placeholder", .bool(false))
+                    value.updating("name", .string("")).updating("order", .number(Double(index))).updating("placeholder", .bool(false))
                 }
                 writes += 1
                 return .object([
@@ -81,7 +82,7 @@ struct WidgetGridWindowTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_WIDGET_DRAG"] == "1"))
-    func nativeEventsPreviewCancelScrollCommitAndUndo() async throws {
+    func nativeEventsPreviewCancelScrollAndCommit() async throws {
         _ = NSApplication.shared
         let host = Host()
         let client = ComponentClient(area: host.area) { try host.respond($0) }
@@ -115,7 +116,7 @@ struct WidgetGridWindowTests {
         try await send(.leftMouseDown, 92, 52)
         try await send(.leftMouseUp, 92, 52)
         #expect(host.clicks == 1)
-        for (x, y, destination) in [(92, 52, 292), (92, 132, 292), (492, 92, 292),
+        for (x, y, destination) in [(492, 92, 292),
                                     (92, 92, 95), (92, 92, 820)] {
             try await send(.leftMouseDown, CGFloat(x), CGFloat(y))
             try await send(.leftMouseDragged, CGFloat(destination), CGFloat(y))
@@ -150,7 +151,12 @@ struct WidgetGridWindowTests {
         try await send(.leftMouseUp, 292, 92)
         let expected = try initial.moving(id, to: .init(row: 0, column: 1))
         #expect(host.writes == 1 && layout.grid == expected)
-        #expect(layout.undo())
+        try await Task.sleep(for: .milliseconds(250))
+        // A real drag beginning on the button must move it without firing.
+        try await send(.leftMouseDown, 292, 52)
+        try await send(.leftMouseDragged, 92, 52)
+        try await send(.leftMouseUp, 92, 52)
+        #expect(host.clicks == 1)
         try await Task.sleep(for: .milliseconds(250))
         #expect(host.writes == 2 && layout.grid == initial)
 
