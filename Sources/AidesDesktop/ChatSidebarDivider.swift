@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct ChatSidebarSize {
+    static let defaultScale: CGFloat = 1.25
     let minimum: CGFloat
     var maximum: CGFloat { minimum * 2.1 }
 
@@ -53,7 +54,7 @@ struct ChatSidebarDivider: View {
 
         func makeNSView(context: Context) -> ChatSidebarResizeView { ChatSidebarResizeView() }
         func updateNSView(_ view: ChatSidebarResizeView, context: Context) {
-            view.configure(divider, enabled: enabled, palette: palette)
+            view.configure(divider, enabled: enabled, palette: palette, direction: context.environment.layoutDirection)
         }
     }
 }
@@ -64,21 +65,30 @@ final class ChatSidebarResizeView: NSView {
     private struct Press {
         let origin: NSPoint
         let width: CGFloat
+        let direction: LayoutDirection
         var moved = false
 
-        func proposed(at point: NSPoint) -> CGFloat { width + (point.x - origin.x) }
+        // AppKit gives physical window coordinates, even when SwiftUI
+        // places the sidebar on the right. Keep one sign throughout the drag.
+        func proposed(at point: NSPoint) -> CGFloat {
+            let delta = point.x - origin.x
+            return width + (direction == .rightToLeft ? -delta : delta)
+        }
     }
 
     private static let resizeCursor = NSCursor.columnResize
     private var divider: ChatSidebarDivider?
+    private var direction: LayoutDirection = .leftToRight
     private var palette: DesktopPalette?
     private var tracking: NSTrackingArea?
     private var press: Press?
     private var escape: Any?
     private var highlighted = false
 
-    fileprivate func configure(_ divider: ChatSidebarDivider, enabled: Bool, palette: DesktopPalette) {
+    fileprivate func configure(_ divider: ChatSidebarDivider, enabled: Bool, palette: DesktopPalette,
+                               direction: LayoutDirection) {
         self.divider = enabled ? divider : nil
+        self.direction = direction
         if self.palette != palette {
             self.palette = palette
             needsDisplay = true
@@ -137,7 +147,7 @@ final class ChatSidebarResizeView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let divider, let window, window.isKeyWindow else { return }
         if press != nil { finish() }
-        press = Press(origin: event.locationInWindow, width: divider.width)
+        press = Press(origin: event.locationInWindow, width: divider.width, direction: direction)
         updateCursor(inside: true)
         escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
             guard let self, let window, event.window === window, event.keyCode == 53 else { return event }

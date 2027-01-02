@@ -45,7 +45,7 @@ struct WorkspaceView: View {
     @ViewState private var componentPage = CenterPage.discover
     @ViewState private var installs = OfficialInstallQueue()
     @ViewState private var showsChatSidebar = true
-    @ViewState private var chatSidebarWidthScale: CGFloat = 1
+    @ViewState private var chatSidebarWidthScale: CGFloat = ChatSidebarSize.defaultScale
     @ViewState private var showsChatSearch = false
     @ViewState private var chatJump: ChatMessageJump?
     @ViewState private var localModels = LocalModelLibrary()
