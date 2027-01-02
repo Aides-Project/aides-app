@@ -28,7 +28,7 @@ struct WorkspaceView: View {
     // Each window keeps the explicit continuation separate from both
     // the private Home question and any unsent ordinary chat text.
     @ViewState private var homeEdits: [UUID: HomeTaskDraft] = [:]
-    @ViewState private var homeProject: ProjectSidebarActivity?
+    @ViewState private var homeApproval: HomeAgentItem?
     @ViewState private var scrollPositions = [WorkspaceLocation: ScrollPosition]()
     @ViewState private var areaSession: AreaSession?
     @ViewState private var documentRequest: ChatDocumentRequest?
@@ -53,7 +53,8 @@ struct WorkspaceView: View {
     private var canCreate: Bool { ChatSession(workspace) != nil && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
         canCreate && !showsComponents && !showsSettings && !showsChatSearch &&
-        creationSheet == nil && areaEditor == nil && archiveRequest == nil && installs.review == nil && presentedError == nil
+        creationSheet == nil && areaEditor == nil && archiveRequest == nil && installs.review == nil &&
+        presentedError == nil && homeApproval == nil
     }
 
     private var currentArea: Area? { workspace.state.areas.first { $0.id == navigation.location.areaID } }
@@ -68,12 +69,6 @@ struct WorkspaceView: View {
 
     private var active: AreaSession? { areaSession?.scope == scope ? areaSession : nil }
     private var pages: [AreaDestination] { active?.client.destinations() ?? [] }
-    private var activity: SidebarActivity {
-        guard let active else { return SidebarActivity(receipts: [], runs: []) }
-        return SidebarActivity(receipts: active.inbox?.items ?? [],
-                               runs: AreaRunFeed(workspace: workspace, area: active.scope.id).rows,
-                               servicePending: active.inbox?.servicePending ?? [])
-    }
 
     private var scopedChats: [Chat] {
         let projectIDs = Set(workspace.state.projects.map(\.id))
@@ -246,7 +241,7 @@ struct WorkspaceView: View {
 
     private var homeSelectionReady: Bool {
         readyForInstall && !workspace.home.isRechecking && !showsSettings && !showsChatSearch &&
-            !errorBlocked && homeProject == nil && !homeReading.research.presented
+            !errorBlocked && !homeReading.research.presented
     }
 
     private func resumeHomeSelection() {
@@ -256,10 +251,8 @@ struct WorkspaceView: View {
 
     private var workspaceWithHome: some View {
         layeredWorkspace
-            .sheet(item: $homeProject, onDismiss: { homeReview.clear() }) { target in
-                ProjectActivitySheet(workspace: workspace, session: target.session, area: target.area,
-                                     project: target.project, openChat: selectChat)
-                    .environment(\.homeReview, homeReview)
+            .sheet(item: $homeApproval) { item in
+                HomeComponentReview(workspace: workspace, item: item)
             }
             .environment(\.homeReview, homeReview)
             .onReceive(NotificationCenter.default.publisher(for: HomeAgentClient.selected)) { note in
@@ -282,7 +275,7 @@ struct WorkspaceView: View {
                 // Initial restore owns any queued URL. Once attached, a new
                 // lease must never reuse the preceding host's review.
                 if old.device != nil { installs.invalidate() }
-                homeProject = nil
+                homeApproval = nil
                 homeReview.clear()
                 if old.device != nil && (old.device != routeLease.device || old.workspace != routeLease.workspace) {
                     homeReading = HomeAgentReading()
@@ -344,7 +337,8 @@ struct WorkspaceView: View {
     }
 
     private var errorBlocked: Bool {
-        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil || archiveRequest != nil
+        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil ||
+            archiveRequest != nil || homeApproval != nil
     }
 
     private func presentError() {
@@ -501,12 +495,6 @@ struct WorkspaceView: View {
         navigate(to: destinations[(index + delta + destinations.count) % destinations.count])
     }
 
-    private func cyclePage(_ delta: Int) {
-        let targets: [WorkspacePage] = [.dashboard] + pages.map { .component($0.id) } + [.activity]
-        let index = targets.firstIndex { $0 == navigation.page } ?? 0
-        navigation.show(targets[(index + delta + targets.count) % targets.count])
-    }
-
     private var keyboardCommands: some View {
         Group {
             Button(L10n.text("New Chat")) {
@@ -521,14 +509,12 @@ struct WorkspaceView: View {
             Button(L10n.text("Next Area")) { cycleArea(1) }
                 .keyboardShortcut(.downArrow, modifiers: [.command, .option])
             if let area = currentArea {
-                Button(L10n.text("Previous page")) { cyclePage(-1) }
+                Button(L10n.text("Previous page")) { navigation.cyclePage(-1, pages: pages.map(\.id)) }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                Button(L10n.text("Next page")) { cyclePage(1) }
+                Button(L10n.text("Next page")) { navigation.cyclePage(1, pages: pages.map(\.id)) }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 Button(L10n.text("New Project")) { creationSheet = .project(area.id) }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
-                Button(L10n.text("Activity")) { navigation.show(.activity) }
-                    .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button(L10n.text("Dashboard")) { navigation.show(.dashboard) }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
             }
@@ -559,10 +545,6 @@ struct WorkspaceView: View {
                                     selectPage(page, in: area.id, lease: lease, manage: true)
                                 }
                             }
-                        }
-                        Button(L10n.text("Activity")) {
-                            guard lease == routeLease else { return }
-                            showPage(.activity, in: area.id)
                         }
                         Button(L10n.text("Area Settings")) {
                             guard lease == routeLease, menuLocation == navigation.location else { return }
@@ -660,7 +642,7 @@ struct WorkspaceView: View {
             comparisonGuards.removeAll()
             homeEdits.removeAll()
             homeReading = HomeAgentReading()
-            homeProject = nil
+            homeApproval = nil
             homeReview.clear()
             draftDestinations.removeAll()
             draftAttachments.removeAll()
@@ -737,7 +719,7 @@ struct WorkspaceView: View {
                 workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
                 openPage: { selectPage($0, in: area.id, lease: lease, manage: false) },
                 managePage: { selectPage($0, in: area.id, lease: lease, manage: true) },
-                activity: activity, collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
+                collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
                 openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
                 adoptProject: { request in
@@ -823,7 +805,7 @@ struct WorkspaceView: View {
     private func openHomeSource(_ item: HomeAgentItem, queued: Bool) {
         guard navigation.page == .homeAgent, !showsSettings, !showsChatSearch, !errorBlocked,
               let snapshot = workspace.home.snapshot, snapshot.items.contains(item),
-              snapshot.workspaceID == workspace.currentWorkspaceID, let session = ChatSession(workspace) else { return }
+              snapshot.workspaceID == workspace.currentWorkspaceID, ChatSession(workspace) != nil else { return }
         let state = workspace.state
         let pending = queued ? item.queuedSource(in: state) : nil
         guard !queued || pending != nil else { return }
@@ -840,19 +822,8 @@ struct WorkspaceView: View {
             }
         } else if item.kind == .connection, let id = item.connectionID {
             openAccounts(snapshot.workspaceID, destination: .connection(id))
-        } else if item.taskID == nil, let area = item.areaID, state.areas.contains(where: { $0.id == area }) {
-            if let project = item.projectID {
-                guard let current = state.projects.first(where: { $0.id == project && $0.areaID == area }),
-                      let target = ProjectSidebarActivity(workspace: workspace, project: current),
-                      target.session == session else { return }
-                navigate(to: .area(area))
-                homeReview.request(item)
-                homeProject = target
-            } else {
-                navigate(to: .area(area))
-                navigation.show(.activity)
-                if item.receiptID != nil { homeReview.request(item) }
-            }
+        } else if !workspace.isPreview, !workspace.home.isRechecking, item.isComponentReview(in: state, now: .now) {
+            homeApproval = item
         } else {
             homeReading.failure = L10n.text("Home has changed. Check the latest items and try again.")
         }
@@ -1180,7 +1151,7 @@ struct WorkspaceView: View {
         } else if let area = currentArea {
             if let active {
                 AreaDashboard(workspace: workspace, area: area, session: active,
-                    selection: navigation.page, show: { showPage($0, in: area.id) }, openChat: selectChat,
+                    selection: navigation.page, show: { showPage($0, in: area.id) },
                     openSettings: { showsComponents = true })
                     .id(active.scope.id)
                     // Only a child with an explicit active binding may hand off Area content.

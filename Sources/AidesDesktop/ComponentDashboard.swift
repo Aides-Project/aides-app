@@ -89,7 +89,6 @@ struct AreaDashboard: View {
     let session: AreaSession
     let selection: WorkspacePage?
     let show: (WorkspacePage) -> Void
-    let openChat: (UUID) -> Void
     let openSettings: () -> Void
     @ViewState private var stripeFocus = StripeTileFocus()
     @ViewState private var analyticsFocus = AnalyticsTileFocus()
@@ -123,9 +122,6 @@ struct AreaDashboard: View {
                     .buttonStyle(.desktopFlat)
             } else if client.revision == nil && !workspace.isPreview {
                 ProgressView().controlSize(.small)
-            } else if selection == .activity {
-                ComponentReceipts(workspace: workspace, inbox: session.inbox,
-                                  feed: AreaRunFeed(workspace: workspace, area: area.id), openChat: openChat)
             } else if case let .component(id) = selection,
                       let page = client.displayPages("view").first(where: { $0.fieldID == id }),
                       let issue = client.accountIssue(for:page) {
@@ -524,7 +520,7 @@ extension ComponentApprovalSheet {
         self.init(source: source, summary: approval.text("summary"), detail: approval["review"], devices: devices, cancelEffect: .leavePending) { choice in
             guard waiting.wrappedValue == approval else { return }
             waiting.wrappedValue = nil
-            // Esc and Cancel dismiss this sheet. The pending review stays in Activity.
+            // Only an explicit decision settles the request.
             if let choice { resolve(approval, choice) }
         }
     }
@@ -727,6 +723,7 @@ struct ComponentPanel: View {
     @ViewState private var offers = [String: [ComponentJSON]]()
     @ViewState private var message: String?
     @ViewState private var waiting: ComponentJSON?
+    @ViewState private var formReceipt: UUID?
     @ViewState private var busy = false
     @ViewState private var applying = false
     @ViewState private var uncertain = false
@@ -898,9 +895,29 @@ struct ComponentPanel: View {
         return currentSources
     }
 
+    private var pendingReview: PageReviewBookmarks.Ticket? {
+        workspace.pageReviews.ticket(for: binding, planner: false, in: workspace, client: client)
+    }
+
+    private func openReview(_ ticket: PageReviewBookmarks.Ticket) -> some View {
+        PageReviewLink(workspace: workspace, client: client, ticket: ticket) { review, allow in
+            guard formReceipt == ticket.id, form.actionID != nil, form.submittedFields == form.fields else { return false }
+            resolve(review.response, allow: allow, reopening: review)
+            return true
+        } report: { message = $0 }
+        .id(ticket.id)
+        .disabled(busy || work != nil)
+    }
+
     @ViewBuilder private var panelContent: some View {
         if isWidget { widgetPanel }
-        else { pagePanel }
+        else {
+            let ticket = pendingReview
+            VStack(alignment: .leading, spacing: 12) {
+                if let ticket, waiting == nil { openReview(ticket) }
+                pagePanel.disabled(ticket != nil)
+            }
+        }
     }
 
     /// Only a live dashboard card owns these controls and read lifecycle.
@@ -918,20 +935,16 @@ struct ComponentPanel: View {
                 } else {
                     name.help(title)
                 }
-                ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-                Button { launch { form.result = nil; await refresh() } } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(DesktopIconButtonStyle())
-                .disabled(!canRead || !online || busy || waiting != nil || work != nil)
-                .help(L10n.text("Reload"))
             }
-            .padding(.trailing, 28) // Leave the upper-right corner for layout actions.
             .frame(height: 24)
-            widgetContents
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .disabled(busy || waiting != nil || uncertain)
+            Group {
+                if let ticket = pendingReview {
+                    if waiting == nil { openReview(ticket) }
+                } else {
+                    widgetContents.disabled(busy || waiting != nil || uncertain)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
         .padding(14)
         .foregroundStyle(palette.text.color)
@@ -1202,7 +1215,7 @@ struct ComponentPanel: View {
             if let approval = waiting {
                 ComponentApprovalSheet(source: label, approval: approval, waiting: $waiting,
                                        devices: approval["executionDevice"] == nil ? DecisionDevices.localReview(in: workspace) :
-                                        DecisionDevices(approval).labels(in:workspace,reviewing:true), resolve: resolve)
+                                        DecisionDevices(approval).labels(in:workspace,reviewing:true), resolve: { resolve($0, allow: $1) })
                     .interactiveDismissDisabled()
                     .task {
                         guard let result = await client.pickup(approval, binding: binding, visible: {
@@ -1211,6 +1224,12 @@ struct ComponentPanel: View {
                             if serviceDraft != nil { discardPage() }
                         }), waiting == approval else { return }
                         waiting = nil
+                        if result.text("status") == "unknown" {
+                            message = result.pickupNotice
+                            return
+                        }
+                        if let id = UUID(uuidString: approval.text("approval")) { workspace.pageReviews.clear(id) }
+                        formReceipt = nil
                         if serviceDraft != nil && result.text("status") == "denied" {
                             if !rejectServiceAction(result) { discardPage(denied: true) }
                         } else if let notice = result.pickupNotice {
@@ -2350,6 +2369,11 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(requestID.uuidString), "readOnly": .bool(readOnly)
         ])
+        if response.text("status") == "waiting" {
+            guard PageReviewBookmarks.matches(response, requestID: .string(requestID.uuidString),
+                                             operation: action.text("operation"), readOnly: readOnly)
+            else { throw ServerError.invalidResponse }
+        }
         if let cloud, let files = cloud.nextcloud {
             guard online, client.epoch == epoch, nextcloudStorage == cloud else { throw CancellationError() }
             if readOnly, let value = response["data"] {
@@ -2633,7 +2657,7 @@ struct ComponentPanel: View {
     private func perform(_ id: String, row: ComponentJSON) {
         guard !isXeroView else { return }
         guard !isHubSpotView else { return }
-        guard !uncertain, !busy, waiting == nil, row != .null || completedAppleWrite != id,
+        guard !uncertain, !busy, waiting == nil, pendingReview == nil, row != .null || completedAppleWrite != id,
               let action = page?.action(id),
               client.cloudflareOperations(binding)?.contains(action.text("operation")) != false,
               client.vercelOperations(binding)?.contains(action.text("operation")) != false,
@@ -2689,11 +2713,22 @@ struct ComponentPanel: View {
         }
     }
 
-    private func resolve(_ approval: ComponentJSON, allow: Bool) {
-        guard let id = approval["approval"] else { return }
+    private func resolve(_ approval: ComponentJSON, allow: Bool, reopening: PageReviewBookmarks.Review? = nil) {
+        guard let id = approval["approval"], let key = UUID(uuidString: approval.text("approval")) else { return }
         launch {
-            await apply(approval: allow ? id : nil, rejected: !allow) { try await client.pageRequest("approve", binding: binding,
-                fields: ["approval": id, "allow": .bool(allow)]) }
+            if let reopening {
+                guard formReceipt == key, form.actionID != nil, form.submittedFields == form.fields,
+                      workspace.pageReviews.claim(reopening, in: workspace, client: client) else { return }
+            } else {
+                guard workspace.pageReviews.claim(key, source: binding, planner: false, in: workspace, client: client) else { return }
+            }
+            defer { workspace.pageReviews.clear(key) }
+            formReceipt = nil
+            var fields: ComponentClient.Payload = ["approval": id, "allow": .bool(allow)]
+            fields["reviewDigest"] = approval["reviewDigest"]
+            await apply(approval: allow ? id : nil, rejected: !allow) {
+                try await client.pageRequest("approve", binding: binding, fields: fields)
+            }
         }
     }
 
@@ -3035,7 +3070,7 @@ struct ComponentPanel: View {
                 return
             }
             if let approval {
-                client.activityChanged()
+                client.reviewChanged()
                 let status = await client.confirmedStatus(of: approval, for: binding)
                 if status == "ok", bloggerWrite {
                     uncertain = true
@@ -3059,7 +3094,7 @@ struct ComponentPanel: View {
 
     private var unconfirmedMessage: String {
         if inbox != nil, form.actionID == "attachmentsave" {
-            return L10n.text("Stopped. Check Activity before retrying.")
+            return L10n.text("Stopped. Check the result before retrying.")
         }
         if page?.editor != nil {
             return L10n.text("Delivery is unconfirmed. Reopen this page to check the result before retrying.")
@@ -3078,6 +3113,9 @@ struct ComponentPanel: View {
         switch response.text("status") {
         case "ok", "success", "empty": return true
         case "waiting" where !response.text("approval").isEmpty && !response.text("summary").isEmpty:
+            workspace.pageReviews.hold(response, source: binding, target: binding, planner: false,
+                                       in: workspace, client: client)
+            formReceipt = UUID(uuidString: response.text("approval"))
             waiting = response
         case "denied": form.result = nil; message = L10n.text("Permission denied.")
         case "unknown": uncertain = true; form.result = nil; message = unconfirmedMessage

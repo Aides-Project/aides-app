@@ -37,9 +37,6 @@ struct ChatSidebar: View {
                     }
                 }.scrollPosition($scroll)
             }
-            if let area {
-                area.activityButton(palette: palette).padding(.horizontal, 8).padding(.vertical, 10)
-            }
         }
     }
 
@@ -197,8 +194,7 @@ struct ChatSidebarRow: View {
 }
 
 enum SidebarRowActions {
-    case project(enabled: Bool, id: UUID, activityEnabled: Bool, activity: (() -> Void)?,
-                 settings: () -> Void, newChat: () -> Void)
+    case project(enabled: Bool, id: UUID, settings: () -> Void, newChat: () -> Void)
     case archive(enabled: Bool, action: () -> Void)
 
     func showsActions(active: Bool, enabled: Bool, hovered: Bool,
@@ -227,7 +223,7 @@ struct SidebarListRow<Content: View>: View {
 
     @ViewState private var isHovering = false
     @ViewState private var hoveredIcon: String?
-    private enum Control: Hashable { case row, activity, settings, action }
+    private enum Control: Hashable { case row, settings, action }
     @FocusState private var focusedControl: Control?
     @AccessibilityFocusState private var readerControl: Control?
 
@@ -259,7 +255,7 @@ struct SidebarListRow<Content: View>: View {
             .help(labelHelp)
             .accessibilityAddTraits(selected ? .isSelected : [])
 
-            if case let .project(_, id, _, _, _, _) = rowActions {
+            if case let .project(_, id, _, _) = rowActions {
                 projectControl(button, control: .row, action: action)
                     .accessibilityIdentifier("project-settings-row-" + id.uuidString)
                     .task {
@@ -279,12 +275,7 @@ struct SidebarListRow<Content: View>: View {
             if let rowActions {
                 HStack(spacing: 3) {
                     switch rowActions {
-                    case let .project(enabled, id, activityEnabled, activity, settings, newChat):
-                        if let activity {
-                            projectButton("clock.arrow.circlepath", title: "Activity", control: .activity,
-                                          enabled: activityEnabled, action: activity)
-                                .accessibilityIdentifier("project-activity-" + id.uuidString)
-                        }
+                    case let .project(enabled, id, settings, newChat):
                         projectButton("folder.badge.gearshape", title: "Project Settings", control: .settings,
                                       enabled: enabled, action: settings)
                             .accessibilityIdentifier("project-settings-" + id.uuidString)

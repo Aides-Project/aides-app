@@ -70,7 +70,7 @@ struct ComponentManagedAccounts: View {
         } header: {
             DesktopSectionHeader(L10n.text("Connected accounts"))
         }
-        .task(id: client.activityStamp) {
+        .task(id: client.reviewStamp) {
             access = .loading
             directoryVersion = nil
             guard workspace.componentAccountChannel != nil else { return }

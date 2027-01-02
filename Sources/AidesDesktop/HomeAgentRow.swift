@@ -141,10 +141,12 @@ struct HomeAgentRow: View {
         .overlay(alignment: .leading) { palette.edge.color.frame(width: 2) }
     }
 
-    private var primaryAction: some View {
-        Button(item.nextStep) { event(.source) }
-            .accessibilityValue(source)
-            .accessibilityIdentifier("home-agent-open")
+    @ViewBuilder private var primaryAction: some View {
+        if let label = item.nextStep {
+            Button(label) { event(.source) }
+                .accessibilityValue(source)
+                .accessibilityIdentifier("home-agent-open")
+        }
     }
 
     private var actions: some View {

@@ -16,7 +16,7 @@ struct MiroWords {
         case "completed": L10n.text("Verified in Miro. Refresh to continue.", language: language)
         case "partialWrite": L10n.text("Stopped at the first problem. Refresh and review the remaining items.", language: language)
         case "denied": L10n.text("Request denied. Reopen the board to continue.", language: language)
-        case "check": L10n.text("Could not confirm all changes. Check Activity and refresh before retrying.", language: language)
+        case "check": L10n.text("Could not confirm all changes. Check the board and refresh before retrying.", language: language)
         case "create": L10n.text("Created", id: "component.miro.created", language: language)
         case "edit": L10n.text("Edited", id: "component.miro.edited", language: language)
         case "moved": L10n.text("Moved", id: "component.miro.moved", language: language)

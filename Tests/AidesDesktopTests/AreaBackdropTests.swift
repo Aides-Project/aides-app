@@ -109,18 +109,14 @@ struct AreaBackdropTests {
         return workspace
     }
 
-    @Test func activityAndContextCloseWithoutNavigationOrCreation() async throws {
+    @Test func contextSheetsCloseWithoutNavigationOrCreation() async throws {
         let workspace = workspace()
         let area = try #require(workspace.state.areas.first)
         let project = try #require(workspace.state.projects.first)
-        let session = try #require(ChatSession(workspace))
-        for page in ["activity", "area", "project", "new-area", "new-project"] {
+        for page in ["area", "project", "new-area", "new-project"] {
             let fixture = Fixture()
             let window = try await present(fixture) { _ in
                 switch page {
-                case "activity":
-                    ProjectActivitySheet(workspace: workspace, session: session, area: area.id,
-                                         project: project.id) { _ in fixture.actions += 1 }
                 case "area":
                     ContextSettingsSheet(workspace: workspace, area: area.id)
                 case "project":

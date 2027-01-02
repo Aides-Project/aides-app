@@ -152,7 +152,7 @@ struct ContactDeliverySheet: View {
                                     editor.disabled(delivery.busy)
                                 }
                             } else {
-                                Text(L10n.text("Access changed. Check Activity and select the address again."))
+                                Text(L10n.text("Access changed. Check the result and select the address again."))
                                     .foregroundStyle(DesktopWarning())
                             }
                         }
@@ -260,7 +260,7 @@ struct ContactDeliverySheet: View {
             }
         case .denied: Text(L10n.text("Permission denied."))
         case .failed: Text(L10n.text("Could not complete the handoff. Check the connection and select the address again."))
-        case .unknown: Text(L10n.text("Stopped. Check Activity before retrying.")).foregroundStyle(DesktopWarning())
+        case .unknown: Text(L10n.text("Stopped. Check the result before retrying.")).foregroundStyle(DesktopWarning())
         case .unavailable(let reason): Text(verbatim: reason).foregroundStyle(DesktopWarning())
         }
     }

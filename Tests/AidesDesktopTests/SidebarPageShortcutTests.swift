@@ -141,7 +141,7 @@ struct SidebarPageShortcutTests {
         let area = ChatSidebarArea(id: UUID(), name: "Test", projects: [], legacyProjects: [],
             workspace: Workspace(preview: true), pages: pages, current: .component("Calendar"), show: { _ in },
             openPage: { actions.append("open-" + $0.title) }, managePage: { actions.append("manage-" + $0.title) },
-            activity: SidebarActivity(receipts: [], runs: []), collapsedPages: .constant([]),
+            collapsedPages: .constant([]),
             collapsedProjects: .constant([]), openSettings: {}, newProject: {}, adoptProject: { _ in })
         let size = CGSize(width: 242, height: 280)
         func sidebar(active: Bool, dark: Bool = false) -> some View {

@@ -160,7 +160,7 @@ struct ProjectWidgetFocusTests {
         #expect(!host.consume(automatic,form:&form))
         #expect(form.fields == initial)
         try #require(await host.stage())
-        host.focus.keepOnly(.activity)
+        host.focus.keepOnly(.dashboard)
         #expect(host.focus.take(host.view) == nil)
         #expect(host.requests.isEmpty)
     }

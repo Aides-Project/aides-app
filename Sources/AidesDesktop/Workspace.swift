@@ -19,6 +19,8 @@ struct ChatSubmissionApproval: Equatable {
 @MainActor
 @Observable
 final class Workspace {
+    let pageReviews = PageReviewBookmarks()
+    let fileLocationReviews = FileLocationReviews()
     var state = AppState()
     var acceptsCurrentInput: Bool { state.inputPolicyVersion == AppState.currentInputPolicy }
 

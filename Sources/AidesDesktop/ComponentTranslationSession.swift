@@ -329,7 +329,7 @@ final class TranslationSession {
         if response?.text("status") == "cancelled" {
             message = L10n.text("Cancelled")
         } else {
-            message = response?.appleGatewayNotice ?? L10n.text("Stopped. Check Activity before retrying.")
+            message = response?.appleGatewayNotice ?? L10n.text("Stopped. Check the result before retrying.")
         }
     }
 
@@ -364,7 +364,7 @@ final class TranslationSession {
     private func unconfirmed() {
         guard !closed else { return }
         uncertain = true
-        message = L10n.text("Stopped. Check Activity before retrying.")
+        message = L10n.text("Stopped. Check the result before retrying.")
     }
 
     private func launch(_ operation: @escaping @MainActor () async throws -> Void) {
@@ -387,7 +387,7 @@ final class TranslationSession {
                 }
                 guard !stopping, !uncertain, message == nil else { return }
                 if let active = appleRunning {
-                    message = active.operation == "download" ? L10n.text("Stopped. Check Activity before retrying.") :
+                    message = active.operation == "download" ? L10n.text("Stopped. Check the result before retrying.") :
                         label("appleUnavailable")
                     return
                 }

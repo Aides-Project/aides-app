@@ -28,8 +28,7 @@ struct ProjectSidebarWindowTests {
     }
 
     @Test func projectActionsRequireAnActiveInteractionEvenWhenSelected() {
-        let actions = SidebarRowActions.project(enabled: true, id: UUID(), activityEnabled: true,
-                                                activity: {}, settings: {}, newChat: {})
+        let actions = SidebarRowActions.project(enabled: true, id: UUID(), settings: {}, newChat: {})
         func show(_ hover: Bool, active: Bool = true, enabled: Bool = true,
                   keyboard: Bool = false, reader: Bool = false) -> Bool {
             actions.showsActions(active: active, enabled: enabled, hovered: hover,
@@ -45,38 +44,6 @@ struct ProjectSidebarWindowTests {
         let archive = SidebarRowActions.archive(enabled: true, action: {})
         #expect(archive.showsActions(active: true, enabled: true, hovered: false,
                                      keyboardFocused: false, readerFocused: false, selected: true))
-    }
-
-    @Test func activityIsBoundToAnExistingProjectInTheCurrentSession() throws {
-        let area = Area(name: "Plans", icon: .book, sortOrder: 0)
-        let project = Project(name: "Log", areaID: area.id)
-        let workspace = Workspace()
-        var state = AppState()
-        state.areas = [area]
-        state.projects = [project]
-        let session = try connect(workspace, state)
-        defer {
-            workspace.stopTestPeer()
-            session.invalidateAndCancel()
-        }
-        func target() -> ProjectSidebarActivity? { ProjectSidebarActivity(workspace: workspace, project: project) }
-        let request = try #require(target())
-        #expect(request.area == area.id && request.project == project.id)
-        #expect(request.session == ChatSession(workspace))
-        #expect(ProjectSidebarActivity(workspace: workspace, project: Project(name: "Legacy")) == nil)
-        workspace.state.projects[0].areaID = UUID()
-        #expect(target() == nil)
-        workspace.state.projects = []
-        #expect(target() == nil)
-        workspace.state.projects = [project]
-        workspace.state.areas = []
-        #expect(target() == nil)
-        workspace.state.areas = [area]
-        workspace.isConnected = false
-        #expect(target() == nil)
-        let preview = Workspace(preview: true)
-        preview.state = state
-        #expect(ProjectSidebarActivity(workspace: preview, project: project) == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_NAV_PROOF"] != nil))
@@ -157,15 +124,14 @@ struct ProjectSidebarWindowTests {
         print("Sidebar Interface \(size) at \(scale)x, original \(type.controlHeight(22)), measured \(actual)")
         let row = try #require(nodes.first { $0.id == "project-settings-row-" + project.id.uuidString })
         #expect(row.label.contains(project.name))
-        let activity = nodes.filter { $0.id == "project-activity-" + project.id.uuidString }
-        #expect(activity.count == 1)
-        #expect(activity.first?.enabled == readOnly)
-        for action in ["settings", "new-chat"] {
-            let target = try #require(nodes.first { $0.id == "project-" + action + "-" + project.id.uuidString })
+        let controls = ["settings", "new-chat"].map { "project-" + $0 + "-" + project.id.uuidString }
+        let expectedIDs = Set(controls + [row.id])
+        #expect(Set(nodes.map(\.id).filter { $0.hasPrefix("project-") }) == expectedIDs)
+        for id in controls {
+            let target = try #require(nodes.first { $0.id == id })
             #expect(target.enabled == !readOnly)
+            #expect(abs(target.frame.midY - row.frame.midY) < 1)
         }
-        let icon = try #require(activity.first)
-        #expect(abs(icon.frame.midY - row.frame.midY) < 1)
         try fixture.save("project-expanded-\(size)", in: output)
         try fixture.click(row.frame)
         try await fixture.settle()
@@ -173,13 +139,14 @@ struct ProjectSidebarWindowTests {
         let folded = fixture.nodes()
         #expect(!folded.contains { $0.label == nested.title })
         #expect(folded.contains { $0.label == direct.title })
-        #expect(folded.contains { $0.id == "project-activity-" + project.id.uuidString && $0.enabled == readOnly })
+        #expect(Set(folded.map(\.id).filter { $0.hasPrefix("project-") }) == expectedIDs)
+        for id in controls {
+            #expect(folded.contains { $0.id == id && $0.enabled == !readOnly })
+        }
         if size == 13 { try fixture.save("project-collapsed", in: output) }
         if readOnly {
             try await fixture.tab(to: row)
-            try await fixture.tab(to: icon)
             try fixture.save("project-read-only", in: output)
-            try await fixture.tab(to: row, backwards: true)
             try fixture.space()
         } else {
             try fixture.click(row.frame)
@@ -193,8 +160,7 @@ struct ProjectSidebarWindowTests {
     private func exerciseActions(output: URL) async throws {
         let id = UUID()
         var events: [String] = []
-        let actions = SidebarRowActions.project(enabled: true, id: id, activityEnabled: true,
-            activity: { events.append("activity") }, settings: { events.append("settings") },
+        let actions = SidebarRowActions.project(enabled: true, id: id, settings: { events.append("settings") },
             newChat: { events.append("new") })
         let row = SidebarListRow(selected: true, rowActions: actions, labelHelp: "Planning",
                                  action: { events.append("toggle") }) {
@@ -204,13 +170,12 @@ struct ProjectSidebarWindowTests {
         defer { fixture.window.close() }
         try await fixture.settle()
         let nodes = fixture.nodes()
-        let controls = try ["activity", "settings", "new-chat"].map { key in
+        let controls = try ["settings", "new-chat"].map { key in
             try #require(nodes.first { $0.id == "project-" + key + "-" + id.uuidString })
         }
-        #expect(controls.map(\.label) == [L10n.text("Activity"), L10n.text("Project Settings"), L10n.text("New Chat")])
+        #expect(controls.map(\.label) == [L10n.text("Project Settings"), L10n.text("New Chat")])
         #expect(controls.allSatisfy { $0.enabled && $0.frame.size == controls[0].frame.size })
         #expect(controls[0].frame.maxX < controls[1].frame.minX)
-        #expect(controls[1].frame.maxX < controls[2].frame.minX)
         let title = try #require(nodes.first { $0.id == "project-settings-row-" + id.uuidString })
         #expect(fixture.window.makeFirstResponder(nil))
         try await fixture.settle()
@@ -226,7 +191,9 @@ struct ProjectSidebarWindowTests {
             try fixture.space()
         }
         try await fixture.settle()
-        #expect(events == ["activity", "settings", "new"])
+        #expect(events == ["settings", "new"])
+        try await fixture.tab(to: controls[0], backwards: true)
+        try await fixture.tab(to: title, backwards: true)
         events.removeAll()
         for control in controls {
             #expect(fixture.window.makeFirstResponder(first))
@@ -234,14 +201,14 @@ struct ProjectSidebarWindowTests {
             try fixture.click(control.frame)
             try await fixture.settle()
         }
-        #expect(events == ["activity", "settings", "new"])
+        #expect(events == ["settings", "new"])
         events.removeAll()
         for control in controls {
             let pressed = control.element.accessibilityPerformPress?()
             #expect(pressed == true)
             try await fixture.settle()
         }
-        #expect(events == ["activity", "settings", "new"])
+        #expect(events == ["settings", "new"])
         events.removeAll()
         let inactive = SidebarWindow(row, active: false)
         defer { inactive.window.close() }

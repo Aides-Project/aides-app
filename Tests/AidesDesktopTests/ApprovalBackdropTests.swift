@@ -154,7 +154,7 @@ struct ApprovalBackdropTests {
         #expect(probe.dismissed == 1 && probe.actions == 0)
     }
 
-    @Test func activityExitWaitsForEnabledReviewAndNeverDecides() async throws {
+    @Test func pendingReviewExitWaitsForEnabledReviewAndNeverDecides() async throws {
         let probe = Probe()
         probe.blocked = true
         let window = try await show(probe) { _, blocked in
@@ -173,6 +173,79 @@ struct ApprovalBackdropTests {
         try await click(window)
         #expect(window.attachedSheet == nil && probe.returned == 1 && probe.dismissed == 1)
         #expect(probe.actions == 0 && probe.pending != nil)
+    }
+
+    @Test func homeOpensJustTheSelectedReviewAndClosingDoesNotDecide() async throws {
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
+            NSApplication.shared.finishLaunching()
+        }
+        for action in ["cancel", "escape", "deny", "allow"] {
+            let host = PageApprovalFixture(project: action == "deny" ? nil : UUID())
+            let approval = try host.open()
+            #expect(host.requests.isEmpty)
+            let probe = Probe()
+            let window = try await show(probe) { _, _ in HomeComponentReview(approval: approval) }
+            defer { window.close() }
+            let sheet = try #require(window.attachedSheet)
+            let view = try #require(sheet.contentView)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+            var buttons = [String: AnyObject]()
+            repeat {
+                try await Task.sleep(for: .milliseconds(50))
+                view.layoutSubtreeIfNeeded()
+                _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+                _ = view.accessibilityHitTest(sheet.convertPoint(toScreen: .init(x: 20, y: 20)))
+                var pending: [AnyObject] = [view]
+                var seen = Set<ObjectIdentifier>()
+                buttons.removeAll()
+                while let node = pending.popLast(), seen.count < 600 {
+                    guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+                    if let id = node.accessibilityIdentifier?(), id.hasPrefix("component-review-"),
+                       let frame = node.accessibilityFrame?(), !frame.isEmpty,
+                       sheet.contentLayoutRect.contains(sheet.convertFromScreen(frame)) {
+                        buttons[id] = node
+                    }
+                    pending += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+                }
+            } while buttons.count != 3 && ContinuousClock.now < deadline
+            try #require(approval.review != nil && buttons.count == 3)
+            #expect(host.actions == ["catalog", "approve"] && host.decisions.isEmpty)
+            try capture(sheet, "home-review-" + action)
+            if action == "escape" {
+                let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+                sheet.sendEvent(escape)
+            } else {
+                let selected = try #require(buttons["component-review-" + action])
+                #expect(selected.accessibilityPerformPress?() == true)
+            }
+            try await settle()
+            #expect(approval.review == nil && probe.actions == 0)
+            if action == "cancel" || action == "escape" {
+                #expect(window.attachedSheet == nil && probe.dismissed == 1)
+                #expect(host.status == "waiting" && host.decisions.isEmpty)
+                // The same request is still pending. Opening it again must
+                // inspect it anew, never vote using the previous review.
+                host.proof = String(repeating: "c", count: 64)
+                let reopened = HomeComponentApproval(workspace: host.workspace, item: host.item, client: host.makeClient())
+                let second = Probe()
+                let returned = try await show(second) { _, _ in HomeComponentReview(approval: reopened) }
+                defer { returned.close() }
+                await approval.decide(allow: false)
+                #expect(reopened.review?.digest == host.proof)
+                #expect(host.actions == ["catalog", "approve", "catalog", "approve"])
+                try await click(returned)
+                #expect(returned.attachedSheet == nil && second.dismissed == 1)
+                #expect(host.status == "waiting" && host.decisions.isEmpty)
+            } else {
+                #expect(host.decisions.count == 1 && host.status == (action == "allow" ? "ok" : "denied"))
+                #expect(approval.result == (action == "allow" ? L10n.text("Completed") : L10n.text("Denied")))
+                try capture(try #require(window.attachedSheet), "home-result-" + action)
+            }
+        }
     }
 
     @Test func componentReadersAndCopyChoiceReturnWithoutSavingOrOpening() async throws {

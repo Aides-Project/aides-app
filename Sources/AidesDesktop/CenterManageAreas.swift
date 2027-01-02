@@ -18,7 +18,7 @@ struct CenterAreas: View {
     @Environment(\.componentSetupNavigation) private var navigation
     @Environment(\.centerAreaClient) private var factory
     @ViewState private var areas: [UUID: ComponentClient] = [:]
-    @ViewState private var activity: [UUID: [ComponentJSON]] = [:]
+    @ViewState private var pendingByArea: [UUID: [ComponentJSON]] = [:]
     @ViewState private var services: ComponentCapabilityServices?
     @ViewState private var creating = false
     @ViewState private var configuring: Area?
@@ -36,7 +36,7 @@ struct CenterAreas: View {
     private struct Key: Equatable {
         let scope: CenterManagementScope
         let members: [UUID]
-        let serial, activityStamp: UUID
+        let serial, reviewStamp: UUID
     }
 
     private var workspace: Workspace { model.workspace }
@@ -62,7 +62,7 @@ struct CenterAreas: View {
 
     var body: some View {
         let members = rows.filter(member)
-        let key = Key(scope: scope, members: members.map(\.id), serial: serial, activityStamp: model.client.activityStamp)
+        let key = Key(scope: scope, members: members.map(\.id), serial: serial, reviewStamp: model.client.reviewStamp)
         VStack(alignment: .leading, spacing: 10) {
             if manage {
                 Text(L10n.text("Areas")).desktopUIFont(.title3, weight: .semibold)
@@ -163,7 +163,7 @@ struct CenterAreas: View {
         let joined = member(area)
         let client = areas[area.id]
         let current = client.flatMap { scope.matches(host: host, client: $0) ? $0 : nil }
-        let pending = activity[area.id]
+        let pending = pendingByArea[area.id]
         let status = current.map { CenterAreaStatus.verified(package, client: $0, pending: pending) }
         return VStack(alignment: .leading, spacing: 9) {
             ViewThatFits(in: .horizontal) {
@@ -185,7 +185,7 @@ struct CenterAreas: View {
                         CenterGrant(client: current, package: package, grant: grant, pending: pending)
                     }
                 } else if package.canJoinArea && status != .unknown && status != .notAdded {
-                    destinations(current, area: area, status: status)
+                    destinations(current, area: area)
                 }
             }
             if joined && (client != nil && current == nil || status == .unknown) {
@@ -258,10 +258,10 @@ struct CenterAreas: View {
         }
     }
 
-    @ViewBuilder private func destinations(_ client: ComponentClient, area: Area, status: CenterAreaStatus) -> some View {
+    @ViewBuilder private func destinations(_ client: ComponentClient, area: Area) -> some View {
         let pages = client.pages("view").filter { $0.text("installation") == package.fieldID }
         let widget = client.pages("widget").contains { $0.text("installation") == package.fieldID }
-        if navigation != nil && (!pages.isEmpty || widget || status == .pending) {
+        if navigation != nil && (!pages.isEmpty || widget) {
             SettingsActions {
                 ForEach(pages, id: \.fieldID) { page in
                     Button(L10n.text("Open \(client.entryTitle(page))")) {
@@ -273,12 +273,6 @@ struct CenterAreas: View {
                     Button(L10n.text("Open Dashboard")) {
                         guard canOpen(client) else { return }
                         navigation?.open(area.id, .dashboard)
-                    }
-                }
-                if status == .pending {
-                    Button(L10n.text("Open Activity")) {
-                        guard canOpen(client) else { return }
-                        navigation?.open(area.id, .activity)
                     }
                 }
             }.controlSize(.small).padding(.leading, 32)
@@ -295,7 +289,7 @@ struct CenterAreas: View {
     private func clear() {
         for client in areas.values { client.invalidate() }
         areas = [:]
-        activity = [:]
+        pendingByArea = [:]
     }
 
     private func makeClient(_ id: UUID) -> ComponentClient {
@@ -319,7 +313,7 @@ struct CenterAreas: View {
                     client.invalidate()
                     return
                 }
-                if key.scope.matches(host: host, client: client) { activity[id] = result }
+                if key.scope.matches(host: host, client: client) { pendingByArea[id] = result }
             }
             areas[id] = client
         }

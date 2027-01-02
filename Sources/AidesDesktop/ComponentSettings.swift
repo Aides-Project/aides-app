@@ -34,7 +34,7 @@ struct ComponentSettings: View {
         let generation: String?
         let epoch: UUID
         let connection: Int
-        let activity: UUID
+        let reviewStamp: UUID
         let workspaceRevision: Int
     }
 
@@ -46,7 +46,7 @@ struct ComponentSettings: View {
 
     private var stamp: Stamp {
         Stamp(installation: selection?.installation, generation: selection?.generation, epoch: client.epoch,
-              connection: workspace.connectionRevision, activity: client.activityStamp,
+              connection: workspace.connectionRevision, reviewStamp: client.reviewStamp,
               workspaceRevision: workspace.state.revision)
     }
 
@@ -258,7 +258,7 @@ struct ComponentSettings: View {
             visible?.activation == false || visible?.enabled == false {
             Button(L10n.text("Reload")) {
                 error = nil
-                Task { await client.refresh(force: true); client.activityChanged() }
+                Task { await client.refresh(force: true); client.reviewChanged() }
             }
         }
     }
@@ -548,7 +548,7 @@ struct ComponentSources: View {
                 setupNavigation?.open(area, page)
             }.managementSheetSize()
         }
-        .task(id: NoticeKey(revision: revision, reload: client.activityStamp, manual: updates?.noticeStamp)) {
+        .task(id: NoticeKey(revision: revision, reload: client.reviewStamp, manual: updates?.noticeStamp)) {
             await readUpdateNotices()
         }
         if client.installations.isEmpty { Text(L10n.text("No components added")) }

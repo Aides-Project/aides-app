@@ -54,7 +54,8 @@ private final class NestedAreaTransport: URLProtocol, @unchecked Sendable {
             let binding = ComponentJSON.object(["id": .string(host.area.id.uuidString), "kind": .string("skill"),
                 "entry": .string("compare"), "enabled": .bool(true), "configuredEnabled": .bool(true),
                 "area": .string(host.area.id.uuidString), "installation": .string(item.fieldID), "version": .number(1)])
-            if action == "activity", fields["area"] == .string(host.area.id.uuidString) {
+            if action == "componentPending", fields["area"] == .string(host.area.id.uuidString),
+               fields["workspaceID"] == .string(host.workspace.uuidString), fields["project"] == nil {
                 value = .object(["items": .array([])])
             } else if action == "activationPreview", fields["installation"] == item["id"] {
                 let on = fields["intent"]?["enabled"]?["skill:compare"]?.boolValue ?? true
@@ -66,8 +67,7 @@ private final class NestedAreaTransport: URLProtocol, @unchecked Sendable {
                     .updating("digest", item["digest"]).updating("entries", .array([row]))
             } else {
                 let reply = try await host.makeClient().request(action, fields)
-                value = action == "catalog" ? reply.updating("bindings", .array([binding]))
-                    .updating("activity", .bool(true)) : reply
+                value = action == "catalog" ? reply.updating("bindings", .array([binding])) : reply
             }
             let bytes = try JSONEncoder().encode(value)
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -358,7 +358,7 @@ struct AreaNestedBackdropTests {
         #expect(workspace.state.areas.map(AreaSettingsView.Fields.init) == [AreaSettingsView.Fields(host.area)])
         #expect(host.writes.compactMap { $0["installation"]?.stringValue } == additions)
         #expect(host.writes.allSatisfy { $0["action"]?.stringValue == "activate" })
-        #expect(NestedAreaTransport.requests.filter { !["revision", "catalog", "index", "activity", "activationPreview"].contains($0) }
+        #expect(NestedAreaTransport.requests.filter { !["revision", "catalog", "index", "componentPending", "activationPreview"].contains($0) }
                 == ["activate", "activate"])
     }
 }

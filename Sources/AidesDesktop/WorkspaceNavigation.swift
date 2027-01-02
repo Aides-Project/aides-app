@@ -26,7 +26,6 @@ enum WorkspacePage: Equatable {
     case homeAgent
     case dashboard
     case component(String)
-    case activity
     case chat(UUID)
     case areaSettings
     case compose(DraftChatLocation)
@@ -83,6 +82,12 @@ struct WorkspaceNavigation {
         show(.dashboard)
     }
 
+    mutating func cyclePage(_ delta: Int, pages: [String]) {
+        let targets: [WorkspacePage] = [.dashboard] + pages.map(WorkspacePage.component)
+        let index = targets.firstIndex { $0 == page } ?? 0
+        show(targets[(index + delta + targets.count) % targets.count])
+    }
+
     mutating func reconcile(areas: [Area], projects: [Project], chats: [Chat]) {
         let available = Set(areas.map(\.id))
         let projectIDs = Set(projects.map(\.id))
@@ -100,6 +105,18 @@ struct WorkspaceNavigation {
         }
         if let id = location.areaID, !available.contains(id) { location = .home }
         page = lastPage[location] ?? (location == .home ? nil : .dashboard)
+    }
+}
+
+extension HomeAgentItem {
+    /// Only an explicitly identified page approval opens a component review.
+    /// A missing chat or task must never redirect to a different request.
+    func isComponentReview(in state: AppState, now: Date) -> Bool {
+        guard kind == .approval, chatID == nil, taskID == nil, receiptID != nil, pageID != nil,
+              let expiresAt, expiresAt > now, let areaID, state.areas.contains(where: { $0.id == areaID })
+        else { return false }
+        guard let projectID else { return true }
+        return state.projects.contains { $0.id == projectID && $0.areaID == areaID }
     }
 }
 

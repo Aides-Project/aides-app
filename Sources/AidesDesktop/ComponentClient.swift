@@ -24,7 +24,7 @@ final class ComponentClient {
         return page.strings("projects").contains(chatProject.uuidString)
     }
 
-    private func pageProject(_ page: ComponentJSON) -> UUID? {
+    func pageProject(_ page: ComponentJSON) -> UUID? {
         project ?? (chatProjectContains(page) ? chatProject : nil)
     }
 
@@ -104,8 +104,8 @@ final class ComponentClient {
     }
 
     var widgetRevision: Int? { catalog?["widgetRevision"]?.intValue }
-    private(set) var activityStamp = UUID()
-    func activityChanged() { activityStamp = UUID() }
+    private(set) var reviewStamp = UUID()
+    func reviewChanged() { reviewStamp = UUID() }
 
     var revision: Int? { catalog?["revision"]?.intValue }
     var installations: [ComponentJSON] { catalog?.items("installations") ?? [] }
@@ -516,17 +516,19 @@ final class ComponentClient {
     /// A failed HTTP response after a write says nothing about delivery.
     /// Read the host's receipt, never replay the approval or invocation.
     func confirmedStatus(of approval: ComponentJSON, for page: ComponentJSON) async -> String? {
-        guard let area, catalog?.flag("activity") == true, bindings.contains(page) else { return nil }
-        var fields: Payload = ["area": .string(area.uuidString)]
-        if let project = pageProject(page) {
-            guard catalog?.flag("projectActivity") == true else { return nil }
-            fields["project"] = .string(project.uuidString)
-        }
-        guard let report = try? await request("activity", fields) else { return nil }
-        return report.items("recent").first {
-            $0["project"] == fields["project"] && $0["id"] == approval && $0.text("area") == area.uuidString &&
-                $0["binding"] == page["id"] && $0["version"] == page["version"]
-        }?.text("status")
+        guard let area, let workspace = catalog?["workspaceID"]?.stringValue,
+              UUID(uuidString: workspace) != nil, UUID(uuidString: approval.stringValue ?? "") != nil,
+              UUID(uuidString: page.fieldID) != nil, let version = page["version"], (version.intValue ?? 0) > 0,
+              bindings.contains(page) else { return nil }
+        let scope = pageProject(page)
+        var fields: Payload = ["area": .string(area.uuidString), "workspaceID": .string(workspace),
+                               "binding": .string(page.fieldID), "version": version, "approval": approval]
+        fields["project"] = scope.map { .string($0.uuidString) }
+        guard let receipt = try? await request("pageStatus", fields),
+              catalog?["workspaceID"] == .string(workspace), pageProject(page) == scope, bindings.contains(page),
+              let status = receipt["status"]?.stringValue,
+              ["ok", "denied", "failed", "cancelled"].contains(status) else { return nil }
+        return status
     }
 
     func usesCellMetric(_ page: ComponentJSON) -> Bool {

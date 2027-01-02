@@ -30,7 +30,7 @@ enum ContextPage: Hashable {
     case projectComponents, projectMemory, checks
     case installation(ContextInstallation)
     case accounts(AccountLocation?)
-    case dashboard, activity, open(String)
+    case dashboard, open(String)
 
     static func entry(project: UUID?, initialComponents: Bool, installation: ContextInstallation?) -> Self {
         if project != nil { return .projectComponents }
@@ -72,7 +72,6 @@ enum ContextPage: Hashable {
         case .checks: L10n.text("Files & checks")
         case .accounts: L10n.text("Accounts")
         case .dashboard: L10n.text("Dashboard")
-        case .activity: L10n.text("Activity")
         case .open: L10n.text("Components")
         }
     }
@@ -91,7 +90,6 @@ enum ContextPage: Hashable {
     var destination: WorkspacePage? {
         switch self {
         case .dashboard: .dashboard
-        case .activity: .activity
         case .open(let id): .component(id)
         default: nil
         }
@@ -222,7 +220,7 @@ struct ContextManagement: View {
         case .accounts(let location):
             guard let id = workspace.currentWorkspaceID, workspace.componentAccountChannel != nil else { return false }
             return location == nil || location?.workspace == id
-        case .open, .activity, .dashboard: return navigation != nil && ChatSession(workspace) != nil
+        case .open, .dashboard: return navigation != nil && ChatSession(workspace) != nil
         default: return true
         }
     }
@@ -267,7 +265,6 @@ struct ContextManagement: View {
         switch destination {
         case .component(let id): leave(.page(.open(id)))
         case .dashboard: leave(.page(.dashboard))
-        case .activity: leave(.page(.activity))
         default: break
         }
     }

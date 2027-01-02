@@ -50,9 +50,9 @@ struct MastoNativeWords {
         case "unbookmark": L10n.text("Removal verified.", id: "component.masto.notice.removal", language: language)
         case "cleanup": L10n.text("Published. Check the saved draft on this device before using it again.",
             id: "component.masto.notice.cleanup", language: language)
-        case "check": L10n.text("Activity shows completion, but the receipt is missing. Check your profile or bookmarks before trying again.",
+        case "check": L10n.text("The action completed, but the receipt is missing. Check your profile or bookmarks before trying again.",
             id: "component.masto.notice.noReceipt", language: language)
-        case "unknown": L10n.text("Result unknown. Do not resend. Check Activity and your profile or bookmarks on the original instance.",
+        case "unknown": L10n.text("Result unknown. Do not resend. Check your profile or bookmarks on the original instance.",
             id: "component.masto.notice.unknown", language: language)
         default: L10n.text("Reload the post and check this account’s access before continuing.",
             id: "component.masto.notice.reload", language: language)

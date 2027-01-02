@@ -452,13 +452,8 @@ struct ComponentActivationSection: View {
                                     allowsSwitching: allowsSwitching, update: edit, disclosure: disclosure,
                                     sharedReason: sharedReason)
             }
-            if let group {
-                if group.id == "pendingApproval", let open, !dirty {
-                    Button(L10n.text("Open Activity")) { open(.activity) }
-                }
-                if ["unknown", "serviceUnknown"].contains(group.id) {
-                    Button(L10n.text("Reload")) { retry = UUID(); client.activityChanged() }
-                }
+            if let group, ["unknown", "serviceUnknown"].contains(group.id) {
+                Button(L10n.text("Reload")) { retry = UUID(); client.reviewChanged() }
             }
             if allowsSwitching && selectSource { bindingPicker(row) }
             if let group, allowsSwitching, joined, model.isSource, group.canConnect(row) || group.canChooseSource(row) {

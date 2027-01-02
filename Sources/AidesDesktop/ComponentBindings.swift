@@ -522,7 +522,7 @@ struct ComponentBindingEditor: View {
         let value: ComponentJSON
         let epoch: UUID
         let connection: Int
-        let activity: UUID
+        let reviewStamp: UUID
         let lights: HomeLightReview?
     }
     @ViewState private var reviewingSource = false
@@ -1058,7 +1058,7 @@ struct ComponentBindingEditor: View {
             Button(L10n.text("Save")) {
                 guard review.value == draft.value, review.epoch == client.epoch,
                       review.lights == draft.confirmedHomeLights,
-                      review.connection == workspace.connectionRevision, review.activity == client.activityStamp else {
+                      review.connection == workspace.connectionRevision, review.reviewStamp == client.reviewStamp else {
                     error = ComponentActivationError.changed.localizedDescription
                     return
                 }
@@ -1639,14 +1639,14 @@ struct ComponentBindingEditor: View {
     private func reviewOrSave() {
         guard !savingOrChecking, !scopeChanged, sourceReview == nil, impactReview == nil else { return }
         // Activation already reviews its complete host preview. A direct editor
-        // may also be opened outside Settings, without a loaded activity list.
+        // may also be opened outside Settings, without a current approval check.
         guard activation == nil, draft.value["id"] != nil, ["connector", "view", "widget"].contains(kind) else {
             save()
             return
         }
         let epoch = client.epoch
         let connection = workspace.connectionRevision
-        let activity = client.activityStamp
+        let stamp = client.reviewStamp
         let value = draft.value
         let lights = draft.confirmedHomeLights
         reviewingSource = true
@@ -1655,7 +1655,7 @@ struct ComponentBindingEditor: View {
             if list == nil { list = try? await CenterAreaStatus.pending(client) }
             reviewingSource = false
             guard !Task.isCancelled, value == draft.value, epoch == client.epoch, lights == draft.confirmedHomeLights,
-                  connection == workspace.connectionRevision, activity == client.activityStamp, !scopeChanged else {
+                  connection == workspace.connectionRevision, stamp == client.reviewStamp, !scopeChanged else {
                 error = ComponentActivationError.changed.localizedDescription
                 return
             }
@@ -1666,7 +1666,7 @@ struct ComponentBindingEditor: View {
             let area = workspace.state.areas.first { $0.id == client.area }?.name ?? ""
             let lines = [area, workspace.componentHostName, item.componentName, client.entryTitle(value), notice]
             impactReview = ImpactReview(summary: lines.filter { !$0.isEmpty }.joined(separator: "\n"), value: value,
-                                        epoch: epoch, connection: connection, activity: activity, lights: lights)
+                                        epoch: epoch, connection: connection, reviewStamp: stamp, lights: lights)
         }
     }
 

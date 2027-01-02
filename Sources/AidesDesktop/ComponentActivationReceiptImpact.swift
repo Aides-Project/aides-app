@@ -1,7 +1,7 @@
 import AidesCore
 import Foundation
 
-/// The activity list references a page or widget. Editing its source can
+/// A pending decision references a page or widget. Editing its source can
 /// retire the receipt even when the page itself has no proposed changes.
 @MainActor
 enum ComponentActivationReceiptImpact {
@@ -31,7 +31,7 @@ enum ComponentActivationReceiptImpact {
             return name + L10n.text(" (\(kind))")
         }
         let list = Set(names).sorted().joined(separator: L10n.text(", ", id: "list.separator"))
-        return L10n.text("Check unconfirmed actions for \(list) in Area activity before continuing. Their status may no longer be visible after this change. Do not repeat these actions.")
+        return L10n.text("Check unconfirmed actions for \(list) before continuing. Their status may no longer be visible after this change. Do not repeat these actions.")
     }
 
     static func affected(changes: [ComponentJSON], item: ComponentJSON, area: UUID,

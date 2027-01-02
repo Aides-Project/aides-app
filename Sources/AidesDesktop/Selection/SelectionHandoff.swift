@@ -99,7 +99,7 @@ final class SelectionCardReview {
     private(set) var started = false
     private(set) var busy = false
     private let request = ComponentJSON.string(UUID().uuidString)
-    private var unknown: String { L10n.text("Stopped. Check Activity before retrying.") }
+    private var unknown: String { L10n.text("Stopped. Check the result before retrying.") }
 
     init(_ handoff: SelectionHandoff) { self.handoff = handoff }
 

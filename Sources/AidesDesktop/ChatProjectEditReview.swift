@@ -170,7 +170,7 @@ struct ChatProjectEditReview: View {
                 VStack(alignment: .leading, spacing: 10) {
                     context?.target
                     ReviewField(title: L10n.text("Execution device"), value: device)
-                    ActivityExpiry(date: min(plan.expires, plan.recoveryExpires))
+                    ApprovalExpiry(date: min(plan.expires, plan.recoveryExpires))
                     if !bound.selected.isEmpty {
                         Text(L10n.text("Files are applied one at a time. A failure can leave earlier changes in place. Deletions go to protected recovery."))
                             .foregroundStyle(DesktopWarning())

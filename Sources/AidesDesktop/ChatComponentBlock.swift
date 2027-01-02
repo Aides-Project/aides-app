@@ -180,7 +180,7 @@ private struct ChatComponentResult: View {
                         catch { return }
                         if review?.id == item.id {
                             review = nil
-                            problem = L10n.text("This approval is no longer pending. Check Activity for the latest result.")
+                            problem = L10n.text("This approval is no longer pending. Check the latest result before trying again.")
                         }
                     }
             }
@@ -249,7 +249,7 @@ private struct ChatComponentResult: View {
                 // original read is no longer authorized.
                 locked = true
                 if (try? await fetch()) != card { clear(); failed = true }
-                else { problem = L10n.text("This item changed. Check the original view and Activity.") }
+                else { problem = L10n.text("This item changed. Check the original view.") }
             } catch {
                 guard active, self.card == card else { return }
                 locked = true

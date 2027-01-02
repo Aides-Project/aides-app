@@ -24,7 +24,7 @@ struct CalendarReminderHandoff: View {
         let targets = client.calendarReminderTargets(from: binding)
         Group {
             if submitted {
-                Text(L10n.text("Check Activity before copying this event again."))
+                Text(L10n.text("Check the calendar before copying this event again."))
                     .desktopUIFont(.caption).foregroundStyle(ReviewSecondary())
             } else if !targets.isEmpty {
                 DesktopActionMenu {
@@ -111,7 +111,7 @@ struct CalendarReminderSheet: View {
                                         .desktopUIFont(.callout)
                                 }
                             } else {
-                                Text(L10n.text("Access changed. Check Activity and select the event again."))
+                                Text(L10n.text("Access changed. Check the result and select the event again."))
                                     .foregroundStyle(DesktopWarning())
                             }
                         }

@@ -61,9 +61,9 @@ struct CenterHierarchyTests {
 @MainActor private final class CenterHierarchyHost {
     let device = UUID(), workspace = UUID(), area = UUID(), installation = UUID(), binding = UUID()
     var installed = true
-    var activitySupported = true
-    var activity = [ComponentJSON]()
-    var rejectActivity = false
+    var pending = [ComponentJSON]()
+    var rejectPending = false
+    var pendingSupported = true
     var paused = false
     var alwaysOn = false
     var ungrantedPage = false
@@ -84,8 +84,8 @@ struct CenterHierarchyTests {
             .updating("official", .bool(true)).updating("source", .string("github"))
     }
 
-    func client(scoped: Bool = false) -> ComponentClient {
-        ComponentClient(area: scoped ? area : nil) { [self] payload in
+    func client(scoped: Bool = false, project: UUID? = nil) -> ComponentClient {
+        ComponentClient(area: scoped ? area : nil, project: project) { [self] payload in
             var fields: ComponentClient.Payload = [
                 "workspaceID": .string(workspace.uuidString), "revision": .number(installed ? 1 : 2)
             ]
@@ -94,7 +94,6 @@ struct CenterHierarchyTests {
                 fields[alwaysOn ? "componentsAlwaysOn" : "componentPause"] = .number(1)
                 fields["installations"] = .array(installed ? [package] : [])
                 fields["memberships"] = .bool(true)
-                fields["activity"] = .bool(activitySupported)
                 fields["areaEnabled"] = .bool(true)
                 fields["bindings"] = .array([.object([
                     "id": .string(binding.uuidString), "installation": .string(installation.uuidString),
@@ -106,9 +105,13 @@ struct CenterHierarchyTests {
                 fields["deviceID"] = .string(device.uuidString)
                 fields["cached"] = .bool(false)
                 fields["catalogRevision"] = .number(2)
-            case "activity":
-                if rejectActivity { throw URLError(.timedOut) }
-                fields["items"] = .array(activity)
+            case "componentPending":
+                try #require(payload["workspaceID"] == .string(workspace.uuidString))
+                try #require(payload["area"] == .string(area.uuidString))
+                try #require(payload["project"] == project.map { .string($0.uuidString) })
+                if rejectPending { throw URLError(.timedOut) }
+                if !pendingSupported { throw ServerError.invalidResponse }
+                return .object(["items": .array(pending)])
             default:
                 Issue.record("Unexpected request")
                 throw ServerError.invalidResponse
@@ -170,28 +173,44 @@ struct CenterHierarchyTests {
             "area": .string(host.area.uuidString), "binding": .string(host.binding.uuidString),
             "status": .string("unknown"), "modelRunning": .bool(true), "version": .number(4)
         ])
-        host.activity = [running]
+        host.pending = [running]
         let progress = try await CenterAreaStatus.pending(client)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: progress) == .available)
-        host.activity = [running.updating("modelRunning", .bool(false))]
+        host.pending = [running.updating("modelRunning", .bool(false))]
         let uncertain = try await CenterAreaStatus.pending(client)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: uncertain) == .review)
-        host.activity = [running.updating("project", .string(UUID().uuidString))]
+        let project = UUID()
+        host.pending = [running.updating("project", .string(project.uuidString))]
         let mismatch = try? await CenterAreaStatus.pending(client)
         #expect(mismatch == nil)
+        let scoped = host.client(scoped: true, project: project)
+        await scoped.refresh()
+        let matched = try await CenterAreaStatus.pending(scoped)
+        #expect(matched == host.pending)
+        for invalid in [running, running.updating("project", .string(UUID().uuidString))] {
+            host.pending = [invalid]
+            let wrongProject = try? await CenterAreaStatus.pending(scoped)
+            #expect(wrongProject == nil)
+        }
+        for invalid in [running.updating("modelRunning", nil), running.updating("status", .string("waiting")),
+                        running.updating("area", .string(UUID().uuidString))] {
+            host.pending = [invalid]
+            let malformed = try? await CenterAreaStatus.pending(client)
+            #expect(malformed == nil)
+        }
     }
 
-    @Test func unavailableActivityIsDifferentFromVerifiedNoPendingApproval() async throws {
+    @Test func unavailableStatusIsDifferentFromVerifiedNoPendingApproval() async throws {
         let host = CenterHierarchyHost(), client = host.client(scoped: true)
         await client.refresh()
         let read = try await CenterAreaStatus.pending(client)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: read) == .available)
-        host.rejectActivity = true
+        host.rejectPending = true
         let missing = try? await CenterAreaStatus.pending(client)
         #expect(missing == nil)
         #expect(CenterAreaStatus.verified(host.package, client: client, pending: missing) == .unknown)
-        host.activitySupported = false
-        host.rejectActivity = false
+        host.pendingSupported = false
+        host.rejectPending = false
         await client.refresh(force: true)
         let unsupported = try? await CenterAreaStatus.pending(client)
         #expect(unsupported == nil)

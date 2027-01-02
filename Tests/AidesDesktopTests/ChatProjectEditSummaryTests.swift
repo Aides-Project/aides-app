@@ -88,7 +88,7 @@ private final class EditReadingTransport: URLProtocol, @unchecked Sendable {
 struct ChatProjectEditSummaryTests {
     private typealias Peer = EditReadingTransport
 
-    @Test(.timeLimit(.minutes(1))) func authorizedReplyAndActivityShareOneReadOnlyProjection() async throws {
+    @Test(.timeLimit(.minutes(1))) func authorizedReplyUsesOnlyItsReadOnlyProjection() async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Peer.self]
         let session = URLSession(configuration: config)
@@ -179,8 +179,8 @@ struct ChatProjectEditSummaryTests {
         }
         workspace.files.board.host = Peer.host
         workspace.files.board.profiles = [.init(Peer.host, alias: "Studio")]
-        let feed = AreaRunFeed(workspace: workspace, area: Peer.area, project: Peer.project)
-        #expect(feed.rows.map(\.id) == [task.id] && feed.pending == 1)
+        let scope = try #require(EditReadScope(workspace, run: task.id))
+        #expect(scope.matches(record) && scope.awaiting)
         let timeline = ChatTimelineFixture(workspace: workspace, chat: chat, width: 780, height: 840)
         defer { timeline.window.close() }
         try await timeline.waitForElement { $0.accessibilityIdentifier?() == "edit-review-\(record.reviews[0].id)" }

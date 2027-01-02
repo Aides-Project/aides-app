@@ -20,7 +20,7 @@ extension ComponentClient {
                 switch result.text("status") {
                 case "waiting", "dispatching": continue
                 case "ok", "failed", "cancelled", "denied", "unknown":
-                    activityChanged()
+                    reviewChanged()
                     return result
                 default: throw ServerError.invalidResponse
                 }
@@ -32,7 +32,7 @@ extension ComponentClient {
             }
         }
         guard visible(), start == epoch, !Task.isCancelled else { return nil }
-        activityChanged()
+        reviewChanged()
         return .object(["status": .string("unknown")])
     }
 }
@@ -47,7 +47,7 @@ extension ComponentJSON {
         case "ok" where self["data"] == nil:
             return L10n.text("Completed on another device. The result is no longer available here.")
         case "ok": return nil
-        default: return L10n.text("Stopped. Check Activity before retrying.")
+        default: return L10n.text("Stopped. Check the result before retrying.")
         }
     }
 }

@@ -16,7 +16,55 @@ struct LocationReview: Identifiable {
     let page: ComponentJSON
     let detail: ComponentJSON
     let caption: String
+    let presentation = UUID()
     var id: UUID { request.requestID }
+}
+
+/// Leaving the file browser drops its directory tickets, names, results and
+/// review text. Returning to the same page may inspect this receipt again,
+/// but never extends the original lease or repeats the file operation.
+@MainActor @Observable
+final class FileLocationReviews {
+    struct Key: Hashable {
+        let lease: WorkspaceRouteLease
+        let area: UUID
+        let project: UUID?
+        let browser: UUID
+        let version: Int
+    }
+
+    struct Pointer {
+        let id: UUID
+        let reference: FileLocationReference
+        let provider: FileLocationProvider
+        let target: UUID?
+        let page: UUID
+        let version: Int
+        let digest: String?
+        let deadline: ContinuousClock.Instant
+    }
+
+    private var waiting: [Key:Pointer] = [:]
+
+    func remember(_ pointer: Pointer, at key: Key) {
+        let previous = waiting[key]
+        waiting[key] = pointer
+        guard previous?.deadline != pointer.deadline else { return }
+        let deadline = pointer.deadline
+        Task { [weak self] in
+            do { try await Task.sleep(until:deadline,clock:.continuous) } catch { return }
+            if self?.waiting[key]?.deadline == deadline { self?.waiting[key] = nil }
+        }
+    }
+
+    func pointer(_ key: Key) -> Pointer? {
+        waiting = waiting.filter { $0.key.lease == key.lease && $0.value.deadline > .now }
+        return waiting[key]
+    }
+
+    func remove(_ id: UUID, at key: Key) {
+        if waiting[key]?.id == id { waiting[key] = nil }
+    }
 }
 
 /// Only foreground, human-initiated commands reach this session. All preview
@@ -30,6 +78,11 @@ final class FileLocationSession {
     private let epoch: UUID
     private let connected: @MainActor () -> Bool
     private let send: Send
+    private enum ReviewState { case presented, closed, checking, deciding, dispatching }
+    private var reviewState = ReviewState.checking
+    private var submittedAllow: UUID?
+    @ObservationIgnored private var returnRoute: (FileLocationReviews,FileLocationReviews.Key)?
+    @ObservationIgnored private var collecting: Task<Void,Never>?
     private var sequence = UUID()
     @ObservationIgnored private(set) var task: Task<Void,Never>?
     private(set) var busy = false
@@ -52,6 +105,14 @@ final class FileLocationSession {
     var current: Bool { client.epoch == epoch && connected() }
     var locked: Bool { busy || pending != nil || !current }
     var location: FileLocation? { directory?.location }
+    var presentedReview: LocationReview? {
+        guard reviewState == .presented, let pending, valid(pending) else { return nil }
+        return pending
+    }
+    var canReopen: Bool {
+        guard !busy, reviewState == .closed, let pending else { return false }
+        return valid(pending)
+    }
 
     var accountIssue: AccountAccessIssue? {
         guard current, let location, location.status != .available,
@@ -91,6 +152,43 @@ final class FileLocationSession {
         guard current, deadline.map({ .now < $0 }) ?? true else { throw CancellationError() }
     }
 
+    func link(_ reviews: FileLocationReviews, lease: WorkspaceRouteLease, browser: ComponentJSON) {
+        guard lease.workspace == scope.workspace, lease.device == device,
+              let page = UUID(uuidString:browser.fieldID), let version = browser["version"]?.intValue else { return }
+        returnRoute = (reviews,.init(lease:lease,area:scope.area,project:scope.project,browser:page,version:version))
+    }
+
+    func leave() {
+        returnRoute = nil
+        invalidate()
+    }
+
+    // The area lease can disappear before the file view gets onDisappear.
+    // Record the pointer when the host reports waiting, not during teardown.
+    private func remember() {
+        guard let (reviews,key) = returnRoute, let review = pending, valid(review),
+              let deadline, let ref = review.request.reference,
+              let location = locations.first(where:{ $0.id == ref }),
+              let page = UUID(uuidString:review.page.fieldID), let version = review.page["version"]?.intValue else { return }
+        reviews.remember(.init(id:review.id,reference:ref,provider:location.provider,target:location.device,
+                               page:page,version:version,digest:review.detail["reviewDigest"]?.stringValue,
+                               deadline:deadline),at:key)
+    }
+
+    private func clearReview() {
+        if let (reviews,key) = returnRoute, let pending { reviews.remove(pending.id,at:key) }
+        submittedAllow = nil
+        pending = nil
+        reviewState = .checking
+    }
+
+    private func valid(_ review: LocationReview) -> Bool {
+        guard current, let deadline, deadline > .now,
+              let row = locations.first(where:{ $0.id == review.request.reference }), row.status == .available,
+              location == nil || row == location, let page = UUID(uuidString:review.page.fieldID) else { return false }
+        return (try? scope.reviewPage(page,location:row,client:client)) == review.page
+    }
+
     private func clearItem() {
         preview = nil
         content = nil
@@ -105,6 +203,8 @@ final class FileLocationSession {
     func closeDirectory() {
         task?.cancel()
         task = nil
+        collecting?.cancel()
+        collecting = nil
         busy = false
         action = nil
         sequence = UUID()
@@ -112,7 +212,7 @@ final class FileLocationSession {
         clearItem()
         directory = nil
         search = ""
-        pending = nil
+        clearReview()
         notice = nil
     }
 
@@ -150,15 +250,45 @@ final class FileLocationSession {
                 notice = (status == .available ? .expired : status ?? .denied).locationNotice
             }
             locations = rows
+            if let review = pending {
+                guard valid(review) else { invalidate(FileLocationStatus.denied.locationNotice); return }
+                // A re-entered page has no preview lease. Inspect only the
+                // known receipt, never collect its one-time file result.
+                if directory == nil, !busy, reviewState == .checking {
+                    try await inspect(review, present:false)
+                }
+            }
         } catch {
             guard start == sequence, !Task.isCancelled else { return }
+            if keepUnconfirmed(error) { return }
             invalidate(FileLocationStatus.unavailable.locationNotice)
         }
     }
 
     func reload() {
+        guard pending == nil else { return }
         invalidate()
-        launch(nil) { await self.revalidate() }
+        launch(nil) {
+            await self.revalidate()
+            try self.check()
+            guard let (reviews,key) = self.returnRoute, let prior = reviews.pointer(key) else { return }
+            guard let location = self.locations.first(where:{ $0.id == prior.reference }), location.status == .available,
+                  location.device == prior.target, location.provider == prior.provider,
+                  let page = try? self.scope.reviewPage(prior.page,location:location,client:self.client),
+                  page["version"]?.intValue == prior.version else {
+                reviews.remove(prior.id,at:key)
+                self.notice = FileLocationStatus.denied.locationNotice
+                return
+            }
+            let ref = prior.reference
+            let request = FileLocationRequest(workspace:ref.workspace,area:ref.area,project:ref.project,
+                                              reference:ref,requestID:prior.id)
+            let proof = prior.digest.map { ComponentJSON.object(["reviewDigest":.string($0)]) } ?? .null
+            let review = LocationReview(request:request,page:page,detail:proof,caption:self.client.entryTitle(page))
+            self.deadline = prior.deadline
+            self.pending = review
+            try await self.inspect(review,present:false)
+        }
     }
 
     func open(_ row: FileLocation) {
@@ -236,6 +366,7 @@ final class FileLocationSession {
                 try await run()
             } catch {
                 guard sequence == token else { return }
+                if keepUnconfirmed(error) { return }
                 let status: FileLocationStatus
                 if !current { status = .denied }
                 else if case ServerError.response(409,_) = error { status = .conflict }
@@ -250,15 +381,89 @@ final class FileLocationSession {
         guard let location, let pageID = reply.approvalPage, reply.approval == call.requestID,
               call.reference == location.id, let label = reply.summary else { throw ServerError.invalidResponse }
         let page = try scope.reviewPage(pageID,location:location,client:client)
-        client.activityChanged()
-        let review = try await approval(call,page:page,field:"inspect")
+        client.reviewChanged()
+        let reference = LocationReview(request:call,page:page,detail:.null,caption:label)
+        pending = reference
+        remember()
+        reviewState = .checking
+        try await inspect(reference,present:true)
+    }
+
+    private func inspect(_ reference: LocationReview, present: Bool) async throws {
+        guard valid(reference) else { throw CancellationError() }
+        let review: ComponentJSON
+        do {
+            review = try await approval(reference.request,page:reference.page,field:"inspect")
+        } catch ServerError.response(409,_) {
+            // A paired device can finish between dismissal and re-opening.
+            // The live browser's existing pickup loop owns any file result.
+            try check()
+            guard pending?.presentation == reference.presentation else { return }
+            reviewState = .checking
+            notice = FileLocationStatus.unknown.locationNotice
+            if directory == nil { await checkDetachedResult(reference) }
+            return
+        }
         try check()
+        guard pending?.presentation == reference.presentation else { return }
+        guard valid(reference), let location = locations.first(where:{ $0.id == reference.request.reference }) else {
+            invalidate(FileLocationStatus.denied.locationNotice)
+            return
+        }
         let devices = DecisionDevices(review)
+        let digest = review.text("reviewDigest")
         guard review.text("status") == "waiting", devices.origin == device,
+              review["approval"] == nil || review["approval"] == .string(reference.id.uuidString),
+              review["executionDevice"] == nil || review["executionDevice"] == .null || devices.executor != nil,
               location.device == nil || devices.executor == location.device,
+              devices.approver == nil, devices.cancelledBy == nil,
               OperationReview(summary:review.text("summary"),detail:review["review"]) != nil,
-              review.text("reviewDigest").utf8.count == 64 else { throw ServerError.invalidResponse }
-        pending = LocationReview(request:call,page:page,detail:review,caption:label)
+              digest.utf8.count == 64, digest.allSatisfy(\.isHexDigit),
+              reference.detail["reviewDigest"] == nil || reference.detail["reviewDigest"] == .string(digest),
+              reference.detail["review"] == nil || reference.detail == review else {
+            invalidate(FileLocationStatus.denied.locationNotice)
+            return
+        }
+        pending = LocationReview(request:reference.request,page:reference.page,detail:review,caption:reference.caption)
+        remember()
+        reviewState = present ? .presented : .closed
+        notice = present ? nil : L10n.text("This request is still pending.")
+    }
+
+    private func checkDetachedResult(_ review: LocationReview) async {
+        let status = await client.confirmedStatus(of:.string(review.id.uuidString),for:review.page)
+        guard !Task.isCancelled, pending?.presentation == review.presentation else { return }
+        guard valid(review) else { invalidate(FileLocationStatus.denied.locationNotice); return }
+        guard let status else { invalidate(FileLocationStatus.unknown.locationNotice); return }
+        finishDetached(status)
+    }
+
+    private func finishDetached(_ status: String) {
+        closeDirectory()
+        notice = status == "ok" ? L10n.text("Completed") : ComponentJSON.object(["status":.string(status)]).pickupNotice
+    }
+
+    /// A transport interruption does not prove cancellation or delivery.
+    /// Keep the same receipt, but never allow a decision on stale proof.
+    private func keepUnconfirmed(_ error: Error) -> Bool {
+        guard let pending, valid(pending) else { return false }
+        if case let ServerError.response(status,_) = error {
+            guard status >= 500 || [408,429].contains(status) else { return false }
+        } else if !(error is URLError) { return false }
+        reviewState = .checking
+        notice = FileLocationStatus.unknown.locationNotice
+        return true
+    }
+
+    func reopen() {
+        guard canReopen, let review = pending else { return }
+        launch(nil) {
+            await self.collecting?.value
+            guard self.pending?.presentation == review.presentation, self.reviewState == .closed else { return }
+            await self.revalidate()
+            guard self.pending?.presentation == review.presentation, self.reviewState == .closed else { return }
+            try await self.inspect(review,present:true)
+        }
     }
 
     private func approval(_ call: FileLocationRequest, page: ComponentJSON,
@@ -274,33 +479,78 @@ final class FileLocationSession {
     }
 
     func decide(_ review: LocationReview, allow: Bool?) {
-        guard !busy, pending?.id == review.id else { return }
-        pending = nil
+        guard !busy, reviewState == .presented, pending?.presentation == review.presentation else { return }
+        guard valid(review) else { invalidate(FileLocationStatus.denied.locationNotice); return }
         guard let allow else {
-            notice = L10n.text("This request is still pending in Activity.")
+            reviewState = .closed
+            notice = L10n.text("This request is still pending.")
             return
         }
+        reviewState = .deciding
         launch(review.request.action) {
-            let response = try await self.approval(review.request,page:review.page,field:"allow",value:allow,
+            await self.collecting?.value
+            guard self.pending?.presentation == review.presentation, self.reviewState == .deciding else { return }
+            guard self.valid(review) else { throw CancellationError() }
+            let response: ComponentJSON
+            do {
+                if allow { self.submittedAllow = review.id }
+                response = try await self.approval(review.request,page:review.page,field:"allow",value:allow,
                                                    digest:review.detail.text("reviewDigest"))
+            } catch ServerError.response(409,_) {
+                try self.check()
+                self.reviewState = .checking
+                self.notice = FileLocationStatus.unknown.locationNotice
+                if self.directory == nil { await self.checkDetachedResult(review) }
+                return
+            }
             try self.check()
+            if self.directory == nil {
+                self.finishDetached(response.text("status"))
+                return
+            }
             try self.finish(response,call:review.request)
+            self.clearReview()
         }
     }
 
     /// Concurrent approval from another paired Mac returns only to the
     /// requesting session. Polling never reissues a command or an approval.
     func pickup(_ review: LocationReview) async {
-        guard pending?.id == review.id, !busy else { return }
+        guard !Task.isCancelled, !busy, collecting == nil, directory != nil,
+              let live = pending, live.id == review.id else { return }
+        // A pickup consumes the result. A racing click must wait for it
+        // rather than discard the data and attempt another decision.
+        let task = Task { await self.collect(live) }
+        collecting = task
+        await task.value
+        if collecting == task { collecting = nil }
+    }
+
+    private func collect(_ review: LocationReview) async {
         do {
+            guard valid(review) else { throw CancellationError() }
             let response = try await approval(review.request,page:review.page,field:"pickup")
             try check()
-            guard pending?.id == review.id, !busy, !["waiting","dispatching"].contains(response.text("status")) else { return }
-            pending = nil
-            client.activityChanged()
+            guard pending?.id == review.id else { return }
+            switch response.text("status") {
+            case "waiting":
+                if reviewState == .checking && !busy {
+                    reviewState = .closed
+                    notice = L10n.text("This request is still pending.")
+                }
+                return
+            case "dispatching":
+                reviewState = .dispatching
+                notice = L10n.text("In progress")
+                return
+            default: break
+            }
+            client.reviewChanged()
             try finish(response,call:review.request)
+            clearReview()
         } catch {
             guard pending?.id == review.id, !Task.isCancelled else { return }
+            if keepUnconfirmed(error) { return }
             invalidate(FileLocationStatus.unknown.locationNotice)
         }
     }
@@ -308,6 +558,12 @@ final class FileLocationSession {
     private func finish(_ response: ComponentJSON, call: FileLocationRequest) throws {
         if let failure = response.appleGatewayNotice {
             invalidate(call.action == .download ? failure + " " + LocationText.downloadHelp : failure)
+            return
+        }
+        // An acknowledgement lost after a local Allow can leave only the
+        // terminal status. No data does not identify which Mac decided.
+        if submittedAllow == call.requestID, response.text("status") == "ok", response["data"] == nil {
+            invalidate(L10n.text("Completed") + "\n" + L10n.text("Output unavailable or expired."))
             return
         }
         guard response.text("status") == "ok", let data = response["data"] else {

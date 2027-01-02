@@ -27,25 +27,27 @@ enum CenterAreaStatus: Equatable {
     }
 
     static func pending(_ client: ComponentClient) async throws -> [ComponentJSON] {
-        guard let area = client.area, client.catalog?.flag("activity") == true else {
+        guard let area = client.area, let workspace = client.catalog?["workspaceID"],
+              UUID(uuidString: workspace.stringValue ?? "") != nil else {
             throw ServerError.invalidResponse
         }
-        let stamp = client.activityStamp
-        var fields: ComponentClient.Payload = ["area": .string(area.uuidString)]
-        if let project = client.project {
-            guard client.catalog?.flag("projectActivity") == true else { throw ServerError.invalidResponse }
-            fields["project"] = .string(project.uuidString)
-        }
-        let response = try await client.request("activity", fields)
-        guard stamp == client.activityStamp, let items = response["items"]?.arrayValue else {
+        let stamp = client.reviewStamp
+        var fields: ComponentClient.Payload = ["workspaceID": workspace, "area": .string(area.uuidString)]
+        if let project = client.project { fields["project"] = .string(project.uuidString) }
+        let response = try await client.request("componentPending", fields)
+        guard stamp == client.reviewStamp, client.catalog?["workspaceID"] == workspace,
+              let items = response["items"]?.arrayValue else {
             throw ServerError.invalidResponse
         }
-        // Never retain the operation payload or approval text in the center.
+        // The settings projection describes risk per binding. It contains
+        // no approval identifiers, operation arguments or results.
         return try items.map { row in
             guard row.text("area") == area.uuidString, row["project"] == fields["project"],
                   UUID(uuidString: row.text("binding")) != nil, row["version"]?.intValue != nil,
-                  ["waiting", "unknown"].contains(row.text("status")) else { throw ServerError.invalidResponse }
-            let keys: Set<String> = ["area", "binding", "version", "status", "expires", "modelRunning"]
+                  (row.text("status") == "waiting" && row["expires"]?.intValue != nil) ||
+                  (row.text("status") == "unknown" && row["modelRunning"]?.boolValue != nil)
+            else { throw ServerError.invalidResponse }
+            let keys: Set<String> = ["area", "project", "binding", "version", "status", "expires", "modelRunning"]
             return .object((row.objectValue ?? [:]).filter { keys.contains($0.key) })
         }
     }
@@ -66,7 +68,7 @@ enum CenterAreaStatus: Equatable {
         verified(package, client: client, pending: pending)
     }
 
-    /// A missing activity read is not an empty list. A host restriction or
+    /// Missing approval status is not an empty list. A host restriction or
     /// explicitly disabled choice remains visible even while approvals load.
     static func verified(_ package: ComponentJSON, client: ComponentClient,
                          pending: [ComponentJSON]?) -> Self {

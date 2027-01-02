@@ -174,7 +174,7 @@ struct StripeTileFocusTests {
         case "filter":
             let page = h.layout(widget:false)
             h.page = page.updating("state",page["state"]?.updating("currency",.string("JPY")))
-        default: h.focus.keepOnly(.activity)
+        default: h.focus.keepOnly(.dashboard)
         }
         await h.client.refresh(force:true)
         let before = form.fields, result = form.result

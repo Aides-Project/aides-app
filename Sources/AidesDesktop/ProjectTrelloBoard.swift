@@ -111,7 +111,7 @@ struct ProjectTrelloBoard: View {
                       systemImage:"checkmark.circle")
                 position(board,request.input)
             } else {
-                Text(L10n.text("Move unconfirmed. Check Activity and the board before trying again.", language: language))
+                Text(L10n.text("Move unconfirmed. Check the board before trying again.", language: language))
             }
             reloadButton
         default: EmptyView()

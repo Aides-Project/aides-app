@@ -38,7 +38,7 @@ struct CardDAVHandoff: View {
         let read = offer.read
         VStack(alignment: .leading, spacing: 8) {
             if expired || !offer.current(client, workspace: workspace) {
-                Text(L10n.text("Access changed. Check Activity and select the address again."))
+                Text(L10n.text("Access changed. Check the result and select the address again."))
                     .foregroundStyle(DesktopWarning())
             } else {
                 if !read.source.permitsStorage {

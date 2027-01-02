@@ -32,7 +32,7 @@ struct AreaJoinReview: View {
 
     private struct AccessKey: Equatable {
         let epoch: UUID
-        let activity: UUID
+        let review: UUID
         let revision: Int
     }
 
@@ -55,7 +55,7 @@ struct AreaJoinReview: View {
     }
 
     private var key: AccessKey {
-        .init(epoch: client.epoch, activity: client.activityStamp, revision: workspace.state.revision)
+        .init(epoch: client.epoch, review: client.reviewStamp, revision: workspace.state.revision)
     }
 
     private var completion: AreaJoinCompletion {

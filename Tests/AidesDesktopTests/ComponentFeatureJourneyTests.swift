@@ -102,9 +102,12 @@ final class FeatureJourneyPeer {
         let stamp = JSON.number(Double(revision))
         switch request.text("action") {
         case "revision": return .object(["revision": stamp])
-        case "activity": return .object(["items": .array([])])
+        case "componentPending":
+            try #require(request["workspaceID"] == .string(scope.uuidString))
+            try #require(request["area"] == .string(area.id.uuidString) && request["project"] == nil)
+            return .object(["items": .array([])])
         case "catalog":
-            return JSON.object(["activationVersion": .number(1), "revision": stamp, "activity": .bool(true),
+            return JSON.object(["activationVersion": .number(1), "revision": stamp,
                 "workspaceID": .string(scope.uuidString), "memberships": .bool(true), "componentsAlwaysOn": .number(1),
                 "areaEnabled": .bool(true), "connections": .array([]), "accountAccess": .object([:]),
                 "installations": .array([item]), "bindings": .array(bindings)])

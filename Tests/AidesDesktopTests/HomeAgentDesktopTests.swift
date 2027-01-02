@@ -233,13 +233,53 @@ struct HomeAgentDesktopTests {
         var archived = Chat(title: "Old notes", role: .task)
         archived.archivedAt = .now
         navigation.openHome()
-        navigation.show(.activity)
         navigation.show(.areaSettings)
         navigation.show(.dashboard)
         navigation.show(.component("calendar"))
         navigation.reconcile(areas: [], projects: [], chats: [archived])
         #expect(navigation.page == .homeAgent)
         #expect(!WorkspaceLocation.home.contains(archived, projectIDs: []))
+    }
+
+    @Test func componentReviewNeedsALivePageApprovalInItsOwnAreaOrProject() {
+        let now = Date.now
+        let area = Area(name: "Design", icon: .paintbrush, sortOrder: 0)
+        let project = Project(name: "Log", areaID: area.id)
+        var state = AppState()
+        state.areas = [area]
+        state.projects = [project]
+        var item = HomeAgentItem(id: "target", version: "a", kind: .approval)
+        item.areaID = area.id
+        item.pageID = UUID()
+        item.receiptID = UUID()
+        item.expiresAt = now.addingTimeInterval(30)
+        #expect(item.isComponentReview(in: state, now: now))
+        item.projectID = project.id
+        #expect(item.isComponentReview(in: state, now: now))
+        #expect(!item.isComponentReview(in: state, now: now.addingTimeInterval(30)))
+        for key in [\HomeAgentItem.receiptID, \.areaID, \.pageID] {
+            var incomplete = item
+            incomplete[keyPath: key] = nil
+            #expect(!incomplete.isComponentReview(in: state, now: now))
+        }
+        for key in [\HomeAgentItem.taskID, \.chatID] {
+            var chat = item
+            chat[keyPath: key] = UUID()
+            #expect(!chat.isComponentReview(in: state, now: now))
+        }
+        var automation = HomeAgentItem(id: "target", version: "b", kind: .automation)
+        automation.areaID = area.id
+        automation.receiptID = item.receiptID
+        automation.pageID = item.pageID
+        automation.expiresAt = item.expiresAt
+        #expect(!automation.isComponentReview(in: state, now: now))
+        state.projects[0].areaID = UUID()
+        #expect(!item.isComponentReview(in: state, now: now))
+        state.projects = []
+        #expect(!item.isComponentReview(in: state, now: now))
+        state.areas = []
+        item.projectID = nil
+        #expect(!item.isComponentReview(in: state, now: now))
     }
 
     @Test func settingsAreWorkspaceBoundAndSearchableInBothLanguages() {

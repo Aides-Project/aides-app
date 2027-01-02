@@ -84,7 +84,7 @@ final class CalendarReminderDelivery: Identifiable {
     private(set) var saved = false
     private(set) var submitted = false
     private var closed = false
-    private var unknown: String { L10n.text("Stopped. Check Activity before retrying.") }
+    private var unknown: String { L10n.text("Stopped. Check the result before retrying.") }
 
     init(_ target: CalendarReminderTarget, selection: CalendarReminderSelection,
          client: ComponentClient, online: @escaping () -> Bool) {

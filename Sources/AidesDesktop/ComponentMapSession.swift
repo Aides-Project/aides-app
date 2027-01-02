@@ -222,7 +222,7 @@ final class ComponentMapSession {
                     return
                 }
                 if approving && operation == "open" { uncertain = true }
-                message = uncertain ? L10n.text("Stopped. Check Activity before retrying.") : L10n.text("Operation unavailable.")
+                message = uncertain ? L10n.text("Stopped. Check the result before retrying.") : L10n.text("Operation unavailable.")
             }
         }
     }

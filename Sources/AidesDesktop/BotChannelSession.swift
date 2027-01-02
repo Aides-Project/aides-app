@@ -12,7 +12,7 @@ extension ComponentClient {
         }
     }
 
-    /// The second device inspects this operation through Activity, without a
+    /// The second device inspects this operation by request ID, without a
     /// mounted bot page. Derive its impact from this installation and profile.
     func botReviewSource(_ label: String, binding: ComponentJSON, operation: String) -> String {
         let name = binding.text("entry")
@@ -68,10 +68,10 @@ final class BotChannelSession {
             L10n.text("Preview expired. Read the inbox again.",
                       id: "component.botChannel.previewExpired", language: language)
         case .approvalExpired:
-            L10n.text("Approval expired. Check Activity before starting over.",
+            L10n.text("Approval expired. Verify the result before starting over.",
                       id: "component.botChannel.approvalExpired", language: language)
         case .resultUnknown:
-            L10n.text("Result unknown. Check Activity and read the receipts before acting. Nothing will be resent automatically.",
+            L10n.text("Result unknown. Read the receipts before acting. Nothing will be resent automatically.",
                       id: "component.botChannel.resultUnknown", language: language)
         case .targetChanged:
             L10n.text("The target or permission changed. Read the inbox again.",
@@ -265,7 +265,7 @@ final class BotChannelSession {
 
     private func complete(_ response: JSON, action: Action, value: JSON, id: JSON) throws {
         guard current, permits(action) else { close(); return }
-        client.activityChanged()
+        client.reviewChanged()
         guard response.text("status") == "ok", let result = response["data"] else {
             if response.text("status") != "denied" { forget() }
             feedback = response.text("status") == "unknown" ? .resultUnknown : .pickup(response.pickupNotice)

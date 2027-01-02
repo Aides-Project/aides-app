@@ -137,7 +137,7 @@ struct ChatCardReceipt: Identifiable {
         case "ok": L10n.text("Completion verified")
         case "denied": L10n.text("Denied")
         case "failed": L10n.text("Failed")
-        default: L10n.text("Result unknown. Check Activity before trying again.")
+        default: L10n.text("Result unknown. Verify the result before trying again.")
         }
     }
 }

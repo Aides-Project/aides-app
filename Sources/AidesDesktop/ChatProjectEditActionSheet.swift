@@ -95,7 +95,7 @@ struct ChatProjectEditActionSheet: View {
     }
 
     @ViewBuilder private func reviewHeader(_ review: ProjectEditReview) -> some View {
-        ActivityExpiry(date: review.expires)
+        ApprovalExpiry(date: review.expires)
         if rows.first?.directoryPaths != nil {
             Text(L10n.text("Review all listed levels together. Paths are relative to the authorized project folder."))
         } else {

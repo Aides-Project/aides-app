@@ -68,7 +68,7 @@ final class ServiceApprovalMonitor {
     }
 }
 
-/// Chat and Activity can be mounted at once. Share a single, metadata-only
+/// Multiple chat windows can display one run. Share a single, metadata-only
 /// poll per authenticated session and run. Never store or broadcast prompt text.
 @MainActor
 final class PendingServiceQuestions {

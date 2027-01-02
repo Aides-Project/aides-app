@@ -85,6 +85,27 @@ import Testing
     navigation.navigate(to: .area(first.id))
     #expect(navigation.page == .dashboard)
     navigation.navigate(to: .home)
-    navigation.show(.activity)
+    navigation.show(.component("ledger"))
     #expect(navigation.page == nil)
+}
+
+@Test func pageShortcutsWrapBetweenDashboardAndTheCurrentAreaPages() {
+    let area = Area(name: "Field notes", icon: .book, sortOrder: 0)
+    let pages = ["read", "write"]
+    var navigation = WorkspaceNavigation()
+    navigation.navigate(to: .area(area.id))
+    for page in [WorkspacePage.component("read"), .component("write"), .dashboard] {
+        navigation.cyclePage(1, pages: pages)
+        #expect(navigation.page == page)
+    }
+    navigation.cyclePage(-1, pages: pages)
+    #expect(navigation.page == .component("write"))
+    navigation.reconcilePages([], in: area.id)
+    for delta in [-1, 1] {
+        navigation.cyclePage(delta, pages: [])
+        #expect(navigation.page == .dashboard)
+    }
+    navigation.openHome()
+    navigation.cyclePage(1, pages: pages)
+    #expect(navigation.page == .homeAgent)
 }

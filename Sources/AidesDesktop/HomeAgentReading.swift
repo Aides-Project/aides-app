@@ -215,12 +215,12 @@ extension HomeAgentItem {
         }
     }
 
-    var nextStep: String {
+    var nextStep: String? {
         switch kind {
         case .meeting, .approval: L10n.text("Open approval")
         case .waiting: L10n.text("Open task")
         case .connection: L10n.text("View connection")
-        case .automation: L10n.text("Open Activity")
+        case .automation: nil
         case .dependency: L10n.text("Open original task")
         }
     }
@@ -233,7 +233,8 @@ extension HomeAgentItem {
         let parts = [area?.name, project?.name, includeChat ? chat.map(chatTitle) : nil].compactMap { $0 }.filter { !$0.trimmed.isEmpty }
         if !parts.isEmpty { return parts.joined(separator: "  ›  ") }
         if kind == .connection { return L10n.text("Accounts") }
-        if kind == .automation || pageID != nil { return L10n.text("Activity") }
+        if kind == .automation { return L10n.text("Automations") }
+        if pageID != nil { return L10n.text("Components") }
         return L10n.text("Chats")
     }
 
@@ -251,7 +252,7 @@ extension HomeAgentItem {
             }
             return L10n.text("Reading here won’t resume the task.")
         case .connection: return L10n.text("The connection needs authorization again. The affected automations share this connection.")
-        case .automation: return L10n.text("The workspace recorded an issue. Open Activity to check the result.")
+        case .automation: return L10n.text("The workspace recorded an issue. Check the automation and its destination before trying again.")
         case .dependency:
             return L10n.text("The receiving Area confirmed the pause requested by this task. The automation is still paused.")
         }

@@ -31,12 +31,14 @@ struct FileLocationsPanel<Organizer: View>: View {
                                             .init(page:binding.fieldID,connector:binding.text("connector")) : nil)
                 LocationsContent(workspace:workspace,title:client.entryTitle(binding),configure:configure,
                                  showSource:showSource) {
-                    FileLocationSession(scope:scope,client:client,device:device,connected:{
+                    let model = FileLocationSession(scope:scope,client:client,device:device,connected:{
                         ChatSession(workspace) == session && workspace.currentWorkspaceID == id &&
                             client.filesPage(binding) == page
                     },send:{ call, waitingForApple in
                         try await workspace.authenticated().post(["file-locations"], body:call, waitingForApple:waitingForApple)
                     })
+                    model.link(workspace.fileLocationReviews,lease:WorkspaceRouteLease(workspace),browser:binding)
+                    return model
                 }.id(session).id(binding.fieldID)
             } else {
                 Text(FileLocationStatus.unavailable.locationNotice).foregroundStyle(DesktopSecondary())
@@ -67,6 +69,11 @@ struct LocationsContent: View {
                         Text(verbatim:notice).desktopUIFont(.callout)
                             .fixedSize(horizontal:false,vertical:true).accessibilityIdentifier("location-notice")
                     }
+                    if model.canReopen {
+                        Button(L10n.text("Open approval")) { model.reopen() }
+                            .buttonStyle(.desktopFlat)
+                            .accessibilityIdentifier("location-open-approval")
+                    }
                     if model.busy { progress(model) }
                     GeometryReader { geometry in
                         let compact = geometry.size.width < 620 + max(0,typography.uiSize - 13) * 22
@@ -96,7 +103,7 @@ struct LocationsContent: View {
                     model.expire(deadline)
                 }
                 .task(id:model.pending?.id) {
-                    guard let review = model.pending else { return }
+                    guard model.directory != nil, let review = model.pending else { return }
                     while !Task.isCancelled && model.pending?.id == review.id {
                         do { try await Task.sleep(for:.seconds(2)) } catch { return }
                         await model.pickup(review)
@@ -114,7 +121,7 @@ struct LocationsContent: View {
                 await active.revalidate()
             }
         }
-        .onDisappear { model?.invalidate(); model = nil }
+        .onDisappear { model?.leave(); model = nil }
     }
 
     private func header(_ model: FileLocationSession) -> some View {
@@ -141,7 +148,7 @@ struct LocationsContent: View {
             Text(model.action == .download ? L10n.text("Downloading on the selected Mac…") : L10n.text("In progress"))
                 .desktopUIFont(.callout)
             Spacer()
-            if model.action == nil || [.browse,.download,.details,.preview,.versions].contains(model.action) {
+            if model.pending == nil && (model.action == nil || [.browse,.download,.details,.preview,.versions].contains(model.action)) {
                 Button(L10n.text("Cancel")) { model.cancel() }
                     .buttonStyle(.desktopFlat).keyboardShortcut(.cancelAction)
             }
@@ -185,15 +192,16 @@ private struct LocationSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item:Binding(get:{ model.pending },set:{ value in
-                if value == nil, let live = model.pending { model.decide(live,allow:nil) }
+            .sheet(item:Binding(get:{ model.presentedReview },set:{ [shown = model.presentedReview] value in
+                if value == nil, let shown { model.decide(shown,allow:nil) }
             })) { review in
-                if model.current && model.pending?.id == review.id {
+                if model.presentedReview?.presentation == review.presentation {
                     ComponentApprovalSheet(source:review.caption,summary:review.detail.text("summary"),
                         detail:review.detail["review"],devices:DecisionDevices(review.detail).labels(in:workspace,reviewing:true),
                         cancelEffect:.leavePending) {
                             model.decide(review,allow:$0)
                         }
+                        .id(review.presentation)
                 }
             }
             .sheet(item:$model.preview) { value in

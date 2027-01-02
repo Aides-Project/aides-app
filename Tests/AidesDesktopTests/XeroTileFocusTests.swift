@@ -165,7 +165,7 @@ struct XeroTileFocusTests {
         case "draft": form.fields = .object(["id":.string("unsaved")])
         case "receipt": form.result = .object(["status":.string("ok")])
         case "automatic": h.page = h.layout(widget:false).updating("dataSources",h.layout(widget:true)["dataSources"])
-        default: h.focus.keepOnly(.activity)
+        default: h.focus.keepOnly(.dashboard)
         }
         await h.client.refresh(force:true)
         let before = form.fields, result = form.result

@@ -61,7 +61,7 @@ struct ReviewField: View {
     }
 }
 
-/// Close is a local navigation action only in Activity, dashboard and file
+/// Close is a local navigation action only in Home, dashboard and file
 /// locations. The other gateways already interpret cancellation as a denial.
 enum ReviewCancelEffect {
     case deny, leavePending
@@ -69,7 +69,7 @@ enum ReviewCancelEffect {
     var notice: LocalizedText {
         switch self {
         case .deny: "Cancelling declines this request."
-        case .leavePending: "Closing this review leaves the request pending in Activity."
+        case .leavePending: "Closing this review leaves the request pending."
         }
     }
 }

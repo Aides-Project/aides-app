@@ -67,11 +67,15 @@ import Testing
                 if dropResponse { throw URLError(.networkConnectionLost) }
                 return .object([:])
             }
-            if action == "activity" { return .object(["items": .array(pending)]) }
+            if action == "componentPending" {
+                try #require(request["workspaceID"] == .string(workspace.uuidString))
+                try #require(Set(request.keys) == ["action", "area", "workspaceID"])
+                return .object(["items": .array(pending)])
+            }
             #expect(action == "catalog")
             return ComponentJSON.object(["workspaceID": .string(workspace.uuidString), "memberships": .bool(!legacy),
                             "areaEnabled": .bool(enabled), "revision": .number(Double(revision)),
-                            "bindings": .array(grants), "installations": .array(removed ? [] : [package]), "activity": .bool(true)])
+                            "bindings": .array(grants), "installations": .array(removed ? [] : [package])])
                 .updating("fileTargets", fileTargets)
         }
     }
@@ -146,6 +150,7 @@ struct CenterManageTests {
         #expect(CenterAreaStatus.resolve(host.package, client: client) == .available)
         let receipt: ComponentJSON = .object(["binding": .string(host.binding.uuidString), "version": .number(2),
                                               "area": .string(host.area.uuidString), "status": .string("waiting"),
+                                              "expires": .number(Date.now.timeIntervalSince1970.rounded() + 300),
                                               "summary": .string("private"), "review": .string("private")])
         host.pending = [receipt]
         let pending = try await CenterAreaStatus.pending(client)
@@ -155,7 +160,7 @@ struct CenterManageTests {
                       receipt.updating("status", .string("unknown")), receipt.updating("expires", .number(1))] {
             #expect(CenterAreaStatus.resolve(host.package, client: client, pending: [other]) != .pending)
         }
-        #expect(host.requests == ["catalog", "activity"])
+        #expect(host.requests == ["catalog", "componentPending"])
     }
 
     @Test func staleSessionsOrPackagesCannotAct() async throws {

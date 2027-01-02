@@ -532,15 +532,20 @@ struct HomeAgentPage: View {
                                         in conversation: HomeAgentConversation, snapshot: HomeAgentSnapshot) -> some View {
         let items = turn.citedItems(in: snapshot)
         ForEach(items.filter { $0.version != conversation.itemVersion }) { item in
-            Button {
-                handle(.source, item: item, snapshot: snapshot)
-            } label: {
-                Label { Text(verbatim: "\(item.nextStep) · \(item.source(in: workspace.state))") }
-                    icon: { Image(systemName: "arrow.up.right") }
-                    .multilineTextAlignment(.leading)
+            if let label = item.nextStep {
+                Button {
+                    handle(.source, item: item, snapshot: snapshot)
+                } label: {
+                    Label { Text(verbatim: "\(label) · \(item.source(in: workspace.state))") }
+                        icon: { Image(systemName: "arrow.up.right") }
+                        .multilineTextAlignment(.leading)
+                }
+                .desktopLink()
+                .accessibilityIdentifier("home-agent-item-source")
+            } else {
+                Text(verbatim: item.source(in: workspace.state))
+                    .desktopUIFont(.callout).foregroundStyle(palette.secondary.color)
             }
-            .desktopLink()
-            .accessibilityIdentifier("home-agent-item-source")
         }
         if let tasks = turn.tasks {
             ForEach(tasks.filter { task in

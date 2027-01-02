@@ -131,7 +131,7 @@ struct InboxReviewView: View {
                         if pending {
                             ProgressView().controlSize(.small)
                         } else if review.submitted {
-                            Text(L10n.text("Stopped. Check Activity before retrying.")).foregroundStyle(DesktopWarning())
+                            Text(L10n.text("Stopped. Check the result before retrying.")).foregroundStyle(DesktopWarning())
                         } else {
                             Button(L10n.text("Review this message"),action:submit).buttonStyle(.desktopFlatProminent)
                         }

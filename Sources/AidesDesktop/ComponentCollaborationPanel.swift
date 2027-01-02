@@ -65,7 +65,7 @@ private enum PlannerNotice {
         switch self {
         case .service(let state): state.message
         case .unknownResult:
-            L10n.text("Check Activity and reload before trying again.",
+            L10n.text("Check the result and reload before trying again.",
                       id: "component.collaboration.unknownResult", language: language)
         case .expired:
             L10n.text("The temporary comparison expired. Choose a source again.",
@@ -133,6 +133,8 @@ private struct TravelPlanner: View {
     @ViewState private var work: Task<Void, Never>?
     @ViewState private var reviewingAction = false
     @ViewState private var waiting: Value?
+    @ViewState private var formReceipt: UUID?
+    @ViewState private var reopenedResult: String?
     @ViewState private var reviewing: Value?
     @ViewState private var purpose: Purpose?
     @ViewState private var expiry = UUID()
@@ -188,6 +190,16 @@ private struct TravelPlanner: View {
             }
             if let notice { Text(verbatim: notice.text(in: language)).foregroundStyle(DesktopSecondary()) }
             if current {
+                let ticket = workspace.pageReviews.ticket(for: itinerary, planner: true, in: workspace, client: client)
+                if let ticket, waiting == nil {
+                    PageReviewLink(workspace: workspace, client: client, ticket: ticket) { review, approved in
+                        guard formReceipt == ticket.id, reviewing == review.page, let purpose else { return false }
+                        resolve(review.response, page: review.page, purpose: purpose, approved: approved, reopening: review)
+                        return true
+                    } report: { reopenedResult = $0 }
+                    .id(ticket.id)
+                    .disabled(work != nil)
+                } else if let reopenedResult { Text(verbatim: reopenedResult) }
                 ScrollView {
                     VStack(alignment:.leading, spacing:14) {
                         plans
@@ -200,7 +212,7 @@ private struct TravelPlanner: View {
                             location
                         }
                     }.frame(maxWidth:.infinity, alignment:.leading)
-                }.disabled(work != nil || waiting != nil)
+                }.disabled(work != nil || waiting != nil || ticket != nil)
             }
         }
         .padding(20).frame(minWidth:460, idealWidth:600, maxWidth:720, minHeight:400, idealHeight:575)
@@ -256,19 +268,16 @@ private struct TravelPlanner: View {
             if let request = waiting, let page = reviewing, let purpose {
                 ComponentApprovalSheet(source:client.pagePresentation(page).label, approval:request, waiting:$waiting,
                     devices:DecisionDevices(request).labels(in: workspace, reviewing: true)) { review, approved in
-                    launch {
-                        guard let id = review["approval"] else { throw ServerError.invalidResponse }
-                        let response = try await client.pageRequest("approve",binding:page,
-                            fields:["approval":id,"allow":.bool(approved)])
-                        guard approved else { notice = .declined; return }
-                        try finish(response, purpose: purpose)
-                    }
+                    resolve(review, page: page, purpose: purpose, approved: approved)
                 }
                 .interactiveDismissDisabled()
                 .task {
                     guard let reply = await client.pickup(request, binding:page, visible:{ current && waiting == request }),
                           current, waiting == request else { return }
                     waiting = nil
+                    if reply.text("status") == "unknown" { notice = .unknownResult; return }
+                    if let id = formReceipt { workspace.pageReviews.clear(id) }
+                    formReceipt = nil
                     launch { try finish(reply, purpose: purpose) }
                 }
                 .id(request.text("approval"))
@@ -621,12 +630,38 @@ private extension TravelPlanner {
                 "connector":.string(connector.fieldID),"connectorVersion":version])
         }
         let reply = try await client.pageRequest("invoke",binding:page,fields:fields)
-        guard current, reply.text("status") == "waiting", reply["approval"] == fields["requestID"] else {
+        guard current, PageReviewBookmarks.matches(reply, requestID: fields["requestID"],
+                                                   operation: operation, readOnly: false) else {
             throw ServerError.invalidResponse
         }
         self.purpose = purpose
         reviewing = page
+        reopenedResult = nil
+        workspace.pageReviews.hold(reply, source: itinerary, target: page, planner: true, in: workspace, client: client)
+        formReceipt = UUID(uuidString: reply.text("approval"))
         waiting = reply
+    }
+
+    private func resolve(_ review: Value, page: Value, purpose: Purpose, approved: Bool,
+                         reopening: PageReviewBookmarks.Review? = nil) {
+        launch {
+            guard let id = review["approval"], let key = UUID(uuidString: review.text("approval")) else {
+                throw ServerError.invalidResponse
+            }
+            if let reopening {
+                guard current, formReceipt == key, reviewing == page,
+                      workspace.pageReviews.claim(reopening, in: workspace, client: client) else { return }
+            } else {
+                guard workspace.pageReviews.claim(key, source: itinerary, planner: true, in: workspace, client: client) else { return }
+            }
+            defer { workspace.pageReviews.clear(key) }
+            formReceipt = nil
+            var fields: ComponentClient.Payload = ["approval":id, "allow":.bool(approved)]
+            fields["reviewDigest"] = review["reviewDigest"]
+            let response = try await client.pageRequest("approve", binding: page, fields: fields)
+            guard approved else { notice = .declined; return }
+            try finish(response, purpose: purpose)
+        }
     }
 
     func finish(_ response: Value, purpose: Purpose) throws {

@@ -259,7 +259,7 @@ struct ProjectOperationRow: View {
                 guard !Task.isCancelled else { return }
                 let failure: String
                 if case ServerError.response(409, _) = error {
-                    failure = L10n.text("This approval is no longer pending. Check Activity for the latest result.")
+                    failure = L10n.text("This approval is no longer pending. Check the latest result before trying again.")
                 } else {
                     failure = L10n.error(error.localizedDescription)
                 }
@@ -306,7 +306,7 @@ struct ProjectOperationRow: View {
            let project = workspace.project(for: chat) {
             ReviewField(title: L10n.text("Project folder"), value: project.name)
         }
-        if let deadline = details.componentDeadline { ActivityExpiry(date: deadline) }
+        if let deadline = details.componentDeadline { ApprovalExpiry(date: deadline) }
         if details.entries.isEmpty && details.componentReview == nil && details.decisionStatus == nil && details.plan == nil {
             Text(L10n.text("No operation recorded yet."))
         }
@@ -317,7 +317,7 @@ struct ProjectOperationRow: View {
                 ReviewField(title: L10n.text("Device"), value: entry.deviceName)
                 Text(L10n.text(entry.reasonLabel))
                 if let expires = entry.expires, entry.status == .pending || entry.status == .approved {
-                    ActivityExpiry(date: expires)
+                    ApprovalExpiry(date: expires)
                 }
                 if entry.reason != "requiresMacIsolation" {
                     Text(L10n.text(entry.environment.label))
