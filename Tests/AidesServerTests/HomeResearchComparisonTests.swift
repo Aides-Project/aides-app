@@ -53,9 +53,8 @@ struct HomeResearchComparisonTests {
             registry: .init(workspace: service.host.directory), useLoop: true).run()
     }
 
-    // A completed ordinary reply does not necessarily grant later reuse.
-    // Throw a typed refusal so the offline probe can identify that boundary
-    // without registering an unexpected Swift Testing failure.
+    // The separate Home comparison requires permission to send two originals
+    // from other chats to a subscription. Identify a refusal in the offline probe.
     enum SourceFailure: Error { case restricted }
 
     static func ordinarySource(_ text: String, service: AidesService, owner: UUID,
@@ -251,7 +250,6 @@ struct HomeResearchComparisonTests {
             let state = await reopened.store.snapshot()
             let trace = try #require(state.context.traces[id.id])
             #expect(trace.restricted && trace.approved && trace.sources.isEmpty && trace.completedAtRevision != nil)
-            #expect(trace.localHistory == nil && trace.localMemory == nil && trace.localReplayRevision == nil)
             let request = try #require(state.context.requests[id.id])
             let auth = try WorkspaceSourceAuth(state)
             let frozen = try f.sources.map { try auth.issue($0.unsigned) }
@@ -454,12 +452,14 @@ struct HomeResearchComparisonTests {
         }
     }
 
-    @Test func pausingThenResumingRequiresFreshReviewAndExclusionPermanentlyRetiresThisPair() async throws {
+    @Test(arguments: [0, 1])
+    func resumingRequiresFreshReviewAndArchivingEitherSourceInvalidatesThePair(_ position: Int) async throws {
         try await isolated { f in
-            let source = f.sources[0]
-            let scope = ContextScope.chat(try #require(source.chat))
+            let chat = try #require(f.sources[position].chat)
+            let surviving = f.sources[1 - position]
+            let scope = ContextScope.chat(chat)
             try await Self.edit(f.service, .automatic(scope, false), by: f.peer)
-            #expect(try await f.search().map(\.source.id) == [f.sources[1].id])
+            #expect(try await f.search().map(\.source.id) == [surviving.id])
             await #expect(throws: (any Error).self) { try await f.service.researchPreview(f.proposal, device: f.owner) }
             try await Self.edit(f.service, .automatic(scope, true), by: f.peer)
             await #expect(throws: (any Error).self) { try await f.service.researchConfirm(f.review, device: f.owner) }
@@ -468,14 +468,13 @@ struct HomeResearchComparisonTests {
             let pair = try f.sources.map { origin in try #require(hits.first { $0.source.id == origin.id }).source }
             let fresh = try await f.service.researchPreview(f.selecting(pair), device: f.owner)
             #expect(fresh.token != f.review.token && fresh.materials?.map(\.text) == Self.quotes)
-            try await Self.edit(f.service, .exclude(source.id, true), by: f.peer)
-            try await Self.edit(f.service, .exclude(source.id, false), by: f.peer)
+            _ = try await f.service.archive(id: chat, report: nil, deviceID: f.peer)
             await #expect(throws: (any Error).self) { try await f.service.researchConfirm(fresh, device: f.owner) }
             let reopened = try await f.reopen()
             let search = HomeResearchSourceRequest(workspaceID: f.proposal.workspaceID, chatID: f.proposal.chatID,
                 modelID: f.proposal.modelID, query: "Quote")
             let current = try await reopened.researchSources(search, device: f.owner)
-            #expect(current.map(\.source.id) == [f.sources[1].id])
+            #expect(current.map(\.source.id) == [surviving.id])
             await #expect(throws: (any Error).self) { try await reopened.researchPreview(fresh.proposal, device: f.owner) }
             #expect(try await reopened.store.claimQueuedReply() == nil)
         }

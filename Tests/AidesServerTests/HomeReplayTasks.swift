@@ -85,12 +85,6 @@ enum HomeReplayTasks {
                 let scope = ContextScope.chat(state.runs[index].chatID)
                 try state.editMemory(.init(state.contextRevision ?? 0, .automatic(scope, !(value ?? true))), device: device)
             }
-        case "excludeTask":
-            try await service.store.update { state in
-                guard let offset = state.homeRunOffset(task) else { throw Invalid.fixture }
-                let source = state.runs[offset].inputMessageID
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(source, value ?? true)), device: device)
-            }
         case "startTask": try await start(task, on: service, device: device)
         case "completeTask": try await finish(task, as: .completed, on: service, device: device)
         case "waitTask": try await finish(task, as: .waiting, on: service, device: device)

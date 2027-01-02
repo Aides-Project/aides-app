@@ -31,6 +31,7 @@ Each JSONL object needs a unique string `id`, a `fixture` and a nonempty array o
 | --- | --- |
 | `snapshot` | Fetch the device projection. Optional `save` names an immutable item and version, selected by zero-based `index` (default 0). Use a fresh name for a newer version. |
 | `open`, `read`, `dismiss`, `snooze`, `resume`, `follow`, `unfollow` | Set `use` to the saved name. `snooze` and `follow` take `seconds`, default 90. |
+| `listQueued` | Open a new list of queued tasks using the current Home revision and the explicit status query. No model or question text is needed. |
 | `ask` | Supply `text`, optional `language` (`en` or `zh`), optional `use` to bind a saved version and optional `conversation` to continue a local thread. No installed model is available in these fixtures. |
 | `notify`, `enable`, `suggestions`, `pause`, `mute` | Boolean `value` defaults to true. Notification preference is per device. Pause takes `seconds`, default 3600. Mute requires `kind`, such as `meeting` or `connection`. |
 | `claim`, `delivered`, `failed`, `race` | Set `use` to a saved item. Test the host's delivery reservation or acknowledge a simulated delivery result. `race` concurrently submits one claim from each device, with `owner` listed first. |
@@ -61,9 +62,8 @@ Initial `status` defaults to `queued`. The fixture first submits completed, fail
 | `resumeTask`, `cancelTask` | Retry an interrupted reply or cancel work through the selected device's task service. |
 | `pauseTaskSource` | Pause automatic memory for the selected task’s chat. The source disappears from Home. `"value":false` resumes that scope and rechecks surviving grants and history. |
 | `archiveTaskChat` | Archive the selected task’s chat through the ordinary chat service. This permanently retires dependent Home answers even during a pause. |
-| `excludeTask` | Exclude the original user message from context using the selected device's memory controls. `"value":false` reopens admission for future requests. It cannot restore revoked history or the old task's original admission. |
 
-The `updated` example asks about two jobs, commits one reply, reopens the workspace and asks about the second row. Compare the owner's `taskVersion` across the first and fourth steps with `turns[0].tasks[].version`. The original answer stays intact and `updatedTaskIDs` identifies the changed row. Excluding its source then removes the dependent conversation. The `device-filter`, `worker` and `bound` examples deliberately include rejected requests.
+The `updated` example lists two queued jobs, starts and completes the first job, then reopens the workspace. Compare the owner's `taskVersion` across the first and fifth steps with `turns[0].tasks[].version`. The original answer stays intact and `updatedTaskIDs` identifies the changed row. Archiving the source chat removes the dependent conversation, including after the next restart. The `device-filter`, `worker` and `bound` examples deliberately include rejected requests.
 
 ## Reading results
 

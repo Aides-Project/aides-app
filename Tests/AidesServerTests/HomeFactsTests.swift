@@ -49,9 +49,9 @@ struct HomeFactsTests {
         #expect(state.homeTask(run, for: UUID(), now: .now) == nil)
         state.app.models = []
         #expect(state.homeFacts(for: device, now: .now) == facts)
-        state.contextVisibility = [claim.origin: 0]
-        #expect(state.homeFacts(for: device, now: .now).isEmpty)
-        state.contextVisibility = nil
+        var deleted = state
+        deleted.app.chats[0].messages.removeAll { $0.id == claim.origin }
+        #expect(deleted.homeFacts(for: device, now: .now).isEmpty)
         state.workspaceID = UUID()
         #expect(state.homeFacts(for: device, now: .now).isEmpty)
     }

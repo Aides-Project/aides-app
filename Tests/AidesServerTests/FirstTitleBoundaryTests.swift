@@ -24,7 +24,7 @@ struct FirstTitleBoundaryTests {
         }
     }
 
-    @Test(arguments: ["message", "selection", "attachment", "sensitive", "localSource", "excluded",
+    @Test(arguments: ["message", "selection", "attachment", "sensitive", "localSource", "archived",
                       "manual", "ordinary", "medical"])
     func onlyOrdinaryFirstTurnsCanDispatchTitle(_ mode: String) async throws {
         let f = try await OperationFixture()
@@ -65,16 +65,23 @@ struct FirstTitleBoundaryTests {
         let reply = try await conversation.plan(claim)
         if mode == "localSource" { try #require(try reply.input.reviewableText().contains("LOCAL-U27")) }
         try await conversation.complete(claim, reply, answer: "Delivered.")
-        if mode == "excluded" {
-            try await store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(claim.origin,true)), device:f.owner)
-            }
-        }
         let completed = await store.snapshot()
         let first = try #require(completed.app.chats[0].messages.first)
         let title = ContextPlan(purpose: .title, input: ChatTitleGeneration.context(for: first), trace: .init())
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: title, registry: conversation.registry)
-        if mayTitle { try policy.validate(completed) }
+        if mode == "archived" {
+            // An initially valid title plan loses its source if the opening
+            // disappears or another device archives the conversation.
+            try policy.validate(completed)
+            var missing = completed
+            missing.app.chats[0].messages.removeAll { $0.id == claim.origin }
+            #expect(ChatTitleGeneration.source(for: claim, in: missing) == nil)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(missing) }
+            _ = try await f.service.archive(id: f.chat.id, report: nil, deviceID: f.owner)
+            let archived = await store.snapshot()
+            #expect(ChatTitleGeneration.source(for: claim, in: archived) == nil)
+            #expect(throws: ApprovalExpired.self) { try policy.validate(archived) }
+        } else if mayTitle { try policy.validate(completed) }
         else { #expect(throws: ApprovalExpired.self) { try policy.validate(completed) } }
 
         let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
@@ -87,11 +94,13 @@ struct FirstTitleBoundaryTests {
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
-        // A later reply cannot grant naming authority over a withheld first turn.
-        let later = try await conversation.reply("Draft a reminder.", file: mayTitle ? file : nil)
-        await titles.schedule(later.claim)
-        let last = try await conversation.reply("What is next?")
-        await titles.schedule(last.claim)
+        if mode != "archived" {
+            // A later reply cannot grant naming authority over a withheld first turn.
+            let later = try await conversation.reply("Draft a reminder.", file: mayTitle ? file : nil)
+            await titles.schedule(later.claim)
+            let last = try await conversation.reply("What is next?")
+            await titles.schedule(last.claim)
+        }
         await titles.stop()
         let end = await store.snapshot()
         let calls = end.context.calls.values.filter { $0.purpose == .title }

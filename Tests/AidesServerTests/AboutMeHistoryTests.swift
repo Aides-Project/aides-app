@@ -48,15 +48,33 @@ struct AboutMeHistoryTests {
         }
         let claim = try await chat.submit("Make it shorter.")
         let window = try await chat.verifyWindow(claim, forbidden: restricted)
-        // An ordinary draft is eligible in isolation, but the restricted turns break automatic replay.
-        #expect(window.recent.map(\.id) == [ordinary.claim.origin, ordinary.claim.run.id])
-        #expect(window.previousUnavailable && window.automaticRecent.isEmpty)
+        // A one-reply grant cannot supply a follow-up. The earlier ordinary
+        // pair remains available even though the latest draft was private.
+        let expected = [ordinary.claim.origin, ordinary.claim.run.id]
+        #expect(window.recent.map(\.id) == expected)
+        #expect(window.previousUnavailable && window.automaticRecent.map(\.id) == expected)
         let plan = try await chat.plan(claim)
         let body = plan.input
-        #expect(body.history.isEmpty && plan.dependencies.history.isEmpty)
+        #expect(body.history.compactMap(\.sourceMessageID) == expected)
+        #expect(Set(plan.dependencies.history.keys) == Set(expected))
         let context = body.applicationInstructions + (body.preference?.text ?? "") +
             body.history.map(\.text).joined() + body.blocks.map(\.text).joined()
-        for marker in ["Fern", "Zephyr", "LILAC", "QNX"] { #expect(!context.contains(marker)) }
+        #expect(context.contains("Older alternative QNX"))
+        for marker in ["Fern", "Zephyr", "LILAC"] { #expect(!context.contains(marker)) }
+        let snapshot = await store.snapshot()
+        for device in [f.owner, f.peer] {
+            for traceOnly in [false, true] {
+                var legacy = snapshot
+                for id in restricted {
+                    if traceOnly { legacy.context.requests[id] = nil }
+                    else { legacy.context.traces[id] = nil }
+                    #expect(!MemoryWorkspaceAdapter.canReference(id, currentChat: f.chat.id,
+                                                                device: device, in: legacy))
+                }
+                let document = try legacy.currentChatDocument(chatID: f.chat.id, device: device)
+                #expect(document.entries.map(\.text) == ["Here is an old draft.", "Older alternative QNX"])
+            }
+        }
         try await chat.complete(claim, plan)
         let final = await store.snapshot()
         let trace = try #require(final.context.traces[claim.run.id])

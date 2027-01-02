@@ -16,8 +16,10 @@ struct SubscriptionProfileSwitchTests {
             let data = try #require(request.httpBody)
             let text = String(decoding: data, as: UTF8.self)
             bodies.withLock { $0.append(text) }
-            let answer = text.contains("WR92") ? "Confirmed NZ41." : "Done."
-            return #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"\#(answer)"}]}]}"#
+            let lookup = try SubscriptionBudgetTests.declineLookup(data) != nil
+            let answer = lookup ? #"{"action":"answer"}"# : (text.contains("WR92") ? "Confirmed NZ41." : "Done.")
+            let encoded = String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)
+            return #"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":\#(encoded)}]}]}"#
         }
 
         func execute(_ service: AidesService, _ claim: ClaimedReply) async -> WorkStatus {
@@ -91,8 +93,8 @@ struct SubscriptionProfileSwitchTests {
 
     enum Change: CaseIterable, Sendable { case catalog, reauthorize, reconnect, apiKey }
 
-    @Test(arguments: Change.allCases)
-    func queuedApprovalAndHistoryAreBoundToTheRecipient(_ change: Change) async throws {
+    @Test(arguments: Change.allCases, [false, true])
+    func queuedApprovalIsBoundToTheRecipientButSavedMessagesRemain(_ change: Change, lookup: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let fields = Mutex("")
@@ -105,7 +107,28 @@ struct SubscriptionProfileSwitchTests {
         try await send("Write a note about WR92.", service, f, route)
         let original = try #require(try await service.store.claimQueuedReply())
         try #require(await wire.execute(service, original) == .completed)
-        try await send("Make it shorter CF16.", service, f, route)
+        func checkCalls(_ claim: ClaimedReply, _ state: ServerState, _ expected: [ContextPurpose]) {
+            let calls = state.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
+                .sorted { $0.reservedAt < $1.reservedAt }
+            #expect(calls.map(\.purpose) == expected)
+            #expect(calls.allSatisfy {
+                $0.attemptID == claim.owner.attemptID && $0.modelID == claim.run.modelID && $0.receivedAt != nil
+            })
+        }
+        checkCalls(original, await service.store.snapshot(), [.reply])
+        try #require(wire.sent.count == 1)
+        func selection(_ target: ChatModelRoute) async -> TurnSelection? {
+            guard lookup else { return nil }
+            let state = await service.store.snapshot()
+            var choice = TurnSelection(revision: state.contextRevision ?? 0)
+            choice.modelID = target.modelID
+            choice.connectionID = target.connectionID
+            choice.credentialRevision = target.credentialRevision
+            choice.preferenceRevision = state.app.settings.preferenceRevision
+            choice.lookup = true
+            return choice
+        }
+        try await send("Make it shorter CF16.", service, f, route, selection: await selection(route))
         let destination: UUID
         switch change {
         case .catalog:
@@ -135,24 +158,40 @@ struct SubscriptionProfileSwitchTests {
         let status = await wire.execute(service, stale)
         #expect(status == (same ? .completed : .waiting))
         let end = await service.store.snapshot()
-        #expect(end.context.calls.values.filter { $0.taskID == stale.run.id && $0.dispatchedAt != nil }.count == (same ? 1 : 0))
-        try #require(wire.sent.count == (same ? 2 : 1))
+        // All earlier pairs fit. Only explicit lookup adds a planning
+        // request here. A stale recipient may not see even that request.
+        let phases: [ContextPurpose] = lookup ? [.lookup, .reply] : [.reply]
+        checkCalls(stale, end, same ? phases : [])
+        let sentBeforeReview = 1 + (same ? phases.count : 0)
+        try #require(wire.sent.count == sentBeforeReview)
         if !same {
             _ = try await service.cancelTask(stale.run.id, deviceID: f.peer)
             await #expect(throws: (any Error).self) { try await send("Stale LF72.", service, f, route) }
         }
-        try await send("What did we agree on? ZV68.", service, f, reviewed)
+        try await send("What did we agree on? ZV68.", service, f, reviewed, selection: await selection(reviewed))
         let fresh = try #require(try await service.store.claimQueuedReply())
         let before = await service.store.snapshot()
         let request = try #require(before.context.requests[fresh.run.id])
-        let completed = try #require(before.runs.first { $0.id == original.run.id })
-        #expect(before.canReplay(completed, for: request, local: false) == same)
+        // Only the explicitly reviewed request can go to the new recipient.
+        // The cancelled turn has no answer. Its question must stay out.
+        let chat = try #require(before.app.chats.first { $0.id == fresh.chatID })
+        let cutoff = try #require(chat.messages.firstIndex { $0.id == fresh.origin })
+        let history = before.savedChatTurns(in: chat, device: request.deviceID, through: request.historyEnd,
+                                            before: cutoff, cloud: true)
+        let expected = same ? [original.run.id, stale.run.id] : [original.run.id]
+        #expect(history.map(\.reply.id) == expected)
+        #expect(history.first?.user.id == original.origin)
+        #expect(history.first?.reply.text == "Confirmed NZ41.")
         #expect(await wire.execute(service, fresh) == .completed)
+        checkCalls(fresh, await service.store.snapshot(), phases)
         let sent = wire.sent
-        try #require(sent.count == (same ? 3 : 2))
+        try #require(sent.count == sentBeforeReview + phases.count)
+        #expect(sent.allSatisfy { !$0.contains("LF72") && (same || !$0.contains("CF16")) })
+        #expect(sent.suffix(phases.count).allSatisfy { $0.contains("ZV68") })
         let body = try #require(sent.last)
         #expect(body.contains("ZV68") && !body.contains("LF72"))
-        for marker in ["WR92", "NZ41", "CF16"] { #expect(body.contains(marker) == same) }
+        #expect(body.contains("WR92") && body.contains("NZ41"))
+        #expect(body.contains("CF16") == same)
     }
 }
 
@@ -210,21 +249,36 @@ extension SubscriptionProfileSwitchTests {
             }
             let regular = try propose(text)
             try #require(regular.purpose == .lookup && regular.dependencies.projectTool != nil)
-            let cost = ContextPurpose.estimatedCost(try regular.input.reviewableText())
-            try #require(cost < 30200)
-            let near = text + String(repeating: "蓝", count: (30200 - cost) / 2)
-            let fitting = try propose(near)
-            let over = near + "红黄绿蓝紫白"
-            #expect(throws: ModelExecutionError.inputLimit) { try propose(over) }
+            let proposal = ContextBudget(model: model, purpose: .lookup, projectProposal: true)
+            let lookup = ContextBudget(model: model, purpose: .lookup)
+            let reply = ContextBudget(model: model, purpose: .reply)
+            try #require(model.contextLength == 62_260 && proposal.limit == 59_700)
+            #expect(proposal.limit == reply.limit && lookup.limit == 61_236)
+            func atLimit(_ baseline: ModelContext) throws -> String {
+                let remaining = proposal.limit - (try ContextBudget.estimatedInput(baseline))
+                try #require(remaining > 0)
+                // Each "蓝" adds two units and an ASCII pair adds one.
+                return text + String(repeating: "蓝", count: remaining / 2) + (remaining.isMultiple(of: 2) ? "" : "xx")
+            }
+            let near = try atLimit(regular.input)
+            #expect(try ContextBudget.estimatedInput(propose(near).input) == proposal.limit)
+            #expect(throws: ModelExecutionError.inputLimit) { try propose(near + "xx") }
             let addition = ChatFollowUp(id: UUID(), chatID: f.chat.id, taskID: claim.run.id, originMessageID: claim.origin,
                 attemptID: claim.owner.attemptID, mode: .steer, text: "Keep the heading BC73.", sequence: 1,
                 status: .received, queuedTaskID: nil)
             let amendments = SteeringSnapshot([.init(deviceID: f.peer, requestID: UUID(), digest: "fixture", display: addition,
                 cloudModel: pin.basis?.target, cloudPreferenceRevision: pin.preferenceRevision)])
-            #expect(try regular.incorporating(amendments, model: model).input.userUpdates == [addition.text])
-            #expect(throws: StorageError.self) { try fitting.incorporating(amendments, model: model) }
-            let extended = try fitting.input.addingUserUpdates([addition.text], local: false)
-            #expect(ContextBudget(model: model, purpose: .reply).accommodates(extended))
+            let updated = try regular.incorporating(amendments, model: model).input
+            #expect(updated.userUpdates == [addition.text])
+            let exact = try atLimit(updated)
+            let accepted = try propose(exact).incorporating(amendments, model: model).input
+            #expect(accepted.userUpdates == [addition.text])
+            #expect(try ContextBudget.estimatedInput(accepted) == proposal.limit)
+            let over = try propose(exact + "xx")
+            let extended = try over.input.addingUserUpdates([addition.text], local: false)
+            #expect(try ContextBudget.estimatedInput(extended) == proposal.limit + 1)
+            #expect(lookup.accommodates(extended) && !reply.accommodates(extended))
+            #expect(throws: StorageError.self) { try over.incorporating(amendments, model: model) }
         }
 
         // Only the original, accepted text ever enters AgentRuntime. The

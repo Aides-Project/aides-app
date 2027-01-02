@@ -230,7 +230,7 @@ enum HomeReplay {
                      "revokeCalendar", "fail", "recover", "failOther", "recoverOther":
                     step.taskStatus = try await host.change(event, on: service, device: device, now: now)
                 case "startTask", "completeTask", "waitTask", "failTask", "resumeTask", "cancelTask",
-                     "excludeTask", "pauseTaskSource", "archiveTaskChat":
+                     "pauseTaskSource", "archiveTaskChat":
                     guard let task else { throw Invalid.input }
                     try await HomeReplayTasks.change(event.op, task: task, on: service, device: device, value: event.value)
                 default:
@@ -311,6 +311,15 @@ enum HomeReplay {
             }
             change.settings = settings
             return change
+        case "listQueued":
+            guard item == nil, event.text == nil, conversation == nil else { throw Invalid.input }
+            let before = try await service.homeSnapshot(device, now: now)
+            guard before.scopeQueryVersion == 1 else { throw Invalid.fixture }
+            var query = HomeAgentAction(workspaceID: workspace, action: .ask)
+            query.language = event.language ?? "en"
+            query.conversationID = UUID()
+            query.scopeQuery = .start(status: .queued, revision: before.revision)
+            return query
         case "ask":
             guard let text = event.text else { throw Invalid.input }
             var question = HomeAgentAction(workspaceID: workspace, action: .ask, item: item)

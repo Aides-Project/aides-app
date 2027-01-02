@@ -147,8 +147,16 @@ extension FastmailTests {
         var later = ContextRequest(scope:pin.scope,deviceID:pin.deviceID,taskID:UUID(),origin:UUID(),modelID:model.id,
                                connectionID:connection.id,credentialRevision:connection.credentialRevision,
                                preferenceRevision:0,cutoff:done.app.revision)
-        #expect(!done.canReplay(finished,for:later,local:true))
-        #expect(!done.canReplay(finished,for:later,local:false))
+        // A temporary mail reply is visible only to its approving device.
+        // No copy of that private reply was saved in the conversation.
+        let stored = try #require(done.app.chats.first { $0.id == claim.chatID })
+        #expect(stored.messages.last?.text != marker)
+        for reader in [device, other] {
+            for cloud in [false, true] {
+                let turns = done.savedChatTurns(in: stored, device: reader, through: later.historyEnd, cloud: cloud)
+                #expect(!turns.contains { $0.reply.id == task || $0.reply.text.contains(marker) })
+            }
+        }
         var selection = TurnSelection(revision:done.contextRevision ?? 0)
         selection.reference = task
         later.selection = selection

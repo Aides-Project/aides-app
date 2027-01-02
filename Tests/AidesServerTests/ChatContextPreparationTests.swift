@@ -103,29 +103,30 @@ struct ChatContextPreparationTests {
         }
     }
 
-    @Test func restrictsCloudReplayAndReviewsExplicitlyApprovedPreferenceAndHistory() throws {
+    @Test func currentCloudApprovalGovernsSavedPairsAndPreferenceSeparately() throws {
         let device = PairedDevice(name: "Cloud fixture")
         let connection = CloudConnection(method: .openAIKey, isEnabled: true, credentialRevision: 2)
         let model = ModelProfile(name: "Cloud fixture", kind: .openAI, endpoint: "", model: "fixture",
                                  hasCredential: true, connectionID: connection.id)
         let otherModel = ModelProfile(name: "Another cloud fixture", kind: .openAI, endpoint: "", model: "other")
         var chat = Chat(title: "Fixture", role: .task)
-        let otherChat = Chat(title: "Other fixture", role: .task)
+        var otherChat = Chat(title: "Other fixture", role: .task)
+        otherChat.messages = [Message("Separate thread", role: .user), Message("Outside this chat", role: .assistant)]
         let selected = Message("Approved fixture question", role: .user)
-        let localOnly = Message("Local-only previous question", role: .user)
+        let previous = Message("Previous question without a cloud grant", role: .user)
         let wrongModel = Message("Question to another model", role: .user)
         let wrongRevision = Message("Question for an old connection", role: .user)
-        let incomplete = Message("Unfinished question", role: .user)
-        let crossChat = Message("Unrelated chat question", role: .user)
+        let cancelled = Message("Saved despite stale run status", role: .user)
+        let oldPin = Message("Saved here with an obsolete source pin", role: .user)
         let current = Message("Answer this fixture in English.", role: .user)
         let later = Message("A future cloud question", role: .user)
         let rows: [(Message, Chat, ModelProfile, Bool, Int, WorkStatus)] = [
             (selected, chat, model, true, 2, .completed),
-            (localOnly, chat, model, false, 2, .completed),
+            (previous, chat, model, false, 2, .completed),
             (wrongModel, chat, otherModel, true, 2, .completed),
             (wrongRevision, chat, model, true, 1, .completed),
-            (incomplete, chat, model, true, 2, .cancelled),
-            (crossChat, otherChat, model, true, 2, .completed),
+            (cancelled, chat, model, true, 2, .cancelled),
+            (oldPin, otherChat, model, true, 2, .completed),
             (later, chat, model, true, 2, .completed),
         ]
         var snapshot = ServerState()
@@ -150,24 +151,35 @@ struct ChatContextPreparationTests {
             if message.id == later.id { chat.messages.append(current) }
             chat.messages += [message, Message("Response to \(message.text)", role: .assistant, id: previous.id)]
         }
+        // An unfinished question has no persisted answer. A stale run or
+        // an obsolete route on a complete pair does not remove its text.
+        let unfinished = Message("No reply yet", role: .user)
+        chat.messages.insert(unfinished, at: 0)
+        let expected = Array(chat.messages.dropFirst().prefix(12))
         var withoutPreference = snapshot
         let unapproved = try admit(current, in: chat, model: model, state: &withoutPreference, device: device)
+        withoutPreference.app.chats.append(otherChat)
         let restricted = try ChatContextPreparation.prepare(work: unapproved, model: model, snapshot: withoutPreference)
         #expect(restricted.preference == nil)
         #expect(restricted.excerpts.isEmpty)
         #expect(restricted.attachments.isEmpty)
-        #expect(restricted.history.map(\.role) == [.user, .assistant])
-        #expect(restricted.history.map(\.text) == [selected.text, "Response to \(selected.text)"])
+        #expect(restricted.history.compactMap(\.sourceMessageID) == expected.map(\.id))
+        #expect(restricted.history.map(\.text) == expected.map(\.text))
+        #expect(restricted.history.allSatisfy { item in
+            expected.contains { $0.id == item.sourceMessageID && ($0.role == .user) == (item.role == .user) }
+        })
         #expect(restricted.currentMessage.text == current.text)
 
         let work = try admit(current, in: chat, model: model, state: &snapshot, device: device, preference: 7)
+        snapshot.app.chats.append(otherChat)
         let approved = try ChatContextPreparation.prepare(work: work, model: model, snapshot: snapshot)
+        #expect(approved.history.compactMap(\.sourceMessageID) == expected.map(\.id))
         let reviewed = try approved.reviewableText()
         try CloudBoundary.validate(reviewed)
         for text in [approved.applicationInstructions, "默认用中文", selected.text, current.text] {
             #expect(reviewed.contains(text))
         }
-        for text in [localOnly.text, wrongModel.text, wrongRevision.text, incomplete.text, crossChat.text, later.text] {
+        for text in [unfinished.text, later.text] + otherChat.messages.map(\.text) {
             #expect(!reviewed.contains(text))
         }
 
@@ -192,14 +204,18 @@ extension ChatContextPreparationTests {
             let user = Message("离线启动 \(i)" + String(repeating: "x", count: 6100), role: .user)
             var task = Run(chatID: chat.id, input: user, modelID: model.id)
             task.status = i == 6 ? .cancelled : .completed
-            chat.messages += [user, Message("Answer \(i)", role: .assistant, id: task.id)]
+            chat.messages.append(user)
+            if task.status == .completed {
+                chat.messages.append(Message("Answer \(i)", role: .assistant, id: task.id))
+            }
             state.runs.append(task)
-
         }
         let last = Message("离线启动", role: .user)
-        let work = Run(chatID: chat.id, input: last, modelID: model.id)
-        let history = ChatHistory(state, chat: chat, before: chat.messages.count, work: work, local: true)
+        chat.messages.append(last)
+        let work = try admit(last, in: chat, model: model, state: &state)
+        let history = ChatHistory(state, chat: chat, before: chat.messages.count - 1, work: work, local: true)
         #expect(history.recent.count == 8)
+        #expect(!history.recent.contains { $0.text.hasPrefix("离线启动 6") })
         #expect(!history.recent.contains { $0.text == "Answer 6" })
         #expect(history.search("离线启动").count == 4)
         #expect(history.search("unrelated").isEmpty)
@@ -207,7 +223,7 @@ extension ChatContextPreparationTests {
 }
 
 extension ChatContextPreparationTests {
-    @Test func pinnedCloudReplayKeepsOnlySixProvenCompletePairsBeforeTheCutoff() throws {
+    @Test func pinnedCloudReplayKeepsSixSavedPairsBeforeTheCutoff() throws {
         var state = ServerState()
         state.workspaceID = UUID()
         let device = PairedDevice(name: "Fixture")
@@ -254,25 +270,20 @@ extension ChatContextPreparationTests {
         try pin.freeze(work: task, model: model, in: state)
         state.context.requests[task.id] = pin
         let input = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
-        let expected = (2...7).flatMap { ["U\($0)", "A\($0)"] }
+        // Pair 9 arrived too late. Pairs 8, 10 and 11 have a legacy
+        // restriction, old connection or no pin, but are all saved here.
+        let expected = [5, 6, 7, 8, 10, 11].flatMap { ["U\($0)", "A\($0)"] }
         let pool = ChatHistory(state, chat: chat, before: chat.messages.count - 1, work: task, local: false)
         #expect(pool.recent.map(\.text) == expected)
-        // Pair 8 was expressly restricted. The eligible pool can still be
-        // verified, but nothing before the gap goes into automatic history.
-        #expect(input.history.isEmpty)
-        let restricted = chat.messages[17].id
-        state.context.traces[restricted]?.restricted = false
-        let eligible = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
-        let expectedEligible = (3...8).flatMap { ["U\($0)", "A\($0)"] }
-        #expect(eligible.history.map(\.text) == expectedEligible)
+        #expect(input.history.map(\.text) == expected)
         #expect(input.currentMessage.text == "Current")
-        state.contextVisibility = [chat.messages[14].id: 0]
-        let hidden = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
-        #expect(hidden.history.count <= 12)
-        #expect(!hidden.history.contains { $0.text == "U7" || $0.text == "A7" })
-        state.contextVisibility?[chat.messages[14].id] = 101
-        let restored = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
-        #expect(restored.history.map(\.text) == hidden.history.map(\.text))
+        state.context.traces[chat.messages[17].id]?.restricted = false
+        let unchanged = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        #expect(unchanged.history.map(\.text) == expected)
+        let removed = Set([chat.messages[14].id, chat.messages[15].id])
+        state.app.chats[0].messages.removeAll { removed.contains($0.id) }
+        let updated = try ChatContextPreparation.prepare(work: task, model: model, snapshot: state)
+        #expect(updated.history.map(\.text) == [4, 5, 6, 8, 10, 11].flatMap { ["U\($0)", "A\($0)"] })
     }
 }
 

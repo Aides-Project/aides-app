@@ -25,6 +25,12 @@ struct QueuedProjectBoundaryTests {
             return ModelOutput(text: request.requiresCompleteOutput ? #"{"action":"answer"}"# : reply,
                                inputTokens: nil, outputTokens: nil)
         }) { await runtime.run() }
+        if result != status {
+            let state = await service.store.snapshot()
+            let owner = try #require(state.context.requests[claim.run.id]?.deviceID)
+            let details = try await service.operationDetails(claim.run.id, device: owner)
+            print("check stages: \(details.entries.map { ($0.action, $0.status) })")
+        }
         try #require(result == status)
         return seen.withLock { $0 }
     }
@@ -77,6 +83,9 @@ struct QueuedProjectBoundaryTests {
         let visible = chat.messages.contains { $0.id == parent.id && $0.role == .assistant && $0.text == answer }
         let canReuse = [link.originMessageID, parent.id].filter { MemoryWorkspaceAdapter.canReference($0, in: state) }
         #expect(visible && canReuse.isEmpty)
+        #expect([link.originMessageID, parent.id].allSatisfy {
+            MemoryWorkspaceAdapter.canReference($0, currentChat: link.chatID, device: device, in: state)
+        })
         print("queueProjection phase=\(phase) origin=\(state.context.requests[parent.id]?.deviceID == device) links=\(links.count) visible=\(visible) reusable=\(canReuse.count)")
     }
 
@@ -87,7 +96,17 @@ struct QueuedProjectBoundaryTests {
                             state: ServerState, trace: ContextTrace, observation: String) throws {
         let current = input.currentMessage
         #expect(current.role == .user && current.sourceMessageID == pin.origin && current.text == question)
-        #expect(input.history.isEmpty && input.excerpts.isEmpty && input.userUpdates.isEmpty)
+        #expect(input.excerpts.isEmpty && input.userUpdates.isEmpty)
+        if let parent = pin.queuedAfter {
+            let run = try #require(state.runs.first { $0.id == parent })
+            let room = try #require(state.app.chats.first { $0.id == run.chatID })
+            let first = try #require(room.messages.first { $0.id == run.inputMessageID })
+            #expect(input.history.compactMap(\.sourceMessageID) == [first.id, parent])
+            #expect(input.history.map(\.text) == [first.text, answer])
+            #expect(input.history.map(\.role) == [.user, .assistant])
+        } else {
+            #expect(input.history.isEmpty && pin.basis?.recall == .selectedOnly)
+        }
         #expect(try input.currentUserText() == question)
         let device = try #require(pin.deviceTurn)
         let available = device.hasFileAccess(in: state, scope: pin.scope)
@@ -104,8 +123,10 @@ struct QueuedProjectBoundaryTests {
         #expect(references.isEmpty && sources.isEmpty)
         #expect(input.blocks.count == routing && trace.sources.isEmpty)
         let text = try input.reviewableText()
-        #expect(!text.contains(observation) && !text.contains(answer))
-        #expect(!["PK27", "BD42", "LM86"].contains { text.contains($0) })
+        #expect(!text.contains(observation))
+        #expect(text.contains(answer) == (pin.queuedAfter != nil))
+        #expect(text.contains("PK27") == (pin.queuedAfter != nil))
+        #expect(!["BD42", "LM86"].contains { text.contains($0) })
     }
 
     @Test(arguments: [false, true])
@@ -186,7 +207,9 @@ struct QueuedProjectBoundaryTests {
         let chat = try #require(ready.app.chats.first { $0.id == f.chat.id })
         let before = try #require(chat.messages.firstIndex { $0.id == child.origin })
         let history = ChatHistory(ready, chat: chat, before: before, work: child.run, local: true)
-        #expect(history.previousUnavailable && history.recent.isEmpty && history.earlier.isEmpty)
+        #expect(!history.previousUnavailable && history.earlier.isEmpty)
+        #expect(history.recent.map(\.id) == [parent.origin, task])
+        #expect(history.recent.map(\.text) == [input.text, answer])
         let requests = try await run(child, on: service, expecting: .completed)
         let after = await service.store.snapshot()
         let trace = try #require(after.context.traces[child.run.id])
@@ -196,7 +219,10 @@ struct QueuedProjectBoundaryTests {
             try checkInput(request, question: queued.text, pin: pin, state: ready, trace: trace, observation: observation)
             #expect(request.attachments.isEmpty)
             let text = try request.reviewableText()
-            #expect(![filename, approved.id.uuidString, write.payloadDigest, write.fingerprint].contains { text.contains($0) })
+            #expect(text.contains(filename))
+            #expect(!request.blocks.contains { $0.text.contains(filename) })
+            #expect(![approved.id.uuidString, write.payloadDigest, write.fingerprint].contains { text.contains($0) })
+            #expect(!text.contains(String(decoding: report, as: UTF8.self)))
         }
         print("queueDispatch fromPeer=\(fromPeer) calls=\(requests.count) gap=\(history.previousUnavailable) sources=\(trace.sources.count) attachments=\(trace.attachmentLabels?.count ?? 0)")
         for device in [f.owner, f.peer] {
@@ -221,7 +247,7 @@ struct QueuedProjectBoundaryTests {
             let publicTrace = try gateway.trace(child.run.id, device: device, in: after)
             let panel = after.citationTrace(publicTrace, task: child.run.id, device: device)
             let gap = panel.trace.omissions.contains("The previous exchange was withheld. Select its sources again or restate the details.")
-            #expect(gap && panel.trace.sources.isEmpty)
+            #expect(!gap && panel.trace.sources.isEmpty)
             print("queuePanel origin=\(device == f.owner) anchors=\(origin.count) gap=\(gap) sources=\(panel.trace.sources.count)")
             let page = try await views(service, task: task, device: device, owner: f.owner, pending: false)
             #expect(page.plan?.originMessageID == parent.origin && page.plan?.chatID == f.chat.id)

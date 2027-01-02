@@ -57,12 +57,12 @@ enum SubagentFixture {
     static func submit(_ question: String, fixture f: RealComponentFixture, grants: String = "both", solo: Bool = false,
                        billing: Route = .subscription, noLookup: Bool = false, verifyRefusal: String? = nil,
                        delivery: ComparisonDelivery? = nil, shareInput: Bool = true, messageOnly: Bool = false,
-                       selectedGuide: Bool = false)
+                       selectedGuide: Bool = false, notesEligible: Bool = true)
         async throws -> (ClaimedReply, [RealComponentFixture.Enabled], ServerState) {
         try #require(["both", "tasks", "notes", "none"].contains(grants))
         guard !noLookup || grants == "none" else { throw SubagentAPI.Failure.invalidFixture }
         let tasks = try await f.install(.tasks, eligibleForSubscription: true)
-        let notes = try await f.install(.notes, eligibleForSubscription: true)
+        let notes = try await f.install(.notes, eligibleForSubscription: notesEligible)
         let sources = [tasks, notes]
         let selected = sources.filter { grants == "both" || grants == $0.package.rawValue }
         let service = f.service
@@ -276,7 +276,8 @@ struct SubagentExchangeScopeTests {
         }
         try #require(report.status == .completed)
         let scope = try #require(report.listScope)
-        #expect(scope.policy == 3 && scope.defaultTools == ordinary)
+        #expect(scope.policy == AppState.currentInputPolicy)
+        #expect(scope.defaultTools == ordinary)
         #expect(scope.messageOnly == (mode == .messageOnly))
         #expect(scope.lists == (ordinary ? ["notes", "tasks"] : mode == .team ? ["tasks"] : []))
         #expect(report.receipts.map(\.package) == (ordinary ? ["notes"] : []))

@@ -82,7 +82,7 @@ struct HomeAncestorPauseTests {
 }
 
 extension HomeAncestorPauseTests {
-    enum Withdrawal: CaseIterable, Sendable { case exclude, forget, revoke }
+    enum Withdrawal: CaseIterable, Sendable { case forgetGlobal, forget, revoke }
 
     @Test(arguments: Withdrawal.allCases)
     func losingOneSourceDuringAnAncestorPauseRetiresOnlyItsHistory(_ change: Withdrawal) async throws {
@@ -93,7 +93,7 @@ extension HomeAncestorPauseTests {
         let origin = completed.claim.origin
         let task = completed.claim.run.id
         let note = ContextNote(scope: .chat(f.chat.id), value: "Report outline", source: task)
-        if change == .forget { try await edit(f.service, .save(note), by: f.peer) }
+        if change != .revoke { try await edit(f.service, .save(note), by: f.peer) }
 
         // The control shares the exact same path, but has a different
         // initiating device and original message. Both Home threads belong
@@ -104,7 +104,7 @@ extension HomeAncestorPauseTests {
         let kept = try await ask(f.service, "Which tasks are canceled?", by: f.owner, about: other.run.id)
         let scope: ContextScope
         switch change {
-        case .exclude: scope = .global
+        case .forgetGlobal: scope = .global
         case .forget: scope = .area(try #require(f.chat.areaID))
         case .revoke: scope = .project(f.project.id)
         }
@@ -116,12 +116,7 @@ extension HomeAncestorPauseTests {
 
         var paired = f.peer
         switch change {
-        case .exclude:
-            try await edit(f.service, .exclude(origin, true), by: f.owner)
-            #expect(await f.service.store.snapshot().memorySettings.excluded == [origin])
-            try await edit(f.service, .exclude(origin, false), by: f.peer)
-            #expect(await f.service.store.snapshot().memorySettings.excluded == [])
-        case .forget:
+        case .forgetGlobal, .forget:
             try await edit(f.service, .forget(note.id), by: f.owner)
             let current = await f.service.store.snapshot()
             #expect(current.context.notes[note.id] == nil && current.context.forgotten[origin] == true)

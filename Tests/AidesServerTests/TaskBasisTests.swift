@@ -54,7 +54,6 @@ private struct TurnFixture {
         trace.completedAtRevision = state.app.revision + 1
         if let note = standing {
             trace.restricted = true
-            trace.localReplayRevision = state.context.requests[task.id]?.scope.revision
             trace.sources = [.init(id: "R1", kind: .instruction, location: .init(note.id, version: note.version), label: "Default")]
         }
         state.context.traces[task.id] = trace
@@ -130,7 +129,7 @@ extension ContextScopeTests {
 }
 
 extension ChatContextPreparationTests {
-    @Test func standingInstructionsSurviveUnrelatedEditsButNotRemovalAndRecreation() throws {
+    @Test func losingAStandingInstructionDoesNotEraseSavedChatText() throws {
         var f = TurnFixture()
         let rule = ContextNote(scope: .area(f.coding.id), type: .instruction, value: "Keep answers short")
         try f.state.editMemory(.init(0, .save(rule)), device: f.owner.id)
@@ -143,17 +142,26 @@ extension ChatContextPreparationTests {
         let context = try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state)
         #expect(context.history.map(\.text) == ["Draft a plan", "Offline plan"])
         let pin = try #require(f.state.context.requests[next.id])
-        #expect(!f.state.canReplay(f.state.runs[0], for: pin, local: false))
+        #expect(pin.basis?.allows(standing) == true)
+        let chat = f.state.app.chats[0]
+        let cutoff = try #require(chat.messages.firstIndex { $0.id == pin.origin })
+        let turns = f.state.savedChatTurns(in: chat, device: pin.deviceID, through: pin.historyEnd, before: cutoff)
+        #expect(turns.map(\.user.id) == [first.inputMessageID])
+        #expect(turns.map(\.reply.id) == [first.id])
         var expired = f.state
         expired.context.notes[rule.id]?.expires = .distantPast
-        #expect(try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: expired).history.isEmpty)
+        let expiredRule = try #require(expired.context.notes[rule.id])
+        #expect(pin.basis?.allows(expiredRule) == false)
+        let afterExpiry = try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: expired)
+        #expect(afterExpiry.history.map(\.text) == ["Draft a plan", "Offline plan"])
         try f.state.editMemory(.init(2, .forget(rule.id)), device: f.owner.id)
         try f.state.editMemory(.init(3, .save(rule)), device: f.owner.id)
         let recreated = try #require(f.state.context.notes[rule.id])
         #expect(recreated.id == standing.id && recreated.version == standing.version)
         #expect(recreated.generation != standing.generation)
         #expect(pin.basis?.allows(recreated) == false)
-        #expect(try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state).history.isEmpty)
+        let afterReplacement = try ChatContextPreparation.prepare(work: next, model: f.model, snapshot: f.state)
+        #expect(afterReplacement.history.map(\.text) == ["Draft a plan", "Offline plan"])
     }
 }
 

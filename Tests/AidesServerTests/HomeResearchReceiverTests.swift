@@ -930,12 +930,9 @@ extension HomeResearchReceiverTests {
             #expect(try await f.detail(ref).answer == Self.report)
             #expect(try await f.confirm(review).reference == ref)
             try await f.verifyHidden(ref, from: f.peer)
-            // A real withdrawal during another off period must survive re-enabling Home.
+            // An archived chat must not reappear in tracking when Home is re-enabled.
             try await f.setHome(false)
-            try await f.service.store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(receipt.inputMessageID, true)),
-                                     device: f.peer.deviceID)
-            }
+            _ = try await f.service.archive(id: receipt.chatID, report: nil, deviceID: f.peer.deviceID)
             try await f.setHome(true)
             try await f.verifyHidden(ref, from: f.owner)
             let restarted = try await f.reopen()
@@ -943,10 +940,14 @@ extension HomeResearchReceiverTests {
                 try await restarted.researchDetail(ref, device: f.owner.deviceID)
             }
             let ledger = await restarted.store.snapshot()
+            let archived = try #require(ledger.app.chats.first { $0.id == receipt.chatID })
+            #expect(archived.archivedAt != nil)
+            #expect(archived.messages.first { $0.id == receipt.inputMessageID }?.text == Self.question)
+            #expect(archived.messages.first { $0.id == ref.taskID }?.text == Self.report)
             #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.count == 1)
             #expect(try await restarted.store.claimQueuedReply() == nil)
             print("HomeResearch synthetic off at", phase, "ordinary task", result, "requests", receiver.sent.count,
-                  "after withdrawal", ledger.researchSummaries(for: f.owner.deviceID).count)
+                  "after archive", ledger.researchSummaries(for: f.owner.deviceID).count)
         }
     }
 

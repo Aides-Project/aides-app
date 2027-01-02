@@ -88,7 +88,11 @@ struct HomeOverviewHistoryTests {
         }
         #expect(try hidden { $0.app.devices.removeAll { $0.id == f.peer } })
         #expect(try hidden { $0.disabledMemory = [.chat(f.chat.id)] })
-        #expect(try hidden { $0.contextVisibility = [active.origin: 0] })
+        #expect(try hidden { value in
+            for index in value.app.chats.indices where value.app.chats[index].id == active.chatID {
+                value.app.chats[index].messages.removeAll { $0.id == active.origin }
+            }
+        })
         #expect(try hidden { $0.context.traces[active.run.id]?.restricted = true })
         #expect(try hidden { $0.app.chats.removeAll { $0.id == f.chat.id } })
         #expect(try hidden { $0.app.projects.removeAll { $0.id == f.project.id } })
@@ -102,6 +106,66 @@ struct HomeOverviewHistoryTests {
             $0.revise()
         }
         #expect(try await reopened.homeSnapshot(f.owner).conversations.isEmpty)
+    }
+
+    enum StoredGrant: CaseIterable, Sendable { case original, tampered, deleted }
+
+    @Test(arguments: StoredGrant.allCases)
+    func historicalAccessFingerprintSurvivesReopeningOnlyWhileValid(_ variant: StoredGrant) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let active = try await ContinuityConversation(fixture: f).submit("Prepare a summary", peer: true)
+        let action = try await ask("Which tasks are running?", in: f, id: UUID())
+        let initial = try await f.service.fixtureHomeHistory(action, device: f.owner)
+        let turn = try #require(initial.conversations.first?.turns.first)
+        let pin = try #require(turn.tasks?.first)
+        try #require(pin.taskID == active.run.id)
+        // Reconstruct the published wire layout independently of the live
+        // projection. A running task with no device action or cloud account
+        // has empty device and connection slots.
+        try await f.service.store.update { state in
+            let request = try #require(state.context.requests[pin.taskID])
+            let run = active.run
+            let scope = try state.resolve(f.chat)
+            let original = [
+                request.scope.workspaceID.uuidString, f.owner.uuidString, run.id.uuidString, f.chat.id.uuidString,
+                run.inputMessageID.uuidString, run.inputDigest, f.peer.uuidString,
+                scope.projectID?.uuidString ?? "", scope.areaID?.uuidString ?? "", "", "",
+                request.modelID.uuidString, "", "-1", String(request.cutoff), String(request.scope.revision), "-1",
+                request.basis?.originDigest ?? "", request.basis?.selectionDigest ?? "",
+                request.basis?.deviceDigest ?? "", run.operationSeal ?? "", run.editSeal ?? "", ""
+            ]
+            let receipt = try TaskBasis.fingerprint(original)
+            let stored = try #require(state.homeAgent?.conversations.first?.taskAccess?[pin.version])
+            #expect(stored == receipt)
+            if variant == .deleted {
+                state.homeAgent?.conversations.removeAll()
+            } else {
+                var fields = original
+                if variant == .tampered { fields[6] = f.owner.uuidString }
+                state.homeAgent?.conversations[0].taskAccess = [pin.version: try TaskBasis.fingerprint(fields)]
+            }
+            state.revise()
+        }
+        let reopened = try await AidesService(host: f.service.host)
+        let snapshot = try await reopened.homeSnapshot(f.owner)
+        #expect(try await reopened.homeSnapshot(f.peer).conversations.isEmpty)
+        let persisted = await reopened.store.snapshot()
+        if variant == .original {
+            // Reopening a running task changes its status. Retain the signed
+            // record exactly, and project the fresh version with an update flag.
+            #expect(persisted.homeAgent?.conversations.map(\.value) == initial.conversations)
+            let offset = try #require(persisted.homeRunOffset(pin.taskID))
+            let current = try #require(persisted.homeOverviewTask(at: offset, device: f.owner, now: .now))
+            #expect(current.reference.version != pin.version)
+            var expected = initial.conversations
+            expected[0].turns[0].tasks = [current.reference]
+            expected[0].turns[0].updatedTaskIDs = [pin.taskID]
+            #expect(snapshot.conversations == expected)
+        } else {
+            #expect(snapshot.conversations.isEmpty)
+            #expect(persisted.homeAgent?.conversations.isEmpty == true)
+        }
     }
 
     @Test func legacyAnswersRequireExactPinsBeforeMigrationAndOffsetsAreRestored() async throws {

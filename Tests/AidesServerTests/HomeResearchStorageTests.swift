@@ -111,14 +111,24 @@ struct HomeResearchStorageTests {
         var changed = pin
         changed.basisVersion = 1
         #expect(throws: StorageError.self) { try changed.validateFormat() }
-        var withdrawn = state
-        withdrawn.contextVisibility = [pin.origin: state.app.revision + 1]
-        #expect(try withdrawn.homeSnapshot(for: f.owner, now: .now).research?.isEmpty == true)
-        #expect(throws: (any Error).self) { try withdrawn.researchDetail(receipt.reference, device: f.owner) }
+        let chat = try #require(state.app.chats.firstIndex { $0.id == receipt.chatID })
+        let index = try #require(state.app.chats[chat].messages.firstIndex { $0.id == pin.origin })
+        let question = state.app.chats[chat].messages[index]
+        let active = try #require(state.app.models.first { $0.id == model.id })
+        try state.validateHomeResearch(pin, model: active)
+        #expect(try state.researchDetail(receipt.reference, device: f.owner).question == question.text)
+        for replacement in [Message(question.text, role: .user, now: question.createdAt),
+                            Message("Changed question.", role: .user, now: question.createdAt, id: question.id)] {
+            var altered = state
+            altered.app.chats[chat].messages[index] = replacement
+            #expect(try altered.homeSnapshot(for: f.owner, now: .now).research?.isEmpty == true)
+            #expect(throws: (any Error).self) { try altered.researchDetail(receipt.reference, device: f.owner) }
+            #expect(throws: (any Error).self) { try altered.validateHomeResearch(pin, model: active) }
+        }
         var paused = state
         paused.disabledMemory = [.project(f.project.id)]
         #expect(try paused.homeSnapshot(for: f.owner, now: .now).research?.isEmpty == true)
-        #expect(throws: (any Error).self) { try paused.validateHomeResearch(pin, model: model) }
+        #expect(throws: (any Error).self) { try paused.validateHomeResearch(pin, model: active) }
         #expect(state.context.calls.isEmpty)
     }
 

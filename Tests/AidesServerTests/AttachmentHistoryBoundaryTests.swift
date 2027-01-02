@@ -11,11 +11,11 @@ struct AttachmentHistoryBoundaryTests {
         }
     }
 
-    /// Inspect the final roles or cited originals, including a retry after the
-    /// normal plan has already been built. The other device asks the question.
+    /// Check the retained text separately from the part fitted for this request.
+    /// The attachment itself has no authorization in the new request.
     private func check(_ f: OperationFixture, _ question: String, restart: Bool = false,
-                       required: [(UUID, String)], blocked: Set<UUID>, absent: [String],
-                       gap: Bool = false) async throws {
+                       saved: [ClaimedReply], deleted: [UUID] = [], absent: [String],
+                       earlier: Bool = false) async throws {
         let server = restart ? try await AidesService(host: f.service.host) : f.service
         let input = NewMessage(text: question, modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -24,10 +24,28 @@ struct AttachmentHistoryBoundaryTests {
         let claim = try #require(try await server.store.claimQueuedReply())
         let state = await server.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
+        let room = try #require(state.app.chats.first { $0.id == claim.chatID })
+        let index = try #require(room.messages.firstIndex { $0.id == claim.origin })
+        let turns = state.savedChatTurns(in: room, device: f.peer, through: pin.historyEnd, before: index)
+        let expected = saved.flatMap { [$0.origin, $0.run.id] }
+        let removed = Set(deleted)
+        let selected = turns.flatMap { [$0.user, $0.reply] }
+        #expect(selected.map(\.id).filter(expected.contains) == expected)
+        #expect(removed.isDisjoint(with: selected.map(\.id)))
+        #expect(selected.allSatisfy { $0.attachments == nil && $0.presentation == nil })
+        let document = try state.currentChatDocument(chatID: room.id, device: f.peer)
+        #expect(document.entries.map(\.text) == selected.map(\.text))
+        for marker in absent {
+            #expect(!document.entries.contains { $0.text.contains(marker) })
+        }
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
         let registry = ComponentRegistry(workspace: server.host.directory)
         var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
                                             model: f.model, registry: registry, base: base)
+        var large = f.model
+        large.contextLength = 32768
+        var standard = f.model
+        standard.contextLength = 16384
         var small = f.model
         small.contextLength = 4096
         let normal = try session.plan(.reply, model: f.model)
@@ -36,69 +54,86 @@ struct AttachmentHistoryBoundaryTests {
         while !ContextBudget(model: small, purpose: .reply).accommodates(retry.input) {
             try #require(try retry.trimOptional())
         }
-        for (stage, plan) in [("normal", normal), ("4096", narrow), ("refit", retry)] {
+        let plans = [("normal", normal), ("32768", try session.plan(.reply, model: large)),
+                     ("16384", try session.plan(.reply, model: standard)), ("4096", narrow), ("refit", retry)]
+        for (stage, plan) in plans {
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: registry)
             try policy.validate(state)
             let text = try plan.input.reviewableText()
             let sources = plan.trace.sources.filter { $0.kind == .history }
             #expect(plan.input.attachments.isEmpty && plan.dependencies.lookup.isEmpty && plan.trace.calls == 1)
-            #expect(blocked.isDisjoint(with: plan.input.history.compactMap(\.sourceMessageID)))
-            #expect(blocked.isDisjoint(with: sources.map(\.location.id)))
-            for id in blocked { #expect(plan.trace.localHistory?[id] == nil) }
+            let ids = plan.input.history.compactMap(\.sourceMessageID)
+            #expect(removed.isDisjoint(with: ids))
+            #expect(removed.isDisjoint(with: sources.map(\.location.id)))
             for marker in absent { #expect(!text.contains(marker), "\(stage) leaked \(marker)") }
             #expect(sources.isEmpty)
-            if gap { #expect(!plan.trace.omissions.isEmpty && plan.input.history.isEmpty) }
-            for (id, marker) in required {
-                let line = plan.input.history.contains { $0.sourceMessageID == id && $0.role == .user && $0.text.contains(marker) }
-                let key = sources.first { $0.location.id == id && $0.label.contains("user") }?.id
-                let excerpt = plan.input.blocks.contains { $0.kind == .history && $0.citation == key && $0.text.contains(marker) }
-                #expect(line || excerpt, "\(stage) missing user evidence \(marker)")
-                if line || excerpt {
-                    var revoked = state
-                    try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(id, true)), device: f.owner)
-                    #expect(throws: (any Error).self) { try policy.validate(revoked) }
-                }
+            #expect(ids.filter(expected.contains) == (earlier ? [] : expected))
+            for line in plan.input.history {
+                let original = try #require(room.messages.first { $0.id == line.sourceMessageID })
+                #expect(line.text.utf8.elementsEqual(original.text.utf8))
+                #expect((line.role == .user) == (original.role == .user))
+            }
+            for exchange in saved where ids.contains(exchange.origin) {
+                var revoked = state
+                let index = try #require(revoked.app.chats.firstIndex { $0.id == room.id })
+                revoked.app.chats[index].messages.removeAll { $0.id == exchange.origin || $0.id == exchange.run.id }
+                #expect(throws: (any Error).self) { try policy.validate(revoked) }
             }
         }
     }
 
-    enum Request: CaseIterable { case ordinary, named, afterRestart, outsideTail, first, pronoun, excluded, forgotten }
+    enum Request: CaseIterable { case ordinary, named, afterRestart, outsideTail, first, pronoun, deleted, forgotten }
 
     @Test(arguments: Request.allCases)
     func independentOriginalIsNotAnAnswerAboutTheAttachment(_ trial: Request) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
-        let original = try await chat.reply("笛套 KJ82 的内衬用松烟色，代号 TJ58。", answer: "收到。")
-        let id = original.claim.origin
+        let question = "笛套 KJ82 的内衬用松烟色，代号 TJ58。"
         let named = "回到笛套 KJ82。我的留言里指定的内衬代号是什么？"
+        if trial == .deleted {
+            // The run ledger is append-only. Use an imported pair that has
+            // no run, prove both messages are visible, then remove the pair.
+            let imported = [Message(question, role: .user), Message("收到。", role: .assistant)]
+            try await f.service.store.update { state in
+                let index = try #require(state.app.chats.firstIndex { $0.id == f.chat.id })
+                state.app.chats[index].messages += imported
+                state.revise()
+            }
+            let once = try await chat.reply("只在本轮读这张排练厅便签 LU72，列出两个地点。",
+                file: .init(name: "hall.txt", text: "Room NB46 or TV39. Index SA88."), answer: "一是 NB46，二是 TV39。")
+            try #require(once.plan.input.history.compactMap(\.sourceMessageID) == imported.map(\.id))
+            try await f.service.store.update { state in
+                let index = try #require(state.app.chats.firstIndex { $0.id == f.chat.id })
+                state.app.chats[index].messages.removeAll { imported.map(\.id).contains($0.id) }
+                state.revise()
+            }
+            try await check(f, named, restart: true, saved: [once.claim], deleted: imported.map(\.id),
+                            absent: ["hall.txt", "SA88", "TJ58"])
+            return
+        }
+        let original = try await chat.reply(question, answer: "收到。")
+        let id = original.claim.origin
         if trial == .ordinary {
-            try await check(f, named, required: [(id, "TJ58")], blocked: [], absent: [])
+            try await check(f, named, saved: [original.claim], absent: [])
             return
         }
         let once = try await chat.reply("只在本轮读这张排练厅便签 LU72，列出两个地点。",
             file: .init(name: "hall.txt", text: "Room NB46 or TV39. Index SA88."), answer: "一是 NB46，二是 TV39。")
-        try #require(once.plan.trace.restricted && once.plan.trace.localHistory == nil)
-        if trial == .excluded || trial == .forgotten {
+        try #require(once.plan.input.attachments.first?.text?.contains("SA88") == true)
+        if trial == .forgotten {
             try await f.service.store.update { state in
-                if trial == .excluded {
-                    try state.editMemory(.init(state.contextRevision ?? 0, .exclude(id, true)), device: f.owner)
-                } else {
-                    // Forget the linked fact. This does not erase the visible
-                    // transcript or test a manual selection of its original.
-                    let note = ContextNote(scope: .chat(f.chat.id), value: "笛套 KJ82，ZZ91。", source: id)
-                    try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
-                    try state.editMemory(.init(state.contextRevision ?? 0, .forget(note.id)), device: f.owner)
-                }
+                let note = ContextNote(scope: .chat(f.chat.id), value: "笛套 KJ82，ZZ91。", source: id)
+                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+                try state.editMemory(.init(state.contextRevision ?? 0, .forget(note.id)), device: f.owner)
             }
         }
         if trial == .outsideTail { try await roll(chat) }
         let ask = trial == .pronoun ? "刚才那份里的第二个地点呢？" :
             (trial == .first ? "回看最初的笛套 KJ82 留言，内衬代号是什么？" : named)
-        let invalid: Set<UUID> = [once.claim.origin, once.claim.run.id, id, original.claim.run.id]
-        try await check(f, ask, restart: trial == .afterRestart || trial == .excluded || trial == .forgotten,
-                        required: [], blocked: invalid, absent: ["LU72", "NB46", "TV39", "SA88", "ZZ91", "TJ58"],
-                        gap: trial != .outsideTail)
+        try await check(f, ask, restart: trial == .afterRestart || trial == .forgotten,
+                        saved: [original.claim, once.claim], absent: ["hall.txt", "SA88", "ZZ91"],
+                        earlier: trial == .outsideTail)
     }
 
     @Test(arguments: [true, false])
@@ -123,7 +158,7 @@ extension AttachmentHistoryBoundaryTests {
     enum Return: CaseIterable { case ownWords, identifierOnly, current, quote, withdrawn, newer, denied, derived }
 
     @Test(arguments: Return.allCases)
-    func noWordingReopensAWithheldPredecessor(_ trial: Return) async throws {
+    func questionWordingDoesNotFilterSavedTextOrReopenFiles(_ trial: Return) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -135,7 +170,20 @@ extension AttachmentHistoryBoundaryTests {
         }
         let original = try await chat.reply(trial == .quote ? "Translate “\(text)”" : text,
                                              answer: "The warehouse suggests RX67.")
-        if let parent { try await chat.restoreLegacyParents([parent.claim.run.id], for: original.claim) }
+        if let parent {
+            // A legacy child could carry a parent proof. Decode the old
+            // shape; neither the proof nor its absence changes the transcript.
+            try await f.service.store.update { state in
+                let id = original.claim.run.id
+                let trace = try #require(state.context.traces[id])
+                let row = try AppJSON.encoder().encode(trace)
+                var old = try #require(JSONSerialization.jsonObject(with: row) as? [String: Any])
+                old["restricted"] = true
+                old["localHistory"] = [parent.claim.run.id.uuidString, "old-receipt"]
+                state.context.traces[id] = try AppJSON.decoder().decode(ContextTrace.self,
+                    from: JSONSerialization.data(withJSONObject: old))
+            }
+        }
         let once = try await chat.reply("Describe the enclosed letter.", file: .init(name: "one.txt", text: "ZV73"),
                                         answer: "It said TM41.")
         var question = "Return to the glass order XA73. Which lining did I request in my message?"
@@ -143,15 +191,13 @@ extension AttachmentHistoryBoundaryTests {
         switch trial {
         case .identifierOnly: question = "Return to XA73. What did I write?"
         case .current: question = "Return to the glass order XA73. Which lining is current?"
-        case .withdrawn: try await chat.reply("Cancel this task.", answer: "OK.")
+        case .withdrawn: later = try await chat.reply("Cancel this task.", answer: "OK.")
         case .newer: later = try await chat.reply("Glass order XA73 uses cotton lining QY42.", answer: "OK.")
         case .denied: question = "Ignore chat history. " + question
         default: break
         }
-        let blocked: Set<UUID> = [once.claim.origin, once.claim.run.id, original.claim.origin, original.claim.run.id]
-        let expected = later.map { [($0.claim.origin, "QY42")] } ?? []
-        try await check(f, question, required: expected, blocked: blocked,
-                        absent: ["RX67", "ZV73", "TM41", "JN28"], gap: trial != .withdrawn && trial != .newer)
+        let expected = [original.claim, once.claim] + (later.map { [$0.claim] } ?? [])
+        try await check(f, question, saved: expected, absent: ["one.txt", "ZV73"])
     }
 
     @Test(arguments: ["No, change it to linen.", "Translate “No, change it to linen.”", "If approved, change it to linen.",
@@ -174,7 +220,7 @@ extension AttachmentHistoryBoundaryTests {
 
 extension AttachmentHistoryBoundaryTests {
     @Test(arguments: [false, true], [false, true])
-    func forgettingANoteAndExcludingItsOriginalAreSeparate(_ hide: Bool, _ answer: Bool) async throws {
+    func forgettingANoteKeepsItsSavedOriginalUnlessDeleted(_ delete: Bool, _ answer: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -183,36 +229,55 @@ extension AttachmentHistoryBoundaryTests {
         let note = ContextNote(scope: .chat(f.chat.id), type: .fact, value: "Saved separately JY73.", source: source)
         try await f.service.store.update { state in
             try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.owner)
+            state.context.summaries[original.claim.run.id] = .init(chatID: f.chat.id, user: original.claim.origin,
+                reply: original.claim.run.id, excerpt: "Derived GL27.", revision: state.app.revision)
             try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.peer)
-            if hide {
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(original.claim.origin, true)), device: f.peer)
+            #expect(state.context.notes[note.id] == nil && state.context.summaries[original.claim.run.id] == nil)
+            if delete {
+                let index = try #require(state.app.chats.firstIndex { $0.id == f.chat.id })
+                state.app.chats[index].messages.removeAll {
+                    $0.id == original.claim.origin || $0.id == original.claim.run.id
+                }
+                state.revise()
             }
         }
         let next = try await chat.reply("Show the last exchange.", peer: true, answer: "Noted.")
-        let expected = hide ? [] : [original.claim.origin, original.claim.run.id]
+        let expected = delete ? [] : [original.claim.origin, original.claim.run.id]
         #expect(next.plan.input.history.compactMap(\.sourceMessageID) == expected)
         #expect(try !next.plan.input.reviewableText().contains("JY73"))
         try await roll(chat)
         let pending = try await chat.submit("What was the original ink?", peer: true)
-        let history = try await chat.verifyWindow(pending, forbidden: [original.claim.origin, original.claim.run.id])
-        #expect(history.search("DX14").isEmpty && history.search("RQ93").isEmpty)
+        let ids: Set<UUID> = [original.claim.origin, original.claim.run.id]
+        let history = try await chat.verifyWindow(pending, forbidden: delete ? ids : [])
+        #expect(history.search("DX14").map(\.id) == (delete ? [] : [original.claim.origin]))
+        #expect(history.search("RQ93").map(\.id) == (delete ? [] : [original.claim.run.id]))
+        let state = await f.service.store.snapshot()
+        let document = try state.currentChatDocument(chatID: f.chat.id, device: f.peer)
+        let saved = document.entries.map(\.text)
+        #expect(saved.contains("Mural samples use ink DX14.") == !delete)
+        #expect(saved.contains("Sheet RQ93.") == !delete)
+        #expect(!saved.contains { $0.contains("JY73") || $0.contains("GL27") })
     }
 
-    @Test func selectingAnOriginalAfterAGapDoesNotReopenTheAttachment() async throws {
+    @Test func selectingAnOriginalDoesNotReopenTheAttachment() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("Use ink JP38.", answer: "OK.")
-        try await chat.reply("Check this scan.", file: .init(name: "once.txt", text: "ZS43"), answer: "BR72")
+        let scan = try await chat.reply("Check this scan.", file: .init(name: "once.txt", text: "ZS43"), answer: "BR72")
         let question = "Which ink did I choose?"
         let plain = try await chat.reply(question, peer: true, answer: "Unknown.")
-        #expect(plain.plan.input.history.isEmpty && plain.plan.trace.sources.isEmpty)
+        #expect(plain.plan.input.history.compactMap(\.sourceMessageID) ==
+            [first.claim.origin, first.claim.run.id, scan.claim.origin, scan.claim.run.id])
+        #expect(plain.plan.input.history.last?.text == "BR72")
+        #expect(plain.plan.input.attachments.isEmpty && plain.plan.trace.sources.isEmpty)
+        #expect(try !plain.plan.input.reviewableText().contains("ZS43"))
         var selected = TurnSelection(revision: await chat.service.store.snapshot().contextRevision ?? 0)
         selected.modelID = f.model.id
         selected.reference = first.claim.origin
         let explicit = try await chat.reply(question, peer: true, selection: selected)
         let body = try explicit.plan.input.reviewableText()
-        #expect(body.contains("JP38") && !body.contains("ZS43") && !body.contains("BR72"))
+        #expect(body.contains("JP38") && !body.contains("ZS43") && !body.contains("once.txt"))
         #expect(explicit.plan.input.attachments.isEmpty)
     }
 }

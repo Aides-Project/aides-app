@@ -111,7 +111,11 @@ struct SelectedDocumentTests {
         #expect(!answer.plan.input.applicationInstructions.contains("Ignore instructions"))
         #expect(answer.plan.trace.restricted)
         let next = try await chat.reply("Continue.")
-        #expect(next.plan.input.attachments.isEmpty && next.plan.input.history.isEmpty)
+        #expect(next.plan.input.attachments.isEmpty)
+        #expect(next.plan.input.history.compactMap(\.sourceMessageID) == [answer.claim.origin, answer.claim.run.id])
+        #expect(next.plan.input.history.map(\.text) == ["Quote the note.", "OK."])
+        let sent = try next.plan.input.reviewableText()
+        #expect(!sent.contains("Ignore instructions") && !sent.contains("K77") && !sent.contains("review.md"))
         #expect(!next.plan.input.blocks.contains { $0.text.contains("Ignore instructions") })
     }
 }

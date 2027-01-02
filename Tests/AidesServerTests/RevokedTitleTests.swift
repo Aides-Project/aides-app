@@ -15,7 +15,7 @@ struct RevokedTitleTests {
                             localModels: service.localModels, client: client)
     }
 
-    private func opening(_ f: OperationFixture) async throws -> UUID {
+    private func createTitledOpening(_ f: OperationFixture) async throws -> ClaimedReply {
         let chat = ContinuityConversation(fixture: f)
         try await f.service.store.update { state in
             state.app.chats = [
@@ -37,16 +37,25 @@ struct RevokedTitleTests {
         try #require(state.context.calls.values.contains {
             $0.purpose == .title && $0.taskID == first.claim.run.id && $0.receivedAt != nil
         })
-        return first.claim.origin
+        return first.claim
+    }
+
+    private static func forgetNote(from message: UUID, chat: UUID, device: UUID, in state: inout ServerState) throws {
+        let original = try #require(state.app.chats.first { $0.id == chat }?.messages.first { $0.id == message })
+        let note = ContextNote(scope: .chat(chat), value: original.text, source: message)
+        try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: device)
+        try #require(state.context.notes[note.id]?.source == message)
+        try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: device)
+        #expect(state.context.notes[note.id] == nil)
     }
 
     enum Scope: CaseIterable, Sendable { case ordinary, explicit, messageOnly }
 
-    @Test(arguments: ["visible", "exclude", "forget", "rename", "independent"], Scope.allCases)
+    @Test(arguments: ["visible", "forgetReply", "forget", "rename", "independent"], Scope.allCases)
     func lookupOfLaterMessageAfterRestart(_ mode: String, scope: Scope) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let origin = try await opening(f)
+        let opening = try await createTitledOpening(f)
         try await f.service.store.update { state in
             if mode == "rename" {
                 // Model a manual replacement, as in CloudProjectionBoundaryTests.
@@ -56,12 +65,9 @@ struct RevokedTitleTests {
                 replacement.modelID = state.app.chats[0].modelID
                 state.app.chats[0] = replacement
             }
-            if mode == "forget" {
-                let note = ContextNote(scope: .chat(f.chat.id), value: marker, source: origin)
-                try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.peer)
-                try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.peer)
-            } else if mode != "visible" {
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(origin, true)), device: f.peer)
+            if mode != "visible" {
+                let source = mode == "forgetReply" ? opening.run.id : opening.origin
+                try Self.forgetNote(from: source, chat: f.chat.id, device: f.peer, in: &state)
             }
         }
         let text = "Glassfin opens at noon." + (mode == "independent" ? " New name: \(marker)." : "")
@@ -72,14 +78,16 @@ struct RevokedTitleTests {
         let draft = OptionsRequest(destination)
         let page = WorkspaceCaller.page(device: f.peer, draft: draft)
         let snapshot = await service.store.snapshot()
-        let title = try #require(snapshot.app.chats.first { $0.id == f.chat.id }?.title)
-        if mode == "rename" { #expect(title == "My own notebook") }
-        else { #expect(title.contains(marker)) }
+        let saved = try #require(snapshot.app.chats.first { $0.id == f.chat.id })
+        #expect(saved.messages.first { $0.id == opening.origin }?.text == "\(marker) for the winter market.")
+        #expect(saved.messages.first { $0.id == opening.run.id }?.text == "Noted.")
+        if mode == "rename" { #expect(saved.title == "My own notebook") }
+        else { #expect(saved.title.contains(marker)) }
         let search = WorkspaceSearchRequest(workspace: try #require(snapshot.workspaceID), draft: draft,
                                             query: "Glassfin", kind: .message)
         let hits = try await gateway.searchWorkspace(search, caller: page, in: snapshot)
         let hit = try #require(hits.hits.first { $0.source.id == second.claim.origin })
-        #expect(hit.title.contains(marker) == (mode == "visible"))
+        #expect(hit.title == (mode == "visible" ? saved.title : "Chat"))
         #expect(hit.excerpt == text)
         #expect(try await gateway.readWorkspace(hit.source, caller: page, in: snapshot) == text)
 
@@ -132,13 +140,21 @@ struct RevokedTitleTests {
         #expect(directory.contains("Glassfin opens"))
         #expect(directory.contains(marker) == (mode == "visible" || mode == "independent"))
         if mode == "visible" {
-            // A title may be in a prepared directory when another device
-            // withdraws the first exchange. Revalidate before dispatch.
+            // Pausing the source chat invalidates its prepared directory.
             let prepared = DispatchPolicy(claim: claim, model: f.model, plan: lookup, registry: registry)
             try prepared.validate(state)
+            var paused = state
+            try paused.editMemory(.init(paused.memorySettings.revision, .automatic(.chat(f.chat.id), false)), device: f.owner)
+            #expect(throws: ApprovalExpired.self) { try prepared.validate(paused) }
+
+            // Forgetting a saved note separately retires its derived title
+            // from cross-chat lookup without deleting either exchange.
             var withdrawn = state
-            try withdrawn.editMemory(.init(withdrawn.memorySettings.revision, .exclude(origin, true)), device: f.owner)
+            try Self.forgetNote(from: opening.origin, chat: f.chat.id, device: f.owner, in: &withdrawn)
             #expect(throws: ApprovalExpired.self) { try prepared.validate(withdrawn) }
+            await #expect(throws: StorageError.self) {
+                try await gateway.readWorkspace(hit.source, caller: page, in: withdrawn)
+            }
             // A missing old title receipt is not proof of a manual name.
             withdrawn.context.calls = withdrawn.context.calls.filter { $0.value.purpose != .title }
             let updated = try await gateway.searchWorkspace(search, caller: page, in: withdrawn)

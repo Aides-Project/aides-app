@@ -212,10 +212,31 @@ struct AboutMeOutboundTests {
         _ = try await service.selectChatModel(model.id, in: f.chat.id, deviceID: f.peer)
         let route = try #require(ChatModelRoute(model, in: state.app))
         for phase in ["followup", "unselected", "messageOnly", "lookup", "delegation", "typed"] {
+            // Check the first cloud follow-up with the old setting still
+            // present, then clear it. Clearing the setting must not release
+            // the old draft. The user can still type the same name afresh.
+            if phase == "unselected" {
+                try await service.store.update { state in
+                    let workspace = try #require(state.workspaceID)
+                    try state.editAboutMe(.init(workspace: workspace, field: .preferredName,
+                                                revision: 1, action: .clear), device: f.owner)
+                }
+            }
             let isolated = phase == "messageOnly"
             let review = phase == "delegation"
             let documents = review ? try await publicDocuments(f) : []
             let live = await service.store.snapshot()
+            let workspace = try #require(live.workspaceID)
+            let activeName = try live.aboutMe(workspace: workspace, device: f.peer).preferredName.value
+            #expect(activeName == (phase == "followup" ? Self.name : nil))
+            let saved = try #require(live.app.chats.first { $0.id == f.chat.id })
+            #expect(saved.messages.contains { $0.text == Self.name + " " + Self.answer })
+            for device in [f.peer, f.owner] {
+                let document = try live.currentChatDocument(chatID: f.chat.id, device: device)
+                #expect(!document.entries.contains {
+                    $0.text.contains(Self.name) || $0.text.contains(Self.answer) || $0.text.contains(Self.draft)
+                })
+            }
             var choice = TurnSelection(revision: try #require(live.contextRevision))
             choice.modelID = route.modelID
             choice.connectionID = route.connectionID
@@ -300,6 +321,11 @@ struct AboutMeOutboundTests {
             let calls = current.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
             try #require(sent.count == (lookup || review ? 3 : isolated ? 1 : 2), "\(phase)")
             #expect(calls.count == sent.count && calls.allSatisfy { $0.receivedAt != nil })
+            if phase == "typed" {
+                #expect(sent.allSatisfy { $0.contains(question) })
+                let saved = try current.currentChatDocument(chatID: f.chat.id, device: f.peer)
+                #expect(saved.entries.filter { $0.text.contains(Self.name) }.map(\.text) == [question])
+            }
             if review {
                 for word in ["PublicAmber", "PublicPine"] {
                     #expect(sent.prefix(2).filter { $0.contains(word) }.count == 1)

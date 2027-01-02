@@ -42,7 +42,7 @@ struct QueueEvidenceTests {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let store = f.service.store
-        let readable = scenario == .readableParent
+        let plainParent = scenario == .readableParent
         let note: ContextNote? = scenario == .search || scenario == .searchable
             ? ContextNote(scope: .chat(f.chat.id), type: .fact,
                           topic: scenario == .search ? "Packing" : "Measurements",
@@ -57,7 +57,7 @@ struct QueueEvidenceTests {
         let input = NewMessage(text: "Summarize the measurement. The recorded reading is 37.",
             modelID: f.model.id, approveCloud: false, cloudPreferenceRevision: nil,
             computerObservation: nil, attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil,
-            operation: readable ? nil : ProjectIntent(binding: binding.id, policy: nil, runCheck: false))
+            operation: plainParent ? nil : ProjectIntent(binding: binding.id, policy: nil, runCheck: false))
         _ = try await f.service.message(in: f.chat.id, input: input, deviceID: f.owner)
         let parent = try #require(try await store.claimQueuedReply())
         var sibling: ChatFollowUp?
@@ -87,7 +87,8 @@ struct QueueEvidenceTests {
             let prior = try #require(try await store.claimQueuedReply())
             try #require(prior.run.id == sibling.queuedTaskID)
             let sent = try await run(prior, answer: independent, on: f.service)
-            #expect(try !sent.contains { try $0.reviewableText().contains(marker) })
+            #expect(sent.last?.history.compactMap(\.sourceMessageID) == [parent.origin, parent.run.id])
+            #expect(sent.last?.history.map(\.text) == [input.text, marker])
         }
         let service: AidesService
         if scenario == .restart { service = try await AidesService(host: f.service.host) }
@@ -107,8 +108,8 @@ struct QueueEvidenceTests {
         let index = try #require(chat.messages.firstIndex { $0.id == child.origin })
         let history = ChatHistory(before, chat: chat, before: index, work: child.run, local: true)
         let eligible = (history.earlier + history.recent).contains { $0.id == parent.run.id }
-        #expect(eligible == readable)
-        #expect(history.previousUnavailable == (!readable && sibling == nil))
+        #expect(eligible && !history.previousUnavailable)
+        #expect(history.recent.prefix(2).map(\.id) == [parent.origin, parent.run.id])
         #expect(pin.selection == nil && pin.basis?.defaultTools == true && pin.explicitLookup(local: true))
         #expect(pin.projectWork == nil && pin.editIntent == nil && !pin.permitsSubagents)
         if let note {
@@ -124,7 +125,7 @@ struct QueueEvidenceTests {
             let evidence = try probe.plan(.reply, model: f.model)
             let visible = try evidence.input.reviewableText()
             #expect(found.verified == 1 && evidence.verifiedIDs == [note.id])
-            #expect(visible.contains(note.value) && !visible.contains(marker) && !visible.contains(input.text))
+            #expect(visible.contains(note.value) && visible.contains(marker) && visible.contains(input.text))
             try evidence.dependencies.validate(pin, state: before, registry: registry)
             var revoked = before
             try revoked.editMemory(.init(revoked.memorySettings.revision, .forget(note.id)), device: f.owner)
@@ -135,16 +136,19 @@ struct QueueEvidenceTests {
         let messages = try await run(child, answer: "A synthetic reply.", on: service)
         if scenario == .amended { #expect(messages.last?.userUpdates.contains(update) == true) }
         #expect(messages.last?.currentMessage.text == scenario.request)
-        if !readable {
-            #expect(try !messages.contains { try $0.reviewableText().contains(input.text) })
-            #expect(!messages.contains { $0.history.contains { $0.sourceMessageID == parent.run.id } })
-        }
+        // A saved exchange is readable even after the project binding is
+        // withdrawn. Neither execution results nor permissions come with it.
+        let final = try #require(messages.last)
+        #expect(final.history.prefix(2).map(\.text) == [input.text, marker])
+        #expect(final.history.prefix(2).compactMap(\.sourceMessageID) == [parent.origin, parent.run.id])
+        #expect(messages.allSatisfy { $0.attachments.isEmpty && $0.excerpts.isEmpty })
+        #expect(try !messages.contains { try $0.reviewableText().contains("check.sh") })
         if let note { #expect(try !messages.contains { try $0.reviewableText().contains(note.value) }) }
         let delivered = try messages.contains { try $0.reviewableText().contains(marker) }
-        #expect(delivered == readable)
+        #expect(delivered)
         if let sibling {
-            // Both queued tasks name the same withheld parent. The later
-            // question nevertheless has a readable immediate predecessor.
+            // Both queued tasks name the same parent. The later
+            // question also has a readable immediate predecessor.
             #expect(!history.previousUnavailable)
             #expect(history.recent.contains { $0.id == sibling.queuedTaskID })
             #expect(messages.last?.history.contains { $0.text == independent && $0.role == .assistant } == true)
@@ -156,7 +160,7 @@ struct QueueEvidenceTests {
         let other = try #require(state.chatState(for: f.owner).chats.first { $0.id == f.chat.id })
         let reply = try #require(other.messages.first { $0.id == child.run.id && $0.role == .assistant })
         #expect(!reply.text.isEmpty && !reply.text.contains(marker))
-        if !readable && scenario != .revoked {
+        if !plainParent && scenario != .revoked {
             let page = try await service.operationDetails(parent.run.id, device: f.peer)
             #expect(page.entries.map(\.action) == [.inspect])
             #expect(page.entries.map(\.status) == [.verified])
@@ -164,8 +168,7 @@ struct QueueEvidenceTests {
         let progress = try await service.taskProgress(child.run.id, after: 0, deviceID: f.peer)
         let asked = progress.summary?.reason == .insufficientEvidence && progress.summary?.missing == 1
         print("queueEvidence \(scenario.rawValue) eligible=\(eligible) delivered=\(delivered) gap=\(history.previousUnavailable) calls=\(calls.count) sources=\(trace.sources.count) missing=\(asked)")
-        // A missing predecessor is a scope fact. The question cannot
-        // authorize another lookup or dictate a host-generated reply.
+        // The question cannot grant another operation or dictate a reply.
         #expect(trace.omissions.contains { $0.hasPrefix("The previous exchange was withheld.") } == history.previousUnavailable)
         #expect(trace.sources.isEmpty && !asked && progress.summary?.verified == 0)
         #expect(calls.count == (note == nil ? 1 : 2))
@@ -196,7 +199,7 @@ struct QueueEvidenceTests {
         try #require(result.gained && result.verified == 1)
         let plan = try session.plan(.reply, model: f.model)
         let text = try plan.input.reviewableText()
-        #expect(text.contains(note.value) && !text.contains(marker) && !text.contains(input.text))
+        #expect(text.contains(note.value) && text.contains(marker) && text.contains(input.text))
         #expect(plan.verifiedIDs == [note.id])
         try plan.dependencies.validate(selected, state: live, registry: registry)
     }

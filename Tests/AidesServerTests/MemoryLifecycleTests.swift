@@ -5,7 +5,7 @@ import Testing
 @testable import AidesServer
 
 struct MemoryLifecycleTests {
-    @Test func exclusionIsSeparateFromForgetAndCannotExpandAPendingRequest() async throws {
+    @Test func forgettingANoteKeepsChatTextButLosingTheOriginalInvalidatesThePlan() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -20,37 +20,42 @@ struct MemoryLifecycleTests {
         #expect(plan.input.history.contains { $0.sourceMessageID == user })
         let policy = DispatchPolicy(claim: pending, model: f.model, plan: plan, registry: chat.registry)
         let before = await f.service.store.snapshot()
-        var state = before
-        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(user,true)), device: f.owner)
-        #expect(state.context.notes[note.id]?.value == note.value)
-        #expect(state.context.notes[original.claim.run.id] == nil && state.context.summaries[original.claim.run.id] == nil)
-        #expect(state.memorySettings.excluded == [user])
-        #expect(MemoryWorkspaceAdapter.canReference(user, in: state))
-        #expect(throws: (any Error).self) { try policy.validate(state) }
-        let hidden = try ChatContextPreparation.prepare(work: pending.run, model: f.model, snapshot: state)
-        #expect(hidden.history.isEmpty)
+        // Removing a memory withdraws its own value, not the underlying chat.
+        try await f.service.store.update { state in
+            try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.owner)
+        }
+        let state = await f.service.store.snapshot()
+        #expect(before.context.notes[note.id]?.value == note.value)
+        #expect(state.context.notes[note.id] == nil)
+        #expect(state.context.summaries[original.claim.run.id] == nil)
         let saved = try state.workspaceRows()
         var restored = try AppJSON.decoder().decode(ServerState.self, from: state.workspaceSnapshot())
         try restored.restoreRows(saved)
-        #expect(restored.memorySettings.excluded == [user])
-        try restored.editMemory(.init(restored.contextRevision ?? 0, .exclude(user,false)), device: f.peer)
-        #expect(restored.memorySettings.excluded == [])
+        try policy.validate(restored)
+        let retained = try ChatContextPreparation.prepare(work: pending.run, model: f.model, snapshot: restored)
+        #expect(retained.history.compactMap(\.sourceMessageID) == [user, original.claim.run.id])
+        #expect(try !retained.reviewableText().contains(note.value))
+        let index = try #require(restored.app.chats.firstIndex { $0.id == f.chat.id })
+        restored.app.chats[index].messages.removeAll { $0.id == user || $0.id == original.claim.run.id }
         #expect(throws: (any Error).self) { try policy.validate(restored) }
         #expect(try ChatContextPreparation.prepare(work: pending.run, model: f.model, snapshot: restored).history.isEmpty)
-        try await f.service.store.update { current in
-            try current.editMemory(.init(current.contextRevision ?? 0, .exclude(user,true)), device: f.owner)
-        }
-        let replacement = try await chat.plan(pending)
-        #expect(replacement.input.history.isEmpty && replacement.trace.localHistory == nil)
-        try await chat.complete(pending, replacement, answer: "请重新选择。")
+        #expect(!MemoryWorkspaceAdapter.canReference(user, currentChat: f.chat.id, device: f.peer, in: restored))
+
+        try await chat.complete(pending, plan, answer: "A16.")
         var selection = TurnSelection(revision: await f.service.store.snapshot().contextRevision ?? 0)
         selection.reference = user
         selection.modelID = f.model.id
         let selected = try await chat.reply("使用选中的原话。", peer: true, selection: selection, answer: "OK.")
-        #expect(selected.plan.input.blocks.contains { $0.kind == .reference && $0.text.contains("P05") })
-        #expect(selected.plan.trace.restricted && selected.plan.trace.localMemory == nil)
+        // The selected message is already in recent history. Include it once.
+        #expect(selected.plan.input.history.filter { $0.sourceMessageID == user }.map(\.text)
+                == ["Remember the signs: P05 and A16."])
+        #expect(!selected.plan.input.blocks.contains { $0.kind == .reference || $0.kind == .memory })
         let next = try await chat.reply("继续。")
-        #expect(!next.plan.input.history.contains { $0.sourceMessageID == user || $0.sourceMessageID == selected.claim.run.id })
+        let ids = next.plan.input.history.compactMap(\.sourceMessageID)
+        #expect(ids.contains(user) && ids.contains(original.claim.run.id))
+        #expect(ids.contains(selected.claim.origin) && ids.contains(selected.claim.run.id))
+        #expect(!next.plan.input.blocks.contains { $0.kind == .reference || $0.kind == .memory })
+        #expect(try !next.plan.input.reviewableText().contains(note.value))
     }
 
     @Test func separateScopesAndOneTurnOverrideRemainIndependent() async throws {
@@ -150,7 +155,7 @@ struct MemoryLifecycleTests {
     }
 
     @Test(arguments: [true, false])
-    func reusableLocalFactRechecksTheActualRevisionAcrossDescendants(_ sourced: Bool) async throws {
+    func savedRepliesAndMemoryCitationsHaveSeparateLifetimes(_ sourced: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -162,57 +167,52 @@ struct MemoryLifecycleTests {
         }
         let menu = try await chat.reply("Harbor samples", answer: "A. S28. B. C93.")
         #expect(!menu.plan.trace.sources.contains { $0.kind == .memory })
-        // Reopen a completion from a host that injected an eligible fact.
-        // Its pre-existing restriction must continue to bind all descendants.
+        // Reopen a completion from a host that injected a fact. The citation
+        // still needs its original source. The saved answer is ordinary text.
         try await f.service.store.update { state in
             let task = menu.claim.run.id
             let saved = try #require(state.context.notes[note.id])
-            let pin = try #require(state.context.requests[task])
             var trace = try #require(state.context.traces[task])
             trace.restricted = true
-            trace.localReplayRevision = pin.scope.revision
-            trace.localMemory = [saved.id]
             trace.sources = [.init(id:"R1",kind:.memory,location:.init(saved.id,version:saved.version),label:"Harbor")]
             state.context.traces[task] = trace
         }
         let follow = try await chat.reply("按第二个。", peer: true, answer: "C93.")
-        #expect(follow.plan.input.history.contains { $0.sourceMessageID == menu.claim.run.id } == !sourced)
+        #expect(follow.plan.input.history.contains { $0.sourceMessageID == menu.claim.run.id })
         #expect(!follow.plan.input.blocks.contains { $0.kind == .memory })
         let claim = try await chat.submit("继续。")
         let plan = try await chat.plan(claim)
         let state = await f.service.store.snapshot()
-        #expect(!MemoryWorkspaceAdapter.canReference(menu.claim.run.id, in: state))
-        guard !sourced else { return }
+        #expect(MemoryWorkspaceAdapter.canReference(menu.claim.run.id, currentChat: f.chat.id,
+                                                    device: f.peer, in: state))
+        #expect(!MemoryWorkspaceAdapter.canReference(menu.claim.run.id, currentChat: UUID(),
+                                                     device: f.peer, in: state))
         let shown = try OperationGateway(registry: chat.registry).trace(menu.claim.run.id, device: f.peer, in: state)
-        #expect(shown.localMemory == nil && shown.localHistory == nil)
         #expect(shown.sources.contains { $0.location.id == note.id })
-        #expect(follow.plan.trace.localHistory?[menu.claim.run.id] != nil)
-        #expect(plan.input.history.contains { $0.sourceMessageID == follow.claim.run.id })
+        let reader = OperationGateway(registry: chat.registry)
+        #expect(try reader.citation(menu.claim.run.id, key: "R1", device: f.peer, in: state) == note.value)
+        let expected = [seed, menu, follow].flatMap { [$0.claim.origin, $0.claim.run.id] }
+        #expect(plan.input.history.compactMap(\.sourceMessageID) == expected)
+        #expect(try !plan.input.reviewableText().contains(note.value))
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(state)
-        // Old completed rows remain locally visible. A pre-policy fact or
-        // its derived follow-up cannot authorize a fresh automatic replay.
-        let markers = [menu.claim.run.id, follow.claim.run.id]
-        let blocked = Set([menu.claim.origin, menu.claim.run.id, follow.claim.origin, follow.claim.run.id])
-        for id in markers {
+
+        func checkText(_ old: ServerState) throws {
+            try policy.validate(old)
+            let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: old)
+            #expect(rebuilt.history.compactMap(\.sourceMessageID) == expected)
+            #expect(rebuilt.history.map(\.text).suffix(4) == ["Harbor samples", "A. S28. B. C93.", "按第二个。", "C93."])
+            #expect(!rebuilt.blocks.contains { $0.kind == .memory })
+            let doc = try old.currentChatDocument(chatID: f.chat.id, device: f.peer)
+            #expect(doc.entries.map(\.text) == rebuilt.history.map(\.text))
+        }
+        for id in [seed.claim.run.id, menu.claim.run.id, follow.claim.run.id] {
             var old = state
             old.context.requests[id]?.basis?.selectionPolicy = nil
-            let original = try #require(old.app.chats.first { $0.id == f.chat.id })
-            #expect(blocked.isSubset(of: original.messages.map(\.id)))
-            #expect(throws: (any Error).self) { try policy.validate(old) }
-            let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: old)
-            #expect(blocked.isDisjoint(with: rebuilt.history.compactMap(\.sourceMessageID)))
-            #expect(!rebuilt.blocks.contains { $0.kind == .memory })
-            let pool = ChatHistory(old, chat: original, before: original.messages.count - 1,
-                                   work: claim.run, local: true)
-            #expect(pool.search("C93").isEmpty)
+            try checkText(old)
         }
-        var ordinary = state
-        ordinary.context.requests[seed.claim.run.id]?.basis?.selectionPolicy = nil
-        let ordinaryInput = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: ordinary)
-        #expect(ordinaryInput.history.contains { $0.sourceMessageID == seed.claim.run.id })
         let saved = try #require(state.context.notes[note.id])
-        for action in ["edit","forget","expire","recreate","revoke","source","automatic","scope","lostMarker","lostSource"] {
+        for action in ["edit","forget","expire","recreate","revoke","source","automatic","scope","lostSource"] {
             var old = state
             switch action {
             case "edit":
@@ -223,19 +223,20 @@ struct MemoryLifecycleTests {
             case "expire": old.context.notes[note.id]?.expires = .distantPast
             case "recreate": old.context.notes[note.id]?.generation = UUID()
             case "revoke": old.app.devices.removeAll { $0.id == f.owner }
-            case "source": old.context.notes[note.id]?.source = seed.claim.origin
+            case "source": old.context.notes[note.id]?.source = sourced ? nil : seed.claim.origin
             case "automatic": old.context.notes[note.id]?.automatic = true
-            case "lostMarker": old.context.traces[menu.claim.run.id]?.localMemory = nil
             case "lostSource": old.context.traces[menu.claim.run.id]?.sources.removeAll()
             default: old.context.notes[note.id]?.scope = .global
             }
-            #expect(throws: (any Error).self) { try policy.validate(old) }
-            if action != "lostMarker" {
-                #expect(throws: (any Error).self) { try old.citation(menu.claim.run.id, key: "R1") }
+            #expect(throws: (any Error).self) { try old.citation(menu.claim.run.id, key: "R1") }
+            if action == "revoke" {
+                #expect(throws: (any Error).self) { try policy.validate(old) }
+                #expect(throws: (any Error).self) { try old.currentChatDocument(chatID: f.chat.id, device: f.owner) }
+                let paired = try old.currentChatDocument(chatID: f.chat.id, device: f.peer)
+                #expect(paired.entries.map(\.text) == plan.input.history.map(\.text))
+            } else {
+                try checkText(old)
             }
-            if action == "revoke" { continue }
-            let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: old)
-            #expect(!rebuilt.history.contains { $0.text.contains("C93") })
         }
     }
 
