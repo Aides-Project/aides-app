@@ -240,7 +240,7 @@ extension ServerState: WorkspaceRowDelta {
         try validateReviewCalls()
         context.taskStorage = try validateRuns()
         context.homeResearchOffsets = runs.indices.filter { context.requests[runs[$0].id]?.homeResearch != nil }
-        guard !requiresTaskHistory || context.taskStorage.required else {
+        guard !requiresTaskHistory || context.taskStorage.required || hasRetiredCopyFence(rows) else {
             throw StorageError("The protected task history is missing. The workspace was preserved.")
         }
         var consumed: [UUID: Int] = [:]

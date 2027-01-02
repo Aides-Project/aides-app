@@ -58,13 +58,15 @@ extension TurnSession {
             dependencies.composition = guide
             result = extra
         }
-        guard let book = workingDocument, WorkingDocument.authorized(request) else { return result }
+        guard let book = workingDocument ?? (lookup ? nil : recentDocument) else { return result }
+        let recentOnly = workingDocument == nil
         let tools = lookup ? try toolDocumentHandles() : []
         let folded = book.pairs.compactMap { pair -> WorkingDocument.Fragment? in
             guard let change = book.active[pair.reply.id], let summary = change.summary else { return nil }
             return .init(source: pair.source, change: change.call, bytes: summary.utf8.count)
         }
         var delivery = WorkingDocument.Delivery(revision: book.revision)
+        delivery.recentOnly = recentOnly
         if lookup && (!book.pairs.isEmpty || !tools.isEmpty || documentCursor.message != nil) {
             let nonce = Self.documentKey()
             let help = documentGuide(book, nonce: nonce)

@@ -81,6 +81,17 @@ extension ServerState {
         try WorkspaceAdapters.adapter(for: source).validate(source, in: self)
     }
 
+    /// Manual search of the current chat. It is bound to the actual page
+    /// device. Other chats, notes and independent transfers use their own checks.
+    func validateWorkspaceSource(_ source: WorkspaceSource, in chat: UUID, device: UUID) throws {
+        guard source.kind == .message, source.chat == chat else { return try validateWorkspaceSource(source) }
+        try WorkspaceSourceAuth(self).verify(source)
+        try validateWorkspaceOwner(source)
+        guard let origin = app.chats.first(where: { $0.id == chat }) else { throw OperationGateway.Denied() }
+        let saved = SavedMessageIndex(in: origin, device: device, state: self, cloud: false)
+        try MemoryWorkspaceAdapter().validate(source, in: self, for: nil, originals: saved)
+    }
+
     /// Only a persisted typed transfer may be resumed. Verify the original
     /// attempt and the object's frozen grant without interpreting its prose.
     func validateHandoffSource(_ proposal: AreaHandoffProposal, for request: ContextRequest) throws {
@@ -141,8 +152,14 @@ extension ServerState {
     }
 
     func validateWorkspaceSource(_ source: WorkspaceSource, for request: ContextRequest) throws {
-        try validateWorkspaceSource(source)
+        try WorkspaceSourceAuth(self).verify(source)
+        try validateWorkspaceOwner(source)
         let adapter = try WorkspaceAdapters.adapter(for: source)
+        if source.kind == .message, source.chat == request.scope.chatID, request.homeResearch == nil {
+            try MemoryWorkspaceAdapter().validate(source, in: self, for: request)
+        } else {
+            try adapter.validate(source, in: self)
+        }
         guard request.scope.workspaceID == workspaceID, let basis = request.basis,
               basis.workspaceRead?.fileLocation.map({ source.kind == .file && source.id == $0.item &&
                   source.area == $0.area && source.project == nil }) != false,

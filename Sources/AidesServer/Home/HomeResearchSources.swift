@@ -80,7 +80,7 @@ struct HomeResearchReader: Sendable {
               prior.queuedAfter == nil, prior.steeredReplyID == nil,
               let trace = state.context.traces[run.id], trace.approved, trace.calls > 0, !trace.restricted,
               trace.completedAtRevision != nil,
-              trace.localHistory == nil, trace.localMemory == nil, state.context.forgotten[run.id] == nil,
+              state.context.forgotten[run.id] == nil,
               let scope = state.homeFactGrant(run, in: chat), !state.homeMemoryPaused(scope) else { return false }
         return prior.steering.sequence == 0
     }

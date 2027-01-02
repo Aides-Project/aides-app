@@ -115,7 +115,6 @@ extension ServerState {
             guard pin.basis?.blocksEarlierChat == false, let message = visible[stamp.id],
                   message.id == stamp.id, message.role == stamp.role, message.role != .system,
                   message.handoff == nil, message.privateReplyExpiry == nil, message.notificationKind == nil,
-                  !history.restrictedIDs.contains(stamp.id), context.forgotten[stamp.id] == nil,
                   history.earlier.contains(where: { $0.id == stamp.id }) || history.automaticRecent.contains(where: { $0.id == stamp.id }),
                   history.version(of: message) == stamp.version else { return nil }
             text = stamp.resolved(in: message.text, message: message)

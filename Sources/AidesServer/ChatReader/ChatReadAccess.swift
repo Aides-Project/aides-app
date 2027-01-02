@@ -63,7 +63,7 @@ enum ChatReadAccess {
             else { throw Failure.changed }
         }
         let index = CurrentChatPositions.applies(target.request)
-            ? CurrentChatPositions(state, chat: target.chat.id, count: target.bounds.count) : nil
+            ? CurrentChatPositions(state, chat: target.chat.id, count: target.bounds.count, request: target.request) : nil
         return try CurrentChatPositions.$current.withValue(index) {
             try HistoryClassification.$current.withValue(HistoryClassification.current ?? HistoryClassification()) {
                 try target.window(approved, in: state)
@@ -121,10 +121,9 @@ enum ChatReadAccess {
             guard Set(slice.map(\.id)).count == slice.count else { throw Failure.changed }
             // Bind the exact reviewed span, not an offset into a mutable list.
             let ordered = slice.map { message -> [String] in
-                let visibility = state.contextVisibility?[message.id] ?? -1
                 let end = state.context.traces[message.id]?.completedAtRevision ?? -1
                 return [message.id.uuidString, message.role.rawValue, LocalImport.digest(Data(message.text.utf8)),
-                        String(visibility), String(end)]
+                        String(end)]
             }
             offer = Offer(workspace: pin.scope.workspaceID, chat: chat.id, device: pin.deviceID,
                           task: task, attempt: attempt, origin: pin.origin, firstUser: firstUser,
@@ -140,26 +139,17 @@ enum ChatReadAccess {
         func window(_ approval: Approval, in state: ServerState) throws -> Window {
             let adapter = MemoryWorkspaceAdapter()
             guard let frozen = request.basis?.workspaceRead?.frozen(for: adapter) else { throw Failure.changed }
-            let outside = Set(chat.messages.indices.compactMap { i in
-                !bounds.contains(i) && chat.messages[i].role == .user ? chat.messages[i].id : nil
-            })
-            let legacy = state.excludedLegacyCopies(in: chat, omitting: outside)
-            var runs = [UUID: Run]()
-            for run in state.runs where run.chatID == chat.id {
-                guard runs.updateValue(run, forKey: run.id) == nil else { throw Failure.changed }
-            }
-            var replayed = [UUID: Int]()
+            let saved = CurrentChatPositions.originals(in: chat, request: request, state: state)
             var pairs = [Pair]()
             var gap = false
             var i = bounds.lowerBound
             while i < bounds.upperBound {
                 try Task.checkCancellation()
                 guard i + 1 < bounds.upperBound,
-                      let run = runs[chat.messages[i + 1].id],
                       let interval = ReviewedInterval(chat: chat, messages: chat.messages[i...(i + 1)], route: offer.route),
-                      adapter.permitsRecall(run, in: chat, at: i, state: state, request: request, frozen: frozen),
-                      state.permitsEcho(run.id, replayed: replayed, legacy: legacy),
-                      let signed = try? adapter.reviewedSources(interval, device: request.deviceID, state: state),
+                      let signed = try? adapter.reviewedSources(interval, device: request.deviceID, state: state,
+                                                                originals: saved),
+                      signed.allSatisfy({ adapter.allows($0, frozen: frozen, in: state) }),
                       signed.count == 2, signed.map(\.id) == interval.ids,
                       signed.allSatisfy({ !$0.localOnly && $0.chat == chat.id && $0.kind == .message })
                 else {
@@ -168,7 +158,6 @@ enum ChatReadAccess {
                     continue
                 }
                 pairs.append(Pair(user: signed[0], assistant: signed[1], gapBefore: gap))
-                replayed[run.id] = i
                 gap = false
                 i += 2
             }

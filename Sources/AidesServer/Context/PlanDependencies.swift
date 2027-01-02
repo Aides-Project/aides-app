@@ -78,10 +78,6 @@ struct PlanDependencies: Sendable {
     var attemptID: UUID?
     var explicitReference: UUID?
     var orderedMessagePicks: [WorkspaceSource]?
-    var inherited = Set<UUID>()
-    var localPairs = [UUID: ChatHistory.LocalPair]()
-    private(set) var replayParents: [UUID: String]?
-    var standing = Set<String>()
     var lookup = Set<SourceUse>()
     var mandatory = Set<SourceUse>()
     var blocks = [String: Set<SourceUse>]()
@@ -140,8 +136,7 @@ struct PlanDependencies: Sendable {
         }
     }
 
-    /// Retain effects of previous lookups, but remove any *unused* optional input
-    /// and its replay restriction when a budget or template drops it.
+    /// Preserve lookup effects but validate only the optional input that survived fitting.
     mutating func fit(_ input: ModelContext, trace: inout ContextTrace) throws {
         let keys = Set(input.blocks.map(\.citation))
         if var sent = document {
@@ -168,71 +163,16 @@ struct PlanDependencies: Sendable {
             trace.omissions.removeAll { $0 == Self.olderChatNotice }
             if !decisionGroup.isEmpty { trace.omissions.append(Self.olderChatNotice) }
         }
-        let inheritedRestriction = !inherited.isDisjoint(with: messages)
         let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
             mandatory.contains { if case .workspace = $0 { return true }; return false }
         // Coarse role facts are reconstructed for each message, never replayed as a source.
         let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
-        trace.restricted = oneTurn || !evidence.isEmpty || inheritedRestriction
-        let onlyStanding = !evidence.isEmpty && evidence.isSubset(of: standing)
-        let derived = messages.contains { localPairs[$0]?.derived == true }
-        trace.localReplayRevision = local && !oneTurn && onlyStanding && !derived ? scopeRevision : nil
-        replayParents = nil
-        let other = evidence.subtracting(standing)
-        if local && !oneTurn && !mail && !deviceOperation && (derived || !other.isEmpty) {
-            replayParents = parents(for: other, messages: messages)
-        }
-        trace.localHistory = replayParents
-        let facts = Set(input.blocks.compactMap { block -> UUID? in
-            guard block.kind == .memory, standing.contains(block.citation),
-                  let uses = blocks[block.citation], uses.count == 1, case let .note(id, _) = uses.first
-            else { return nil }
-            return id
-        })
-        trace.localMemory = facts.isEmpty || (trace.localReplayRevision == nil && replayParents == nil) ? nil : facts
+        trace.restricted = oneTurn || !evidence.isEmpty
         if trace.sources.contains(where: { !keys.contains($0.id) }) {
             trace.omissions.append("Optional context trimmed to fit.")
             trace.sources.removeAll { !keys.contains($0.id) }
         }
         trace.estimatedBytes = try input.inputBytes()
-    }
-
-    /// Only retained same-chat history blocks can join ordinary recent
-    /// pairs here. One unknown dependency closes this route for the turn.
-    private func parents(for keys: Set<String>, messages: Set<UUID>) -> [UUID: String]? {
-        // A retained child already requires its parents to pass replay.
-        // Keep only the uncovered children plus directly cited originals.
-        // Ordinary recent messages continue under their existing policy.
-        var ids = Set<UUID>()
-        var covered = Set<UUID>()
-        for id in messages {
-            guard let pair = localPairs[id], pair.reply == id, pair.derived else { continue }
-            ids.insert(id)
-            if let links = pair.parents { covered.formUnion(links.keys) }
-        }
-        ids.subtract(covered)
-        // Only a checked cross-window group gives an ordinary recent
-        // turn a direct edge. Never retain the rest of the recent window.
-        ids.formUnion(decisionGroup)
-        for key in keys {
-            guard let uses = blocks[key], uses.count == 1 else { return nil }
-            switch uses.first {
-            case let .history(id, _, _): ids.insert(id)
-            case let .taskQuote(source, _, _, choice):
-                ids.insert(source.id)
-                // An assistant definition depends on the adjacent user
-                // choice as well, including after any subsequent fitting.
-                if let choice { ids.insert(choice) }
-            default: return nil
-            }
-        }
-        guard let taskID else { return nil }
-        var replies = Set<UUID>()
-        for id in ids {
-            guard let pair = localPairs[id] else { return nil }
-            replies.insert(pair.reply)
-        }
-        return ChatHistory.LocalPair.links(replies, to: taskID, in: localPairs)
     }
 
     /// Validate from each actual dependency to the latest authorized object.
@@ -270,7 +210,14 @@ struct PlanDependencies: Sendable {
             }
         }
         if document != nil || !toolDocumentSources.isEmpty {
-            let live = try state.liveDocument(request)
+            let recentOnly = document?.recentOnly == true
+            if recentOnly {
+                guard let document, document.nonce == nil, document.directory == nil, !document.isolated,
+                      !document.toolPage, document.confirmations.isEmpty, document.prefix == nil,
+                      document.fragments.values.allSatisfy({ $0.change != nil }), toolDocumentSources.isEmpty
+                else { throw ObsoleteAttempt() }
+            }
+            let live = try state.liveDocument(request, recentOnly: recentOnly)
             func current(_ part: WorkingDocument.Fragment) -> String? {
                 guard part.change == nil || live.active[part.source.reply]?.call == part.change else { return nil }
                 return live.text(part)
@@ -304,34 +251,11 @@ struct PlanDependencies: Sendable {
         }
         let needed = uses
         guard !needed.isEmpty else { return }
-        // Only plain local dialogue can validate a suffix. A lookup,
-        // selected item or derived reply can depend on earlier grants.
-        let direct = local && request.selection == nil && request.queuedAfter == nil &&
-            !deviceOperation && lookup.isEmpty && mandatory.isEmpty && replayParents == nil &&
-            blocks.values.allSatisfy(\.isEmpty) &&
-            history.keys.allSatisfy { id in
-                guard let pair = localPairs[id], !inherited.contains(id) else { return false }
-                return !pair.derived && pair.updatedUserText == nil
-            }
-        let access = try TurnAccess(request, state: state, registry: registry, local: local,
-                                    validating: needed, validatingRecent: direct ? Set(history.keys) : nil)
-        // Automatic model history has a narrower ceiling than explicit
-        // lookup blocks, which revalidate against their own source grants.
-        if !history.isEmpty, let live = access.history, live.recentSinceGap != nil,
-           !Set(history.keys).isSubset(of: live.automaticRecent.map(\.id)) {
-            throw StorageError("The earlier conversation changed. Review the sources and try again.")
-        }
+        let access = try TurnAccess(request, state: state, registry: registry, local: local, validating: needed)
         if !decisionGroup.isEmpty {
             throw StorageError("The earlier conversation changed. Review the sources and try again.")
         }
         try access.validate(needed, verifyFiles: verifyFiles, in: state)
-        if let replayParents {
-            guard let history = access.history,
-                  ChatHistory.LocalPair.links(Set(replayParents.keys), to: request.taskID,
-                                              in: history.localPairs, cutoff: request.historyEnd) == replayParents else {
-                throw StorageError("A previous exchange changed. Review the message and send it again.")
-            }
-        }
     }
 }
 
@@ -369,7 +293,7 @@ struct TurnAccess {
     }
 
     init(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry, local: Bool,
-         validating uses: Set<SourceUse>? = nil, validatingRecent: Set<UUID>? = nil,
+         validating uses: Set<SourceUse>? = nil,
          discover: Bool = true) throws {
         let gateway = OperationGateway(registry: registry)
         self.gateway = gateway
@@ -408,8 +332,7 @@ struct TurnAccess {
         }
         priorAttachment = includeAttachments && request.basis?.blocksDiscovery != true ? chat.messages.prefix(index).last { $0.attachments?.isEmpty == false }?.id : nil
         if includeHistory {
-            history = ChatHistory(state, chat: chat, before: index, work: work, local: local,
-                                  validatingRecent: validatingRecent)
+            history = ChatHistory(state, chat: chat, before: index, work: work, local: local)
         } else {
             history = nil
         }
@@ -421,7 +344,7 @@ struct TurnAccess {
         let index = state.flatMap { live -> CurrentChatPositions? in
             guard let id = scope.run, let pin = live.context.requests[id], CurrentChatPositions.applies(pin)
             else { return nil }
-            return .init(live, chat: scope.chat, count: uses.count)
+            return .init(live, chat: scope.chat, count: uses.count, request: pin)
         }
         var workspaceRequest: ContextRequest?
         var messages = [UUID: Message]()
@@ -505,7 +428,7 @@ extension ServerState {
         guard let id = request.selection?.reference else { return nil }
         guard local, let chat = app.chats.first(where: { $0.messages.contains { $0.id == id } }),
               chat.archivedAt == nil, let message = chat.messages.first(where: { $0.id == id && $0.role != .system }),
-              MemoryWorkspaceAdapter.canReference(id, in: self),
+              MemoryWorkspaceAdapter.canReference(id, currentChat: request.scope.chatID, device: request.deviceID, in: self),
               try request.basis?.allows(reference: message, in: resolve(chat)) != false else {
             throw StorageError("Selected message is unavailable. Review the selection and send a new message.")
         }

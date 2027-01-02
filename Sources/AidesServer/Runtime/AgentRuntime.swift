@@ -327,7 +327,6 @@ actor AgentRuntime {
                 }
                 try state.completeReply(policy.claim, model: policy.model, result: result, trace: finalTrace,
                                         history: policy.plan.input.history, prepared: prepared)
-                DocumentReplay.finish(id: result.id, in: &state)
             }
             await gateway.store.scheduleChatCardExpiry(policy.claim.run.id)
         } catch {

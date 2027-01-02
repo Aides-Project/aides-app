@@ -143,7 +143,7 @@ extension TurnSession {
             guard live.revision == sent.revision, live.slots == directory, live.order < Int.max,
                   live.pair(id)?.source == pair.source else { throw ObsoleteAttempt() }
             let change = WorkingDocument.Change(order: live.order + 1, call: result.id, source: pair.source,
-                creator: task, origin: pin.origin, originalFloor: state.contextVisibility?[pin.origin],
+                creator: task, origin: pin.origin,
                 updates: try updates.editStamp(), summary: summary,
                 seal: WorkingDocument.seal(pair.source, call: result.id, origin: pin.origin, text: summary ?? ""))
             var updated = pin

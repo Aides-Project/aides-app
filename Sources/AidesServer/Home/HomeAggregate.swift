@@ -78,7 +78,7 @@ extension ServerState {
                   request.deviceTurn?.action == nil, run.hadComponentReview != true,
                   !request.steering.excludesHistory else { return .revoked }
             let trace = context.traces[id]
-            guard trace?.restricted != true, trace?.localHistory == nil, trace?.localMemory == nil else { return .revoked }
+            guard trace?.restricted != true else { return .revoked }
             let result: Grant = homeTaskPaused(id) ? .paused : .active
             cache[id] = result
             return result

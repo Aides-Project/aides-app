@@ -20,6 +20,9 @@ struct RunFollowUp: Codable, Sendable {
     let requestID: UUID
     let digest: String
     var display: ChatFollowUp
+    // Only needed if the submitted request included extra Home metadata
+    // or surrounding whitespace absent from the saved user utterance.
+    var normalizedDigest: String?
     var independentQuestion: Bool?
     var repeatsOriginal: Bool?
     var sideDispatchID: UUID?
@@ -73,13 +76,9 @@ struct ContextRequest: Codable, Sendable {
     var pendingFollowUpAttemptID: UUID?
     var queuedAfter: UUID?
     var queueHistoryRevision: Int?
-    // Private revocation edges, never evidence or permission to read a source.
-    var echoOrigins: [UUID]?
-    var echoDigest: String?
     // Optional fields on existing private rows keep old readers compatible.
     // Only newly admitted requests can start a document.
     var documentSequence: Int?
-    var documentReplyCall: UUID?
     var documentChanges: [WorkingDocument.Change]?
 
     // Older hosts reject an unknown authorization version before scheduling
@@ -315,9 +314,6 @@ struct ContextPlan: Sendable {
         result.trace.estimatedBytes = try context.reviewableText().utf8.count
         if step > 0 {
             result.trace.restricted = true
-            result.trace.localHistory = nil
-            result.trace.localMemory = nil
-            result.trace.localReplayRevision = nil
         }
         return result
     }
@@ -391,16 +387,7 @@ struct ContextPlan: Sendable {
 
     mutating func restrictUpdates(includingQuestion: Bool = false) {
         guard steering.sequence > 0 || includingQuestion else { return }
-        // Preserve only already verified local history links. Revalidation
-        // must include the complete chain and every contributing author.
-        if !dependencies.local || trace.localMemory != nil || trace.sources.contains(where: { $0.kind != .history }) {
-            trace.localHistory = nil
-        } else if !trace.restricted && trace.sources.isEmpty {
-            trace.localHistory = [:]
-        }
         trace.restricted = true
-        trace.localReplayRevision = nil
-        trace.localMemory = nil
     }
 
     /// Replace the selected document before capturing *either* the enriched

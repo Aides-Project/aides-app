@@ -83,8 +83,7 @@ extension TurnSession {
         trace.calls = calls + (lookup ? 0 : 1)
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
             taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
-            inherited: history.restrictedIDs, lookup: consulted)
-        if !lookup { dependencies.localPairs = history.localPairs }
+            lookup: consulted)
         dependencies.mail = !mailSources.isEmpty
         dependencies.serviceReceipt = serviceReceipt
         dependencies.orderedMessagePicks = orderedMessagePicks
@@ -119,7 +118,7 @@ extension TurnSession {
                                     label: "Lookup status", text: status, required: true, localOnly: local))
         }
         var recent = base.history
-        if !lookup, let book = workingDocument {
+        if !lookup, let book = workingDocument ?? recentDocument {
             let removed = book.replacedIDs(cursor: documentCursor)
             recent.removeAll { $0.sourceMessageID.map(removed.contains) == true }
         }
@@ -216,7 +215,6 @@ extension TurnSession {
                 dependencies.blocks[key] = [try dependency(of: item)]
                 dependencies.blocks[key]?.formUnion(compositeDependencies(for: item.source))
             }
-            if item.kind == .instruction, item.expires == nil { dependencies.standing.insert(key) }
             let content = try modelContent(item, planning:lookup)
             var block = ContextBlock(item.kind, citation:key, label:content.label, text:content.text)
             if lookup && item.kind == .progress && item.source.id == request.taskID &&

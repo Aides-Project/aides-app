@@ -50,6 +50,7 @@ struct TurnSession: Sendable {
     let local: Bool
     let history: ChatHistory
     var workingDocument: WorkingDocument?
+    private(set) var recentDocument: WorkingDocument?
     var windowMeter: ContextPlan.Meter?
     private var documentNeedsRoom = false
     var documentCursor = DocumentCursor()
@@ -221,8 +222,9 @@ struct TurnSession: Sendable {
             lookupNotice = nil
             declinedListLookup = false
             listCorrection = nil
-            workingDocument = WorkingDocument.authorized(request)
+            workingDocument = componentStore != nil && WorkingDocument.authorized(request)
                 ? WorkingDocument(request, state: state, history: history, device: request.deviceID) : nil
+            recentDocument = workingDocument == nil ? WorkingDocument.recent(request, state: state, history: history) : nil
             documentCursor = DocumentCursor()
             toolDocument = ToolContextDocument()
             readingPages = TurnReadingPages()
@@ -323,6 +325,8 @@ struct TurnSession: Sendable {
             workingDocument = document
             let budget = ContextBudget(model: model, purpose: .reply)
             documentNeedsRoom = !document.pairs.isEmpty && !budget.accommodates(base)
+        } else {
+            recentDocument = WorkingDocument.recent(request, state: state, history: history)
         }
         if history.previousUnavailable {
             omissions.append("The previous exchange was withheld. Select its sources again or restate the details.")

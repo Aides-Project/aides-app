@@ -16,7 +16,10 @@ struct WorkingDocument: Sendable {
         let source: Source
         let user: Message
         let reply: Message
-        var original: String { "User\n" + user.text + "\nAssistant\n" + reply.text }
+        var updates: [String] = []
+        var original: String {
+            "User\n" + ([user.text] + updates).joined(separator: "\nUser\n") + "\nAssistant\n" + reply.text
+        }
     }
 
     struct Change: Codable, Sendable {
@@ -25,7 +28,6 @@ struct WorkingDocument: Sendable {
         let source: Source
         let creator: UUID
         let origin: UUID
-        let originalFloor: Int?
         let updates: String?
         let summary: String? // nil is a restoration, not a missing summary
         let seal: String
@@ -56,6 +58,7 @@ struct WorkingDocument: Sendable {
         var directory: [Slot]?
         var statusLine: String?
         var isolated = false
+        var recentOnly = false
         var toolPage = false
         var prefix: Prefix?
     }
@@ -109,65 +112,61 @@ struct WorkingDocument: Sendable {
     }
 
     init(_ pin: ContextRequest, state: ServerState, history: ChatHistory, device: UUID) {
-        let all = state.context.requests.values.filter { $0.scope.chatID == pin.scope.chatID }
+        self.init(state: state, chatID: pin.scope.chatID, saved: Self.authorized(pin) ? history.saved : [],
+                  device: device, pin: pin)
+    }
+
+    // A turn without the document tools can still have ordinary recent
+    // history. Substitute just its current summaries, never older material.
+    static func recent(_ pin: ContextRequest, state: ServerState, history: ChatHistory) -> WorkingDocument? {
+        guard pin.selection?.reviewedInterval == nil, !history.automaticRecent.isEmpty else { return nil }
+        let ids = Set(history.automaticRecent.map(\.id))
+        let turns = history.saved.filter { ids.contains($0.reply.id) && ids.contains($0.user.id) }
+        let book = WorkingDocument(state: state, chatID: pin.scope.chatID, saved: turns, device: pin.deviceID)
+        return book.active.isEmpty ? nil : book
+    }
+
+    init(state: ServerState, chatID: UUID, saved: [SavedChatTurn], device: UUID, pin: ContextRequest? = nil) {
+        let all = state.context.requests.values.filter { $0.scope.chatID == chatID }
             .flatMap { $0.documentChanges ?? [] }.sorted { $0.order < $1.order }
-        revision = all.last?.call ?? pin.scope.chatID
+        revision = all.last?.call ?? chatID
         order = all.last?.order ?? 0
         pairs = []
         active = [:]
         changes = [:]
-        guard Self.authorized(pin), let target = pin.basis?.target,
-              let chat = state.app.chats.first(where: { $0.id == pin.scope.chatID && $0.archivedAt == nil }),
-              let before = chat.messages.firstIndex(where: { $0.id == pin.origin })
-        else { return }
-        let automatic = Set(history.automaticRecent.map(\.id))
-        let local = target.provider.isLocal
-        let earlier = Set(history.earlier.map(\.id))
-        let adapter = MemoryWorkspaceAdapter()
-        let frozen = pin.basis?.workspaceRead?.frozen(for: adapter)
-        var runs = [UUID: Run]()
-        for run in state.runs where run.chatID == chat.id { runs[run.id] = run }
-        let messages = chat.messages
-        for i in messages.indices.prefix(before) where i + 1 < before && messages[i].role == .user {
-            let user = messages[i], reply = messages[i + 1]
-            guard reply.role == .assistant, history.order[user.id] == i, history.order[reply.id] == i + 1,
-                  let prior = state.context.requests[reply.id], prior.modelID == pin.modelID,
-                  prior.basis?.target.sameHistoryRecipient(as: target) == true,
-                  prior.connectionID == pin.connectionID, prior.credentialRevision == pin.credentialRevision,
-                  let trace = state.context.traces[reply.id], (!trace.restricted || history.documentPairs.contains(reply.id)), let end = trace.completedAtRevision,
-                  prior.basis?.attachmentDigest == nil, prior.sensitiveReply == nil, prior.handoffDigest == nil,
-                  prior.origin == user.id, prior.scope.path == pin.scope.path,
-                  let run = runs[reply.id], run.matches(user), run.status == .completed,
-                  [user, reply].allSatisfy({ message in
-                      message.privateReplyExpiry == nil && message.notificationKind == nil &&
-                      message.attachments?.isEmpty != false && state.context.forgotten[message.id] == nil &&
-                      HistoryClassification.level(message.text) == .ordinary &&
-                      state.projectedMessage(message, chatID: chat.id, deviceID: device).text.utf8.elementsEqual(message.text.utf8)
-                  }) else { continue }
-            if !automatic.contains(user.id) || !automatic.contains(reply.id) {
-                if local {
-                    guard earlier.contains(user.id), earlier.contains(reply.id) else { continue }
-                } else {
-                    guard let frozen, adapter.permitsRecall(run, in: chat, at: i, state: state, request: pin, frozen: frozen)
-                    else { continue }
-                }
+        guard let chat = state.app.chats.first(where: { $0.id == chatID && $0.archivedAt == nil }) else { return }
+        for turn in saved {
+            let digest = LocalImport.digest(Data(turn.user.text.utf8))
+            var stamp = DocumentFrame.digest("text/\(digest)/" + turn.reply.text)
+            if !turn.updates.isEmpty {
+                for text in turn.updates { stamp = DocumentFrame.digest(stamp + DocumentFrame.digest(text)) }
             }
-            let floor = state.contextVisibility?[user.id] ?? -1
-            let stamp = Self.sourceStamp(run: run, floor: floor, reply: reply)
-            let source = Source(user: user.id, reply: reply.id, revision: end, stamp: stamp)
-            pairs.append(Pair(source: source, user: user, reply: reply))
+            let source = Source(user: turn.user.id, reply: turn.reply.id, revision: turn.revision, stamp: "text:" + stamp)
+            pairs.append(Pair(source: source, user: turn.user, reply: turn.reply, updates: turn.updates))
         }
-
-        let allowed = Dictionary(pairs.map { ($0.source, $0) }, uniquingKeysWith: { first, _ in first })
+        guard !all.isEmpty else { return }
+        var runs = [UUID: Run]()
+        for run in state.runs where run.chatID == chatID { runs[run.id] = run }
+        let positions = Dictionary(pairs.indices.map { (pairs[$0].reply.id, $0) }, uniquingKeysWith: { a, _ in a })
         var committed = [UUID: Change]()
         for edit in all {
             // A withdrawn or unreadable revision must not revive its predecessor.
             let previous = active.removeValue(forKey: edit.source.reply)
             committed.removeValue(forKey: edit.source.reply)
-            guard let pair = allowed[edit.source], let run = runs[edit.creator] else { continue }
+            guard let index = positions[edit.source.reply], let run = runs[edit.creator] else { continue }
             if edit.summary != nil {
+                let live = pairs[index]
+                // Older encoders used a different source stamp. Reuse the
+                // sealed identity only after rechecking every byte of the
+                // isolated original, including each preceding page.
+                let legacy = live.updates.isEmpty && edit.source.stamp.utf8.count == 64 &&
+                    edit.source.stamp.allSatisfy(\.isHexDigit)
+                guard live.source.user == edit.source.user, live.source.revision == edit.source.revision,
+                      legacy || live.source == edit.source else { continue }
+                let pair = Pair(source: edit.source, user: live.user, reply: live.reply, updates: live.updates)
                 guard Self.accepts(edit, for: pair, run: run, chat: chat, pin: pin, device: device, state: state)
                 else { continue }
+                pairs[index] = pair
                 active[edit.source.reply] = edit
                 changes[edit.call] = edit
             } else {
@@ -177,7 +176,7 @@ struct WorkingDocument: Sendable {
             }
             // Don't present an earlier turn's summary, a proposal, a
             // superseded edit or a temporary read as a new write.
-            guard edit.creator == pin.taskID, edit.origin == pin.origin,
+            guard let pin, edit.creator == pin.taskID, edit.origin == pin.origin,
                   edit.updates == (try? pin.steering.editStamp()),
                   let call = state.context.calls[edit.call], call.taskID == pin.taskID,
                   call.attemptID == pin.attemptID, call.modelID == pin.modelID,
@@ -196,31 +195,27 @@ struct WorkingDocument: Sendable {
 
     /// Reopen a specific summary or validate its use in a later reply.
     /// Both cases require the same independent original and author checks.
-    static func accepts(_ edit: Change, for pair: Pair, run: Run, chat: Chat, pin: ContextRequest,
+    static func accepts(_ edit: Change, for pair: Pair, run: Run, chat: Chat, pin: ContextRequest?,
                         device: UUID, state: ServerState) -> Bool {
-        guard edit.source == pair.source, let summary = edit.summary, let target = pin.basis?.target,
+        guard edit.source == pair.source, let summary = edit.summary,
+              state.context.forgotten[pair.user.id] == nil, state.context.forgotten[pair.reply.id] == nil,
               let owner = state.context.requests[edit.creator], owner.origin == edit.origin,
-              owner.scope.path == pin.scope.path, owner.scope.workspaceID == pin.scope.workspaceID,
-              owner.basis?.target == target, owner.basis?.method == pin.basis?.method,
-              owner.modelID == pin.modelID, owner.connectionID == pin.connectionID,
-              owner.credentialRevision == pin.credentialRevision, owner.needsNewApproval != true,
-              owner.preferenceRevision == state.app.settings.preferenceRevision,
-              owner.preferenceRevision == pin.preferenceRevision, owner.basis?.attachmentDigest == nil,
+              owner.scope.chatID == chat.id, owner.scope.workspaceID == state.workspaceID,
+              (try? state.resolve(chat))?.path == owner.scope.path, owner.needsNewApproval != true,
+              owner.preferenceRevision == state.app.settings.preferenceRevision, owner.basis?.attachmentDigest == nil,
               (try? owner.steering.editStamp()) == edit.updates, owner.recordsDocument,
               (try? owner.steering.validateDevices(in: state)) != nil,
               owner.steering.entries.allSatisfy({
-                  HistoryClassification.level($0.text) == .ordinary && state.context.forgotten[$0.id] == nil &&
-                  state.includesOriginal($0.id, through: state.app.revision)
+                  HistoryClassification.level($0.text) == .ordinary && state.context.forgotten[$0.id] == nil
               }),
-              state.contextVisibility?[owner.origin] == edit.originalFloor,
-              state.includesOriginal(owner.origin, through: pin.cutoff), state.context.forgotten[owner.origin] == nil,
+              state.context.forgotten[owner.origin] == nil,
               state.context.forgotten[edit.creator] == nil,
-              run.id == edit.creator, run.chatID == chat.id, run.id == pin.taskID || run.status == .completed,
+              run.id == edit.creator, run.chatID == chat.id, run.id == pin?.taskID || run.status == .completed || run.status == .running,
               let origin = chat.messages.first(where: run.matches), origin.id == edit.origin,
               origin.handoff == nil, origin.privateReplyExpiry == nil, origin.notificationKind == nil,
               origin.attachments?.isEmpty != false, HistoryClassification.level(origin.text) == .ordinary,
               state.projectedMessage(origin, chatID: chat.id, deviceID: device).text.utf8.elementsEqual(origin.text.utf8),
-              let call = state.context.calls[edit.call], call.taskID == edit.creator, call.modelID == pin.modelID,
+              let call = state.context.calls[edit.call], call.taskID == edit.creator, call.modelID == owner.modelID,
               call.purpose == .lookup, call.receivedAt != nil, call.dispatchedAt != nil,
               call.subagent == nil, let frame = call.documentFrame, frame.isolated == true,
               let part = frame.entries.first?.fragment, part.source == pair.source, part.change == nil,
@@ -236,24 +231,24 @@ struct WorkingDocument: Sendable {
         return true
     }
 
-    static func sourceStamp(run: Run, floor: Int, reply: Message) -> String {
-        DocumentFrame.digest("\(floor)/\(run.inputDigest)/" + reply.text)
-    }
-
     static func seal(_ source: Source, call: UUID, origin: UUID, text: String) -> String {
         DocumentFrame.digest("\(source.user)/\(source.reply)/\(source.revision)/\(source.stamp)/\(call)/\(origin)/" + text)
     }
 }
 
 extension ServerState {
-    func liveDocument(_ pin: ContextRequest) throws -> WorkingDocument {
-        guard WorkingDocument.authorized(pin), let run = runs.first(where: { $0.id == pin.taskID }),
+    func liveDocument(_ pin: ContextRequest, recentOnly: Bool = false) throws -> WorkingDocument {
+        guard recentOnly || WorkingDocument.authorized(pin), let run = runs.first(where: { $0.id == pin.taskID }),
               let chat = app.chats.first(where: { $0.id == pin.scope.chatID }),
-              let model = replyProfile(for: run), includesOriginal(pin.origin, through: pin.cutoff),
+              let model = replyProfile(for: run),
               context.forgotten[pin.origin] == nil else { throw ObsoleteAttempt() }
         try validateRequest(run, model: model)
         let origin = try run.acceptedInput(in: chat, request: pin)
         let history = ChatHistory(self, chat: chat, before: origin.index, work: run, local: model.kind.isLocal)
+        if recentOnly {
+            guard let book = WorkingDocument.recent(pin, state: self, history: history) else { throw ObsoleteAttempt() }
+            return book
+        }
         return WorkingDocument(pin, state: self, history: history, device: pin.deviceID)
     }
 }

@@ -124,7 +124,7 @@ extension ServerState {
                       choice.acceptedTask == replyID, use.device == deviceID,
                       use.workspace == workspaceID, use.chat == id else { throw Abort(.gone) }
             }
-            try validateSelection(selection, chat: app.chats[index], model: model)
+            try validateSelection(selection, chat: app.chats[index], model: model, device: deviceID)
         }
         var request = ContextRequest(
             scope: scope, deviceID: deviceID, taskID: reply.id, origin: message.id, modelID: model.id,

@@ -55,7 +55,7 @@ private struct WorkspaceReader {
         if let request {
             try state.validateWorkspaceSource(source, for: request)
         } else {
-            try state.validateWorkspaceSource(source)
+            try state.validateWorkspaceSource(source, in: scope.chatID, device: device)
         }
     }
 
@@ -150,7 +150,8 @@ extension OperationGateway {
         try reader.recheck(caller, gateway: self, in: latest)
         try latest.requireWorkspaceOwner(area: search.area, project: nil, chat: nil)
         return try observed("search_workspace", scope: reader.subject, key: search.kind?.rawValue ?? "all") {
-            try WorkspaceResults.page(results, for: search, reader: reader, in: latest, pairs: conversationPairs)
+            try WorkspaceResults.page(results, for: search, reader: reader, in: latest, pairs: conversationPairs,
+                                      research: research != nil)
         }
     }
 
@@ -206,16 +207,26 @@ private enum WorkspaceResults {
     }
 
     static func page(_ results: WorkspaceCandidates, for search: WorkspaceSearchRequest,
-                     reader: WorkspaceReader, in state: ServerState, pairs: Bool) throws -> WorkspaceSearchPage {
+                     reader: WorkspaceReader, in state: ServerState, pairs: Bool, research: Bool) throws -> WorkspaceSearchPage {
         let auth = try WorkspaceSourceAuth(state)
         var visible = [WorkspaceSource: Ranked]()
+        var originals: SavedMessageIndex?
         for candidate in results.hits {
             try Task.checkCancellation()
             let source = candidate.source
             guard source.signature.isEmpty, reader.local || !source.localOnly,
                   (try? state.validateWorkspaceOwner(source)) != nil else { continue }
             let adapter = try WorkspaceAdapters.adapter(for: source)
-            guard (try? adapter.validate(source, in: state)) != nil else { continue }
+            if !research, reader.request?.homeResearch == nil, source.kind == .message,
+               source.chat == reader.scope.chatID {
+                if originals == nil, let chat = state.app.chats.first(where: { $0.id == reader.scope.chatID }) {
+                    originals = SavedMessageIndex(in: chat, device: reader.device, state: state,
+                                                  request: reader.request, cloud: !reader.local)
+                }
+                guard let originals,
+                      (try? MemoryWorkspaceAdapter().validate(source, in: state, for: reader.request,
+                                                              originals: originals)) != nil else { continue }
+            } else if (try? adapter.validate(source, in: state)) == nil { continue }
             if let request = reader.request {
                 guard let frozen = request.basis?.workspaceRead?.frozen(for: adapter),
                       adapter.allows(source, frozen: frozen, in: state) else { continue }
@@ -349,7 +360,7 @@ extension OperationGateway {
         let adapter = MemoryWorkspaceAdapter()
         let access = try reader.access(adapter, in: state, gateway: self, host: nil, store: nil,
                                        area: reader.scope.areaID, kind: .message)
-        let index = CurrentChatPositions(state, chat: reader.scope.chatID, count: positions.count * 2)
+        let index = CurrentChatPositions(state, chat: reader.scope.chatID, count: positions.count * 2, request: pin)
         // Check liveness at each side without reconstructing all 2048
         // original digests for every individual message. The caller resolves
         // the entire current grant again before accepting any of this batch.
@@ -381,7 +392,6 @@ extension OperationGateway {
             let live = try await checkpoint()
             guard source.kind == .message, source.chat == reader.scope.chatID, source.area == reader.scope.areaID,
                   source.project == reader.scope.projectID, !source.localOnly,
-                  live.context.forgotten[source.id] == nil, live.includesOriginal(source.id, through: pin.cutoff),
                   live.disabledMemory?.isDisjoint(with: reader.scope.path) != false,
                   reader.scope.path.allSatisfy({ live.automaticEpochs?[$0] == state.automaticEpochs?[$0] })
             else { throw Denied() }

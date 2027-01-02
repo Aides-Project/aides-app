@@ -74,7 +74,6 @@ extension ServerState {
             guard run.status != .waitingApproval, request.projectWork == nil, request.editIntent == nil,
                   request.deviceTurn?.action == nil, run.hadComponentReview != true else { return nil }
             let trace = context.traces[run.id]
-            guard trace?.localHistory == nil, trace?.localMemory == nil else { return nil }
             if run.status == .completed {
                 guard let revision = trace?.completedAtRevision, revision <= app.revision,
                       chat.messages.indices.contains(inputIndex + 1) else { return nil }
@@ -107,7 +106,9 @@ extension ServerState {
             request.deviceTurn?.host?.uuidString ?? "", request.deviceTurn?.target?.uuidString ?? "",
             request.modelID.uuidString, request.connectionID?.uuidString ?? "",
             String(request.credentialRevision ?? -1), String(request.cutoff), String(request.scope.revision),
-            String(contextVisibility?[run.inputMessageID] ?? -1),
+            // Keep slot 16 of the persisted Home authorization format. Dropping
+            // it would invalidate authentic receipts when opening an older store.
+            "-1",
             request.basis?.originDigest ?? "", request.basis?.selectionDigest ?? "",
             request.basis?.deviceDigest ?? "", run.operationSeal ?? "", run.editSeal ?? ""
         ]

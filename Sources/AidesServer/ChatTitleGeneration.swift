@@ -16,7 +16,6 @@ enum ChatTitleGeneration {
               let request = state.context.requests[claim.run.id], request.sensitiveReply == nil,
               let basis = request.basis, !basis.isolated, basis.attachmentDigest == nil,
               state.context.traces[claim.run.id]?.restricted == false,
-              state.includesOriginal(first.id, through: request.cutoff),
               CloudBoundary.classify(first.text) == .ordinary else { return nil }
         return first
     }

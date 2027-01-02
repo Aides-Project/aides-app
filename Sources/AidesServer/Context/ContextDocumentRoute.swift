@@ -2,191 +2,113 @@ import AidesCore
 import Foundation
 import Vapor
 
-/// An independent read. No source RPCs, mutation, preview, tool or model calls.
+/// Read a fresh, authorized snapshot for every slice. A revision is only
+/// a consistency check, never a selector for a previous document.
 func registerContextDocumentRoute(_ api: RoutesBuilder, service: AidesService) {
-    api.get("threads", ":id", "context-document") { request in
-        let device = try await service.authenticatedDevice(request)
+    api.get("threads", ":id", "current-context") { request in
+        let session = try await service.authenticatedSession(request)
         let chat = try id(request)
-        let query = try ContextDocumentQuery(request.url.query)
-        // Keep authorization, reconstruction and projection on a single live
-        // snapshot. The enclosing middleware checks the session again on exit.
+        let query = try CurrentContextQuery(request.url.query)
         return try await service.store.inspect { state, _ in
-            try json(state.contextPage(chatID: chat, device: device, query: query))
+            try session.validate(in: state)
+            return try json(state.currentContextPage(chatID: chat, device: session.device, query: query))
         }
     }
 }
 
-struct ContextDocumentQuery: Sendable {
-    let task: UUID
-    let call: UUID?
+struct CurrentContextQuery: Sendable {
+    let model: UUID?
     let revision: UUID?
-    let originals: Int?
     let page: Int
 
     init(_ raw: String?) throws {
-        // These fields are unreserved ASCII only. Never drop a malformed
-        // optional value and inadvertently open the newest record instead.
         let bad = Abort(.badRequest)
-        guard let raw, raw.utf8.count <= 256 else { throw bad }
-        var fields: [Substring: Substring] = [:]
+        guard let raw, raw.utf8.count <= 128 else { throw bad }
+        var fields = [Substring: Substring]()
         for pair in raw.split(separator: "&", omittingEmptySubsequences: false) {
             let parts = pair.split(separator: "=", omittingEmptySubsequences: false)
             guard parts.count == 2, !parts[1].isEmpty, fields[parts[0]] == nil,
-                  ["task", "call", "revision", "page", "originals"].contains(parts[0]) else { throw bad }
+                  ["model", "revision", "page"].contains(parts[0]) else { throw bad }
             fields[parts[0]] = parts[1]
         }
-        func uuid(_ value: Substring) throws -> UUID {
-            guard let id = UUID(uuidString: String(value)) else { throw bad }
+        func uuid(_ value: Substring?) throws -> UUID {
+            guard let value, value.utf8.count == 36, let id = UUID(uuidString: String(value)),
+                  value.uppercased() == id.uuidString else { throw bad }
             return id
         }
-        func number(_ value: Substring) throws -> Int {
-            guard let n = Int(value), n >= 0, String(n) == value else { throw bad }
-            return n
+        model = fields["model"] == "none" ? nil : try uuid(fields["model"])
+        if fields.count == 1 {
+            revision = nil
+            page = 0
+        } else {
+            revision = try uuid(fields["revision"])
+            guard let raw = fields["page"], let index = Int(raw), index >= 0, String(index) == raw else { throw bad }
+            page = index
         }
-        guard let task = try fields["task"].map(uuid) else { throw bad }
-        self.task = task
-        call = try fields["call"].map(uuid)
-        revision = try fields["revision"].map(uuid)
-        page = try fields["page"].map(number) ?? 0
-        originals = try fields["originals"].map(number)
-        guard revision == nil || call != nil,
-              (fields["page"] == nil && originals == nil) || revision != nil else { throw bad }
     }
 }
 
 extension ServerState {
-    func contextPage(chatID: UUID, device: UUID, query: ContextDocumentQuery) throws -> ChatContextDocument {
+    func currentContextPage(chatID: UUID, device: UUID, query: CurrentContextQuery) throws -> ChatCurrentContext {
         try requirePairedDevice(device)
-        guard let chat = app.chats.first(where: { $0.id == chatID }),
-              let pin = context.requests[query.task], pin.scope.chatID == chatID,
-              pin.documentSequence != nil else { throw Abort(.notFound) }
-        guard let workspaceID, workspaceID == pin.scope.workspaceID, chat.archivedAt == nil,
-              chat.modelID == pin.modelID else { throw Abort(.forbidden) }
-
-        let order: [UUID]
-        do { order = try contextDocumentCalls(for: query.task, device: device) }
+        guard let workspaceID, let chat = app.chats.first(where: { $0.id == chatID }) else { throw Abort(.notFound) }
+        guard chat.archivedAt == nil else { throw Abort(.forbidden) }
+        guard chat.modelID == query.model else { throw Abort(.conflict) }
+        let document: CurrentChatDocument
+        do { document = try currentChatDocument(chatID: chatID, device: device) }
+        catch is CancellationError { throw CancellationError() }
         catch { throw Abort(.forbidden) }
-        guard let call = query.call ?? order.last, let index = order.firstIndex(of: call),
-              let record = context.calls[call], record.taskID == query.task, record.modelID == pin.modelID,
-              record.attemptID == pin.attemptID, let sent = record.dispatchedAt else { throw Abort(.notFound) }
-
-        let view: ContextDocumentView
-        do { view = try contextDocument(for: query.task, device: device, call: call) }
-        catch { throw Abort(.forbidden) }
-        guard view.taskID == query.task, view.callID == call,
-              query.revision == nil || query.revision == view.revision else { throw Abort(.conflict) }
-
-        let page = try ContextDocumentPages(view.sections, chat: chat, page: query.page,
-                                            originals: query.originals)
-        // Never round up or allow a source that expired during reconstruction.
-        let lifetime = try view.expiresAt.map { expiry in
-            guard let millis = Int(exactly: (expiry.timeIntervalSinceNow * 1000).rounded(.down)),
-                  millis > 0 else { throw Abort(.conflict) }
-            return millis
-        }
-        return ChatContextDocument(workspaceID: workspaceID, chatID: chatID, taskID: query.task,
-            originID: pin.origin, modelID: record.modelID, callID: call, revision: view.revision,
-            sentAt: sent, ordinal: index + 1, earlier: index == 0 ? nil : order[index - 1],
-            later: index + 1 < order.count ? order[index + 1] : nil, originals: query.originals,
-            page: query.page, pageCount: page.count, sections: page.items, validForMilliseconds: lifetime)
+        guard query.revision == nil || document.revision == query.revision else { throw Abort(.conflict) }
+        let page = try CurrentContextPage(document.entries, at: query.page)
+        return ChatCurrentContext(workspaceID: workspaceID, chatID: chatID, modelID: query.model,
+                                  revision: document.revision, page: query.page,
+                                  pageCount: page.count, sections: page.sections)
     }
 }
 
-/// Bound each response, not the number of pages. A long paragraph is split
-/// at Character boundaries. A single unusually long grapheme may span pages,
-/// but a Unicode scalar is never split or reconstructed with a replacement.
-struct ContextDocumentPages {
-    typealias Row = ChatContextDocument.Section
-    private static let bytes = 16 * 1024
-    private static let rows = 48
+/// Bound the transport cost of one response only. Splitting at a Unicode
+/// scalar boundary is lossless because the UI joins before displaying.
+struct CurrentContextPage {
+    // Every GET revalidates the whole document. Keep ordinary chats in
+    // one trip while bounding even six-byte JSON escapes to under 2 MiB
+    // with the per-section overhead included.
+    static let bytes = 256 * 1024
+    static let rows = 1_024
     private(set) var count = 1
-    private(set) var items: [Row] = []
-    private var used = 0
-    private var rows = 0
-    private let wanted: Int
+    private(set) var sections = [ChatCurrentContext.Section]()
 
-    init(_ sections: [ContextDocumentView.Section], chat: Chat, page: Int, originals: Int?) throws {
-        wanted = page
-        // Use the chat solely to verify location links. Never expand an
-        // excerpt to a full message or serialize a Message or SourceLocation.
-        var messages: [UUID: Message] = [:]
-        var duplicates = Set<UUID>()
-        for message in chat.messages {
-            if messages.updateValue(message, forKey: message.id) != nil { duplicates.insert(message.id) }
-        }
-        func target(_ id: UUID, text: String) -> Message? {
-            guard !duplicates.contains(id), let m = messages[id], m.role != .system, m.handoff == nil,
-                  m.privateReplyExpiry == nil, m.notificationKind == nil,
-                  m.text.utf8.elementsEqual(text.utf8) else { return nil }
-            return m
-        }
-        if let originals {
-            guard sections.indices.contains(originals) else { throw Abort(.conflict) }
-            let section = sections[originals]
-            guard section.summarized, section.text != nil, !section.originals.isEmpty else { throw Abort(.conflict) }
-            for (index, original) in section.originals.enumerated() {
-                guard let m = target(original.id, text: original.text), original.role == m.role,
-                      HistoryClassification.level(m.text) == .ordinary else { throw Abort(.conflict) }
-                append(.init(id: index, kind: .history, state: .original, role: m.role,
-                             messageID: m.id, date: m.createdAt, text: m.text))
-            }
-        } else {
-            for (index, section) in sections.enumerated() {
-                guard let text = section.text else {
-                    append(.init(id: index, kind: section.kind, state: .unavailable,
-                                 detail: section.detail, sentWhenUnavailable: section.loaded ? true : nil))
-                    continue
+    init(_ entries: [CurrentChatDocument.Entry], at page: Int) throws {
+        var used = 0
+        var rows = 0
+        for entry in entries {
+            guard entry.role != .system else { throw Abort(.forbidden) }
+            let bytes = entry.text.utf8
+            var start = bytes.startIndex
+            var remaining = bytes.count
+            repeat {
+                try Task.checkCancellation()
+                if rows == Self.rows || (rows > 0 && remaining > Self.bytes - used) {
+                    count += 1
+                    rows = 0
+                    used = 0
                 }
-                let location = section.sources.count == 1 && !section.summarized ? section.sources.first : nil
-                let message = location.flatMap { target($0.id, text: text) }
-                append(.init(id: index, kind: section.kind, state: section.loaded ? .retained : .available,
-                             role: message?.role ?? section.role, messageID: message?.id, date: message?.createdAt,
-                             text: text, summarized: section.summarized,
-                             hasOriginals: section.summarized && !section.originals.isEmpty, detail: section.detail))
-            }
+                var end = bytes.index(start, offsetBy: min(remaining, Self.bytes - used))
+                while end != bytes.endIndex && bytes[end] & 0xC0 == 0x80 {
+                    end = bytes.index(before: end)
+                }
+                if page == count - 1 {
+                    let continued = start != bytes.startIndex
+                    let text = !continued && end == bytes.endIndex
+                        ? entry.text : String(entry.text.unicodeScalars[start..<end])
+                    sections.append(.init(role: entry.role, text: text, continued: continued))
+                }
+                let size = bytes.distance(from: start, to: end)
+                used += size
+                remaining -= size
+                rows += 1
+                start = end
+            } while remaining > 0
         }
         guard (0..<count).contains(page) else { throw Abort(.conflict) }
-    }
-
-    private mutating func append(_ row: Row) {
-        let text = row.text ?? ""
-        var start = text.startIndex
-        repeat {
-            if rows >= Self.rows || (rows > 0 && used + text.utf8.count > Self.bytes) {
-                count += 1
-                rows = 0
-                used = 0
-            }
-            let remaining = text.utf8[start...]
-            let end: String.Index
-            if remaining.count <= Self.bytes {
-                end = text.endIndex
-            } else {
-                var cut = remaining.index(start, offsetBy: Self.bytes)
-                while cut.samePosition(in: text.unicodeScalars) == nil {
-                    cut = remaining.index(before: cut)
-                }
-                // Never give String.index(before:) a partial UTF-8 scalar.
-                // Prefer a whole grapheme. Limit backtracking on a pathological
-                // combining sequence and preserve every scalar in that case.
-                var boundary = cut
-                for _ in 0..<64 {
-                    if String.Index(boundary, within: text) != nil { break }
-                    boundary = text.unicodeScalars.index(before: boundary)
-                }
-                end = String.Index(boundary, within: text) ?? cut
-            }
-            if count - 1 == wanted {
-                let part = row.text == nil ? nil : String(text.unicodeScalars[start..<end])
-                items.append(.init(id: row.id, kind: row.kind, state: row.state, role: row.role,
-                                   messageID: row.messageID, date: row.date, text: part,
-                                   summarized: row.summarized, hasOriginals: row.hasOriginals,
-                                   continued: start != text.startIndex, detail: row.detail,
-                                   sentWhenUnavailable: row.sentWhenUnavailable))
-            }
-            rows += 1
-            used += remaining.distance(from: start, to: end)
-            start = end
-        } while start < text.endIndex
     }
 }

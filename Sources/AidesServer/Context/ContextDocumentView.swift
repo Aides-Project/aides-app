@@ -10,7 +10,6 @@ struct DocumentFrame: Codable, Sendable {
     let entries: [Entry]
     var isolated: Bool?
     var prefix: WorkingDocument.Prefix?
-    var replay: DocumentReplay.Proof?
     var toolWitness: String?
     var meterOmitted: Bool?
     var meter: String?
@@ -41,6 +40,10 @@ struct ContextDocumentView: Sendable {
     var expiresAt: Date? { sections.compactMap(\.expires).min() }
 
     struct Section: Sendable, Encodable {
+        enum Detail: String, Codable, Sendable, Equatable {
+            case windowUsage, toolMenu, runtime, toolResult, temporarySummary
+        }
+
         let id: String
         let kind: ContextKind
         let role: MessageRole?
@@ -49,7 +52,7 @@ struct ContextDocumentView: Sendable {
         let originals: [Message]
         let summarized: Bool
         let loaded: Bool
-        var detail: ChatContextDocument.Section.Detail? = nil
+        var detail: ContextDocumentView.Section.Detail? = nil
         var expires: Date? = nil
     }
 }
@@ -137,7 +140,6 @@ extension ServerState {
             meter: plan.publicMeter(in: input), actions: actions.isEmpty ? nil : actions.sorted(),
             runtime: runtime.isEmpty ? nil : runtime)
         frame.toolWitness = ToolContextDocument.witness(input)
-        frame.replay = DocumentReplay.capture(id: id, pin: pin, plan: plan, input: input, frame: frame, in: self)
         context.calls[id]?.documentFrame = frame
     }
 
@@ -147,7 +149,7 @@ extension ServerState {
               let work = runs.first(where: { $0.id == task }),
               let model = replyProfile(for: work), context.mail[task] == nil,
               let chat = app.chats.first(where: { $0.id == work.chatID }),
-              includesOriginal(pin.origin, through: pin.cutoff), context.forgotten[pin.origin] == nil
+              context.forgotten[pin.origin] == nil
         else { throw ObsoleteAttempt() }
         try validateRequest(work, model: model)
         let origin = try work.acceptedInput(in: chat, request: pin)
@@ -180,19 +182,15 @@ extension ServerState {
         var visible = [UUID: Message]()
         var present = Set<UUID>()
         let candidates = history.earlier + history.automaticRecent
-        let revalidated = Set(book.pairs.filter { history.documentPairs.contains($0.reply.id) }
-            .flatMap { [$0.user.id, $0.reply.id] })
         for message in candidates + [chat.messages[index]] {
             guard message.privateReplyExpiry == nil, message.notificationKind == nil,
-                  context.forgotten[message.id] == nil,
-                  !history.restrictedIDs.contains(message.id) || revalidated.contains(message.id),
                   HistoryClassification.level(message.text) == .ordinary,
                   projectedMessage(message, chatID: chat.id, deviceID: device).text.utf8.elementsEqual(message.text.utf8)
             else { continue }
             visible[message.id] = message
         }
         func add(_ kind: ContextKind, _ text: String?, role: MessageRole? = nil, source: UUID? = nil,
-                 loaded: Bool = true, detail: ChatContextDocument.Section.Detail? = nil, expires: Date? = nil) {
+                 loaded: Bool = true, detail: ContextDocumentView.Section.Detail? = nil, expires: Date? = nil) {
             let locations = source.map { [SourceLocation($0)] } ?? []
             sections.append(.init(id: String(sections.count), kind: kind, role: role, sources: locations,
                                   text: text, originals: [], summarized: false, loaded: loaded, detail: detail, expires: expires))
@@ -240,7 +238,7 @@ extension ServerState {
                     content = note.value
                     expires = note.expires
                 } else if entry.update == true, let update = pin.steering.entries.first(where: { $0.id == key }),
-                          (try? requirePairedDevice(update.device)) != nil, includesOriginal(key, through: app.revision) {
+                          (try? requirePairedDevice(update.device)) != nil {
                     content = update.text
                 } else if let message = visible[key], entry.role == nil || message.role == entry.role {
                     content = message.text

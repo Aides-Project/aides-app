@@ -32,8 +32,6 @@ public struct ContextNote: Codable, Identifiable, Sendable {
 }
 
 public struct MemorySettings: Codable, Sendable {
-    /// User message IDs withheld from automatic context. Optional for old hosts.
-    public var excluded: Set<UUID>?
     public let revision: Int
     public let notes: [ContextNote]
     public let disabled: Set<ContextScope>
@@ -46,7 +44,6 @@ public struct MemorySettings: Codable, Sendable {
 }
 
 public enum MemoryChange: Codable, Sendable {
-    case exclude(UUID, Bool)
     case save(ContextNote)
     case forget(UUID)
     case automatic(ContextScope, Bool)
@@ -59,6 +56,26 @@ public struct MemoryEdit: Codable, Sendable {
     public init(_ revision: Int, _ change: MemoryChange) {
         self.revision = revision
         self.change = change
+    }
+
+    // A synthesized enum decoder sees only recognized cases. Reject an edit
+    // containing both an unknown action and a known one before applying either.
+    private struct ActionKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let actions = try values.nestedContainer(keyedBy: ActionKey.self, forKey: .change)
+        guard actions.allKeys.count == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .change, in: values,
+                debugDescription: "Expected exactly one memory change.")
+        }
+        revision = try values.decode(Int.self, forKey: .revision)
+        change = try values.decode(MemoryChange.self, forKey: .change)
     }
 }
 

@@ -90,9 +90,6 @@ struct ServerState: Codable, Sendable {
     var refinementEpoch: UUID?
     var automaticEpochs: [ContextScope: UUID]?
     var disabledMemory: Set<ContextScope>?
-    // Zero excludes the pair. Restoring it creates a new admission floor
-    // so that a queued request cannot gain a newly included original.
-    var contextVisibility: [UUID: Int]?
     var contextRevision: Int?
     @PrivateRows var context = ContextRows()
     // Kept in the transaction's private rows. Neither blob identifiers nor

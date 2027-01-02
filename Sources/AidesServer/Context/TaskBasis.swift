@@ -23,14 +23,6 @@ struct TaskBasis: Codable, Sendable {
             connection = profile.connectionID
             window = profile.contextLength
         }
-
-        /// Only for already completed same-chat history. A capacity change
-        /// is not a new recipient. Dispatch still compares the whole target.
-        func sameHistoryRecipient(as other: Self?) -> Bool {
-            guard var other else { return false }
-            if provider == .chatGPT, connection != nil { other.window = window }
-            return self == other
-        }
     }
 
     struct Reference: Codable, Sendable {
@@ -315,10 +307,9 @@ extension ContextRequest {
         }
         var reference: TaskBasis.Reference?
         if let id = selection?.reference {
-            guard local, MemoryWorkspaceAdapter.canReference(id, in: state),
+            guard local, MemoryWorkspaceAdapter.canReference(id, currentChat: scope.chatID, device: deviceID, in: state),
                   let source = state.app.chats.first(where: { $0.messages.contains { $0.id == id } }),
-                  let text = source.messages.first(where: { $0.id == id && $0.role != .system }),
-                  state.context.traces[id]?.restricted != true else { throw StorageError("Reference unavailable.") }
+                  let text = source.messages.first(where: { $0.id == id && $0.role != .system }) else { throw StorageError("Reference unavailable.") }
             reference = .init(scope: try state.resolve(source), digest: try TaskBasis.fingerprint(text))
         }
         let reviewer = state.app.models.first { $0.id == reviewModelID }.map(TaskBasis.Model.init)

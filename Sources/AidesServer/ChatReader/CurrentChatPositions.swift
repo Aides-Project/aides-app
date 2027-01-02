@@ -14,36 +14,28 @@ struct CurrentChatPositions: Sendable {
 
     @TaskLocal static var current: CurrentChatPositions?
     private let chat: UUID
-    private let copies: ServerState.EchoPass
+    private let snapshot: ServerState
     private var runSlots = [UUID:Int]()
     private var messageSlots = [UUID:Int]()
-    private var replySlots = [UUID:Int]()
+    private let saved: SavedMessageIndex?
 
-    init?(_ state: ServerState, chat id: UUID?, count: Int) {
+    init?(_ state: ServerState, chat id: UUID?, count: Int, request: ContextRequest? = nil) {
         guard count >= 32, let id,
               let selected = state.app.chats.first(where: { $0.id == id && $0.archivedAt == nil })
         else { return nil }
         chat = id
-        copies = ServerState.EchoPass(state, chat: selected)
+        snapshot = state
+        saved = request.map { SavedMessageIndex(in: selected, request: $0, state: state) }
         for i in selected.messages.indices {
             let key = selected.messages[i].id
             if messageSlots[key] == nil { messageSlots[key] = i }
         }
         for i in state.runs.indices {
-            let id = state.runs[i].id
-            if messageSlots[id] != nil, replySlots[id] == nil { replySlots[id] = i }
             for key in [state.runs[i].inputMessageID, state.runs[i].id]
                 where messageSlots[key] != nil && runSlots[key] == nil {
                 runSlots[key] = i
             }
         }
-    }
-
-    // Only for an ordinary, unfiltered ancestor walk. Do not use
-    // these results for a forward replay or a caller's omitted range.
-    static func copies(in chat: Chat, state: ServerState) -> ServerState.EchoPass? {
-        guard let current, current.chat == chat.id, current.copies.matches(state, chat: chat) else { return nil }
-        return current.copies
     }
 
     static func runs(_ state: ServerState, id: UUID) -> ArraySlice<Run> {
@@ -52,12 +44,14 @@ struct CurrentChatPositions: Sendable {
         return state.runs[i...i]
     }
 
-    // A review is keyed only by the reply's run ID. Do not use the
-    // input-or-reply table to resolve that narrower relation.
-    static func replies(_ state: ServerState, id: UUID) -> ArraySlice<Run> {
-        guard let i = current?.replySlots[id], state.runs.indices.contains(i)
-        else { return state.runs[...] }
-        return state.runs[i...i]
+    static func originals(in chat: Chat, request: ContextRequest, state: ServerState) -> SavedMessageIndex {
+        if let current, current.chat == chat.id, let saved = current.saved,
+           saved.matches(request), current.snapshot.workspaceID == state.workspaceID,
+           current.snapshot.app.revision == state.app.revision,
+           current.snapshot.contextRevision == state.contextRevision,
+           current.snapshot.context.requests.sharesRows(with: state.context.requests),
+           current.snapshot.context.traces.sharesRows(with: state.context.traces) { return saved }
+        return SavedMessageIndex(in: chat, request: request, state: state)
     }
 
     // Single, host-built short intervals only. The slot replaces the
@@ -77,4 +71,48 @@ struct CurrentChatPositions: Sendable {
         else { return chat.messages[...] }
         return chat.messages[i...i]
     }
+}
+
+/// One immutable read of the current chat. An index only binds a signed
+/// address to the live pair. A request still needs its own workspace grant.
+struct SavedMessageIndex: Sendable {
+    private let request: ContextRequest?
+    private var positions = [UUID: Int]()
+    private(set) var pairs = [Int: SavedChatTurn]()
+
+    init(in chat: Chat, request: ContextRequest, state: ServerState) {
+        self.init(in: chat, device: request.deviceID, state: state, request: request)
+    }
+
+    init(in chat: Chat, device: UUID, state: ServerState, request: ContextRequest? = nil, cloud: Bool = true) {
+        self.request = request
+        if let request {
+            guard request.homeResearch == nil, request.scope.chatID == chat.id,
+                  request.scope.workspaceID == state.workspaceID,
+                  request.scope.path == (try? state.resolve(chat))?.path else { return }
+        }
+        let before = request.flatMap { pin in chat.messages.firstIndex { $0.id == pin.origin } }
+        let cutoff = request.map { min($0.cutoff, $0.historyEnd) } ?? state.app.revision
+        let turns = state.savedChatTurns(in: chat, device: device, through: cutoff, before: before,
+                                         cloud: request.map { $0.basis?.target.provider.isLocal != true } ?? cloud)
+        var duplicates = Set<UUID>()
+        for item in turns {
+            pairs[item.index] = item
+            for id in [item.user.id, item.reply.id] {
+                if positions.updateValue(item.index, forKey: id) != nil { duplicates.insert(id) }
+            }
+        }
+        for id in duplicates { positions[id] = nil }
+    }
+
+    func matches(_ pin: ContextRequest) -> Bool {
+        guard let request else { return false }
+        return request.taskID == pin.taskID && request.attemptID == pin.attemptID &&
+            request.origin == pin.origin && request.scope == pin.scope && request.deviceID == pin.deviceID &&
+            request.cutoff == pin.cutoff && request.historyEnd == pin.historyEnd &&
+            request.homeResearch == nil && pin.homeResearch == nil &&
+            request.basis?.target.provider == pin.basis?.target.provider
+    }
+
+    subscript(id: UUID) -> SavedChatTurn? { positions[id].flatMap { pairs[$0] } }
 }

@@ -282,7 +282,7 @@ extension ServerState {
         }
     }
 
-    func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile) throws {
+    func validateSelection(_ selection: TurnSelection, chat: Chat, model: ModelProfile, device: UUID? = nil) throws {
         let connection = app.cloudConnection(for: model)
         if let limit = selection.executionTokenLimit {
             guard limit > 0, chat.role == .task, !selection.limitedToMessage, selection.selectedOnly != true,
@@ -340,12 +340,24 @@ extension ServerState {
                 throw Abort(.forbidden, reason: "Review the selected workspace sources and model.")
             }
             for source in sources {
-                do { try validateWorkspaceSource(source) }
+                do {
+                    if selection.reviewedInterval != nil {
+                        // The interval grant is checked against this device's
+                        // current-chat view when the request is frozen.
+                        try WorkspaceSourceAuth(self).verify(source)
+                        try validateWorkspaceOwner(source)
+                    } else if let device {
+                        try validateWorkspaceSource(source, in: chat.id, device: device)
+                    } else {
+                        try validateWorkspaceSource(source)
+                    }
+                }
                 catch { throw Abort(.conflict, reason: "Workspace source changed. Search again.") }
             }
         }
         if let id = selection.reference {
-            guard model.kind.isLocal, MemoryWorkspaceAdapter.canReference(id, in: self) else {
+            guard model.kind.isLocal, let device,
+                  MemoryWorkspaceAdapter.canReference(id, currentChat: chat.id, device: device, in: self) else {
                 throw Abort(.forbidden, reason: "Choose an available message and a local model.")
             }
         }
@@ -428,16 +440,11 @@ extension ServerState {
             return .document(try catalog.resource(location.id, version: location.version), location)
         case .history:
             let history = ChatHistory(self, chat: chat, before: index, work: work, local: local)
-            if let links = context.traces[task]?.localHistory {
-                guard ChatHistory.LocalPair.links(Set(links.keys), to: task, in: history.localPairs,
-                                                  cutoff: pin.historyEnd) == links else { throw invalid }
-            }
             if location.position == "task" || location.position.hasPrefix("task/") {
                 guard let checked = history.taskSource(location) else { throw invalid }
                 return .text(checked.message.text)
             }
-            guard context.forgotten[location.id] == nil,
-                  let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
+            guard let message = (history.earlier + history.recent).first(where: { $0.id == location.id }) else { throw invalid }
             if !location.position.isEmpty {
                 guard HistoryExcerpt(restoring: message, version: history.version(of: message), at: location) != nil else {
                     throw invalid

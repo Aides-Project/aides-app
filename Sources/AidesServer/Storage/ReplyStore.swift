@@ -544,9 +544,6 @@ extension ServerState {
             context.requests[id]?.sensitiveReply != nil ||
             CloudBoundary.classify(app.chats[chat].messages[message].text) != .ordinary {
             saved.restricted = true
-            saved.localReplayRevision = nil
-            saved.localHistory = nil
-            saved.localMemory = nil
         }
         var text: String
         let presentation: MessagePresentation?
@@ -572,10 +569,6 @@ extension ServerState {
         let answerInput = result.output.inputTokens ?? 0
         guard saved.inputTokens <= Int.max - answerInput else { throw ObsoleteAttempt() }
         saved.inputTokens += answerInput
-        if saved.tracksReplyCopies && pendingChatAttachments?[id] == nil && context.mail[id] == nil && !history.isEmpty {
-            recordEchoes(of: id, question: app.chats[chat].messages[message].text, answer: text,
-                         history: history, trace: &saved)
-        }
         transitionRun(at: index, to: .completed)
         runs[index].updatedAt = .now
         if context.mail[id] != nil {
@@ -597,18 +590,12 @@ extension ServerState {
                     : "Private mail reply expired. Request it again to review the current message."
             }
             saved.restricted = true
-            saved.localReplayRevision = nil
-            saved.localHistory = nil
-            saved.localMemory = nil
         }
         app.chats[chat].messages.insert(Message(text, role: .assistant, id: id, presentation: presentation),
                                         at: message + 1)
         saved.completedAtRevision = app.revision + 1
         if pendingChatAttachments?[id] != nil {
             saved.restricted = true
-            saved.localReplayRevision = nil
-            saved.localHistory = nil
-            saved.localMemory = nil
         }
         context.traces[id] = saved
         discardChatAttachments(for: id)

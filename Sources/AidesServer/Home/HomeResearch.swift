@@ -344,7 +344,7 @@ extension ServerState {
         } catch { return false }
         return pin.scope.workspaceID == workspaceID &&
             !homeMemoryPaused(pin.scope) && pin.scope.areaID.map({ components.pausedAreas?.contains($0) }) != true &&
-            context.forgotten[pin.origin] == nil && includesOriginal(pin.origin, through: pin.cutoff)
+            context.forgotten[pin.origin] == nil
     }
 
     fileprivate mutating func acceptResearch(_ review: HomeResearchReview, device: UUID, hostInfo: DeviceDescription,

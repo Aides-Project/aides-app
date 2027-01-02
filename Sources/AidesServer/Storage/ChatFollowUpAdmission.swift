@@ -259,9 +259,12 @@ private extension ServerState {
             receipt.progress = progress
             receipt.replacesDraft = true
         }
-        let incoming = RunFollowUp(deviceID: device, requestID: input.requestID, digest: digest, display: receipt,
+        var incoming = RunFollowUp(deviceID: device, requestID: input.requestID, digest: digest, display: receipt,
                                    cloudModel: input.approveCloud ? basis.target : nil,
                                    cloudPreferenceRevision: input.cloudPreferenceRevision)
+        if input.mode == .steer && (input.homeTask != nil || !text.utf8.elementsEqual(input.text.utf8)) {
+            incoming.normalizedDigest = try incoming.submissionDigest(in: pin)
+        }
         // Inspect the proposal against its original stamp, before adding any amendment.
         let edit = input.mode == .steer && runs[index].error == "projectEditApproval"
             ? waitingProjectEdit(for: incoming, directory: host.directory) : nil

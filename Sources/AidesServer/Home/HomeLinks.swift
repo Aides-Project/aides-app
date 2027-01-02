@@ -112,7 +112,7 @@ struct HomeEventLink: Codable, Sendable {
         guard state.workspaceID == workspace, state.homeAgent?.settings.enabled != false,
               expires > now, let request = state.context.requests[task], request.attemptID == attempt,
               request.scope.workspaceID == workspace, request.taskID == task,
-              state.context.forgotten[request.origin] == nil, state.includesOriginal(request.origin, through: request.cutoff),
+              state.context.forgotten[request.origin] == nil,
               let pending = state.components.receipts[receipt], pending["status"] == .string("waiting"),
               pending["approved"] == nil, pending["task"] == .id(task), pending["attempt"] == .id(attempt),
               pending["digest"] == .string(digest), pending["device"] == .id(request.deviceID)

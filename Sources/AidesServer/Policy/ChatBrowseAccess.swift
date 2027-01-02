@@ -44,7 +44,7 @@ extension ContextRequest {
         basis?.recall = .standard
         basis?.scopedRecall = true
         do {
-            let approved = try WorkspaceReadBasis(browse: grant, state: state, revision: cutoff)
+            let approved = try WorkspaceReadBasis(browse: grant, state: state, revision: cutoff, currentChat: scope.chatID)
             basis?.workspaceRead = approved
             try validateFormat()
             try state.validateChatBrowse(self, text: message.text)
@@ -79,7 +79,7 @@ extension ServerState {
               pin.needsNewApproval != true, context.mail[pin.taskID] == nil,
               HistoryClassification.level(text) == .ordinary, let frozen = pin.basis?.workspaceRead,
               try TaskBasis.fingerprint(frozen) == TaskBasis.fingerprint(
-                WorkspaceReadBasis(browse: grant, state: self, revision: pin.cutoff))
+                WorkspaceReadBasis(browse: grant, state: self, revision: pin.cutoff, currentChat: pin.scope.chatID))
         else { throw StorageError(ChatBrowseAccess.notice) }
     }
 }

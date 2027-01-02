@@ -65,7 +65,6 @@ extension ServerState {
               request.basis?.recall?.excludesHistory != true, request.basis?.attachmentDigest == nil,
               context.mail[run.id] == nil, pendingChatAttachments?[run.id] == nil,
               context.forgotten[run.inputMessageID] == nil,
-              includesOriginal(run.inputMessageID, through: request.cutoff),
               (try? requirePairedDevice(request.deviceID)) != nil,
               let scope = try? resolve(chat), request.accepts(scope) else { return nil }
         if let area = scope.areaID, components.pausedAreas?.contains(area) == true { return nil }

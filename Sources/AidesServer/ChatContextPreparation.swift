@@ -74,14 +74,11 @@ enum ChatContextPreparation {
             applicationInstructions: instructions,
             preference: preference,
             history: selectedHistory.compactMap { message in
-                // A combined answer is already the final message, so it
-                // needs no text substitution. The entire pair is local.
-                let local: Bool? = history.localPairs[message.id]?.updatedUserText == nil ? nil : true
-                return switch message.role {
+                switch message.role {
                 case .user: ModelMessage(role: .user, text: history.replyText(message),
-                    localOnly: local, sourceMessageID: message.id)
+                    sourceMessageID: message.id)
                 case .assistant: ModelMessage(role: .assistant, text: history.replyText(message),
-                    localOnly: local, sourceMessageID: message.id)
+                    sourceMessageID: message.id)
                 case .system: nil
                 }
             },

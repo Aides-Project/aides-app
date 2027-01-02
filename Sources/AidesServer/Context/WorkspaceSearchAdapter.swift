@@ -126,9 +126,9 @@ struct WorkspaceReadBasis: Codable, Sendable {
         adapter.kinds.map(\.rawValue).sorted().joined(separator: "/")
     }
 
-    init(browse grant: ChatBrowseGrant, state: ServerState, revision: Int) throws {
+    init(browse grant: ChatBrowseGrant, state: ServerState, revision: Int, currentChat: UUID? = nil) throws {
         let adapter = MemoryWorkspaceAdapter()
-        grants = [Self.name(adapter): try adapter.freezeBrowse(grant, in: state, revision: revision)]
+        grants = [Self.name(adapter): try adapter.freezeBrowse(grant, in: state, revision: revision, currentChat: currentChat)]
     }
 
     /// No note catalog, chat-wide grant, or capability to search. A
@@ -202,38 +202,20 @@ struct WorkspaceReadBasis: Codable, Sendable {
         }
         let otherChats = recall && state.runs.contains { run in
             run.chatID != scope?.chatID && run.status == .completed && memory?["chat/\(run.chatID)"] != nil &&
-            state.includesOriginal(run.inputMessageID, through:state.app.revision) &&
             state.context.traces[run.id]?.restricted == false
         }
         searchable = business || searchableNote || otherChats
-        // A cloud conversation can be the only chat in the workspace.
-        // Its automatic suffix is at most six pairs. Advertise discovery
-        // when there are older eligible pairs, without adding them to the
-        // prompt, exposing a count, or overriding a paused source.
-        if searchable != true, !local, recall, let request = activeRequest,
+        // Explicit lookup can search even a short conversation. Ordinary
+        // cloud turns already include the recent pairs. Advertise workspace
+        // search for earlier originals without duplicating that same input.
+        if searchable != true, recall, let request = activeRequest,
+           !local || request.selection?.lookup == true,
            request.permitsContinuedPlanning, request.permitsWorkspaceDiscovery,
            request.scope.chatID == scope?.chatID, let memory,
            memory["chat/\(request.scope.chatID)"] != nil,
            let chat = state.app.chats.first(where: { $0.id == request.scope.chatID }) {
-            let adapter = MemoryWorkspaceAdapter()
-            var byID = [UUID: Int]()
-            for index in state.runs.indices where state.runs[index].chatID == chat.id {
-                byID[state.runs[index].id] = index
-            }
-            let legacy = state.excludedLegacyCopies(in: chat)
-            var visibleReplies = [UUID: Int]()
-            for index in chat.messages.indices.dropLast() where chat.messages[index].role == .user {
-                let id = chat.messages[index + 1].id
-                guard let run = byID[id],
-                      adapter.permitsRecall(state.runs[run], in: chat, at: index, state: state,
-                                            request: request, frozen: memory),
-                      state.permitsEcho(id, replayed: visibleReplies, legacy: legacy) else { continue }
-                visibleReplies[id] = index
-                if visibleReplies.count > 6 {
-                    searchable = true
-                    break
-                }
-            }
+            let saved = SavedMessageIndex(in: chat, request: request, state: state)
+            searchable = request.selection?.lookup == true ? !saved.pairs.isEmpty : saved.pairs.count > ChatHistory.cloudRecentPairs
         }
     }
 

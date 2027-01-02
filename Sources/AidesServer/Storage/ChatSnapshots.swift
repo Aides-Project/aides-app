@@ -43,7 +43,7 @@ extension AidesService {
         }
         let model = try input.selectedModel(for: chat, in: state.app, composerRoute: composerRoute)
         if let selection = input.selection {
-            try state.validateSelection(selection, chat: chat, model: model)
+            try state.validateSelection(selection, chat: chat, model: model, device: device)
         }
         guard ChatProjection.available, ChatProjection.enabled, model.supportsLocalFiles,
               model.acceptsLocalImages || !selected.contains(where: { $0.image != nil }) else {
