@@ -84,7 +84,8 @@ extension SubagentJob {
                 "report": .string(report.report),
                 "quotes": .array(report.quotes.map { .string($0.text) })
             ])
-            let parsed = try SubagentProtocol.report(SubagentProtocol.json(raw), sources: sources, local: progress.local)
+            let parsed = try SubagentProtocol.report(SubagentProtocol.json(raw), sources: sources, local: progress.local,
+                                                       continuing: progress.continuing)
             guard parsed == report else { throw CheckpointError() }
         }
     }

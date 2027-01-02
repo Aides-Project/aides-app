@@ -164,7 +164,7 @@ private struct TeamInbox: Codable {
     mutating func recordFailureOrCorrection(_ job: SubagentJob, at index: Int, row: SubagentProgress,
                                             in state: ServerState) throws {
         var kept = jobs[index]
-        guard let key = job.invalidReportCall, kept.correctionRound == nil,
+        guard let key = job.invalidReportCall,
               job.progress.id == kept.progress.id, job.progress.round == kept.progress.round,
               job.progress.continuing, job.progress.local == kept.progress.local,
               job.progress.ordinal == kept.progress.ordinal, job.progress.source == kept.progress.source,
@@ -185,9 +185,14 @@ private struct TeamInbox: Codable {
             kept.correctionRound = row.round
             kept.mayReadNext = false
         } else {
-            guard kept.invalidReportCall == nil, job.correctionRound == nil,
+            // A corrected or followed-up worker may itself return a malformed
+            // report. Replace eligibility only with this round's own receipt.
+            // Validate the prior receipt before replacing its private pointer.
+            try verify(kept, in: state)
+            guard kept.invalidReportCall != key, job.correctionRound == nil,
                   state.context.calls[key]?.attemptID == attempt else { throw CheckpointError() }
             kept.invalidReportCall = key
+            kept.correctionRound = nil
         }
         kept.progress = row
         try verify(kept, in: state)

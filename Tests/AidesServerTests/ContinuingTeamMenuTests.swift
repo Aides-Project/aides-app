@@ -129,6 +129,11 @@ struct ContinuingTeamMenuTests {
             if rules.contains("\"spawn\"") || Flagship.Frame.isLookup(rules) {
                 plans += 1
                 try #require(plans <= 3 && rules.contains("\"spawn\""))
+                if !scenario.expectsReads && plans > 1 {
+                    #expect(rules.contains("Invalid choice format"))
+                    #expect(workers.isEmpty)
+                    return #"{"action":"answer"}"#
+                }
                 let offers = input.blocks.flatMap { $0.offers ?? [] }
                 if scenario == .unselected {
                     #expect(!offers.contains { $0.op == "read_operation" })
@@ -231,7 +236,8 @@ struct ContinuingTeamMenuTests {
         let end = await service.store.snapshot()
         try end.validateSubagentCalls()
         #expect(status == .completed)
-        #expect(await provider.plans == (scenario == .shared ? 3 : 1))
+        let expectedPlans = scenario == .shared ? 3 : (scenario.expectsReads ? 1 : 2)
+        #expect(await provider.plans == expectedPlans)
         #expect(await provider.answers == 1)
         #expect(end.agentReceipts(claim.run.id).isEmpty)
         let reads = invocations.withLock { $0 }

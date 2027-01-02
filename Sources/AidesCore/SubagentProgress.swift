@@ -79,7 +79,7 @@ public struct SubagentProgress: Codable, Equatable, Identifiable, Sendable {
     }
 
     /// The private receipt ledger, not the display row, attests to the
-    /// failed handoff and enforces the single correction for this worker.
+    /// failed handoff and authorizes a new round only for that receipt.
     package mutating func correct() {
         guard continuing, failure == .unverified else { return }
         enqueueNextRound(after: .failed)

@@ -6,8 +6,11 @@ import Foundation
 enum SubagentProtocol {
     struct Invalid: Error {}
 
-    static func object(_ text: String, unsignedIntegersOnly: Bool = false, byteLimit: Int = 4096) throws -> [String: CJ] {
-        guard text.utf8.count <= byteLimit,
+    // Byte limits apply to legacy envelopes. Continuing jobs and separately
+    // approved report readers can validate the complete provider response.
+    // Dispatch count and source authorization are checked outside the parser.
+    static func object(_ text: String, unsignedIntegersOnly: Bool = false, byteLimit: Int? = 4096) throws -> [String: CJ] {
+        guard byteLimit.map({ text.utf8.count <= $0 }) ?? true,
               let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "agent", maxDepth: 6,
                                 unsignedIntegersOnly: unsignedIntegersOnly).objectValue
         else { throw Invalid() }
@@ -17,9 +20,12 @@ enum SubagentProtocol {
     /// Check framing before either parser can collapse duplicate members.
     /// A structured request still needs the original per-channel checks.
     static func invalidChoiceEnvelope(_ text: String, documents: [String] = [], checkEach: Bool = false) -> Bool {
-        guard text.utf8.count <= 4096,
-              let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "choice").objectValue
-        else { return true }
+        guard let fields = try? ComponentJSONDocument.decode(Data(text.utf8), path: "choice").objectValue
+        else {
+            // A damaged proposal may request a new choice, but neither
+            // prose nor an empty response asks for another model call.
+            return text.firstMatch(of: /^\s*\{\s*"(?:action|spawn|check|requests)"\s*:/) != nil
+        }
         if checkEach, fields == ["action": .string(checkEachAction)] { return false }
         // A map of job objects is the wrong container for document
         // goals. No member is recovered as an assignment. Leave unknown
@@ -32,8 +38,8 @@ enum SubagentProtocol {
             fields != ["action": .string("answer")]
     }
 
-    private static func text(_ value: CJ?, bytes: Int = 360, local: Bool) throws -> String {
-        guard let string = value?.stringValue, string.utf8.count <= bytes,
+    private static func text(_ value: CJ?, bytes: Int?, local: Bool) throws -> String {
+        guard let string = value?.stringValue, bytes.map({ string.utf8.count <= $0 }) ?? true,
               !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !string.utf8.contains(0) else { throw Invalid() }
         try CloudBoundary.validate(string, local: local)
@@ -66,7 +72,7 @@ enum SubagentProtocol {
     static func spawn(_ output: String, local: Bool, continuing: Bool = false,
                       documents: [String] = [], checkEach: Bool = false,
                       apiCheckEach: Bool = false) throws -> [Assignment]? {
-        let fields = try object(output)
+        let fields = try object(output, byteLimit: continuing ? nil : 4096)
         // This action selects the entire displayed set. Never fill a missing
         // slot from the catalog, or infer the action from a partial proposal.
         if fields["action"] == .string(checkEachAction) {
@@ -99,7 +105,7 @@ enum SubagentProtocol {
                   goals.keys.allSatisfy({ documents.contains($0) && $0.wholeMatch(of: /D[1-9][0-9]*/) != nil }),
                   Set(documents).count == documents.count else { throw Invalid() }
             return try documents.filter { goals[$0] != nil }.map { key in
-                Assignment(goal: try text(goals[key], local: true), read: nil, source: key)
+                Assignment(goal: try text(goals[key], bytes: nil, local: true), read: nil, source: key)
             }
         }
         // Both formats have the same bounded, single JSON frame. Only the
@@ -114,7 +120,7 @@ enum SubagentProtocol {
         else { throw Invalid() }
         return try list.map { item in
             guard let fields = item.objectValue else { throw Invalid() }
-            let goal = try text(fields["goal"], local: local)
+            let goal = try text(fields["goal"], bytes: continuing ? nil : 360, local: local)
             if fields.count == 2, fields["source"] != nil {
                 let source = try text(fields["source"], bytes: 16, local: local)
                 guard source == "message" || source.wholeMatch(of: /D[1-9][0-9]*/) != nil else { throw Invalid() }
@@ -131,7 +137,7 @@ enum SubagentProtocol {
             }
             let request = CJ.object(parameters)
             let data = try JSONEncoder.sortedComponent(CJ.object(["requests": .array([request])]))
-            let read = try Lookup.parse(String(decoding: data, as: UTF8.self))
+            let read = try Lookup.parse(String(decoding: data, as: UTF8.self), continuing: continuing)
             guard let first = read.first else { throw Invalid() }
             return Assignment(goal: goal, read: first, source: nil)
         }
@@ -147,7 +153,7 @@ enum SubagentProtocol {
     static func instruction(_ output: String, local: Bool, continuing: Bool = false,
                             documentDisplay: Bool = false) throws -> Instruction {
         // Validate before Double conversion can round an invalid ordinal into a valid one.
-        let fields = try object(output, unsignedIntegersOnly: true)
+        let fields = try object(output, unsignedIntegersOnly: true, byteLimit: continuing ? nil : 4096)
         guard fields.count == 1 else { throw Invalid() }
         if local, continuing, documentDisplay, fields["action"] == .string("display") { return .display }
         if fields["action"] == .string("wait") { return .wait }
@@ -168,7 +174,7 @@ enum SubagentProtocol {
         if let list = fields["follow"]?.arrayValue, !list.isEmpty {
             return .follow(try list.map { item in
                 guard item.objectValue?.count == 2 else { throw Invalid() }
-                return try (id(item["id"]), text(item["goal"], local: local))
+                return try (id(item["id"]), text(item["goal"], bytes: continuing ? nil : 360, local: local))
             })
         }
         throw Invalid()
@@ -193,20 +199,22 @@ enum SubagentProtocol {
 
     /// Only the literal and its origin can be verified here. Interpretation
     /// remains a suggestion to check against the parent's original evidence.
-    static func report(_ output: String, sources: [(String, String)], local: Bool) throws -> Report {
-        let fields = try object(output)
-        guard fields.count == 2, let values = fields["quotes"]?.arrayValue, (1...3).contains(values.count)
+    static func report(_ output: String, sources: [(String, String)], local: Bool,
+                       continuing: Bool = false) throws -> Report {
+        let fields = try object(output, byteLimit: continuing ? nil : 4096)
+        guard fields.count == 2, let values = fields["quotes"]?.arrayValue, !values.isEmpty, continuing || values.count <= 3
         else { throw Invalid() }
         var seen = Set<String>()
+        let originals = sources.map { ($0.0, Data($0.1.utf8)) }
         let quotes: [Report.Quote] = try values.map { value in
-            let fragment = try text(value, bytes: 480, local: local)
+            let fragment = try text(value, bytes: continuing ? nil : 480, local: local)
             let data = Data(fragment.utf8)
             guard seen.insert(fragment).inserted,
-                  let match = sources.first(where: { Data($0.1.utf8).range(of: data) != nil })
+                  let match = originals.first(where: { $0.1.range(of: data) != nil })
             else { throw Invalid() }
             return .init(citation: match.0, text: fragment)
         }
-        return try Report(report: text(fields["report"], bytes: 1440, local: local), quotes: quotes)
+        return try Report(report: text(fields["report"], bytes: continuing ? nil : 1440, local: local), quotes: quotes)
     }
 
     #if DEBUG
@@ -217,15 +225,16 @@ enum SubagentProtocol {
     // Before any provider call exists, correlate by the host job identity.
     @TaskLocal static var observeValidation: (@Sendable (UUID, Int, Int, String) -> Void)?
 
-    static func reportIssue(_ output: String, sources: [(String, String)], local: Bool) -> String? {
+    static func reportIssue(_ output: String, sources: [(String, String)], local: Bool,
+                            continuing: Bool = false) -> String? {
         do {
-            _ = try report(output, sources: sources, local: local)
+            _ = try report(output, sources: sources, local: local, continuing: continuing)
             return nil
         } catch is Invalid {
             // Explain the existing strict rejection, with no alternative
             // JSON decoder or partial extraction from model reasoning.
         } catch { return "protected" }
-        guard output.utf8.count <= 4096 else { return "objectBytes" }
+        guard continuing || output.utf8.count <= 4096 else { return "objectBytes" }
         let fields: [String: CJ]
         do {
             let root = try ComponentJSONDocument.decode(Data(output.utf8), path: "agent", maxDepth: 6)
@@ -237,10 +246,10 @@ enum SubagentProtocol {
         catch { return "invalidJSON" }
         guard fields.count == 2, fields["report"] != nil, fields["quotes"] != nil else { return "keys" }
         guard let quotes = fields["quotes"]?.arrayValue else { return "quoteArray" }
-        guard (1...3).contains(quotes.count) else { return "quoteCount" }
+        guard !quotes.isEmpty, continuing || quotes.count <= 3 else { return "quoteCount" }
         func issue(_ value: CJ?, field: String, limit: Int) -> String? {
             guard let value = value?.stringValue else { return field + "Type" }
-            if value.utf8.count > limit { return field + "Bytes" }
+            if !continuing && value.utf8.count > limit { return field + "Bytes" }
             if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return field + "Empty" }
             return value.utf8.contains(0) ? field + "NUL" : nil
         }

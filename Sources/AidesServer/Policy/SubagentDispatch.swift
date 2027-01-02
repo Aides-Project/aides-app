@@ -9,9 +9,10 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
     /// Only the one-shot v1 approval and the inline pair carry a call cap.
     static let callsPerRun = 6
 
-    static func fits(_ input: ModelContext, model: ModelProfile, continuing: Bool = false) throws -> Bool {
+    static func fits(_ input: ModelContext, model: ModelProfile, continuing: Bool = false,
+                     reviewedPair: Bool = false) throws -> Bool {
         let budget = ContextBudget(model: model, purpose: .lookup).limit
-        let limit = continuing ? budget : min(16_000, budget)
+        let limit = continuing || reviewedPair ? budget : min(16_000, budget)
         return try ContextPurpose.estimatedCost(input.reviewableText()) <= limit
     }
 
@@ -45,8 +46,10 @@ struct SubagentDispatch: Codable, Equatable, Sendable {
                   block.offers == nil && (block.kind == .progress ||
                       (block.kind == .reference && plan.dependencies.blocks[block.citation]?.isEmpty == false))
               }) else { throw StorageError("The delegated lookup is outside the approved scope.") }
-        // Only the host's own frozen ticket can select the continuing budget.
-        guard try Self.fits(input, model: policy.model, continuing: pin.continuingTeam) else {
+        // A reviewed pair uses its model's input window without acquiring
+        // any of the continuing team's additional actions or call slots.
+        guard try Self.fits(input, model: policy.model, continuing: pin.continuingTeam,
+                            reviewedPair: pin.selection?.delivery?.hasCopyReview == true) else {
             throw ModelExecutionError.inputLimit
         }
         // DispatchPolicy also checks the original message, excludes history,
@@ -112,7 +115,7 @@ extension DispatchPolicy {
         // Home uses a separate research envelope and bypasses
         // SubagentDispatch.validate(_:in:), which checks all other grants.
         guard claim.isHomeResearch else { return }
-        guard try SubagentDispatch.fits(plan.input, model: model) else {
+        guard try SubagentDispatch.fits(plan.input, model: model, reviewedPair: comparison != nil) else {
             throw ModelExecutionError.inputLimit
         }
     }

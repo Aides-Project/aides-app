@@ -93,7 +93,7 @@ struct SubagentRecoveryLedgerTests {
         return (claim, failed)
     }
 
-    @Test func correctionPreservesTheWorkerAndMakesOnlyOneRoundAvailable() async throws {
+    @Test func correctionPreservesTheWorkerAndRejectsStaleReceipts() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let (original, failed) = try await rejectedReport(f)
@@ -151,7 +151,6 @@ struct SubagentRecoveryLedgerTests {
         nextJob.result = nil
         nextJob.resultCall = nil
         nextJob.goal = "Check the remaining option"
-        nextJob.priorChecks.insert(try fixed.checkKey(fixed.goal))
         var reset = nextJob
         reset.correctionRound = nil
         reset.invalidReportCall = nil
@@ -171,6 +170,48 @@ struct SubagentRecoveryLedgerTests {
         #expect(final[0].progress.stage == .failed && final[0].progress.round == 3)
         #expect(final[0].invalidReportCall == failed.invalidReportCall && final[0].correctionRound == 2)
         #expect(final[0].previous == fixed.result && final[0].progress.modelCalls == 3)
+    }
+
+    @Test func consecutiveRejectionsRestoreOnlyTheLatestEligibleReceipt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let (claim, first) = try await rejectedReport(f)
+        let store = f.service.store
+        let id = first.progress.id
+        var job = first
+        job.correctionRound = 2
+        _ = try await store.updateSubagent(claim, event: .correct(id), job: job)
+        job.progress = try await store.updateSubagent(claim, event: .start(id, round: 2))[0]
+        let second = try await dispatch(f, claim: claim, child: id, round: 2, output: "invalid-two")
+        job.correctionRound = nil
+        await #expect(throws: CheckpointError.self) {
+            try await store.updateSubagent(claim, event: .failure(id, .unverified, round: 2), job: job)
+        }
+        job.invalidReportCall = second
+        job.progress = try await store.updateSubagent(claim, event: .failure(id, .unverified, round: 2), job: job)[0]
+        #expect(job.canCorrect && job.progress.modelCalls == 2)
+
+        let (next, retry) = try await reopen(f, claim: claim)
+        let restored = try #require(try await next.store.resumeSubagents(retry))
+        var proposal = restored[0]
+        #expect(proposal.canCorrect && proposal.invalidReportCall == second && proposal.goal == first.goal)
+        proposal.correctionRound = 3
+        var stale = proposal
+        stale.invalidReportCall = first.invalidReportCall
+        await #expect(throws: CheckpointError.self) {
+            try await next.store.updateSubagent(retry, event: .correct(id), job: stale)
+        }
+        let rows = try await next.store.updateSubagent(retry, event: .correct(id), job: proposal)
+        #expect(rows[0].round == 3 && rows[0].stage == .queued)
+        await #expect(throws: ObsoleteAttempt.self) {
+            try await next.store.updateSubagent(retry, event: .correct(id), job: proposal)
+        }
+        let (last, attempt) = try await reopen(f, claim: retry)
+        let resumed = try #require(try await last.store.resumeSubagents(attempt))
+        #expect(resumed[0].progress == rows[0] && resumed[0].correctingReport)
+        #expect(resumed[0].invalidReportCall == second)
+        let charged = await last.store.snapshot().context.calls.values.filter { $0.subagent?.id == id }
+        #expect(charged.count == 2 && charged.allSatisfy { $0.receivedAt != nil })
     }
 
     @Test func onlyAnAttestedUnverifiedReturnCanBeCorrected() async throws {

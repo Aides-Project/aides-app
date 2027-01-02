@@ -23,11 +23,48 @@ struct SubagentReportBoundaryTests {
         try SubagentProtocol.json(Wire(report: report, quotes: quotes))
     }
 
+    @Test(arguments: [false, true])
+    func continuingReportsKeepTheWholeVerifiedFrameWithoutChangingSignedPairs(_ local: Bool) throws {
+        let long = String(repeating: "中文", count: 400)
+        let originals = [("R1", long), ("R2", Self.second)]
+        let quotes = [long, "replaces", "Tuesday", "54 seats."]
+        let raw = try encoded(quotes, report: long)
+        #expect(raw.utf8.count > 4096)
+        reject(raw, sources: originals, local: local)
+        let report = try SubagentProtocol.report(raw, sources: originals, local: local, continuing: true)
+        #expect(report.report == long && report.quotes.map(\.text) == quotes)
+        #expect(report.quotes.map(\.citation) == ["R1", "R2", "R2", "R2"])
+        #expect(SubagentProtocol.reportIssue(raw, sources: originals, local: local, continuing: true) == nil)
+        for extra in ["not in source", "", quotes[0]] {
+            let invalid = try encoded(quotes + [extra], report: long)
+            #expect(throws: SubagentProtocol.Invalid.self) {
+                _ = try SubagentProtocol.report(invalid, sources: originals, local: local, continuing: true)
+            }
+        }
+        let jobs = (1...5).map { ["goal": long + String($0), "source": "message"] }
+        let proposal = try SubagentProtocol.json(["spawn": jobs])
+        #expect(throws: SubagentProtocol.Invalid.self) {
+            _ = try SubagentProtocol.spawn(proposal, local: local)
+        }
+        let assigned = try #require(try SubagentProtocol.spawn(proposal, local: local, continuing: true))
+        #expect(assigned.map(\.goal) == jobs.compactMap { $0["goal"] })
+        #expect(!SubagentProtocol.invalidChoiceEnvelope(proposal))
+    }
+
     private func reject(_ raw: String, sources: [(String, String)] = Self.firstSource, local: Bool) {
         #expect(throws: SubagentProtocol.Invalid.self) {
             _ = try SubagentProtocol.report(raw, sources: sources, local: local)
         }
         #expect(SubagentProtocol.reportIssue(raw, sources: sources, local: local) != nil)
+    }
+
+    @Test func malformedFeedbackRequiresARecognizableProposal() {
+        for raw in ["", "nothing requested", #"{"note":"check"}"#, #"{"unknown":"#] {
+            #expect(!SubagentProtocol.invalidChoiceEnvelope(raw))
+        }
+        for raw in [#"{"spawn":"#, #"{"check":"#, #"{"requests":"#, #"{"action":"#] {
+            #expect(SubagentProtocol.invalidChoiceEnvelope(raw))
+        }
     }
 
     @Test func malformedDocumentGoalFeedbackIsLimitedToThePublishedMap() {

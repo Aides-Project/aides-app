@@ -35,7 +35,13 @@ struct ContinuingTeamRuntimeTests {
 
         func failedReport(_ index: Int, round: Int) -> Bool {
             if round == 1 { return checksReportCorrection && !((self == .mixedRepair || self == .lateQuote) && index == 1) }
-            return self == .repeatBadReport && index == 1
+            return self == .repeatBadReport && index == 1 && round < 4
+        }
+
+        func lastRound(_ index: Int) -> Int {
+            if self == .repeatBadReport && index == 1 { return 4 }
+            if self == .extended && index == 0 { return 6 }
+            return corrected(index) ? 2 : 1
         }
 
         var requestsCorrection: Bool {
@@ -50,6 +56,8 @@ struct ContinuingTeamRuntimeTests {
 
         var deniesFirstGoal: Bool { self == .deniedGoal || self == .checkCustomGoal }
         var withoutTeam: Bool { self == .solo || self == .headlessSolo || self == .checkWithoutGrant || self == .groupWithoutGrant }
+        var newChoiceAfterRejection: Bool { noWorkers && !withoutTeam && self != .direct && self != .display }
+        var expectedPlans: Int { 1 + (requestsCorrection ? 1 : 0) + (newChoiceAfterRejection ? 1 : 0) }
         var pairedHost: Bool { self == .direct || self == .repairReports || self == .repairEnvelope || self == .solo }
     }
     private static let question = "Translate 只在本机 and reconcile the dispatch notes. Explain any revisions."
@@ -71,9 +79,14 @@ struct ContinuingTeamRuntimeTests {
     private static let generated = "The original count was 35."
     private static let timedOut = "The check timed out. No finding is available."
 
-    private static func finding(_ index: Int, _ round: Int, crowded: Bool) -> String {
+    private static func finding(_ index: Int, _ round: Int, scenario: Scenario) -> String {
         let value = "Finding-\(index)-\(round)"
-        return crowded ? value + " " + String(repeating: "a", count: 1_380) : value
+        // This worker's full report, its digest and its binding must all
+        // survive reopening. It exceeds the legacy 4096-byte wire frame.
+        if scenario == .checkReopen && index == 0 {
+            return value + String(repeating: " Verified against the original.", count: 145) + " End."
+        }
+        return scenario == .crowded ? value + " " + String(repeating: "a", count: 1_380) : value
     }
 
     private struct DocumentFinding: Decodable {
@@ -115,6 +128,7 @@ struct ContinuingTeamRuntimeTests {
         private(set) var plans = 0
         private(set) var answers = 0
         private(set) var coordination = 0
+        private(set) var settledCounts = [Int]()
         private(set) var correctionChoices = 0
         private var originalMaterials = [Int: ContextBlock]()
         private(set) var blocked = false
@@ -156,10 +170,10 @@ struct ContinuingTeamRuntimeTests {
         }
 
         private func goal(_ index: Int) -> String {
-            if route == .api && [.checkEach, .checkReverse, .checkReopen, .checkCorrection, .lateQuote].contains(scenario) {
+            if route == .api && [.checkEach, .checkReverse, .checkReopen, .checkCorrection, .lateQuote, .repeatBadReport].contains(scenario) {
                 return "Check this approved document"
             }
-            if [.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection].contains(scenario) {
+            if [.checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection, .repeatBadReport].contains(scenario) && route != .subscription {
                 return "Check this document"
             }
             let focus = ["Count", "Date", "Place", "Revision", "Gaps"]
@@ -179,20 +193,21 @@ struct ContinuingTeamRuntimeTests {
                 #expect(!wire.contains("Finding-\(sibling)-"))
             }
             let round = assignment.round
-            #expect(instructions.contains("Your last report was rejected") == (scenario.sendsCorrection && round == 2))
+            #expect(instructions.contains("Your last report was rejected") == (scenario.sendsCorrection && round > 1))
             if scenario.checksReportCorrection {
-                try #require(round == 1 || (scenario.sendsCorrection && round == 2))
+                try #require(round <= scenario.lastRound(index))
                 #expect(assignment.goal == goal(index) && assignment.sourceOrdinal == index + 1)
                 #expect(assignment.previous == nil && assignment.result == nil)
                 if round == 1 {
                     originalMaterials[index] = reference[0]
                 } else {
-                    #expect(correctionChoices == 1)
+                    #expect(correctionChoices == round - 1)
                     let original = try #require(originalMaterials[index])
                     #expect(reference[0].citation == original.citation && reference[0].text == original.text)
                 }
             } else {
-                let expectedGoals = [goal(index), "Verify spelling", "Check arithmetic", "Confirm conclusion"]
+                let expectedGoals = [goal(index), "Verify spelling", "Check arithmetic", "Confirm conclusion",
+                                     "Check   original count", "Check   original count"]
                 try #require(expectedGoals.indices.contains(round - 1))
                 #expect(assignment.goal == expectedGoals[round - 1])
                 if round > 1 {
@@ -218,6 +233,16 @@ struct ContinuingTeamRuntimeTests {
                 // Return the first document only after the second one was
                 // settled. Two additional bytes invalidate the entire quote.
                 try await waitForPeer()
+                if route == .subscription {
+                    // A custom cloud job finishes after the coordinator has
+                    // explicitly elected to wait for this outstanding report.
+                    let until = ContinuousClock.now + .seconds(5)
+                    while coordination == 0 {
+                        try Task.checkCancellation()
+                        try #require(ContinuousClock.now < until)
+                        await Task.yield()
+                    }
+                }
                 return try SubagentProtocol.json(CJ.object([
                     "report": .string("ForgedFinding"), "quotes": .array([.string("[" + notes[doc] + "]")])
                 ]))
@@ -237,7 +262,7 @@ struct ContinuingTeamRuntimeTests {
                 return #"{"report":"ForgedFinding","quotes":["Orchid expected 35 seats."]}"#
             }
             return try SubagentProtocol.json(CJ.object([
-                "report": .string(ContinuingTeamRuntimeTests.finding(index, round, crowded: scenario == .crowded)),
+                "report": .string(ContinuingTeamRuntimeTests.finding(index, round, scenario: scenario)),
                 "quotes": .array([.string(notes[doc])])
             ]))
         }
@@ -247,11 +272,15 @@ struct ContinuingTeamRuntimeTests {
             // inbox can be used to request this particular batch.
             for (index, job) in jobs.enumerated() {
                 #expect(job.id == index + 1 && job.sourceOrdinal == index + 1 && job.goal == goal(index))
-                let eligible = job.status == .failed && job.round == 1
+                let eligible = job.status == .failed
                 #expect((job.canCorrect == true) == eligible)
                 if job.status == .failed {
                     #expect(job.reason == .unverified && job.result == nil && job.previous == nil)
                 }
+            }
+            if scenario == .lateQuote && route == .subscription && coordination == 1 {
+                try #require((jobs[0].status == .queued || jobs[0].status == .running) && jobs[1].status == .completed)
+                return #"{"action":"wait"}"#
             }
             if scenario == .lateQuote {
                 #expect(jobs.allSatisfy { $0.status == .completed || $0.status == .failed })
@@ -259,6 +288,7 @@ struct ContinuingTeamRuntimeTests {
             guard jobs.allSatisfy({ $0.status == .completed || $0.status == .failed })
             else { return #"{"action":"review"}"# }
             if jobs.allSatisfy({ $0.round == 1 }) {
+                if scenario == .mixedRepair && correctionChoices == 1 { return #"{"action":"answer"}"# }
                 try #require(correctionChoices == 0)
                 for (index, job) in jobs.enumerated() {
                     #expect(job.status == (scenario.failedReport(index, round: 1) ? .failed : .completed))
@@ -269,14 +299,16 @@ struct ContinuingTeamRuntimeTests {
                 // member must not run if the second ordinal is ineligible.
                 return scenario == .repairBudget || scenario == .lateQuote ? #"{"correct":[1]}"# : #"{"correct":[1,2]}"#
             }
-            try #require(jobs.allSatisfy {
-                $0.round == (scenario.corrected($0.id - 1) ? 2 : 1) && $0.canCorrect != true
-            })
-            if scenario == .repeatBadReport {
-                try #require(correctionChoices == 1 && jobs[1].status == .failed)
+            if scenario == .repeatBadReport && jobs[1].status == .failed {
+                // The initial dispatch is round 1, before any correction.
+                try #require(jobs[1].canCorrect == true && jobs[1].round == correctionChoices + 1)
+                try #require(jobs[1].round < scenario.lastRound(1))
                 correctionChoices += 1
                 return #"{"correct":[2]}"#
             }
+            try #require(jobs.allSatisfy {
+                $0.round == scenario.lastRound($0.id - 1) && $0.canCorrect != true
+            })
             return #"{"action":"wait"}"#
         }
 
@@ -324,12 +356,14 @@ struct ContinuingTeamRuntimeTests {
                 // No second snapshot may be appended after it is sealed.
                 let meter = "Task usage before this call: "
                 #expect(instructions.components(separatedBy: meter).count == 2)
+                #expect(instructions.components(separatedBy: "Frame input ~").count == 2)
+                #expect(instructions.contains("Pre-review snapshot. Elapsed ") && instructions.contains("cost unknown"))
                 if scenario == .coordinatorBudget {
-                    #expect(instructions.contains(meter + "1 sent, 41 input + 12 output tokens reported, 0 costs unknown."))
+                    #expect(instructions.contains(meter + "1 sent, 41 input + 12 output tokens reported, 0 pending."))
                     #expect(instructions.contains("32768 tokens left after reservations."))
                 }
                 if scenario == .coordinatorLimit {
-                    #expect(instructions.contains(meter + "\(calls - 1) sent, 0 input + 0 output tokens reported, \(calls - 1) costs unknown."))
+                    #expect(instructions.contains(meter + "\(calls - 1) sent, 0 input + 0 output tokens reported, \(calls - 1) pending."))
                 }
             }
             if instructions.contains("Read-only subagent") {
@@ -342,31 +376,48 @@ struct ContinuingTeamRuntimeTests {
                 let packet = try #require(blocks.first { $0.citation == "job" })
                 let jobs = try JSONDecoder().decode([Packet].self, from: Data(packet.text.utf8))
                 try #require(jobs.count == assignments)
-                if scenario == .lateQuote && coordination == 1 {
-                    #expect(instructions.contains(#"{"correct":[1]}"#))
+                settledCounts.append(jobs.filter { $0.status != .queued && $0.status != .running }.count)
+                if scenario == .mixedRepair && correctionChoices == 1 {
+                    #expect(instructions.contains(#"{"executed":false"#) && instructions.contains("canCorrect"))
+                    #expect(workers == [0:[1], 1:[1]])
+                }
+                if scenario == .lateQuote && coordination == (route == .subscription ? 2 : 1) {
+                    #expect(instructions.contains(#"The "correct" key takes an array"#))
                     #expect(jobs.map(\.status) == [.failed, .completed])
                     #expect(jobs.compactMap { $0.canCorrect == true ? $0.id : nil } == [1])
                 }
-                if scenario.checksReportCorrection { return try correction(jobs) }
+                if scenario.checksReportCorrection {
+                    #expect(!instructions.contains(#"{"correct":["#))
+                    #expect(instructions.contains(#"The "correct" key takes an array"#) ==
+                        jobs.contains(where: { $0.canCorrect == true }))
+                    return try correction(jobs)
+                }
                 if scenario == .coordinatorLimit { throw ModelExecutionError.rateLimited }
                 if scenario == .finishDisplay || scenario == .mixedDisplay {
                     #expect(instructions.contains(#"{"action":"display"}"#))
-                    return scenario == .finishDisplay ? #"{"action":"display"}"# :
-                        #"{"action":"display","follow":[{"id":1,"goal":"untrusted-choice-92"}]}"#
+                    if scenario == .finishDisplay { return #"{"action":"display"}"# }
+                    #expect(instructions.contains(#"{"executed":false"#) == (coordination > 1))
+                    try #require(coordination <= 3 && workers == [0:[1], 1:[1]])
+                    // Unstructured text supplies no command, so it cannot
+                    // ask the host for another coordination turn.
+                    if coordination == 3 { return "No further command. untrusted-choice-92" }
+                    if coordination == 2 { return #"{"unknown":"untrusted-choice-92","action":"display"}"# }
+                    return #"{"action":"display","follow":[{"id":1,"goal":"untrusted-choice-92"}]}"#
                 }
                 if scenario == .cancelChild { return #"{"cancel":[2]}"# }
                 guard scenario == .extended else { return #"{"action":"wait"}"# }
                 guard jobs.allSatisfy({ $0.status == .completed }) else { return #"{"action":"review"}"# }
-                // The seven serial handoffs take 105 virtual seconds in
+                // Eleven serial handoffs take 165 virtual seconds in
                 // aggregate. Each individually fits the provider watchdog.
                 elapsed.withLock { $0 += 15 }
                 switch jobs[0].round {
                 case 1: return #"{"follow":[{"id":1,"goal":"Verify spelling"}]}"#
                 case 2: return #"{"follow":[{"id":1,"goal":"Check arithmetic"}]}"#
                 case 3: return #"{"follow":[{"id":1,"goal":"Confirm conclusion"}]}"#
-                // Same source, same original goal modulo whitespace. No
-                // new evidence has arrived for this repeated check.
-                default: return #"{"follow":[{"id":1,"goal":"Check   original count"}]}"#
+                // The model explicitly requests the original goal again,
+                // then the same goal verbatim. Each is a new billed round.
+                case 4, 5: return #"{"follow":[{"id":1,"goal":"Check   original count"}]}"#
+                default: return #"{"action":"wait"}"#
                 }
             }
             if Flagship.Frame.isLookup(instructions) || instructions.contains("\"spawn\"") {
@@ -414,7 +465,12 @@ struct ContinuingTeamRuntimeTests {
                     }
                     #expect(batch.allSatisfy { !$0.goal.isEmpty && $0.read == nil })
                 }
-                #expect(instructions.contains("Invalid choice format") == (scenario.requestsCorrection && plans == 2))
+                try #require(plans <= scenario.expectedPlans)
+                #expect(instructions.contains("Invalid choice format") == (plans > 1))
+                if scenario.newChoiceAfterRejection && plans == scenario.expectedPlans {
+                    #expect(workers.isEmpty && coordination == 0)
+                    return #"{"action":"answer"}"#
+                }
                 if scenario.requestsCorrection {
                     // Each branch is independently authorised. Neither a first-key nor a
                     // last-key parser may dispatch any part of this malformed proposal.
@@ -434,7 +490,7 @@ struct ContinuingTeamRuntimeTests {
                     if scenario == .invalidAgain { return trailing }
                     if scenario == .mapTwice { return nested }
                     if scenario == .remap {
-                        #expect(instructions.contains("A document goal must be a short string"))
+                        #expect(instructions.contains("A document goal must be a string"))
                         return #"{"spawn":{"D1":"Check original count","D2":"Check revised count"}}"#
                     }
                 }
@@ -443,6 +499,7 @@ struct ContinuingTeamRuntimeTests {
                     return #"{"action":"check_each_document"}"#
                 }
                 if [.checkEach, .checkReverse, .checkReopen, .revokedDuringGroup].contains(scenario) ||
+                    (scenario == .repeatBadReport && route != .subscription) ||
                     (route == .api && (scenario == .lateQuote || scenario == .checkCorrection)) {
                     if scenario == .revokedDuringGroup { try await duringPlan() }
                     return #"{"action":"check_each_document"}"#
@@ -494,7 +551,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario.noWorkers {
                 #expect(checks == nil && !wire.contains("Finding-"))
                 if !scenario.withoutTeam { #expect(instructions.contains(none)) }
-                #expect(instructions.contains("chose to answer directly") == (scenario == .direct || scenario == .display))
+                #expect(instructions.contains("chose to answer directly") == !scenario.withoutTeam)
                 return scenario == .display ? plainWithReferences : answer
             }
             #expect(!instructions.contains(none))
@@ -512,8 +569,8 @@ struct ContinuingTeamRuntimeTests {
                     let doc = scenario == .checkReverse ? count - 1 - index : index
                     let original = try #require(references.first { $0.text.contains(notes[doc]) })
                     let row = try #require(findings.first { $0.citation == original.citation })
-                    let round = scenario.corrected(index) ? 2 : 1
-                    #expect(row.result.report == ContinuingTeamRuntimeTests.finding(index, round, crowded: false))
+                    let round = scenario.lastRound(index)
+                    #expect(row.result.report == ContinuingTeamRuntimeTests.finding(index, round, scenario: scenario))
                     #expect(row.result.quotes.map(\.text) == [notes[doc]])
                     #expect(row.result.quotes.map(\.citation) == [original.citation])
                 }
@@ -532,7 +589,7 @@ struct ContinuingTeamRuntimeTests {
                     let doc = scenario == .checkReverse ? count - 1 - index : index % count
                     let original = try #require(references.first { $0.text.contains(notes[doc]) })
                     if scenario.checksReportCorrection {
-                        #expect(row.round == (scenario.corrected(index) ? 2 : 1))
+                        #expect(row.round == scenario.lastRound(index))
                         #expect(row.goal == goal(index) && row.previous == nil)
                         if scenario.failedReport(index, round: row.round) {
                             #expect(row.result == nil && row.status == .failed && row.reason == .unverified)
@@ -553,7 +610,7 @@ struct ContinuingTeamRuntimeTests {
                         continue
                     }
                     let result = try #require(row.result)
-                    let expected = ContinuingTeamRuntimeTests.finding(index, row.round, crowded: scenario == .crowded)
+                    let expected = ContinuingTeamRuntimeTests.finding(index, row.round, scenario: scenario)
                     #expect(row.status == .completed && result.report == expected)
                     #expect(result.quotes.map(\.text) == [notes[doc]])
                     #expect(result.quotes.map(\.citation) == [original.citation])
@@ -563,7 +620,7 @@ struct ContinuingTeamRuntimeTests {
             if scenario == .crowded { return partial }
             if scenario == .generating { return generated }
             if scenario == .stalled { return timedOut }
-            if scenario.checksReportCorrection && scenario != .repairReports && scenario != .repairEnvelope && scenario != .lateQuote { return incomplete }
+            if scenario.checksReportCorrection && !scenario.sendsCorrection { return incomplete }
             return scenario == .cancelChild || scenario == .rejectedQuote || scenario.deniesFirstGoal ? unavailable : answer
         }
     }
@@ -651,7 +708,7 @@ struct ContinuingTeamRuntimeTests {
             let completedChecks = context.applicationInstructions.contains("independent document checks already ran")
             if context.blocks.contains(where: { $0.label == "Independent checks • untrusted" }) {
                 switch provider.scenario {
-                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote,
+                case .remap, .corrected, .finishDisplay, .mixedDisplay, .repairReports, .repairEnvelope, .lateQuote, .repeatBadReport,
                      .checkBatch, .checkEach, .checkReverse, .checkReopen, .checkCorrection:
                     let record = "Host dispatch record: \(provider.assignments) independent document checks already ran"
                     #expect(context.applicationInstructions.contains(record))
@@ -665,7 +722,7 @@ struct ContinuingTeamRuntimeTests {
                 case .crowded:
                     #expect(!completedChecks && !context.applicationInstructions.contains("Host report record:"))
                 case .deniedGoal, .checkCustomGoal, .rejectedQuote, .cancelChild, .keepFailedReports,
-                     .repeatBadReport, .stalled, .mixedRepair, .repairBudget:
+                     .stalled, .mixedRepair, .repairBudget:
                     #expect(!completedChecks)
                     let missingAll = [.keepFailedReports, .stalled, .repairBudget].contains(provider.scenario)
                     let record = "Host report record: \(missingAll ? 0 : 1) of \(provider.assignments) document checks"
@@ -688,8 +745,8 @@ struct ContinuingTeamRuntimeTests {
                    [.invalid, .invalidAgain, .mapTwice, .badMap].contains(provider.scenario) {
                     #expect(request.prefersDirectLocalResponse)
                     #expect(!context.applicationInstructions.contains(PresentationHeader.marker))
-                    #expect(!context.applicationInstructions.contains("chose to answer directly"))
-                    #expect(context.applicationInstructions.contains("No assignments ran."))
+                    #expect(context.applicationInstructions.contains("chose to answer directly"))
+                    #expect(!context.applicationInstructions.contains("No assignments ran."))
                 }
             }
             if provider.scenario == .solo && !Flagship.Frame.isLookup(context.applicationInstructions) {
@@ -1099,7 +1156,7 @@ struct ContinuingTeamRuntimeTests {
         case .generating: Self.generated
         case .stalled: Self.timedOut
         case .rejectedQuote, .cancelChild, .deniedGoal, .checkCustomGoal: Self.unavailable
-        case .repeatBadReport, .keepFailedReports, .mixedRepair, .repairBudget: Self.incomplete
+        case .keepFailedReports, .mixedRepair, .repairBudget: Self.incomplete
         default: Self.answer
         }
         #expect(completed.status == .completed)
@@ -1113,11 +1170,21 @@ struct ContinuingTeamRuntimeTests {
         #expect(end.app.metrics.outputTokens == rows.compactMap(\.outputTokens).reduce(0, +))
         #expect(rows.filter { $0.purpose == .reply }.count == 1)
         #expect(await provider.answers == 1)
-        #expect(await provider.plans == (scenario.requestsCorrection ? 2 : 1))
+        #expect(await provider.plans == scenario.expectedPlans)
         if scenario.requestsCorrection && !scenario.noWorkers {
-            #expect(rows.count == 6 && rows.allSatisfy { $0.receivedAt != nil })
+            // Two plans, two workers and one final. A wait issued while a
+            // peer is in flight returns one newly settled inbox, never a poll.
+            let settled = await provider.settledCounts
+            if route == .mlx || (route == .api && scenario == .checkCorrection) {
+                #expect(settled == [2])
+            } else {
+                #expect(settled == [2] || settled == [1, 2])
+            }
+            let rounds = rows.compactMap { $0.subagent }.filter { $0.id == nil }.map(\.round).sorted()
+            #expect(rounds == settled.indices.map { $0 + 1 })
+            #expect(await provider.coordination == settled.count)
+            #expect(rows.count == 5 + settled.count && rows.allSatisfy { $0.receivedAt != nil })
             #expect(rows.filter { $0.purpose == .lookup && $0.subagent == nil }.count == 2)
-            #expect(await provider.coordination == 1)
             // The spawn notification carries the preceding reason while
             // the corrected parent checkpoint is being committed. Count
             // decisions by phase and verify the gap predates all workers.
@@ -1132,7 +1199,7 @@ struct ContinuingTeamRuntimeTests {
         #expect(!publicData.contains("Finding-") && !publicData.contains("Orchid"))
         #expect(!publicData.contains("ForgedFinding") && !publicData.contains("unframed-rejected-finding"))
         if scenario.noWorkers {
-            let proposals = scenario.requestsCorrection ? 2 : 1
+            let proposals = scenario.expectedPlans
             #expect(rows.count == proposals + 1 && rows.allSatisfy { $0.subagent == nil && $0.receivedAt != nil })
             #expect(rows.filter { $0.purpose == .lookup }.count == proposals)
             #expect(completed.subagents == nil && page.events.allSatisfy { $0.subagents == nil })
@@ -1156,8 +1223,7 @@ struct ContinuingTeamRuntimeTests {
                 #expect(!publicData.contains("CrossCopy-Elm-29"))
                 continue
             }
-            let rounds = scenario.corrected(index) ? [1, 2] :
-                scenario == .extended && index == 0 ? [1, 2, 3, 4] : [1]
+            let rounds = Array(1...scenario.lastRound(index))
             #expect(sent[index] == rounds)
             #expect(handoffs.compactMap { $0.subagent?.round }.sorted() == rounds)
             #expect(child.modelCalls == handoffs.count && child.round == rounds.last)
@@ -1192,20 +1258,24 @@ struct ContinuingTeamRuntimeTests {
                 #expect(child.inputTokens == 41 * rounds.count && child.outputTokens == 12 * rounds.count)
             }
         }
+        if scenario == .mixedDisplay {
+            #expect(await provider.coordination == 3)
+        }
         if scenario == .extended {
-            #expect(rows.filter { $0.subagent?.id != nil }.count == 7)
-            #expect(await provider.coordination >= 4)
-            #expect(clock.now() - started == .seconds(105))
+            #expect(rows.filter { $0.subagent?.id != nil }.count == 9)
+            #expect(await provider.coordination >= 6)
+            #expect(clock.now() - started == .seconds(165))
         }
         if scenario.checksReportCorrection {
-            let choices = scenario == .repeatBadReport ? 2 : scenario == .keepFailedReports ? 0 : 1
+            let choices = scenario == .repeatBadReport ? 3 : scenario == .keepFailedReports ? 0 : 1
             #expect(await provider.correctionChoices == choices)
             let coordinators = await provider.coordination
             #expect(coordinators > 0 && rows.allSatisfy { $0.receivedAt != nil })
-            let corrections = (0..<assignments).filter { scenario.corrected($0) }.count
+            let corrections = (0..<assignments).reduce(0) { $0 + scenario.lastRound($1) - 1 }
             #expect(rows.count == 2 + coordinators + assignments + corrections)
             if scenario == .lateQuote {
-                #expect(coordinators == 2 && rows.count == 7)
+                let expected = route == .subscription ? 3 : 2
+                #expect(coordinators == expected && rows.count == 5 + expected)
             }
             if scenario == .repairBudget {
                 #expect(dispatched == 4 && coordinators == 1)
@@ -1233,7 +1303,7 @@ struct ContinuingTeamRuntimeTests {
         let events = Mutex<[UUID: [Bool]]>([:])
         try await ModelGateway.$observeAPI.withValue({ id, frame, limit, answer in
             #expect(ModelGateway.currentCallID == id)
-            #expect(frame.currentMessage.text == Self.question && limit > 0)
+            #expect(frame.currentMessage.text == Self.question && limit == nil)
             events.withLock { $0[id, default: []].append(answer != nil) }
         }) {
             try await exercise(.direct, route: route, window: 32_768)
@@ -1288,8 +1358,9 @@ struct ContinuingTeamRuntimeTests {
         try await exercise(scenario, route: .api, window: 32_768)
     }
 
-    @Test func lateReportGetsOneInformedDecisionOnTheSerialLocalModel() async throws {
-        try await exercise(.lateQuote, route: .mlx, window: 32_768)
+    @Test(arguments: [Route.mlx, .subscription])
+    func lateReportCanBeCorrectedAfterWaitOrSerialGeneration(_ route: Route) async throws {
+        try await exercise(.lateQuote, route: route, window: 32_768)
     }
 
     @Test func displayChoiceIsAnAnswerWithoutChecks() async throws {
@@ -1322,7 +1393,7 @@ struct ContinuingTeamRuntimeTests {
     }
 
     @Test(arguments: Route.allCases, [Scenario.repairReports, .repairEnvelope, .repeatBadReport])
-    func rejectedReportsMayBeCorrectedOnce(_ route: Route, _ scenario: Scenario) async throws {
+    func eachRejectedReportRequiresAnExplicitNewCorrection(_ route: Route, _ scenario: Scenario) async throws {
         try await exercise(scenario, route: route)
     }
 

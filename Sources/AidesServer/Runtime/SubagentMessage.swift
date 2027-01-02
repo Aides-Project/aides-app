@@ -21,7 +21,7 @@ struct SubagentMessage: Sendable {
     }
 
     func allows(goal: String, source: String?) -> Bool {
-        (1...360).contains(goal.utf8.count) && !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !goal.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) &&
             (try? project(source: source)) != nil
     }
