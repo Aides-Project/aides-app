@@ -8,19 +8,21 @@ import Testing
 struct DefaultWorkspaceDiscoveryTests {
     /// Only the synthetic local seed uses a provider. The second device's
     /// planner and answer are inspected before any model transport.
-    @Test(arguments: [false, true])
-    func ordinaryTurnMustSearchThenOpenOnlyEligibleSources(_ cloud: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func ordinaryTurnMustSearchThenOpenOnlyEligibleSources(_ cloud: Bool, _ aide: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let conversation = ContinuityConversation(fixture: f)
         let old = try await conversation.reply("Larkspur43 local CM61.", answer: "Separate reply FL85.")
         let area = try #require(f.chat.areaID)
-        let destination = Chat(title: "Meeting", role: .task)
         let connection = CloudConnection(method: .chatGPTSubscription, isEnabled: true, credentialRevision: 4)
         let model = cloud
             ? ModelProfile(name: "Fake", kind: .chatGPT, endpoint: "", model: "synthetic",
                            hasCredential: true, connectionID: connection.id)
             : f.model
+        let destination = aide
+            ? Chat.aide(name: "Meeting", modelID: model.id, greeting: "Hello from the agent KB82.")
+            : Chat(title: "Meeting", role: .task)
         let store = f.service.store
         let sharedID = try await store.update { state in
             state.app.chats.append(destination)
@@ -76,6 +78,8 @@ struct DefaultWorkspaceDiscoveryTests {
         #expect(opened.localOnly == !cloud && !opened.signature.isEmpty)
         let body = try plan.input.reviewableText()
         #expect(body.contains(cloud ? "shared ST64" : "local CM61"))
+        #expect(!body.contains("KB82"))
+        #expect(plan.input.blocks.contains { $0.citation == "aide" } == aide)
         #expect(!body.contains("FL85") && !body.contains("TK73"))
         if cloud { #expect(!body.contains("CM61")) }
         let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: conversation.registry)
@@ -95,30 +99,29 @@ struct DefaultWorkspaceDiscoveryTests {
         }
     }
 
-    @Test func anEarlierPairBehindAGapStillRequiresAnExplicitSearch() async throws {
+    @Test func aSavedTurnWithAFileKeepsChatTextWithoutReusingTheAttachment() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let first = try await chat.reply("Amber HJ48.", answer: "Proposal LD82.")
-        try await chat.reply("Summarize.", file: .init(name: "single.txt", text: "Private EW67"), answer: "Once CU94.")
+        let file = try await chat.reply("Summarize.", file: .init(name: "single.txt", text: "Private EW67"), answer: "Once CU94.")
         let latest = try await chat.reply("New issue.", answer: "OK.")
         let claim = try await chat.submit("What was agreed?", peer: true)
         let state = await f.service.store.snapshot()
         let pin = try #require(state.context.requests[claim.run.id])
         let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: state)
-        let pair = [latest.claim.origin, latest.claim.run.id]
-        #expect(base.history.compactMap(\.sourceMessageID) == pair)
-        let live = fixedState(state)
-        var turn = try await TurnSession(pin, latest: live, work: claim.run, model: f.model,
+        // Saved chat text remains in the same conversation. Access to the
+        // original file is scoped to the earlier request, not its successors.
+        let turns = [first, file, latest].flatMap { [$0.claim.origin, $0.claim.run.id] }
+        #expect(base.history.compactMap(\.sourceMessageID) == turns)
+        var turn = try await TurnSession(pin, latest: fixedState(state), work: claim.run, model: f.model,
                                          registry: chat.registry, base: base)
-        let menu = try turn.plan(.lookup, model: f.model).input.reviewableText()
-        #expect(menu.contains("search_history") && !menu.contains("HJ48"))
-        _ = try await turn.evaluate(#"{"requests":[{"op":"search_history","query":"HJ48"}]}"#, latest: live)
         let plan = try turn.plan(.reply, model: f.model)
-        #expect(plan.input.history.compactMap(\.sourceMessageID) == pair)
-        #expect(plan.trace.sources.filter { $0.kind == .history }.map(\.location.id) == [first.claim.origin])
+        #expect(plan.input.history.compactMap(\.sourceMessageID) == turns)
+        #expect(plan.input.attachments.isEmpty && plan.trace.sources.isEmpty)
         let text = try plan.input.reviewableText()
-        #expect(text.contains("HJ48") && !text.contains("LD82") && !text.contains("EW67") && !text.contains("CU94"))
+        #expect(text.contains("HJ48") && text.contains("LD82") && text.contains("CU94"))
+        #expect(!text.contains("EW67") && !text.contains("single.txt"))
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 }

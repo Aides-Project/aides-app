@@ -785,7 +785,7 @@ struct ContinuingTeamRuntimeTests {
         return docs.prefix(count).map(\.id)
     }
 
-    private static func start(_ route: Route, service: AidesService, owner: UUID,
+    static func start(_ route: Route, service: AidesService, owner: UUID,
                               root: URL, window: Int, useDefault: Bool) async throws -> (ModelProfile, LocalModelLibrary) {
         if route == .mlx {
             // Exercise the actual local handoff and context budget with only a
@@ -834,7 +834,7 @@ struct ContinuingTeamRuntimeTests {
         return (profile, service.localModels)
     }
 
-    private static func open(_ host: AidesServer.Host, window: Int) async throws -> AidesService {
+    static func open(_ host: AidesServer.Host, window: Int) async throws -> AidesService {
         let offline = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                                   exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
         return try await SubscriptionBudgetTests.subscriptionHost(host, jobClient: offline) {

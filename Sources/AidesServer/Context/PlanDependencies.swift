@@ -166,7 +166,9 @@ struct PlanDependencies: Sendable {
         let oneTurn = explicitReference != nil || !lookup.isEmpty || !input.attachments.isEmpty ||
             mandatory.contains { if case .workspace = $0 { return true }; return false }
         // Coarse role facts are reconstructed for each message, never replayed as a source.
-        let evidence = deviceOperation ? keys : keys.subtracting([DeviceTurn.citation])
+        var evidence = keys
+        if !deviceOperation { evidence.remove(DeviceTurn.citation) }
+        evidence.remove(ContextRequest.agentCitation)
         trace.restricted = oneTurn || !evidence.isEmpty
         if trace.sources.contains(where: { !keys.contains($0.id) }) {
             trace.omissions.append("Optional context trimmed to fit.")

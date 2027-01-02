@@ -366,6 +366,14 @@ struct DispatchPolicy: Sendable {
         let invalid = StorageError("The model input does not match the approved task. Send a new message.")
         guard input.currentMessage.role == .user,
               input.blocks.allSatisfy({ plan.purpose.allowed.contains($0.kind) }) else { throw invalid }
+        let identities = input.blocks.filter { $0.citation == ContextRequest.agentCitation }
+        if !identities.isEmpty {
+            guard plan.purpose == .reply, subagent == nil, !claim.isHomeResearch,
+                  let pin, let chat = state.app.aideChat,
+                  let expected = pin.agentIdentity(in: chat, local: model.kind.isLocal),
+                  identities == [expected], identities[0].text.utf8.elementsEqual(expected.text.utf8)
+            else { throw invalid }
+        }
         if plan.purpose != .reply {
             guard input.history.isEmpty, input.preference == nil, input.attachments.isEmpty, input.excerpts.isEmpty,
                   plan.purpose == .lookup || input.blocks.isEmpty else { throw invalid }

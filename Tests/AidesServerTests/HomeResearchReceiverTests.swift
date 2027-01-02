@@ -122,7 +122,7 @@ struct HomeResearchReceiverTests {
     }
 
     private func isolated(jobClient: ModelClient = Receiver().client(), setupComparison: Bool = false,
-                          subscriptionWindow: Int? = nil,
+                          subscriptionWindow: Int? = nil, aide: Bool = false,
                           _ body: (Fixture) async throws -> Void) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -139,13 +139,15 @@ struct HomeResearchReceiverTests {
         let connection = try #require(sub.connectionID)
         let enabled = try await service.enableCloudConnection(connection, deviceID: owner.deviceID)
         let route = try #require(ChatModelRoute(sub, in: enabled))
-        let target = Chat(title: "Tide reports", role: .task)
+        let target = aide
+            ? Chat.aide(name: "Agent WB53", modelID: route.modelID, greeting: "Welcome LW96")
+            : Chat(title: "Tide reports", role: .task)
         let other = Chat(title: target.title, role: .task)
         let ordinary = ModelProfile(name: "Test", kind: .mock, endpoint: "", model: "context-fixture")
         try await service.store.update { state in
             state.app.models.append(ordinary)
             var chat = target
-            chat.messages = [Message("Private note QR32.", role: .user), Message("Draft KM71.", role: .assistant)]
+            chat.messages += [Message("Private note QR32.", role: .user), Message("Draft KM71.", role: .assistant)]
             state.app.chats = [chat, other]
             // Ordinary source turns must not inherit private global defaults.
             if setupComparison { return }
@@ -473,9 +475,9 @@ struct HomeResearchReceiverTests {
 }
 
 extension HomeResearchReceiverTests {
-    @Test(arguments: [false, true])
-    func eitherPairedDeviceCanReviewAndSendBothDeliveredOriginals(_ usePeer: Bool) async throws {
-        try await isolated(setupComparison: true, subscriptionWindow: 16384) { f in
+    @Test(arguments: [false, true], [false, true])
+    func eitherPairedDeviceCanReviewAndSendBothDeliveredOriginals(_ usePeer: Bool, _ aide: Bool) async throws {
+        try await isolated(setupComparison: true, subscriptionWindow: 16384, aide: aide) { f in
             let reader = usePeer ? f.peer : f.owner
             let other = usePeer ? f.owner : f.peer
             let originals = ["Estimate A: 125 元。", "Estimate B: 149 元。"]
@@ -506,6 +508,10 @@ extension HomeResearchReceiverTests {
             var wire = URLRequest(url: URL(fileURLWithPath: "/"))
             wire.httpBody = receiver.sent.first
             let frame = try Flagship.Frame(wire)
+            let delivery = String(decoding: try #require(wire.httpBody), as: UTF8.self)
+            for marker in ["WB53", "LW96", "QR32", "KM71"] {
+                #expect(!delivery.contains(marker))
+            }
             #expect(frame.blocks.map(\.citation) == ["S1", "S2"])
             #expect(frame.blocks.map(\.text) == originals)
             let reopened = try await f.reopen()

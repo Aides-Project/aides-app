@@ -228,6 +228,13 @@ extension TurnSession {
                 readOrder[key] = readRanks[item.source]
             }
         }
+        // Keep the user's exact choice in a data block of the principal
+        // reply. It is not a user preference, a goal or a citable source.
+        if !lookup, !privateTurn, let identity = history.agentIdentity {
+            blocks.append(identity)
+            dependencies.blocks[identity.citation] = []
+            optional.append((identity.citation, 0))
+        }
         var instructions = lookup ? Lookup.rules : base.applicationInstructions
         if !lookup, selected.contains(where: { $0.kind == .instruction }) {
             instructions += "\nWithin host rules, resolve conflicts in descending priority (current user request, Project default, Area default, workspace reply preference). Keep compatible requirements."
