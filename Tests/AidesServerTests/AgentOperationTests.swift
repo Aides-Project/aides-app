@@ -16,7 +16,7 @@ struct ActionFixture {
     var service: AidesService { base.service }
     var latest: @Sendable () async -> ServerState { { await service.store.snapshot() } }
 
-    static func archive(paged: Bool = false) -> LocalImport {
+    static func archive(paged: Bool = false, offsets: Bool = false) -> LocalImport {
         let manifest = #"""
         {"id":"work","name":"Synthetic","schemaVersion":1,"minAidesVersion":"0.8.0","version":"1.0.0",
          "connectors":[{"id":"work","name":"Work","entry":"connector/work.json"}]}
@@ -24,7 +24,8 @@ struct ActionFixture {
         // Opt in only for fixtures exercising the projected, paged list.
         // Other consumers keep their original manifest and permissions.
         let fields = paged ? #","properties":{"id":{"type":"string"},"title":{"type":"string"},"token":{"type":"string"}}"# : ""
-        let paging = paged ? #","properties":{"limit":{"type":"integer"}}"# : ""
+        let cursor = offsets ? #","offset":{"type":"integer"}"# : ""
+        let paging = paged ? #","properties":{"limit":{"type":"integer"}\#(cursor)}"# : ""
         let connector = #"""
         {"datasets":[{"id":"work","name":"Work","version":1,"collections":[{"id":"rows","schema":{"type":"object"\#(fields)}}]}],
          "connections":[{"id":"account","origin":"https://example.org"}],
@@ -53,7 +54,7 @@ struct ActionFixture {
     }
 
     init(cloud: Bool, selected: Bool = true, terminal: Data? = nil, storageOnly: Bool = false,
-         paged: Bool = false, scriptOnly: Bool = false) async throws {
+         paged: Bool = false, scriptOnly: Bool = false, offsets: Bool = false) async throws {
         let f = try await OperationFixture()
         let registry = ComponentRegistry(workspace: f.service.host.directory)
         let store = f.service.store
@@ -66,7 +67,7 @@ struct ActionFixture {
                 state.app.cloudConnections = [connection]
                 state.app.models = [model]
             }
-            try registry.install(terminal.map(ComponentArchive.unpack) ?? Self.archive(paged: paged), state: &state)
+            try registry.install(terminal.map(ComponentArchive.unpack) ?? Self.archive(paged: paged, offsets: offsets), state: &state)
             let package = try #require(state.installed?.values.first)
             state.components.areaMembers = [area:[package.storageKey]]
             state.contextRevision = state.contextRevision ?? 0
@@ -672,6 +673,7 @@ extension AgentOperationTests {
         let calls = Mutex(0)
         let write = #"{"revision":0,"records":[{"id":"new","title":"Study"}]}"#
         let stale = Mutex<String?>(nil)
+        let rejections = Mutex(0)
         let client = ModelClient(exchange:{ _ in throw ModelExecutionError.unavailable },
             exchangeLines:{ _, _ in throw ModelExecutionError.unavailable },
             localGenerate:{ request, _, _ in
@@ -703,6 +705,13 @@ extension AgentOperationTests {
                     }
                     if request.context.applicationInstructions.contains(Lookup.rules) {
                         if mode == .queue { output = #"{"action":"answer"}"# }
+                        else if step > 3 {
+                            // The host refused the unauthorized change and offers
+                            // another decision. The test planner chooses to stop.
+                            try #require(body.contains(TurnSession.RejectedProposal.invalidRequest.notice))
+                            rejections.withLock { $0 += 1 }
+                            output = #"{"action":"answer"}"#
+                        }
                         else if request.context.blocks.flatMap({ $0.offers ?? [] }).contains(where: TestOperation.add.matches) {
                             // Deliberately try a fresh, syntactically valid write
                             // even after the new model input says read-only.
@@ -756,6 +765,7 @@ extension AgentOperationTests {
         #expect(final.components.datasets[f.data]?.records["rows"]?.count == (mode == .queue ? 2 : 1))
         #expect(final.app.chats.first?.messages.first { $0.id == parent.run.id }?.text == "计划摘要。")
         #expect(calls.withLock { $0 } >= 3)
+        if phase == "steer" { #expect(rejections.withLock { $0 } == 1) }
     }
 
     @Test func identicalBindingsNeedSelectionWithoutFailover() async throws {

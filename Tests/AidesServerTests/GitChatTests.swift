@@ -109,6 +109,70 @@ struct GitChatTests {
         }
     }
 
+    @Test func ordinaryReadBeyondThirtyTwoPreviewsIsTemporaryAndBoundToAttempt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let repo = try Repository()
+        defer { repo.remove() }
+        for n in 1...33 {
+            try repo.write("file\(n).txt", "local-diff-marker-\(n)\n")
+        }
+        let service = f.service
+        let registry = ComponentRegistry(workspace: service.host.directory)
+        let (binding, _) = try await install(repo, f, registry, operations: ["diff"])
+        let latest: @Sendable () async -> ServerState = { await service.store.snapshot() }
+        var choice = TurnSelection(revision: await latest().contextRevision ?? 0)
+        choice.modelID = f.model.id
+        choice.approved = [binding]
+        let input = NewMessage(text: "Review each of the 33 diffs.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: choice)
+        _ = try await service.message(in: f.chat.id, input: input, deviceID: f.owner)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let task = claim.run.id
+        let initial = await latest()
+        let pin = try #require(initial.context.requests[task])
+        try #require(pin.permitsContinuedPlanning && pin.basis?.namedFile == nil)
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: initial)
+        var turn = try await TurnSession(pin, latest: latest, work: claim.run, model: f.model,
+            registry: registry, base: base, componentStore: service.store, componentHost: service.host)
+        let prompt = try turn.plan(.lookup, model: f.model).input.reviewableText()
+        let operation = try #require(turn.catalog.operations.first { $0.binding.id == binding && $0.id == "diff" })
+        let range = try #require(prompt.range(of: operation.handle + "-[0-9A-Fa-f]{8}", options: .regularExpression))
+        let reads = (1...33).map { n in
+            #"{"op":"read_operation","handle":"\#(prompt[range])","input":{"path":"file\#(n).txt"}}"#
+        }
+        let start = Date()
+        let batch = #"{"requests":[\#(reads.joined(separator: ",")),\#(reads[32])]}"#
+        _ = try await turn.evaluate(batch, latest: latest)
+        #expect(turn.reads == 33)
+        let state = await latest()
+        let previews = try #require(state.context.gitPreviews[task])
+        try #require(previews.count == 33)
+        let item = try #require(previews.first { $0.value.excerpt.contains("local-diff-marker-33") })
+        try item.value.validate(request: pin, operation: operation, state: state)
+        #expect(!state.agentReceipts(task).contains { $0.1["status"] == .string("excerpt") })
+        let marker = Data("local-diff-marker".utf8)
+        let rows = try state.workspaceRows()
+        #expect(!rows.values.contains { $0.range(of: marker) != nil })
+        #expect(try state.workspaceSnapshot().range(of: marker) == nil)
+        let first = try #require(previews.values.map(\.expires).min())
+        let last = try #require(previews.values.map(\.expires).max())
+        #expect(first >= start.addingTimeInterval(300) && last <= Date().addingTimeInterval(300))
+        var swept = state
+        #expect(GitChatPreview.expire(task: task, in: &swept, now: first) != nil)
+        #expect(swept.context.gitPreviews[task]?.count == 32)
+        #expect(GitChatPreview.expire(task: task, in: &swept, now: last) == nil)
+        #expect(swept.context.gitPreviews[task] == nil)
+        #expect(swept.context.pendingChatCards[task]?.isEmpty != false)
+        _ = try await service.cancelTask(task, deviceID: f.owner)
+        #expect(await latest().context.gitPreviews[task] == nil)
+        await #expect(throws: (any Error).self) {
+            try await item.value.pin.savePreview(item.value.excerpt, request: pin, binding: operation.binding,
+                key: item.key, location: item.value.location, store: service.store)
+        }
+    }
+
     @Test func gitSelectionPreservesPathBytesAcrossRestart() throws {
         let nfc = "Caf\u{E9}.txt", nfd = "Cafe\u{301}.txt"
         #expect(nfc == nfd && !nfc.utf8.elementsEqual(nfd.utf8))
