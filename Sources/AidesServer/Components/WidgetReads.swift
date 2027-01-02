@@ -4,6 +4,11 @@ import AidesCore
 /// One instance per service. No response cache. Only concurrent readers with
 /// identical, already-authorized inputs can join a live operation.
 actor WidgetReads {
+    #if DEBUG
+    // Observe admitted work without handing the test a value or a grant.
+    @TaskLocal static var beforeProjection: (@Sendable () async throws -> Void)?
+    #endif
+
     private struct Flight {
         let id: UUID
         let work: Task<Void, Never>
@@ -43,6 +48,9 @@ actor WidgetReads {
                         // Let simultaneous desktop refreshes join even when a
                         // local storage query can finish within one executor turn.
                         try await Task.sleep(for:.milliseconds(12))
+                        #if DEBUG
+                        try await Self.beforeProjection?()
+                        #endif
                         let result = try await execute()
                         complete(key, id:id, result:.success(result))
                     } catch { complete(key,id:id,result:.failure(error)) }
