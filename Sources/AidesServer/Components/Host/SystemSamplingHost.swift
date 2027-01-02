@@ -52,8 +52,21 @@ enum SystemSamplingHost {
             throw ComponentAdapterError.denied
         }
         let local = state.devices?.host == target
-        // A cold CPU counter is a valid partial sample. Only another explicit
-        // invocation (including a visible page refresh) may request a new one.
+        let subscription = try WidgetSnapshotKey(request.binding, reader: request.device,
+                                                  resource: selected.selector, state: state)
+        // A widget is a subscriber. Only a foreground component view can
+        // publish a sample to it. Never send a probe to a paired Mac here.
+        if request.caller == "widget" {
+            let latest = await request.store.snapshot()
+            try await request.check()
+            guard try WidgetSnapshotKey(request.binding, reader: request.device,
+                                        resource: selected.selector, state: latest) == subscription,
+                  try selection(request.settings, state: latest, target: target) == selected
+            else { throw ComponentAdapterError.denied }
+            guard case .system(let frame) = latest.context.widgetSnapshots[subscription],
+                  frame.valid(at: .now) else { return .object(["items": .array([])]) }
+            return .object(["items": .array([row(frame, local: local)])])
+        }
         try await request.check()
         let sample: SystemSample
         if local {
@@ -71,6 +84,16 @@ enum SystemSamplingHost {
         let key = SystemTrends.Scope(workspace:workspace, area:request.binding.area,
             epoch:state.componentEpoch(request.binding), installation:request.binding.component,
             build:build, generation:generation, caller:request.device, device:target, grant:selected.grant, local:local)
+        if request.caller == "view" {
+            try await request.store.update { current in
+                guard try WidgetSnapshotKey(request.binding, reader: request.device,
+                                             resource: selected.selector, state: current) == subscription,
+                      try selection(request.settings, state: current, target: target) == selected
+                else { throw ComponentAdapterError.denied }
+                current.publishWidget(.system(sample), for: subscription)
+            }
+            try await request.check()
+        }
         let frames = request.caller == "view" ? await history.push(sample, for:key) : [sample]
         return .object(["items":.array(frames.map { row($0, local:local) })])
     }

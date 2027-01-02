@@ -30,7 +30,8 @@ extension AidesService {
             snapshot.metrics.processMemoryBytes = metrics.memory
             snapshot.metrics.storageBytes = metrics.storage
             return SyncBootstrap(state: snapshot, cursor: cursor, progress: active,
-                                 archivedProgress: archived.isEmpty ? nil : archived, homeAgentVersion: 1)
+                                 archivedProgress: archived.isEmpty ? nil : archived, homeAgentVersion: 1,
+                                 components: state.componentPublication(for: deviceID))
         }
     }
 
@@ -86,6 +87,7 @@ extension AidesService {
                   cursor.position >= head.floor, cursor.position <= head.position else { return reset() }
             var position = cursor.position
             var commits = [SyncCommit]()
+            var componentChange = false
             var size = 512
             let rows = try tx.rows("SELECT payload FROM sync_v1_log WHERE pos>? ORDER BY pos LIMIT 100",
                                    [.number(position)])
@@ -98,13 +100,15 @@ extension AidesService {
                     if commits.isEmpty { return reset() }
                     break
                 }
+                if entry.componentChange == true { componentChange = true }
                 commits.append(commit)
                 position = entry.position
             }
             if position < head.position && commits.isEmpty { return reset() }
             let next = SyncCursor(workspaceID: cursor.workspaceID, generation: cursor.generation, position: position)
             return SyncPage(cursor: next, revision: head.revision, hasMore: position < head.position,
-                            reset: false, commits: commits)
+                            reset: false, commits: commits,
+                            components: componentChange ? state.componentPublication(for: deviceID) : nil)
         }
     }
 

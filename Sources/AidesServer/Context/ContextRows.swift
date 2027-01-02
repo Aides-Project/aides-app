@@ -27,6 +27,10 @@ struct ContextRows: Sendable {
     var sealedBotInbox: Data?
     var botSchedule: BotSchedule?
     var botPages = BotPageAccess()
+    // In-memory invalidations and already-authorized samples. Never encode
+    // these with stored messages, task receipts, or the synchronization log.
+    var widgetSignals = [UUID: UUID]()
+    var widgetSnapshots = [WidgetSnapshotKey: WidgetSnapshot]()
     // Ephemeral coverage markers. These are never encoded as context rows.
     let commandOutputs = CommandOutputCache()
     var gitPreviews = [UUID:[String:GitChatPreview]]()

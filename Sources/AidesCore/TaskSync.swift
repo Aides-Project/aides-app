@@ -89,19 +89,22 @@ public struct SyncBootstrap: Codable, Sendable {
     public let archivedProgress: [UUID: UUID]?
     /// Only an advertised host supports the independent, per-device Home projection.
     public let homeAgentVersion: Int?
+    public let components: ComponentPublication?
 
     public init(
         state: AppState,
         cursor: SyncCursor,
         progress: [TaskProgress],
         archivedProgress: [UUID: UUID]? = nil,
-        homeAgentVersion: Int? = nil
+        homeAgentVersion: Int? = nil,
+        components: ComponentPublication? = nil
     ) {
         self.state = state
         self.cursor = cursor
         self.progress = progress
         self.archivedProgress = archivedProgress
         self.homeAgentVersion = homeAgentVersion
+        self.components = components
     }
 }
 
@@ -174,19 +177,22 @@ public struct SyncPage: Codable, Sendable {
     public let hasMore: Bool
     public let reset: Bool
     public let commits: [SyncCommit]
+    public let components: ComponentPublication?
 
     public init(
         cursor: SyncCursor,
         revision: Int,
         hasMore: Bool,
         reset: Bool,
-        commits: [SyncCommit]
+        commits: [SyncCommit],
+        components: ComponentPublication? = nil
     ) {
         self.cursor = cursor
         self.revision = revision
         self.hasMore = hasMore
         self.reset = reset
         self.commits = commits
+        self.components = components
     }
 }
 

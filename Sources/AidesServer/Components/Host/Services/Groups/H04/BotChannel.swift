@@ -98,6 +98,17 @@ enum BotChannel {
                 state.context.botSchedule = BotSchedule(ledger)
                 state.botInboxDigest = Data(SHA256.hash(data: row))
                 state.context.botPages.retire(from: prior, to: ledger)
+                // Deduplicate receipts and stream cursors by the authorized
+                // aggregate actually displayed, never by inbox ciphertext.
+                let now = Date.now
+                for scope in prior.scopes.union(ledger.scopes) {
+                    guard let connector = scope.connector, let account = try? scope.account(in: state) else { continue }
+                    let send = account.scopes.contains("bot.send")
+                    if prior.widgetStatus(scope, sendGranted: send, now: now) !=
+                        ledger.widgetStatus(scope, sendGranted: send, now: now) {
+                        state.context.widgetSignals[connector] = UUID()
+                    }
+                }
                 if publish {
                     state.revise()
                 } else {

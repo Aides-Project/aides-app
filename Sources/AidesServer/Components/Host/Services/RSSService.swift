@@ -155,6 +155,24 @@ private struct RSSReader: Sendable {
         return .object(result)
     }
 
+    // The foreground reader's cache is private to the same subscriber,
+    // connector grant and feed. Mark the new projection only after publication.
+    private func notifyWidgets() async {
+        let request = session.request
+        guard request.caller == "view", let selector = request.selector,
+              let snapshot = await RSSReadWindow.shared.snapshot(key),
+              let result = try? TaskBasis.fingerprint(snapshot.result),
+              let subscription = try? WidgetSnapshotKey(request.binding, reader: request.device,
+                                                         resource: selector, state: await request.store.snapshot())
+        else { return }
+        let stamp = result + (snapshot.stale ? "-stale" : "")
+        try? await request.store.update { current in
+            guard try WidgetSnapshotKey(request.binding, reader: request.device,
+                                         resource: selector, state: current) == subscription else { return }
+            current.publishWidget(.rss(stamp), for: subscription)
+        }
+    }
+
     func read() async throws -> CJ {
         let cache = RSSReadWindow.shared
         let save = operation == "timeline" && query.isEmpty
@@ -183,9 +201,11 @@ private struct RSSReader: Sendable {
                 try await session.check()
                 let tag = reply.status == 304 ? previous?.tag : Self.etag(reply.headers["etag"])
                 await cache.finish(key, save:save ? .init(result:result,tag:tag) : nil)
+                if save { await notifyWidgets() }
                 return result
             } catch {
                 await cache.finish(key, failure:error)
+                await notifyWidgets()
                 throw error
             }
         } catch SyncFailure.rateLimited(let delay) {

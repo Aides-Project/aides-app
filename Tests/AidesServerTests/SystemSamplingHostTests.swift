@@ -92,6 +92,31 @@ private struct MonitorFixture: Sendable {
 // Exercise the real gateway with synthetic aggregates on both the host and the paired target.
 @Suite(.serialized)
 struct SystemSamplingHostTests {
+    @Test func widgetReceivesOnlyNewSamplesFromItsOwnSession() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let fixture = try await MonitorFixture(root)
+        let id = fixture.widget.id.uuidString
+        let before = try await fixture.service.bootstrap(deviceID: fixture.peer.id)
+        let other = try await fixture.service.bootstrap(deviceID: fixture.owner.id)
+        #expect(try await fixture.call(small: true)["items"] == .array([]))
+        let first = try await fixture.call(collecting: true)
+        let page = try await fixture.service.changes(after: before.cursor, deviceID: fixture.peer.id, timeout: .zero)
+        let disclosure = try await fixture.service.changes(after: other.cursor, deviceID: fixture.owner.id, timeout: .zero)
+        #expect(page.components?.sources[id]?.content != before.components?.sources[id]?.content)
+        #expect(disclosure.components?.sources[id] == other.components?.sources[id])
+        let read = try await fixture.call(small: true)
+        #expect(read["items"] == first["items"])
+        let quiet = try await fixture.service.changes(after: page.cursor, deviceID: fixture.peer.id, timeout: .zero)
+        #expect(quiet.components == nil)
+        let next = try await fixture.call()
+        let newer = try await fixture.service.changes(after: quiet.cursor, deviceID: fixture.peer.id, timeout: .zero)
+        #expect(newer.components?.sources[id]?.content != page.components?.sources[id]?.content)
+        let second = try await fixture.call(small: true, collecting: true)
+        #expect(second["items"]?.list.count == 1)
+        #expect(second["items"]?.list.first == next["items"]?.list.first)
+    }
+
     @Test func gatewayOnlyExposesAggregateRowsAndIsolatesHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

@@ -19,6 +19,7 @@ struct JournalEntry: Codable {
     var changes: [Change] = []
     var metrics: UsageMetrics?
     var invalidate = false
+    var componentChange: Bool?
 }
 
 /// Summary is separate from the public event and from private evidence.
@@ -190,6 +191,7 @@ struct TaskLedger {
             return
         }
         var entry = JournalEntry(position: base.position + 1, previousRevision: base.revision, revision: revision)
+        if state.publishedComponents(after: previous) { entry.componentChange = true }
         // A follow-up may be accepted without any phase change. Re-read
         // the authorized snapshot instead of journaling conversation text
         // or inventing a progress event just to push a UI update.
@@ -268,6 +270,13 @@ extension ServerState: WorkspaceLedger {
         try expireAccountBackup(after:previous,in:tx)
         if app.revision != previous.app.revision {
             try ledger.business(self, previous: previous, workspace: workspaceID)
+        } else if publishedComponents(after: previous) {
+            // A component can publish a local snapshot without editing a chat.
+            // Use the existing durable cursor, including for a missed wakeup.
+            let head = try ledger.head()
+            var entry = JournalEntry(position: head.position + 1, previousRevision: head.revision, revision: head.revision)
+            entry.componentChange = true
+            try ledger.commit(entry, after: head)
         }
         if let call = context.teamCharge, call != previous.context.teamCharge,
            let record = context.calls[call], record.dispatchedAt != nil {
