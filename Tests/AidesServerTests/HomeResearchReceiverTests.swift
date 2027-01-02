@@ -171,7 +171,7 @@ struct HomeResearchReceiverTests {
 
     enum ProviderReply: CaseIterable, Sendable {
         case text, textWithTool, toolOnly, refusal, mixed, reversed, separate
-        case delta, done, contentPart, item, truncated, incomplete
+        case delta, done, contentPart, item, truncated, incomplete, interrupted
 
         var completeReport: Bool { self == .text || self == .textWithTool }
 
@@ -205,6 +205,8 @@ struct HomeResearchReceiverTests {
             case .item:
                 lines.append(try line(["type": "response.output_item.done", "item": message([refusal])]))
                 output = [message([text])]
+            case .interrupted:
+                return [try line(["type": "response.output_text.delta", "delta": "Partial QK39."])]
             case .text, .truncated, .incomplete: output = [message([text])]
             }
             var reply: [String: Any] = ["status": "completed", "output": output,
@@ -1010,7 +1012,16 @@ extension HomeResearchReceiverTests {
             let ledger = await restarted.store.snapshot()
             #expect(ledger.runs.map(\.id) == [ref.taskID] && ledger.context.calls.count == 1)
             let call = try #require(ledger.context.calls.values.first)
-            #expect(call.dispatchedAt != nil && (call.receivedAt != nil) == response.completeReport)
+            #expect(call.taskID == ref.taskID && call.purpose == .reply && call.dispatchedAt != nil)
+            // A terminal usage receipt settles the call even when the host
+            // rejects the output. A stream ending at a delta has no receipt.
+            let unknown = response == .interrupted
+            if unknown {
+                #expect(call.receivedAt == nil && call.inputTokens == nil && call.outputTokens == nil)
+            } else {
+                #expect(call.receivedAt != nil && call.inputTokens == 41 && call.outputTokens == 12)
+                #expect((call.networkBytes ?? 0) > 0)
+            }
             let messages = ledger.app.chats.flatMap(\.messages)
             #expect(messages.first { $0.id == ref.taskID }?.text == report)
             #expect(!messages.contains { $0.text.contains("QK39") })
@@ -1018,9 +1029,6 @@ extension HomeResearchReceiverTests {
             if !response.completeReport {
                 let shared = try #require(ledger.chatState.tasks.first { $0.id == ref.taskID })
                 let progress = try await restarted.taskProgress(ref.taskID, after: 0, deviceID: f.peer.deviceID)
-                // A malformed tool-only stream lacks a confirmed outcome. Explicit
-                // refusal or output cutoff confirms that no report was returned.
-                let unknown = response == .toolOnly
                 #expect(shared.researchFailure == (unknown ? RunSummary.researchOutcomeUnknown : RunSummary.researchNoReport))
                 #expect(progress.summary?.reason == (unknown ? .deliveryUnknown : .unavailable))
                 await #expect(throws: (any Error).self) {
@@ -1834,7 +1842,7 @@ extension HomeResearchReceiverTests {
     // reserved 5700, and an already queued pair could spend both checks then
     // fail at 5633. The larger case only simulates admission under a direct
     // comparison budget. It did not pass a040d86ce's team preflight.
-    @Test(arguments: [357, 358, 1170, 1262])
+    @Test(arguments: [357, 358, 1008, 1009, 1170, 1262])
     func recheckQueuedComparisonCapacityBeforeEitherHandoff(_ length: Int) async throws {
         try await isolated(setupComparison: true, subscriptionWindow: 8192) { f in
             let owner = f.owner.deviceID, p = f.proposal
@@ -1872,7 +1880,9 @@ extension HomeResearchReceiverTests {
             let request = HomeResearchProposal(workspaceID: p.workspaceID, requestID: p.requestID, chatID: p.chatID,
                 modelID: p.modelID, question: delivery.question(for: .answer), sources: sources,
                 subagents: .v2, delivery: delivery)
-            let fits = length != 1170
+            // The longest status-only row fits at 1008. One more byte cannot
+            // be admitted even when the underlying direct comparison fits.
+            let fits = length <= 1008
             let task: UUID
             if length == 358 {
                 let review = try await f.service.researchPreview(request, device: owner)
@@ -1897,9 +1907,18 @@ extension HomeResearchReceiverTests {
                 #expect(body.range(of: Data(condition.utf8)) != nil)
                 if texts.count == 1 {
                     try #require(originals.contains(texts[0]))
+                    if length == 1008, texts[0] == originals[1] {
+                        return #"{"report":"RejectedResult","quotes":["Quote A:"]}"#
+                    }
                     return #"{"report":"Checked.","quotes":["\#(texts[0].prefix(100))"]}"#
                 }
                 #expect(texts == originals)
+                if length == 1008 {
+                    let check = try #require(frame.blocks.last)
+                    #expect(check.citation == "checks" && check.label.contains("Reports and quote positions omitted"))
+                    #expect(check.text == "S1 completed\nS2 failed unverified")
+                    #expect(!String(decoding: body, as: UTF8.self).contains("RejectedResult"))
+                }
                 return "Compared."
             }
             let outcome = try await f.execute(receiver.client(.text), claim: claim, reopened: service)
@@ -1909,7 +1928,7 @@ extension HomeResearchReceiverTests {
             let detail = try await again.researchDetail(ref, device: owner)
             #expect(detail.summary.requestsSent == (fits ? 3 : 0))
             #expect(receiver.sent.count == (fits ? 3 : 0))
-            #expect(detail.comparisonRecord == (fits ? .both : nil))
+            #expect(detail.comparisonRecord == (fits ? (length == 1008 ? .firstOnly : .both) : nil))
             #expect(detail.answer == (fits ? "Compared." : nil))
             #expect(try await again.store.claimQueuedReply() == nil)
         }
@@ -2339,6 +2358,59 @@ extension HomeResearchReceiverTests {
         return result
     }
 
+    @Test(arguments: [false, true])
+    func homeComparisonTimesEachHandoffIndependently(_ separate: Bool) async throws {
+        try await isolated(setupComparison: true) { f in
+            let review = try await (separate ? separatePair(f) : scopedPair(f))
+            let wire = try ScopedWire(review, solo: false)
+            await wire.release(1)
+            await wire.release(2)
+            let receiver = Receiver(handoff: { try await wire.reply($0) })
+            let service = f.service
+            let receipt = try await service.researchConfirm(review, device: f.owner.deviceID)
+            let claim = try #require(try await service.store.claimQueuedReply())
+            let state = await service.store.snapshot()
+            let model = try #require(state.replyProfile(for: claim.run))
+            let plan = try state.homeResearchPlan(claim, model: model)
+            let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                       localModels: service.localModels, client: receiver.client(.text))
+            let now = Mutex(ContinuousClock.now)
+            let waits = Mutex<[Duration]>([])
+            let clock = LookupClock(now: { now.withLock { $0 } }, sleep: { deadline in
+                let timeout = now.withLock { $0.duration(to: deadline) }
+                waits.withLock { $0.append(timeout) }
+                try await Task.sleep(until: deadline, clock: .continuous)
+            })
+            let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: .init(workspace: service.host.directory),
+                                              clock: clock, useLoop: true)
+            let session = SubagentSession(runtime: preparation, model: model, parent: plan)
+            #expect(!session.continuing)
+            #expect(!SubagentSession(runtime: preparation, model: model, parent: plan, continuing: true).continuing)
+            if !separate {
+                let unsent = try session.researchPolicy(.plan, in: state)
+                now.withLock { $0 += .seconds(12) }
+                #expect(throws: LookupTimedOut.self) { try unsent.checkDeadline() }
+                #expect(receiver.sent.isEmpty)
+            }
+            // Simulate a delay after admission, before any request starts.
+            // The former 47-second total deadline would expire here.
+            now.withLock { $0 += .seconds(60) }
+            let policy = try await session.compareOriginals(in: state)
+            let expected: [Duration] = separate ? [.seconds(35), .seconds(35)]
+                : [.seconds(12), .seconds(35), .seconds(35)]
+            #expect(waits.withLock { $0 } == expected)
+            let result = try await gateway.invoke(policy)
+            try await service.store.update { live in
+                try policy.validate(live)
+                try live.completeReply(claim, model: model, result: result, trace: policy.plan.trace)
+            }
+            let repeated = try await service.researchConfirm(review, device: f.owner.deviceID)
+            #expect(repeated.reference == receipt.reference && repeated.status == .completed)
+            #expect(repeated.requestsSent == expected.count + 1 && receiver.sent.count == expected.count + 1)
+            #expect(try await service.store.claimQueuedReply() == nil)
+        }
+    }
+
     @Test func separateHomeApprovalCannotBeChangedIntoAPlannerCall() async throws {
         let receiver = Receiver()
         try await isolated(jobClient: receiver.client(.text), setupComparison: true) { f in
@@ -2640,8 +2712,7 @@ extension HomeResearchReceiverTests {
                                    localModels: service.localModels, client: receiver.client(.text))
         let preparation = TurnPreparation(claim: claim, gateway: gateway, registry: .init(workspace: service.host.directory),
                                           clock: .init(), useLoop: true)
-        let session = SubagentSession(runtime: preparation, model: model, parent: plan,
-                                      deadline: preparation.clock.now() + .seconds(47))
+        let session = SubagentSession(runtime: preparation, model: model, parent: plan)
         if afterChecks {
             _ = try await session.compareOriginals(in: state)
             return

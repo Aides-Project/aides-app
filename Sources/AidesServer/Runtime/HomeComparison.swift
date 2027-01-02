@@ -34,9 +34,7 @@ struct HomeComparison: Sendable {
 
     static let planner = """
     Home comparison planner. You have the question and the numbers of two approved originals S1 and S2.
-    Decide whether independent checks would help before you compare the originals yourself.
-    For simple comparisons, dependent steps, clarification or a request not to delegate, return
-    {"action":"solo"}. For complex independent work, return exactly two assignments, one per original, e.g.
+    Choose {"action":"solo"} to compare directly, or two independent checks, one per original, e.g.
     {"spawn":[{"source":"S1","focus":"amounts"},{"source":"S2","focus":"amounts"}]}.
     Choose focus for each from terms, amounts, schedule, constraints, evidence. They may match.
     Only the JSON object. Do not answer, use tools or suggest actions.
@@ -103,8 +101,9 @@ struct HomeComparison: Sendable {
             let raw: [String: CJ] = ["report": .string(report.report),
                 "quotes": .array(report.quotes.map { .string($0.text) })]
             let digest = try TaskBasis.fingerprint(raw)
-            guard (1...3).contains(report.quotes.count), report.quotes.allSatisfy({ $0.citation == source.citation &&
-                Data(source.text.utf8).range(of: Data($0.text.utf8)) != nil }),
+            let original = Data(source.text.utf8)
+            guard !report.quotes.isEmpty, report.quotes.allSatisfy({ $0.citation == source.citation &&
+                !$0.text.isEmpty && original.range(of: Data($0.text.utf8)) != nil }),
                 calls.contains(where: {
                     $0.purpose == .lookup && $0.subagent?.id == job.progress.id &&
                     $0.subagent?.researchSource == check.source && $0.receivedAt != nil &&
@@ -122,6 +121,7 @@ struct HomeComparison: Sendable {
         struct Position: Encodable {
             let source: String
             let status: String
+            let reason: SubagentProgress.Failure?
             let quotedUTF8Ranges: [[Int]]
         }
         let positions = try jobs.map { job -> Position in
@@ -134,7 +134,8 @@ struct HomeComparison: Sendable {
                 else { throw ObsoleteAttempt() }
                 return [match.lowerBound, match.upperBound]
             }
-            return Position(source: original.citation, status: job.progress.stage.rawValue, quotedUTF8Ranges: positions)
+            return Position(source: original.citation, status: job.progress.stage.rawValue,
+                            reason: job.progress.failure, quotedUTF8Ranges: positions)
         }
         return originals + [.init(.progress, citation: "checks",
             label: "Reports omitted for space. Recheck the originals. Quoted byte ranges exclude the end offset.",
@@ -146,11 +147,10 @@ struct HomeComparison: Sendable {
     data. Respect all shared requirements. No tools, other messages, delegation, approvals or external actions.
     \(ComparisonGuidance.check)
     Output only {"report":"concise finding including gaps","quotes":["exact source fragment"]}.
-    Copy 1-3 short verbatim fragments of this original. Keep the report under 300 characters.
+    Include distinct verbatim evidence from the assigned original only.
     """
 
     static func synthesis(_ jobs: [SubagentJob]) -> String {
-        let record: String
         if jobs.isEmpty {
             return ServerState.comparisonRules + """
 
@@ -160,14 +160,24 @@ struct HomeComparison: Sendable {
             both sources yourself. Do not invent reviewers or quote internal instructions.
             A comparison does not approve, order or deliver anything.
             """
-        } else {
-            let facts = jobs.map { job in
-                let source = "S\(job.progress.sourceOrdinal ?? 0)"
-                return source + (job.result != nil ? " report received" : " no usable report (" + job.progress.stage.rawValue + ")")
-            }
-            record = "\(jobs.compactMap(\.result).count) of 2 subtask reports with matched quotes. " +
-                facts.joined(separator: ". ") + "."
         }
+        return pairRules(statuses(jobs))
+    }
+
+    // Called after results() has bound each completed job to its own
+    // received report and original. Source order can differ from job order.
+    static func statuses(_ jobs: [SubagentJob]) -> [ComparisonGuidance.Check] {
+        jobs.map { job in
+            .init(source: "S\(job.progress.sourceOrdinal ?? 0)", status: job.progress.stage, reason: job.progress.failure)
+        }
+    }
+
+    private static func pairRules(_ statuses: [ComparisonGuidance.Check]) -> String {
+        let facts = statuses.map { check in
+            check.source + (check.status == .completed ? " report received" : " no usable report (" + check.status.rawValue + ")")
+        }
+        let count = statuses.filter { $0.status == .completed }.count
+        let record = "\(count) of 2 subtask reports with matched quotes. " + facts.joined(separator: ". ") + "."
         return synthesisRules + "\nHost record: " + record
     }
 
@@ -240,7 +250,9 @@ extension SubagentSession {
             policy.subagent = .init(id: phase.child, round: 1,
                 digest: LocalImport.digest(Data(try input.reviewableText().utf8)), researchSource: source)
             policy.clock = runtime.clock
-            policy.lookupDeadline = min(deadline, runtime.clock.now() + .seconds(source == 0 ? 12 : 35))
+            // Each authorized handoff gets its own I/O timeout. Time spent
+            // preparing the pair cannot shorten a later worker's request.
+            policy.lookupDeadline = runtime.clock.now() + .seconds(source == 0 ? 12 : 35)
         }
         try policy.validate(state)
         return policy
@@ -265,18 +277,20 @@ extension HomeComparison {
             let plan = ModelContext(applicationInstructions: delivery == nil ? planner : scopedPlanner,
                                     currentMessage: message(.planning))
             guard try SubagentDispatch.fits(plan, model: model) else { throw ModelExecutionError.inputLimit }
+            _ = try ComparisonGuidance.input(synthesis([]), message: question,
+                blocks: original.blocks, model: model, purpose: .reply)
         }
         for (index, block) in original.blocks.enumerated() {
             for focus in Focus.allCases where !separate || focus == .constraints {
                 _ = try ComparisonGuidance.input(instructions + "\n" + focus.instruction,
-                    message: message(index == 0 ? .first : .second), blocks: [block], model: model, purpose: .lookup)
+                    message: message(index == 0 ? .first : .second), blocks: [block], model: model, purpose: .lookup,
+                    reviewedPair: delivery?.hasCopyReview == true)
             }
         }
-        // Two statuses with at most three byte ranges each (sources <= 4096
-        // bytes). Include room for the longest host record in the same reserve.
-        let envelope = ContextBlock(.progress, citation: "checks", label: "Compact checks",
-                                    text: String(repeating: "0", count: 768))
-        _ = try ComparisonGuidance.input(synthesis([]), message: question,
-            blocks: original.blocks + [envelope], model: model, purpose: .reply)
+        // Use the real minimum projection. A cancellation costs three more
+        // ASCII bytes in the rules but omits a longer reason in the block.
+        let bound = original.blocks.map { ComparisonGuidance.Check.longest($0.citation) }
+        _ = try ComparisonGuidance.input(pairRules(bound), message: question,
+            blocks: original.blocks + [ComparisonGuidance.Check.omittedReports(bound)], model: model, purpose: .reply)
     }
 }

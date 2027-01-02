@@ -24,8 +24,7 @@ extension ServerState {
     static let comparisonInstructions = comparisonRules + """
 
     Host record: direct comparison. Zero subtasks were authorized or run. You alone are answering.
-    If the question requests multiple checkers, first say that no independent checks ran, then compare
-    the originals directly. Use source headings S1 and S2. Never role-play different assistants or people.
+    If independent checks were requested, disclose that none ran. Do not impersonate other reviewers.
     """
 
     static func researchBlocks(_ materials: [HomeResearchMaterial]?) -> [ContextBlock] {

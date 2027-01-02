@@ -97,18 +97,25 @@ enum HomeComparisonStep: Sendable {
             if separate {
                 guard HomeComparison.separateOutcome(jobs.map(\.progress), calls: calls) else { throw ObsoleteAttempt() }
             }
-            rules = HomeComparison.synthesis(jobs)
             question = message.text
             blocks = try team.results(jobs, originals: originals, calls: calls)
+            rules = HomeComparison.synthesis(jobs)
             let proposed = ModelContext(applicationInstructions: rules,
                 currentMessage: .init(role: .user, text: message.text, sourceMessageID: message.id))
                 .including(blocks, localOnly: false, removalOrder: [])
             if !jobs.isEmpty, !ContextBudget(model: model, purpose: .reply).accommodates(proposed) {
                 blocks = try HomeComparison.compact(jobs, originals: originals)
+                do {
+                    return try ComparisonGuidance.input(rules, message: proposed.currentMessage,
+                        blocks: blocks, model: model, purpose: .reply)
+                } catch ModelExecutionError.inputLimit {
+                    blocks = originals + [ComparisonGuidance.Check.omittedReports(HomeComparison.statuses(jobs))]
+                }
             }
         }
         return try ComparisonGuidance.input(rules, message: .init(role: .user, text: question, sourceMessageID: message.id),
-            blocks: blocks, model: model, purpose: source == nil ? .reply : .lookup)
+            blocks: blocks, model: model, purpose: source == nil ? .reply : .lookup,
+            reviewedPair: delivery?.hasCopyReview == true)
     }
 
     func validate(_ policy: DispatchPolicy, in state: ServerState) throws {

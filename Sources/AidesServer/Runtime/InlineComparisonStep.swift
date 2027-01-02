@@ -33,7 +33,7 @@ enum InlineComparisonStep: Sendable {
     private static let coordinator = """
     Subagent coordinator. Only the state of each reviewed check is visible here.
     Wait for the unfinished check with {"action":"wait"}. To stop that specific pending check use
-    {"cancel":[2]} with its actual numeric id. Prefer waiting. No follow-ups or new assignments.
+    {"cancel":[2]} with its actual numeric id. No follow-ups or new assignments.
     Return one JSON object only.
     """
 
@@ -61,11 +61,14 @@ enum InlineComparisonStep: Sendable {
         let result: SubagentProtocol.Report?
         let quotedUTF8Ranges: [[Int]]?
 
+        var check: ComparisonGuidance.Check {
+            .init(source: source, status: status, reason: reason)
+        }
+
         // Only host fields and decimal offsets. Avoid escaping nested arrays
         // twice in the context block when even the short JSON form won't fit.
         var positions: String {
-            var line = "\(source) \(status.rawValue)"
-            if let reason { line += " " + reason.rawValue }
+            var line = check.line
             if let quotedUTF8Ranges {
                 line += " " + quotedUTF8Ranges.map { pair in
                     pair.map(String.init).joined(separator: ":")
@@ -146,10 +149,11 @@ enum InlineComparisonStep: Sendable {
         \(ComparisonGuidance.check)
         No tools, other messages, delegation or external actions. Output only
         {"report":"concise finding including gaps","quotes":["exact source fragment"]}.
-        Copy 1-3 short verbatim fragments from I\(ordinal) itself. Do not quote shared conditions or labels.
+        Include distinct verbatim evidence from I\(ordinal) itself. Do not quote shared conditions or labels.
         """
         return try ComparisonGuidance.input(rules, message: .init(role: .user, text: text,
-            localOnly: model.kind.isLocal, sourceMessageID: origin), blocks: [], model: model, purpose: .lookup)
+            localOnly: model.kind.isLocal, sourceMessageID: origin), blocks: [], model: model, purpose: .lookup,
+            reviewedPair: delivery.hasCopyReview)
     }
 
     private static func pairRules(_ count: Int) -> String {
@@ -180,23 +184,26 @@ enum InlineComparisonStep: Sendable {
             let positions = ContextBlock(.progress, citation: "checks",
                 label: "Reports omitted. Recheck originals. Quotes per original use zero-based UTF-8 byte ranges start:end (start included, end excluded).",
                 text: records.map(\.positions).joined(separator: "\n"))
-            return try ComparisonGuidance.input(rules, message: message, blocks: [positions], model: model, purpose: .reply)
+            do {
+                return try ComparisonGuidance.input(rules, message: message, blocks: [positions], model: model, purpose: .reply)
+            } catch ModelExecutionError.inputLimit {
+                let summary = ComparisonGuidance.Check.omittedReports(records.map(\.check))
+                return try ComparisonGuidance.input(rules, message: message, blocks: [summary], model: model, purpose: .reply)
+            }
         }
     }
 
-    // Bound the actual encoded fallback, including escaped JSON. Each
-    // completed check can cite three ranges. No offset has more digits than
-    // the byte length. Even for one-digit offsets, "completed 1:1,1:1,1:1"
-    // covers the longest unsuccessful status and reason ("failed missingSource").
-    // These sizes never become a receipt, journal entry or model input.
+    // Prove both originals and all approved requirements can travel with
+    // both terminal records, independent of how many passages are cited.
     static func preflightPair(_ delivery: ComparisonDelivery, origin: UUID, model: ModelProfile) throws {
-        let bound = try delivery.originals.enumerated().map { index, original in
+        let bound = try delivery.originals.indices.map { index in
             _ = try childInput(index + 1, delivery: delivery, origin: origin, model: model)
-            let end = original.utf8.count
-            return Finding(source: "I\(index + 1)", status: .completed, reason: nil, result: nil,
-                           quotedUTF8Ranges: Array(repeating: [end, end], count: 3))
+            return ComparisonGuidance.Check.longest("I\(index + 1)")
         }
-        _ = try answerInput(delivery, origin: origin, model: model, records: bound, usable: 2)
+        let message = ModelMessage(role: .user, text: delivery.question(for: .answer),
+                                   localOnly: model.kind.isLocal, sourceMessageID: origin)
+        _ = try ComparisonGuidance.input(pairRules(0), message: message,
+            blocks: [ComparisonGuidance.Check.omittedReports(bound)], model: model, purpose: .reply)
     }
 
     func dispatch(for input: ModelContext) throws -> SubagentDispatch {
@@ -230,7 +237,7 @@ enum InlineComparisonStep: Sendable {
                     "quotes": .array(report.quotes.map { .string($0.text) })]
                 let digest = try TaskBasis.fingerprint(result)
                 let original = Data(delivery.originals[row.ordinal - 1].utf8)
-                guard (1...3).contains(report.quotes.count), report.quotes.allSatisfy({
+                guard !report.quotes.isEmpty, report.quotes.allSatisfy({
                     $0.citation == source && !$0.text.isEmpty && original.range(of: Data($0.text.utf8)) != nil
                 }), calls.contains(where: {
                     $0.subagent == expected && $0.inlineResultDigest == digest && $0.receivedAt != nil

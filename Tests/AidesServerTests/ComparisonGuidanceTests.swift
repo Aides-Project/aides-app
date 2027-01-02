@@ -52,10 +52,7 @@ struct ComparisonGuidanceTests {
         #expect(!rules.contains(ComparisonGuidance.answer) && !rules.contains(ComparisonGuidance.briefAnswer))
         #expect(!rules.contains("Read-only subagent") && !rules.contains("\"spawn\""))
         let lookup = Flagship.Frame.isLookup(rules)
-        if !stream {
-            let purpose: ContextPurpose = lookup ? .lookup : .reply
-            #expect(fields["max_output_tokens"] as? Int == purpose.outputLimit)
-        }
+        #expect(fields["max_output_tokens"] == nil)
         let input = try #require(fields["input"] as? [[String: Any]])
         try #require(input.count == 1 && input[0]["role"] as? String == "user")
         var wire = URLRequest(url: URL(fileURLWithPath: "/"))
@@ -112,9 +109,10 @@ struct ComparisonGuidanceTests {
         #expect(result.calls.map(\.purpose) == expected)
     }
 
-    @Test(arguments: [7705, 7706, 8200])
-    func checkLimitBeforeEitherWorker(_ count: Int) async throws {
-        // Keep identical UTF-8 costs while bounding the size of each prose clause.
+    @Test(arguments: [7705, 7706, 8200], [16_384, 32_768])
+    func checkLimitBeforeEitherWorker(_ count: Int, _ window: Int) async throws {
+        // Straddle the old 16,000-unit ceiling. The full approved pair fits
+        // the 32K model. The same pair cannot fit the 16K model's reply.
         let sample = String(String(repeating: "合成校样文字。", count: 1200).prefix(count - 2))
         let originals = ["Quote A: 123 credits.「\(sample)」", "Quote B: 127 credits."]
         var draft = ComparisonDraft(question: "Compare both totals.", originals: originals, mode: .inline)
@@ -122,14 +120,14 @@ struct ComparisonGuidanceTests {
         draft.shareAll()
         let delivery = try #require(draft.delivery)
         let result = try await SubagentFixture.observe(delivery.question(for: .answer), grants: "none", solo: false,
-            clock: .init(), delivery: delivery, subscriptionWindow: 32_768) { data, _ in
-            #expect(count != 8200)
+            clock: .init(), delivery: delivery, subscriptionWindow: window) { data, _ in
+            #expect(window == 32_768)
             let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let rules = try #require(fields["instructions"] as? String)
             if rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
             if rules.contains("Read-only subagent") {
                 let first = rules.contains("original I1")
-                #expect(rules.contains(ComparisonGuidance.check) == (!first || count == 7705))
+                #expect(rules.contains(ComparisonGuidance.check))
                 let input = try #require(fields["input"] as? [[String: String]])
                 #expect(input.first?["content"] == delivery.question(for: first ? .first : .second))
                 return .text(first ? #"{"report":"OK","quotes":["123"]}"# : #"{"report":"OK","quotes":["127"]}"#)
@@ -137,7 +135,7 @@ struct ComparisonGuidanceTests {
             #expect(rules.contains("received 2 of 2"))
             return .text("Reviewed.")
         }
-        if count == 8200 {
+        if window == 16_384 {
             #expect(result.calls.isEmpty && result.status == .failed)
         } else {
             #expect(result.status == .completed)

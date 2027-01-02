@@ -10,8 +10,7 @@ enum InlineComparisonChoice: Equatable, Sendable {
 
     static let instructions = """
     Inline comparison planner. You see approved comparison metadata only. I1 and I2 are separate originals.
-    Decide if independent checks on both would improve coverage or reliability. For a simple comparison,
-    dependent work or a need to clarify, answer directly with {"action":"answer"}. For independent checks use
+    Choose {"action":"answer"} for a direct reply or the following for independent checks of both originals:
     {"spawn":[{"source":"I1","focus":"requirements"},{"source":"I2","focus":"requirements"}]}.
     Return exactly one JSON object. No goals, tools, text excerpts or answer prose.
     """
@@ -41,7 +40,7 @@ extension TurnPreparation {
         try claim.validate(in: state, model: model)
         guard let delivery = state.context.requests[claim.run.id]?.selection?.delivery else { throw ObsoleteAttempt() }
         let parent = try InlineComparisonStep.sessionParent(claim, model: model, in: state)
-        let team = SubagentSession(runtime: self, model: model, parent: parent, deadline: clock.now() + .seconds(90))
+        let team = SubagentSession(runtime: self, model: model, parent: parent)
         let results: [SubagentJob]
         if delivery.separateChecks {
             // Explicitly approved pair. There is no planner reservation or
@@ -93,7 +92,7 @@ extension SubagentSession {
         }
         policy.clock = runtime.clock
         let limit = step.delegated ? Duration.seconds(35) : LookupLimits.callDuration
-        policy.lookupDeadline = min(deadline, runtime.clock.now() + limit)
+        policy.lookupDeadline = runtime.clock.now() + limit
         try policy.validate(state)
         return policy
     }
@@ -119,7 +118,7 @@ extension SubagentSession {
                       !jobs[index].progress.isFinished, returned.progress.isFinished else { throw ObsoleteAttempt() }
                 jobs[index] = returned
                 received += 1
-                guard received == 1, runtime.clock.now() < deadline else { continue }
+                guard received == 1 else { continue }
                 let live = try await store.subagents(claim)
                 guard live.count == 2, live[index] == returned.progress else { throw ObsoleteAttempt() }
                 let pending = 1 - index

@@ -25,7 +25,8 @@ struct ScopedInlineTests {
 
     /// Both sides cite three ranges with the maximum number of decimal digits.
     /// Signed projections, real host usage and provider wire are checked together.
-    @Test(.enabled(if: RealComponentFixture.enabled), arguments: [415, 416, 472, 520, 546, 561, 562, 563, 564], [false, true])
+    @Test(.enabled(if: RealComponentFixture.enabled),
+          arguments: [415, 416, 472, 520, 546, 561, 562, 563, 564, 642, 643], [false, true])
     func compactInlineWindow(_ extra: Int, _ separate: Bool) async throws {
         let unicode = extra == 546
         let usable = extra == 561 ? 0 : (extra == 562 ? 1 : 2)
@@ -47,7 +48,7 @@ struct ScopedInlineTests {
                 #expect(!separate && frame.current == delivery.question(for: .planning))
                 return .text(Self.proposal)
             }
-            try #require(extra <= 563)
+            try #require(extra <= 642)
             if frame.rules.contains("Subagent coordinator") { return .text(#"{"action":"wait"}"#) }
             if frame.rules.contains("Read-only subagent") {
                 let i1 = frame.rules.contains("original I1")
@@ -69,18 +70,29 @@ struct ScopedInlineTests {
             if extra == 415 {
                 let rows = try frame.rows("checks")
                 #expect(rows.allSatisfy { ($0["quotedUTF8Ranges"] as? [[Int]])?.count == 3 })
-            } else {
+            } else if extra <= 563 {
                 #expect(block.label.contains("zero-based UTF-8 byte ranges start:end (start included, end excluded)"))
                 let offsets = unicode ? "677:679,679:682,682:686" : "127:132,127:133,127:134"
                 let one = usable >= 1 ? "completed " + offsets : "failed unverified"
                 let two = usable == 2 ? "completed 13:20,16:20,19:21" : "failed unverified"
                 #expect(block.text == "I1 \(one)\nI2 \(two)")
+            } else {
+                #expect(block.label.contains("Reports and quote positions omitted"))
+                #expect(block.text == "I1 completed\nI2 completed")
+                if extra == 642 {
+                    // The reservation must cover the longest failure pair,
+                    // not just the two short successful statuses above.
+                    let bound = ContextBlock(.progress, citation: "checks", label: block.label,
+                                             text: "I1 failed missingSource\nI2 failed missingSource")
+                    let maximal = input.including([bound], localOnly: false, removalOrder: [])
+                    #expect(try ContextPurpose.estimatedCost(maximal.reviewableText()) == 1536)
+                }
             }
             return .text("Verified.")
         }
         let plans = run.calls.filter { $0.purpose == .lookup && $0.subagent == nil }
         #expect(plans.count == (separate ? 0 : 1))
-        if extra == 564 {
+        if extra == 643 {
             #expect(run.status == .failed && run.calls.count == plans.count && run.answer == nil)
             #expect(run.events.allSatisfy { $0.subagents == nil })
         } else {

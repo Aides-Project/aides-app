@@ -4,6 +4,30 @@ import Foundation
 
 /// Fixed guidance for readers of originals. No task data enters the planner.
 enum ComparisonGuidance {
+    /// The smallest projection includes every check's terminal state, even
+    /// when neither the report nor its complete set of offsets fits.
+    struct Check {
+        let source: String
+        let status: SubagentProgress.Stage
+        let reason: SubagentProgress.Failure?
+
+        var line: String {
+            source + " " + status.rawValue + (reason.map { " " + $0.rawValue } ?? "")
+        }
+
+        static func omittedReports(_ checks: [Self]) -> ContextBlock {
+            .init(.progress, citation: "checks",
+                  label: "Reports and quote positions omitted for space. Both originals retained.",
+                  text: checks.map(\.line).joined(separator: "\n"))
+        }
+
+        // This is the longest terminal record, including its reason. The
+        // preflight value is never transmitted, persisted or counted as work.
+        static func longest(_ source: String) -> Self {
+            .init(source: source, status: .failed, reason: .missingSource)
+        }
+    }
+
     static let check = """
     Test each deciding requirement. Recompute from the original, applying terms the user states
     outside it for this comparison, even briefly. Attribute changes to the user. A definite revision
@@ -45,14 +69,16 @@ enum ComparisonGuidance {
     /// For fixed comparison phases only. Sealing and revalidation use the
     /// same byte-for-byte projections and the same dispatch limits.
     static func input(_ rules: String, message: ModelMessage, blocks: [ContextBlock], model: ModelProfile,
-                      purpose: ContextPurpose) throws -> ModelContext {
+                      purpose: ContextPurpose, reviewedPair: Bool = false) throws -> ModelContext {
         func build(_ text: String) -> ModelContext {
             ModelContext(applicationInstructions: text, currentMessage: message)
                 .including(blocks, localOnly: model.kind.isLocal, removalOrder: [])
         }
         let budget = ContextBudget(model: model, purpose: purpose)
         func fits(_ input: ModelContext) throws -> Bool {
-            if purpose == .lookup { return try SubagentDispatch.fits(input, model: model) }
+            if purpose == .lookup {
+                return try SubagentDispatch.fits(input, model: model, reviewedPair: reviewedPair)
+            }
             return budget.accommodates(input)
         }
         let full = build(rules)

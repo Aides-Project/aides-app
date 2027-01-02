@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import Foundation
 
 /// The private row key is the call ID. Never store prompts, credential values or output text.
@@ -19,6 +20,7 @@ struct ModelCallRecord: Codable, Sendable {
     var inputTokens: Int?
     var outputTokens: Int?
     var networkBytes: Int?
+    var providerUsage: ProviderUsageDetails?
     // The complete model window reserved at admission to this handoff. The
     // original reservation remains auditable even once usage is known.
     var executionTokenReservation: Int?

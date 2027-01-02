@@ -74,10 +74,14 @@ struct ExecutionBudgetExceeded: Error, LocalizedError {
 
 /// One snapshot for both the planner and the atomic dispatch decision.
 /// Pending calls include received responses without complete usage details.
-struct ExecutionTokenUsage: Sendable {
+struct ExecutionTokenUsage: Sendable, Equatable {
     let limit: Int?
     let window: Int
     private(set) var calls = 0
+    // An in-transaction reservation still consumes budget but cannot be
+    // described as a dispatch, a cache hit or a charge to the model.
+    private(set) var sent = 0
+    private(set) var pendingSent = 0
     private(set) var pendingCalls = 0
     private(set) var pendingTokens = 0
     private(set) var inputTokens = 0
@@ -105,11 +109,15 @@ struct ExecutionTokenUsage: Sendable {
         guard (limit == nil) == (reservation == nil), reservation.map({ $0 > 0 }) != false else {
             throw ExecutionBudgetExceeded()
         }
-        if call.receivedAt != nil, let input = call.inputTokens, let output = call.outputTokens {
+        let dispatched = call.dispatchedAt != nil
+        guard dispatched || call.receivedAt == nil else { throw ExecutionBudgetExceeded() }
+        if dispatched { sent += 1 }
+        if dispatched, call.receivedAt != nil, let input = call.inputTokens, let output = call.outputTokens {
             inputTokens = try adding(input, to: inputTokens)
             outputTokens = try adding(output, to: outputTokens)
         } else {
             pendingCalls += 1
+            if dispatched { pendingSent += 1 }
             if let reservation {
                 // A missing response or incomplete receipt cannot refund the
                 // window, even on retry. Preserve any larger known charge.
@@ -459,23 +467,32 @@ extension ServerState {
         guard receiveUsage(result.id, for: owner, inputTokens: result.output.inputTokens,
                            outputTokens: result.output.outputTokens, networkBytes: result.output.networkBytes)
         else { return false }
-        if context.requests[owner.taskID]?.selection?.delivery != nil, context.calls[result.id]?.purpose == .lookup {
-            context.calls[result.id]?.inlineResultDigest = try? TaskBasis.fingerprint(
-                SubagentProtocol.object(result.output.text))
+        if let usage = result.output.providerUsage, let row = context.calls[result.id] {
+            let accepted = taskUsage(usage, for: row)
+            context.calls[result.id]?.providerUsage = accepted
+        }
+        if context.requests[owner.taskID]?.selection?.delivery != nil, let row = context.calls[result.id],
+           row.purpose == .lookup {
+            // Match the worker's whole-frame parser. Planning and coordination
+            // still use the original closed decision envelope.
+            let fields = try? (row.subagent?.id != nil
+                ? SubagentProtocol.object(result.output.text, byteLimit: nil)
+                : SubagentProtocol.object(result.output.text))
+            context.calls[result.id]?.inlineResultDigest = fields.flatMap { try? TaskBasis.fingerprint($0) }
         }
         if context.requests[owner.taskID]?.continuingTeam == true,
            let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.id != nil {
             context.calls[result.id]?.teamResultDigest = try? TaskBasis.fingerprint(
-                SubagentProtocol.object(result.output.text))
+                SubagentProtocol.object(result.output.text, byteLimit: nil))
         }
         if let row = context.calls[result.id], row.purpose == .lookup, row.subagent?.researchSource != nil {
             // Invalid JSON and rejected proposals still cost a call. Only a
             // well-formed selection can establish a new research phase.
             if row.subagent?.researchSource == 0 {
                 context.calls[result.id]?.researchResultDigest = try? HomeComparison(result.output.text).receipt
-            } else {
+            } else if row.subagent?.id != nil, let source = row.subagent?.researchSource, (1...2).contains(source) {
                 context.calls[result.id]?.researchResultDigest = try? TaskBasis.fingerprint(
-                    SubagentProtocol.object(result.output.text))
+                    SubagentProtocol.object(result.output.text, byteLimit: nil))
             }
         }
         return true
