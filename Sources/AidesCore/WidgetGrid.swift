@@ -31,11 +31,23 @@ public struct WidgetGridPosition: Hashable, Codable, Sendable, Comparable {
     }
 }
 
-/// Each authorized binding contributes one item, including any reserved
-/// placeholder. No grant, name or other private page content is needed.
+/// A placement has a fixed footprint. The binding, shared by all its sizes,
+/// remains the only identity used for access to the component's data.
 public struct WidgetGridItem: Identifiable, Hashable, Sendable {
     public let id: String
-    public var size: WidgetGridSize
+    public let size: WidgetGridSize
+
+    public static func instanceID(bindingID: String, size: WidgetGridSize) -> String {
+        bindingID + ":" + size.rawValue
+    }
+
+    public static func bindingID(for id: String) -> String {
+        guard let split = id.lastIndex(of: ":"),
+              WidgetGridSize(rawValue: String(id[id.index(after: split)...])) != nil else { return id }
+        return String(id[..<split])
+    }
+
+    public var bindingID: String { Self.bindingID(for: id) }
     public var order: Int
     public var position: WidgetGridPosition?
     public var hidden: Bool
@@ -139,28 +151,17 @@ public struct WidgetGrid: Equatable, Sendable {
         return try Self(projecting: items, columns: columns)
     }
 
-    public func placing(_ id: String, size: WidgetGridSize? = nil) throws -> Self {
-        guard let item = self[id] else { throw Failure.unavailable }
-        return try setting(id, size: size ?? item.size, hidden: false)
-    }
+    public func placing(_ id: String) throws -> Self { try setting(id, hidden: false) }
 
-    public func resizing(_ id: String, to size: WidgetGridSize) throws -> Self {
-        guard let item = self[id] else { throw Failure.unavailable }
-        return try setting(id, size: size, hidden: item.hidden)
-    }
+    public func hiding(_ id: String) throws -> Self { try setting(id, hidden: true) }
 
-    public func hiding(_ id: String) throws -> Self {
-        guard let item = self[id] else { throw Failure.unavailable }
-        return try setting(id, size: item.size, hidden: true)
-    }
-
-    private func setting(_ id: String, size: WidgetGridSize, hidden: Bool) throws -> Self {
+    private func setting(_ id: String, hidden: Bool) throws -> Self {
         guard let i = indices[id] else { throw Failure.unavailable }
         let item = items[i]
-        if item.size == size && item.hidden == hidden { return self }
+        let size = item.size
+        if item.hidden == hidden { return self }
         var next = self
         if !item.hidden { next.release(i) }
-        next.items[i].size = size
         next.items[i].hidden = hidden
         if hidden {
             if let anchor = item.position, !fits(size, at: anchor) { next.items[i].position = nil }

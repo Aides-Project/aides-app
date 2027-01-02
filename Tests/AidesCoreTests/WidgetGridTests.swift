@@ -62,7 +62,7 @@ struct WidgetGridTests {
         #expect(wide["g"]?.position == Position(row: 0, column: 2))
     }
 
-    @Test func swapAndResizeNeverRepackUnaffectedNeighbors() throws {
+    @Test func swapDoesNotRepackUnaffectedNeighbors() throws {
         let layout = try WidgetGrid(validating: [
             Item(id: "a", size: .medium, position: .init(row: 0, column: 0)),
             Item(id: "b", size: .small, position: .init(row: 1, column: 2)),
@@ -73,14 +73,8 @@ struct WidgetGridTests {
         #expect(swapped["b"]?.position == Position(row: 0, column: 0))
         #expect(swapped["c"] == layout["c"])
         #expect(swapped["d"] == layout["d"])
-        let resized = try layout.resizing("a", to: .large)
-        #expect(resized["a"]?.position == Position(row: 2, column: 0))
-        #expect(resized["b"] == layout["b"])
-        #expect(resized["c"] == layout["c"])
-        #expect(resized["d"] == layout["d"])
-        let narrower = try layout.resizing("a", to: .small)
-        #expect(narrower["a"]?.position == layout["a"]?.position)
-        #expect(try narrower.resizing("a", to: .medium) == layout)
+        #expect(swapped["a"]?.size == .medium)
+        #expect(try swapped.hiding("a").placing("a") == swapped)
     }
 
     @Test func multiCollisionPrioritizesReleasedOriginThenNearestByRowAndColumn() throws {

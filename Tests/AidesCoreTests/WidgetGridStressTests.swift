@@ -80,7 +80,7 @@ struct WidgetGridStressTests {
                 let retained = grid.visible.filter { landing.isDisjoint(with: footprint($0.position!, $0.size)) }
                 #expect(retained.allSatisfy { moved[$0.id] == $0 })
                 _ = try verify(moved)
-                let resized = try moved.resizing("new", to: random.size())
+                let resized = try moved.hiding("new").placing("new")
                 _ = try verify(resized)
                 _ = try verify(resized.projected(to: 2 + random.next(15)))
             }
