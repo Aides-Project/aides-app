@@ -6,6 +6,37 @@ import json
 import re
 
 
+def directory(instructions):
+    """Observe the host's sent index, without retaining prompt text or capability tokens."""
+    readable = re.search(r"\bReadable: t1…t([1-9][0-9]*) \(oldest first, eligible exchanges only, gaps possible\)\.", instructions)
+    opened = re.search(r"\bOnly t([1-9][0-9]*) is open here\.", instructions)
+    result = dict(last=int(readable[1]) if readable else None,
+                  isolated=int(opened[1]) if opened else None,
+                  switch="Read any listed t ID without editing:" in instructions,
+                  resume='"resume":true' in instructions,
+                  search="return to the menu and available searches" in instructions)
+    prefix = "Document status (UTF-8): "
+    rows = [s[len(prefix):] for s in instructions.splitlines() if s.startswith(prefix)]
+    if not rows:
+        return result
+    if len(rows) != 1:
+        return dict(result, invalid=True)
+    compact = re.fullmatch(r"([0-9]+) summarized, ([0-9]+) opened earlier, ([0-9]+) originals here "
+                           r"\(including parts\), ([0-9]+) summaries here, ([0-9]+) not here\. "
+                           r"Detail omitted for space\. Each listed ID is readable by offset\.", rows[0])
+    if compact:
+        return dict(result, counts=[int(n) for n in compact.groups()])
+    # Only host-defined positions and UTF-8 byte intervals are admissible.
+    span = r"[0-9]+\.\.<[0-9]+"
+    entry = rf"t[1-9][0-9]*(?:-t[1-9][0-9]*|\[{span}(?:,{span})*/[0-9]+\])?"
+    group = rf"(-|{entry}(?:,{entry})*)"
+    labels = ("Summarized", "Opened earlier", "Originals here", "Summaries here", "Not here")
+    values = re.fullmatch("; ".join(label + "=" + group for label in labels) + r"\.", rows[0])
+    if not values:
+        return dict(result, invalid=True)
+    return dict(result, ranges=dict(zip(labels, values.groups())))
+
+
 def updates(instructions):
     """Record only typed, application-owned completion notices in the sent instructions."""
     prefix = "Chat context update confirmed for this request: "

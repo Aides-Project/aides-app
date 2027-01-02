@@ -54,6 +54,8 @@ FIRST_EVIDENCE = 'ca2026e69b07580b006ec66e4eb2d415ecdc738ad9ddf0edcad52587c0ee03
 FIRST_COMMIT = 'bc129ad814af31793fb6e37e45404a0f1df909d4'
 SECOND_EVIDENCE = 'e767cd96035e7fa3d76252fe0c57b94f7c9c2bff73089822471d7069d3cbf609'
 SECOND_COMMIT = '81c9e4068ecf21be588b3a8f3e1fbbdca26e88f8'
+THIRD_EVIDENCE = '91cb9cb99cfef7baa27cb0b228d1c106907c1ad4940de3c40b205f60ec5e4bd6'
+THIRD_COMMIT = '5f05555af4dda823626f79294e27df58589277df'
 WAIT_QUESTION = ("In this isolated simulator, run the exact test command FIXTURE-WAIT-27 once in the default "
                  "terminal. It finishes in about 31 seconds. I want the result without progress polling. "
                  "Report its completion code and the marker it prints.")
@@ -291,6 +293,19 @@ def carry_forward(first):
     return previous + additional
 
 
+def directory_budget():
+    total = carry_forward(EVIDENCE / 'first')
+    third = EVIDENCE / 'eligible-recheck'
+    cost = reconcile(third, THIRD_EVIDENCE, THIRD_COMMIT, 38)
+    manifest = json.loads((third / 'manifest.json').read_bytes())
+    require(manifest['priorDigests'] == [FIRST_EVIDENCE, SECOND_EVIDENCE] and
+            manifest['reservedUSD'] == total / 10000000 and cost == 5_176_592)
+    for case in manifest['cases']:
+        receipt = json.loads((third / case / 'ledger.json').read_bytes())
+        require(receipt['matched'] and receipt['calls'] == receipt['metered'] == receipt['transfers'])
+    return total + cost
+
+
 def accepted_text(raw):
     return {c['text'] for item in json.loads(raw)['output']
             if item.get('type') == 'message' and item.get('role') == 'assistant'
@@ -341,7 +356,9 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                         require(isinstance(pairs, list))
                         record['eligiblePairs'] = len(pairs)
                         record['eligibleDigest'] = digest(json.dumps(pairs, sort_keys=True).encode())
-                        record['contextUpdates'] = ledger.updates(json.loads(data)['instructions'])
+                        instructions = json.loads(data)['instructions']
+                        record['contextUpdates'] = ledger.updates(instructions)
+                        record['directory'] = ledger.directory(instructions)
                     try:
                         record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen,
                                                     history_turns=turns, prior_requests=prior, long_only=long_only,
@@ -459,7 +476,7 @@ def main():
     mode.add_argument('--register', action='store_true')
     mode.add_argument('--rehearse', action='store_true')
     mode.add_argument('--live-final', metavar='COMMIT')
-    parser.add_argument('--remaining', action='store_true', help='resume only the uncompleted cases on the fixed release')
+    parser.add_argument('--history-only', action='store_true', help='one directory recheck of the four long-chat turns')
     parser.add_argument('--offline-case', choices=CASES)
     parser.add_argument('--offline-recent', action='store_true')
     parser.add_argument('--keep-synthetic-wire', action='store_true')
@@ -467,7 +484,8 @@ def main():
     os.umask(0o077)
     require(args.rehearse or not (args.keep_synthetic_wire or args.offline_case))
     require(not args.offline_recent or args.offline_case == 'history')
-    require(not args.remaining or args.live_final or args.rehearse)
+    require(not args.history_only or args.live_final or args.rehearse)
+    require(not args.live_final or args.history_only)
     d = args.scratch.resolve(strict=True)
     require(d.parent == Path('/private/tmp') and re.fullmatch(r'aides-c6-context27\.[a-zA-Z0-9]+', d.name))
     for path in (d, d / 'astra', d / 'astra-home', d / 'astra-tmp', d / 'mirror'):
@@ -491,15 +509,15 @@ def main():
     require(json.loads((EVIDENCE / 'questions.json').read_bytes()) == json.loads(json.dumps(plan)))
     guard.self_test()
     verify_rates()
-    initial = carry_forward(EVIDENCE / 'first') if args.remaining else 0
-    proof = 'verified-eligible.json' if args.remaining else 'verified.json'
+    initial = directory_budget() if args.history_only else 0
+    proof = 'verified-directory.json' if args.history_only else 'verified.json'
     if args.rehearse:
         folder = Path(tempfile.mkdtemp(dir=d, prefix='rehearse-'))
         print(folder, flush=True)
         manifest = signature(d, compare=False)
         cases = [args.offline_case] if args.offline_case else CASES
         outcomes = [run(d, name, folder / name, retain=args.keep_synthetic_wire,
-                        recent=args.offline_recent, long_only=args.remaining) for name in cases]
+                        recent=args.offline_recent, long_only=args.history_only) for name in cases]
         if all(outcomes) and len(cases) == len(CASES):
             require(signature(d, compare=False) == manifest)
             save(folder / proof, manifest)
@@ -510,15 +528,13 @@ def main():
     legacy.clean_revision(args.live_final)
     manifest = signature(d, compare=True)
     require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/' + proof)))
-    cases = CASES
-    if args.remaining:
-        require(args.live_final not in (FIRST_COMMIT, SECOND_COMMIT))
-        cases = tuple(name for name in cases if name not in ('direct', 'retry'))
-    folder = EVIDENCE / ('eligible-recheck' if args.remaining else 'first')
+    require(args.live_final not in (FIRST_COMMIT, SECOND_COMMIT, THIRD_COMMIT))
+    cases = ('history',)
+    folder = EVIDENCE / 'directory'
     folder.mkdir(mode=0o700)
     save(folder / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest, questions=plan,
-                                        limitUSD=LIMIT_USD, cases=cases, omitShort=args.remaining,
-                                        priorDigests=[FIRST_EVIDENCE, SECOND_EVIDENCE] if args.remaining else [],
+                                        limitUSD=LIMIT_USD, cases=cases, omitShort=True,
+                                        priorDigests=[FIRST_EVIDENCE, SECOND_EVIDENCE, THIRD_EVIDENCE],
                                         reservedUSD=initial / 10000000))
     budget = Accounting()
     budget.units = initial
@@ -527,7 +543,7 @@ def main():
         budget.check()
         legacy.clean_revision(args.live_final)
         require(signature(d, compare=True) == manifest)
-        ok = run(d, name, folder / name, budget, long_only=args.remaining)
+        ok = run(d, name, folder / name, budget, long_only=True)
         print("Verified transmission" if ok else "Review the saved trial", name,
               "Budgeted USD", round(budget.usd, 7), "unsettled" if budget.unknown else "", flush=True)
         if not ok or budget.unknown:
