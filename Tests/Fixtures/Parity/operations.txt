@@ -19,7 +19,7 @@ EQ02|POST tasks/:id/cancel,tasks/:id/resume,tasks/:id/model|route|-|Task control
 EQ06|POST chats/:id/approval|approval|ask delegate full|Chat permission|chat policy version|member|explicit full|server|workspace|reject stale version|ProjectOperationTests
 EQ02|GET context/memory|route|-|Memory settings|context scope|member|none|server|workspace|no foreign project|ContextScopeTests
 EQ02|POST context/memory|memory|save forget automatic refinement|Memory settings|scope and revision|member|explicit|server|workspace|reject stale context|MemoryWorkspaceAreaReadTests
-EQ02|POST context/memory|memory|exclude|Context controls|source message and revision|member|explicit|server|workspace|withhold excluded history and its derivatives|MemoryLifecycleTests
+EQ02|GET threads/:id/current-context|route|-|Chat context|current chat document|member|read only|workspace host|authorized document|reject mismatched scopes and page revisions|CurrentChatDocumentTests
 EQ10|POST context/search,context/options,context/preview/:id/:revision|route|-|Single-item preview for @ documents and / skills|resolved area and source|member|read only|server|scoped preview|reject stale reference|AreaReadTests
 EQ10|GET context/source/:id/:key,context/trace/:id|route|-|Citations|turn and source version|member|read only|server|scoped evidence|never bypass origin restrictions|ChatSourceEvidenceTests
 EQ02|GET chat/:task/cards,chat/:task/cards/:id,chat/:task/cards/:id/labels,chat/:task/cards/:id/view/:index|route|-|Chat cards|task and binding|member|read only|server|scoped card|private data stays with recipient|ChatCardViewTests
