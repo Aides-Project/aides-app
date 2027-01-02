@@ -40,6 +40,26 @@ struct SettingsHierarchyTests {
         }
     }
 
+    @Test func homeServicesSearchUsesTheCurrentLanguageAndOnlyActiveControls() throws {
+        let suite = "aides.tests.home-services." + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let localization = DesktopLocalization(preferences: preferences)
+        DesktopLocalization.$shared.withValue(localization) {
+            for language in AppLanguage.allCases {
+                localization.language = language
+                #expect(SettingsPane.homeAgent.title == L10n.text("Home services"))
+                for key in ["Item categories", "Pause reminders", "Home notifications", "Home sources", "Clear Home data…"] {
+                    #expect(SettingsPane.homeAgent.matches(L10n.lookup(key)))
+                }
+                for retired in ["Inbox", "收件箱", "Ask Home Agent", "询问主页助手", "Home review model",
+                                "Proactive suggestions", "主动建议", "Show items in Home", "在主页显示事项"] {
+                    #expect(!SettingsPane.homeAgent.matches(retired))
+                }
+            }
+        }
+    }
+
     @Test func discardingNamesTheEditorAndActualHistoryDestinationWithoutSecrets() throws {
         var state = AppState()
         let connection = CloudConnection(method: .openAIKey, account: "private@example.test", credentialRevision: 3)

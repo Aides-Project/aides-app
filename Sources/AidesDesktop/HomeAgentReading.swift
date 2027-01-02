@@ -22,21 +22,20 @@ final class HomeAgentReading {
     let research = HomeResearchDraft()
     var target = Target()
     var expanded: Reference?
-    var showAll = false
-    var managing = false
-    var history = false
+    var presented = false
+    enum Section: Hashable { case tasks, history, management, approvals }
+    var section = Section.tasks
     var failure: String?
-    var lastSnoozed: Reference?
     var sending = false
     /// Keep only device IDs. Always resolve titles and device names from
     /// the authorized projection of the current conversation.
     var scopeEdit: HomeScopeCorrection.Edit?
-    private enum Section: Hashable {
-        case main(Target), history, management
+    private enum Position: Hashable {
+        case detail(Target), list(Section)
     }
-    private var positions = [Section: ScrollPosition]()
+    private var positions = [Position: ScrollPosition]()
     var scroll: Binding<ScrollPosition> {
-        let key: Section = history ? .history : managing ? .management : .main(target)
+        let key: Position = target == Target() ? .list(section) : .detail(target)
         return Binding(get: { self.positions[key] ?? ScrollPosition(idType: String.self) },
                        set: { self.positions[key] = $0 })
     }
@@ -48,49 +47,20 @@ final class HomeAgentReading {
         return place
     }
 
-    private var drafts = [Target: String]()
-    private(set) var savedDrafts = [Target]()
-
-    var draft: String {
-        get { drafts[target] ?? "" }
-        set { update(newValue, for: target) }
-    }
-
-    private func update(_ text: String, for target: Target) {
-        if text.isEmpty {
-            drafts.removeValue(forKey: target)
-            savedDrafts.removeAll { $0 == target }
-        } else {
-            if target != Target(), drafts[target] == nil { savedDrafts.insert(target, at: 0) }
-            drafts[target] = text
-        }
-    }
-
-    func text(for target: Target) -> Binding<String> {
-        Binding(get: { self.drafts[target] ?? "" }, set: { self.update($0, for: target) })
-    }
-
-    func restoreDraft(_ destination: Target) {
-        guard savedDrafts.contains(destination), drafts[destination] != nil else { return }
-        overview()
-        target = destination
-    }
-
     func overview() {
         target = Target()
+        expanded = nil
         scopeEdit = nil
-        history = false
-        managing = false
+        section = .tasks
         failure = nil
     }
 
     func reply(to item: HomeAgentItem, in snapshot: HomeAgentSnapshot) {
         guard snapshot.items.contains(where: Reference(item).matches) else { return }
-        let session = snapshot.conversations.first {
-            !$0.archived && $0.itemID == item.id && $0.itemVersion == item.version
-        }
+        // Tapping a notification opens the selected record only. Private
+        // conversations are a separate, explicit historical selection.
         overview()
-        target = Target(source: Reference(item), conversation: session?.id)
+        target = Target(source: Reference(item))
     }
 
     func select(_ conversation: HomeAgentConversation) {
@@ -119,18 +89,8 @@ final class HomeAgentReading {
     }
 
     func scopeCorrection(in snapshot: HomeAgentSnapshot) -> HomeScopeCorrection? {
-        guard target.source == nil, !history, !managing, let id = target.conversation else { return nil }
+        guard target.source == nil, let id = target.conversation else { return nil }
         return snapshot.activeCorrection(id)
-    }
-
-    func question(in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
-        guard snapshot.settings.enabled, valid(in: snapshot), conversation(in: snapshot)?.archived != true,
-              !draft.trimmed.isEmpty else { return nil }
-        var action = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .ask, item: item(in: snapshot))
-        action.conversationID = target.conversation ?? UUID()
-        action.question = draft.trimmed
-        action.language = DesktopLocalization.shared.language.legacyCatalogTag
-        return action
     }
 }
 

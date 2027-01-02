@@ -8,13 +8,16 @@ struct HomeAgentAPI {
     let action: @MainActor (HomeAgentAction) async throws -> HomeAgentSnapshot
     let claim: @MainActor (HomeAgentAction) async throws -> HomeAgentClaim
     var research: HomeResearchAPI? = nil
-    var inputCurrent: @MainActor () -> Bool = { false }
 
-    static func server(_ client: ServerClient, inputCurrent: @escaping @MainActor () -> Bool) -> Self {
+    static func server(_ client: ServerClient) -> Self {
         Self(fetch: { try await client.get(["home"]) },
              action: { try await client.homeAction($0) },
-             claim: { try await client.post(["home", "claim"], body: $0) },
-             research: .server(client), inputCurrent: inputCurrent)
+             claim: { input in
+                 guard input.action == .claim, input.question == nil, input.scopeEdit == nil,
+                       input.scopeQuery == nil else { throw CancellationError() }
+                 return try await client.post(["home", "claim"], body: input)
+             },
+             research: .server(client))
     }
 }
 
@@ -49,7 +52,7 @@ final class HomeAgentClient {
     init(events: NotificationCenter = .default) { self.events = events }
 
     @ObservationIgnored private var session: Session?
-    @ObservationIgnored private var viewing = Set<UUID>()
+    @ObservationIgnored private var viewing = [UUID: HomeAgentReading.Reference]()
     @ObservationIgnored private var observers: HomeAgentDevice.Observers?
     private var now: Date { session?.notices.device?.now() ?? .now }
 
@@ -132,6 +135,7 @@ final class HomeAgentClient {
             withdrawAll(session)
         }
         session = nil
+        viewing.removeAll()
         requerying.removeAll()
         snapshot = nil
         notificationPermission = nil
@@ -369,16 +373,10 @@ final class HomeAgentClient {
     @discardableResult
     func perform(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
         guard let session, available(session), action.workspaceID == session.workspaceID, action.action != .claim,
-              action.scopeEdit == nil, action.scopeQuery == nil,
+              action.action != .ask, action.question == nil, action.scopeEdit == nil, action.scopeQuery == nil,
               !isRechecking || action.action == .delivered || action.action == .failed else {
             throw CancellationError()
         }
-        // Only a free-form submission needs the live input policy. Structured
-        // queries have their own receipt path and never carry editor text.
-        if action.action == .ask {
-            guard action.inputPolicyVersion == AppState.currentInputPolicy, session.api.inputCurrent()
-            else { throw CancellationError() }
-        } else if action.question != nil { throw CancellationError() }
         let generation = session.generation
         if let id = action.itemID, action.action != .delivered, action.action != .failed {
             guard let snapshot, (snapshot.items + snapshot.snoozed).contains(where: {
@@ -387,9 +385,6 @@ final class HomeAgentClient {
         }
         let enabling = action.action == .settings && action.settings?.notifications == true &&
             snapshot?.settings.notifications == false
-        let previousTurns = action.conversationID.flatMap { id in
-            snapshot?.conversations.first { $0.id == id }?.turns.count
-        } ?? 0
         let response: HomeAgentSnapshot
         do {
             response = try await session.api.action(action)
@@ -398,11 +393,7 @@ final class HomeAgentClient {
             if case ServerError.response(409, _) = error { await refresh() }
             throw error
         }
-        let superseded = response.revision < max(session.minimumRevision, snapshot?.revision ?? -1)
-        if generation != session.generation || (action.action == .ask && superseded) {
-            guard action.action == .ask, response.workspaceID == session.workspaceID else { throw CancellationError() }
-            return try await confirmQuestion(action, after: previousTurns, revision: response.revision, for: session)
-        }
+        guard generation == session.generation else { throw CancellationError() }
         let updated = try accept(response, for: session)
         if enabling, updated.settings.notifications {
             // Only this user's explicit change may open a system permission prompt.
@@ -413,29 +404,6 @@ final class HomeAgentClient {
             scheduleNotices(session)
         }
         return updated
-    }
-
-    /// The host commits before replying. A newer subscription update can
-    /// overtake the POST, so reuse its verified projection or join its reader.
-    /// Never install the late body or repeat the question.
-    private func confirmQuestion(_ action: HomeAgentAction, after previousTurns: Int, revision: Int,
-                                 for session: Session) async throws -> HomeAgentSnapshot {
-        guard available(session), !Task.isCancelled, let id = action.conversationID,
-              let question = action.question?.trimmed else { throw CancellationError() }
-        if isRechecking || (snapshot?.revision ?? -1) < max(revision, session.minimumRevision) {
-            observe(revision)
-            await session.reading?.value
-        }
-        guard available(session), !Task.isCancelled, !isRechecking, let current = snapshot,
-              current.revision >= max(revision, session.minimumRevision), current.settings.enabled,
-              let thread = current.conversations.first(where: { $0.id == id }),
-              !thread.archived, thread.itemID == action.itemID, thread.itemVersion == action.version,
-              thread.turns.dropFirst(previousTurns).contains(where: {
-                  $0.scopeQuery == nil && $0.question == question
-              }) else {
-            throw CancellationError()
-        }
-        return current
     }
 
     private func accept(_ value: HomeAgentSnapshot, for session: Session) throws -> HomeAgentSnapshot {
@@ -503,8 +471,12 @@ final class HomeAgentClient {
         return next
     }
 
-    func setVisible(_ visible: Bool, window: UUID) {
-        if visible { viewing.insert(window) } else { viewing.remove(window) }
+    func setVisible(_ item: HomeAgentReading.Reference?, window: UUID) {
+        viewing[window] = item
+    }
+
+    private func shown(_ item: HomeAgentItem) -> Bool {
+        viewing.values.contains(HomeAgentReading.Reference(item))
     }
 
     private var activeItems: [HomeAgentItem] { noticeItems.filter { !$0.isRead } }
@@ -521,8 +493,8 @@ final class HomeAgentClient {
     }
 
     func canPresent(_ identifier: String) -> Bool {
-        guard let session, available(session), viewing.isEmpty, notificationPermission == "authorized" else { return false }
-        return activeItems.contains { $0.notificationClaimedHere && session.identifier($0) == identifier }
+        guard let session, available(session), notificationPermission == "authorized" else { return false }
+        return activeItems.contains { !shown($0) && $0.notificationClaimedHere && session.identifier($0) == identifier }
     }
 
     /// Keep only the opaque tap until an unobstructed workspace window can
@@ -638,8 +610,8 @@ final class HomeAgentClient {
             session.reconcile = true
             return
         }
-        guard permission == "authorized", viewing.isEmpty,
-              let item = active.first(where: { $0.eligible && !$0.notificationClaimedHere &&
+        guard permission == "authorized",
+              let item = active.first(where: { $0.eligible && !shown($0) && !$0.notificationClaimedHere &&
                   !session.attempted.contains(session.identifier($0)) })
         else { return }
         let identifier = session.identifier(item)

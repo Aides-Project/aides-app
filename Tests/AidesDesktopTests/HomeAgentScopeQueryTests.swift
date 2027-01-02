@@ -9,7 +9,6 @@ private final class TaskListPeer {
     let home = HomeAgentClient(events: NotificationCenter())
     let thread = UUID()
     var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 7)
-    var app = AppState()
     var requests = [HomeAgentAction]()
     var reads = 0
     var hold = false
@@ -27,8 +26,7 @@ private final class TaskListPeer {
             let query = try #require(action.scopeQuery)
             self.append(query)
             return self.state
-        }, claim: { _ in throw ServerError.invalidResponse },
-           inputCurrent: { self.app.inputPolicyVersion == AppState.currentInputPolicy })
+        }, claim: { _ in throw ServerError.invalidResponse })
         home.connect(workspaceID: state.workspaceID, deviceID: UUID(), revision: state.revision,
                      api: api, notices: .disabled)
         try await wait { self.home.snapshot != nil }
@@ -63,28 +61,22 @@ private final class TaskListPeer {
 
 @MainActor
 struct HomeAgentScopeQueryTests {
-    @Test(arguments: [0, 1, AppState.currentInputPolicy + 1])
-    func olderInputSemanticsDoNotPreventExplicitTaskLists(_ version: Int) async throws {
+    @Test(arguments: [0, 1, AppState.currentInputPolicy, AppState.currentInputPolicy + 1])
+    func freeFormHomeQuestionsStayRetiredAtEveryPolicyVersion(_ version: Int) async throws {
         let peer = TaskListPeer()
         defer { peer.home.disconnect() }
-        peer.app.inputPolicyVersion = AppState.currentInputPolicy
         try await peer.connect()
-        let reading = HomeAgentReading()
-        reading.draft = "List completed tasks"
-        var ask = try #require(reading.question(in: peer.state))
-        #expect(ask.inputPolicyVersion == AppState.currentInputPolicy)
-        let other = version == 0 ? nil : version
-        peer.app.inputPolicyVersion = other
-        await #expect(throws: CancellationError.self) { try await peer.home.perform(ask) }
+        var ask = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .ask)
+        ask.conversationID = UUID()
+        ask.question = "List completed tasks"
+        let policy = version == 0 ? nil : version
+        ask.inputPolicyVersion = policy
+        let decoded = try AppJSON.decoder().decode(HomeAgentAction.self, from: AppJSON.encoder().encode(ask))
+        #expect(decoded.inputPolicyVersion == policy)
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(decoded) }
         try await peer.submit(.start(status: .completed, revision: 7))
         try await peer.submit(.more(turn: 0, revision: 8))
-        peer.app.inputPolicyVersion = AppState.currentInputPolicy
-        ask.inputPolicyVersion = other
-        let decoded = try AppJSON.decoder().decode(HomeAgentAction.self, from: AppJSON.encoder().encode(ask))
-        #expect(decoded.inputPolicyVersion == other)
-        await #expect(throws: CancellationError.self) { try await peer.home.perform(decoded) }
         #expect(peer.requests.count == 2 && peer.requests.allSatisfy { $0.question == nil })
-        #expect(reading.draft == ask.question)
     }
 
     @Test(arguments: [WorkStatus.queued, .completed, .failed], ["zh", "en"])
@@ -93,9 +85,8 @@ struct HomeAgentScopeQueryTests {
         defer { peer.home.disconnect() }
         try await peer.connect()
         let reading = HomeAgentReading()
-        reading.draft = "List completed tasks. 下一页。"
-        let ordinary = try #require(reading.question(in: peer.state))
-        #expect(ordinary.scopeQuery == nil && ordinary.question == reading.draft)
+        let privateQuestion = "List completed tasks. 下一页。"
+        reading.research.question = privateQuestion
         #expect(peer.requests.isEmpty && !peer.state.modelAvailable)
         #expect(peer.state.taskListChoices.map(\.value) == [.queued, .completed, .failed])
         let commands: [HomeScopeQuery] = [.start(status: status, revision: 7), .more(turn: 0, revision: 8),
@@ -113,16 +104,14 @@ struct HomeAgentScopeQueryTests {
             let thread = try #require(current.conversations.first)
             #expect(thread.turns.count == index + 1 && thread.turns.last?.scopeQuery == query)
             await #expect(throws: CancellationError.self) { try await peer.submit(query) }
-            if index == 0 {
-                reading.select(thread)
-                reading.draft = "A private follow-up"
-            }
+            if index == 0 { reading.select(thread) }
+            #expect(reading.conversation(in: current) == thread)
+            #expect(reading.research.question == privateQuestion)
         }
         #expect(peer.home.snapshot?.nextTaskPage(peer.thread) == nil)
         #expect(peer.requests.count == 3 && peer.reads == 1)
-        #expect(reading.draft == "A private follow-up")
         reading.overview()
-        #expect(reading.draft == ordinary.question)
+        #expect(reading.target == .init() && reading.research.question == privateQuestion)
     }
 
     @Test(arguments: ["old", "future", "disabled", "expired", "archived", "bound", "missing", "changed",
@@ -154,12 +143,6 @@ struct HomeAgentScopeQueryTests {
         if ["old", "future", "disabled"].contains(reason) {
             #expect(current.taskListChoices.isEmpty)
             await #expect(throws: CancellationError.self) { try await peer.submit(.start(status: .queued, revision: 8)) }
-            if current.settings.enabled {
-                let reading = HomeAgentReading()
-                reading.draft = "Next page"
-                let typed = try #require(reading.question(in: current))
-                #expect(typed.question == "Next page" && typed.scopeQuery == nil)
-            }
         }
         #expect(peer.requests.isEmpty)
     }
@@ -179,6 +162,12 @@ struct HomeAgentScopeQueryTests {
         forged.conversationID = peer.thread
         forged.scopeQuery = current
         forged.question = "A different question"
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(forged) }
+        forged.question = nil
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(forged) }
+        forged.scopeEdit = .init(revision: 7, turn: 0, origin: .unrestricted, target: .unrestricted)
+        await #expect(throws: CancellationError.self) { try await peer.home.perform(forged) }
+        forged.scopeQuery = nil
         await #expect(throws: CancellationError.self) { try await peer.home.perform(forged) }
         #expect(peer.requests.isEmpty)
         try await peer.submit(current)
@@ -233,31 +222,18 @@ struct HomeAgentScopeQueryTests {
         #expect(peer.home.snapshot == peer.state)
     }
 
-    @Test(arguments: [false, true])
-    func aListWithTheSameCaptionCannotAcknowledgeAnOrdinaryDraft(_ structured: Bool) async throws {
+    @Test func aListWithTheSameCaptionCannotAcknowledgeOrForwardUnsentText() async throws {
         let peer = TaskListPeer()
-        peer.app.inputPolicyVersion = AppState.currentInputPolicy
         defer { peer.home.disconnect() }
         peer.append(.start(status: .completed, revision: 7))
         try await peer.connect()
         let reading = HomeAgentReading()
         reading.select(try #require(peer.state.conversations.first))
-        reading.draft = "List"
-        let ordinary = try #require(reading.question(in: peer.state))
-        peer.hold = true
-        let pending = Task { try await peer.home.perform(ordinary) }
-        try await peer.wait { peer.reply != nil }
-        let late = peer.state
-        peer.append(structured ? .more(turn: 0, revision: 8) : nil)
-        peer.home.observe(peer.state.revision)
-        try await peer.wait { peer.home.snapshot == peer.state }
-        peer.reply?.resume(returning: late)
-        if structured {
-            await #expect(throws: CancellationError.self) { try await pending.value }
-        } else {
-            let verified = try await pending.value
-            #expect(verified == peer.state)
-        }
-        #expect(peer.requests.count == 1 && peer.requests.first?.question == "List")
+        reading.research.question = "List"
+        try await peer.submit(.more(turn: 0, revision: 8))
+        let result = try #require(reading.conversation(in: peer.state))
+        #expect(result.turns.count == 2 && result.turns.last?.question == "List")
+        #expect(reading.research.question == "List")
+        #expect(peer.requests.count == 1 && peer.requests.first?.question == nil)
     }
 }

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct HomeAgentRow: View {
     enum Event {
-        case source, queuedMessage, reply, expand
+        case source, queuedMessage, expand
         case change(HomeAgentAction.Action, Date? = nil)
     }
 
@@ -14,7 +14,6 @@ struct HomeAgentRow: View {
     let showQueueLink: Bool
     let impact: String
     let primary: Bool
-    let replying: Bool
     let expanded: Bool
     let event: (Event) -> Void
     @Environment(\.desktopPalette) private var palette
@@ -161,12 +160,6 @@ struct HomeAgentRow: View {
                 primaryAction.buttonStyle(.desktopFlatProminent)
             } else {
                 primaryAction.desktopLink()
-            }
-            if !replying {
-                Button(L10n.text("Ask about this")) { event(.reply) }
-                    .desktopLink()
-                    .accessibilityValue(source)
-                    .accessibilityIdentifier("home-agent-reply")
             }
             let choices = Self.snoozeDates(for: item, now: .now)
             if !choices.isEmpty {

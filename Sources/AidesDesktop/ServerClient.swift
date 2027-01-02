@@ -217,7 +217,14 @@ struct ServerClient: Sendable {
     }
 
     @MainActor func homeAction(_ action: HomeAgentAction) async throws -> HomeAgentSnapshot {
-        guard action.action == .ask else { return try await post(["home", "action"], body: action) }
+        // Only the two typed, host-offered queries still use this envelope.
+        // Free-form messages belong to the selected chat and its model route.
+        guard action.question == nil else { throw CancellationError() }
+        guard action.action == .ask else {
+            guard action.scopeQuery == nil, action.scopeEdit == nil else { throw CancellationError() }
+            return try await post(["home", "action"], body: action)
+        }
+        guard (action.scopeQuery != nil) != (action.scopeEdit != nil) else { throw CancellationError() }
         #if DEBUG
         let session = Self.testSession ?? Self.homeQuestionSession
         #else

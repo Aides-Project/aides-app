@@ -155,7 +155,9 @@ enum ChatSettingEdit: Equatable {
 
     func active(in state: AppState) -> Bool {
         guard case let .archive(chat, area, project) = self else { return true }
-        return state.chats.contains { $0.id == chat && $0.areaID == area && $0.projectID == project && $0.archivedAt == nil }
+        return state.chats.contains {
+            $0.id == chat && !$0.isAide && $0.areaID == area && $0.projectID == project && $0.archivedAt == nil
+        }
     }
 
     func hasPendingTask(in state: AppState) -> Bool {

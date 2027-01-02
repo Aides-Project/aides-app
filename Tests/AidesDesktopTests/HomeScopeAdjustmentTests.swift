@@ -10,7 +10,7 @@ extension HomeAgentDesktopTests {
         thread.turns = [turn, turn]
         let reading = HomeAgentReading()
         reading.select(thread)
-        reading.draft = "Unsent follow-up"
+        reading.research.question = "Unsent research draft"
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 12)
         snapshot.conversations = [thread]
         let studio = HomeScopeCorrection.Device(id: UUID(), name: "Studio")
@@ -50,8 +50,8 @@ extension HomeAgentDesktopTests {
         #expect(opposite.wideningNotice(for: anyTarget) == L10n.text("Search will include tasks submitted from \(studio.name) to any device."))
         #expect(current.filters.contains("Exports") && current.filters.contains(L10n.text("Queued")))
         #expect(!current.filters.contains("·"))
-        #expect(reading.draft == "Unsent follow-up")
-        #expect(reading.question(in: snapshot)?.scopeEdit == nil)
+        #expect(reading.research.question == "Unsent research draft")
+        #expect(reading.conversation(in: snapshot) == thread)
         snapshot.conversations[0].turns.append(turn)
         #expect(reading.scopeCorrection(in: snapshot) == nil)
         snapshot.conversations = [thread]
@@ -62,6 +62,6 @@ extension HomeAgentDesktopTests {
         reading.overview()
         #expect(reading.scopeEdit == nil)
         reading.select(thread)
-        #expect(reading.draft == "Unsent follow-up")
+        #expect(reading.research.question == "Unsent research draft")
     }
 }

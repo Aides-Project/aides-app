@@ -19,7 +19,10 @@ extension FollowUpInteractionTests {
         try #require(workspace.isPreview && workspace.currentWorkspaceID == peer.cursor.workspaceID)
         if crossing == .name { peer.state.tasks = []; peer.publish() }
         let chat = peer.chat
-        let reading = HomeAgentReading()
+        let aide = Chat.aide(name: "Atlas", modelID: peer.model.id, greeting: "Hi, I’m Atlas, your personal agent!")
+        peer.state.supportsAide = true
+        peer.state.chats.append(aide)
+        peer.publish()
         workspace.home.preview(.init(workspaceID: peer.cursor.workspaceID, revision: 1))
         let suite = "AidesDesktopTests.crossing." + UUID().uuidString
         let prefs = try #require(UserDefaults(suiteName: suite))
@@ -63,7 +66,7 @@ extension FollowUpInteractionTests {
         try await wait { prefs.string(forKey: ChatFollowUpMode.preferenceKey) == mode.rawValue }
 
         let page = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
-                                 page: .chat(chat.id), settings: nil, search: false, home: reading)
+                                 page: .chat(chat.id), settings: nil, search: false)
         let host = NSHostingView(rootView: page.frame(width: 1080, height: 790).desktopWindowStyle().defaultAppStorage(prefs))
         shell.contentView = host
         func editor() -> ComposerTextView? { first(ComposerTextView.self, in: host) }
@@ -110,12 +113,14 @@ extension FollowUpInteractionTests {
         let home = try #require(editor())
         try #require(shell.makeFirstResponder(home))
         home.insertText("Home only", replacementRange: .init(location: 0, length: 0))
-        try await wait { reading.draft == "Home only" && shell.firstResponder === home }
-        try await wait { shows("home-agent-send") || labeled(L10n.text("Ask Home Agent")) }
+        try await wait { editor()?.string == "Home only" && shell.firstResponder === home &&
+            workspace.chatRoutesSeen[aide.id] != nil }
+        #expect(shows("home-aide") && workspace.turnSelections[aide.id] == nil)
+        #expect(!workspace.nameDrafts.contains(aide.id))
         try await wait { labeled(chat.title, press: true) }
-        try await wait { editor()?.string == draft && editor()?.selectedRange() == range && !shows("home-agent-send") }
+        try await wait { editor()?.string == draft && editor()?.selectedRange() == range }
         let restored = try #require(editor())
-        #expect(shell.firstResponder !== home && reading.draft == "Home only")
+        #expect(shell.firstResponder !== home)
         if crossing == .name {
             try await wait { shows("name-draft-reselect") }
             #expect(workspace.turnSelections[chat.id] == nil && workspace.nameDrafts.contains(chat.id))
@@ -126,7 +131,13 @@ extension FollowUpInteractionTests {
         try pressReturn(restored)
         try await Task.sleep(for: .milliseconds(180))
         #expect(peer.attempts.isEmpty && peer.initialPaths.isEmpty && restored.string == draft)
-        if crossing == .name { return }
+        func checkAideDraft() async throws {
+            try await wait { element(in: host) { $0.accessibilityIdentifier?() == "home-aide" && $0.accessibilityPerformPress?() == true } }
+            try await wait { editor()?.string == "Home only" }
+            #expect(!shows("chat-follow-up-send") && !labeled(badge))
+            #expect(workspace.state.aideChat?.messages.count == 1 && peer.initialPaths.isEmpty)
+        }
+        if crossing == .name { return try await checkAideDraft() }
         workspace.clearSources(in: chat.id)
         try await wait { !labeled(badge) && labeled(mode.sendLabel) && editor()?.string == draft }
         try pressReturn(try #require(editor()))
@@ -135,7 +146,8 @@ extension FollowUpInteractionTests {
         #expect(request.mode == mode && request.taskID == peer.task.id && request.chatID == chat.id)
         #expect(request.text == draft && request.originMessageID == peer.origin.id && request.attemptID == peer.task.followUpAttemptID)
         #expect(peer.state.chatFollowUps.first?.status == (mode == .queue ? .queued : .received))
-        #expect(peer.cancellations.isEmpty && peer.initialPaths.isEmpty && reading.draft == "Home only")
+        #expect(peer.cancellations.isEmpty && peer.initialPaths.isEmpty)
+        try await checkAideDraft()
         #expect(!shell.isKeyWindow && !shell.isMainWindow)
     }
 }

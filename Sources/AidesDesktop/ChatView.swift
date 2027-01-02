@@ -24,6 +24,7 @@ struct ChatView: View {
     var finishHomeEdit: (Bool) -> Void = { _ in }
     @ViewState private var localDestination: DraftDestination?
     var manageModels: (ChatModelSetup) -> Void = { _ in }
+    var aideActions: AideActions? = nil
     var documentRequest: Binding<ChatDocumentRequest?> = .constant(nil)
     var chatJump: Binding<ChatMessageJump?> = .constant(nil)
 
@@ -331,15 +332,21 @@ struct ChatView: View {
                     }
                     .accessibilityIdentifier("chat-context-document")
                 }
-                Button(L10n.text("Archive chat")) {
-                    guard target.current(in: workspace) else { return }
-                    edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
-                }.disabled(ChatSession(workspace) == nil)
+                if !chat.isAide {
+                    Button(L10n.text("Archive chat")) {
+                        guard target.current(in: workspace) else { return }
+                        edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
+                    }.disabled(ChatSession(workspace) == nil)
+                }
             }
             Button(L10n.text("Reply preferences…")) {
                 guard target.current(in: workspace) else { return }
                 edit(.preference)
             }.disabled(ChatSession(workspace) == nil)
+            if chat.isAide, let aideActions {
+                Divider()
+                aideActions
+            }
         } label: {
             Label(L10n.text("Chat options"), systemImage: "ellipsis.circle")
         }
@@ -1486,8 +1493,15 @@ private struct ChatTranscriptMessage: View {
                 .padding(.bottom, metrics.actionsGap)
                 .accessibilityIdentifier("chat-no-subtasks-dispatched")
         }
+        let greeting = chat.aideGreetingID == message.id
         ChatReadingStack(metrics: metrics) {
-            ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
+            if greeting {
+                // The chosen name is data, even if it resembles Markdown.
+                SelectionText(message.text, style: .content)
+                    .accessibilityIdentifier("aide-greeting")
+            } else {
+                ChatMessageView(workspace: workspace, chat: chat, message: message, isPreview: streaming, results: results)
+            }
         }
         .environment(\.chatSources, sources)
         .chatSelectionGroup(message.id)
@@ -1498,7 +1512,7 @@ private struct ChatTranscriptMessage: View {
                 ProjectEditAccessPrompt(workspace: workspace, chat: chat, reply: message, task: task)
                     .padding(.top, metrics.actionsGap)
             }
-            if ChatPresentationMode.enabled {
+            if !greeting, ChatPresentationMode.enabled {
                 UsedContext(workspace: workspace, message: message, sources: sources)
                     .environment(\.chatSources, sources)
             }
@@ -1506,7 +1520,7 @@ private struct ChatTranscriptMessage: View {
                 ChatCopyButton(value: ChatReplyCopy.text(for: message), label: L10n.text("Copy reply"),
                                canCopy: { target.current(in: workspace, message: message) && !hasWithdrawnSource })
                     .disabled(hasWithdrawnSource)
-                if ChatPresentationMode.enabled {
+                if !greeting, ChatPresentationMode.enabled {
                     ChatProjectEditButton(workspace: workspace, chat: chat, message: message)
                 }
             }

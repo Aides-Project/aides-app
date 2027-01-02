@@ -5,8 +5,8 @@ import Synchronization
 import Testing
 @testable import AidesDesktop
 
-/// Intercept only this suite's ephemeral session, including the long Home
-/// question request. Record what URLSession actually sends, without headers.
+/// Intercept only this suite's ephemeral session, including structured
+/// task queries. Record what URLSession actually sends, without headers.
 private final class HomeEnvelopeTransport: URLProtocol, @unchecked Sendable {
     struct Exchange: Sendable {
         let status: Int
@@ -93,7 +93,7 @@ struct HomeExplicitEnvelopeTests {
                 lease.requests = ConnectionRequests(revoked: {})
                 desktop.previewPeer(lease, cursor: .init(workspaceID: workspace, generation: UUID(), position: 0))
             }
-            try await run(.server(client, inputCurrent: { true }))
+            try await run(.server(client))
         }
     }
 
@@ -124,23 +124,19 @@ struct HomeExplicitEnvelopeTests {
             let actual = try JSONSerialization.data(withJSONObject: root, options: .sortedKeys)
             #expect(actual == expectedBytes)
             // A host expecting the old unwrapped schema must not decode
-            // a fresh question as an old request with silently dropped fields.
+            // a fresh command as an old request with silently dropped fields.
             let legacy = try? AppJSON.decoder().decode(Input.self, from: post.body)
             #expect((legacy == nil) == wrapped)
         }
     }
 
-    @Test func asksIncludeStructuredCommandsButExistingActionsAndClaimsStayBare() async throws {
+    @Test func structuredCommandsAreWrappedButExistingActionsAndClaimsStayBare() async throws {
         try await withServer { api in
             let snapshot = HomeAgentSnapshot(workspaceID: workspace, revision: 12)
             var ask = HomeAgentAction(workspaceID: workspace, action: .ask)
             ask.conversationID = UUID()
             ask.language = "zh"
-            ask.question = "仅本机。\nDo not delegate. Cafe\u{301}.\n诊断构建失败。"
             #expect(ask.inputPolicyVersion == AppState.currentInputPolicy)
-            try await check("action", ask, reply: snapshot, send: api.action)
-
-            ask.question = nil
             ask.scopeQuery = .start(status: .queued, revision: 10)
             try await check("action", ask, reply: snapshot, send: api.action)
             ask.scopeQuery = .more(turn: 0, revision: 11)
@@ -159,6 +155,48 @@ struct HomeExplicitEnvelopeTests {
                     try await check("action", input, reply: snapshot, wrapped: false, send: api.action)
                 }
             }
+        }
+    }
+
+    @Test func retiredQuestionsAndAmbiguousCommandsCannotReachTransport() async throws {
+        try await withServer { api in
+            HomeEnvelopeTransport.exchange.withLock { $0 = .init(status: 500, response: Data()) }
+            let text = "仅本机。\nDo not delegate. Cafe\u{301}.\n诊断构建失败。"
+            var input = HomeAgentAction(workspaceID: workspace, action: .ask)
+            input.conversationID = UUID()
+            input.language = "zh"
+            await #expect(throws: CancellationError.self) { try await api.action(input) }
+            input.question = text
+            await #expect(throws: CancellationError.self) { try await api.action(input) }
+            input.scopeQuery = .start(status: .queued, revision: 10)
+            await #expect(throws: CancellationError.self) { try await api.action(input) }
+            input.scopeEdit = .init(revision: 10, turn: 0, origin: .device(device), target: .unrestricted)
+            input.question = nil
+            await #expect(throws: CancellationError.self) { try await api.action(input) }
+            input.scopeQuery = nil
+            input.question = text
+            await #expect(throws: CancellationError.self) { try await api.action(input) }
+            var other = HomeAgentAction(workspaceID: workspace, action: .read)
+            other.question = text
+            await #expect(throws: CancellationError.self) { try await api.action(other) }
+            other.question = nil
+            other.scopeQuery = .start(status: .queued, revision: 10)
+            await #expect(throws: CancellationError.self) { try await api.action(other) }
+            other.scopeQuery = nil
+            other.scopeEdit = input.scopeEdit
+            await #expect(throws: CancellationError.self) { try await api.action(other) }
+            await #expect(throws: CancellationError.self) { try await api.claim(input) }
+            var claim = HomeAgentAction(workspaceID: workspace, action: .claim)
+            claim.question = text
+            await #expect(throws: CancellationError.self) { try await api.claim(claim) }
+            claim.question = nil
+            claim.scopeEdit = input.scopeEdit
+            await #expect(throws: CancellationError.self) { try await api.claim(claim) }
+            claim.scopeEdit = nil
+            claim.scopeQuery = .start(status: .queued, revision: 10)
+            await #expect(throws: CancellationError.self) { try await api.claim(claim) }
+            let posts = HomeEnvelopeTransport.exchange.withLock { $0.posts }
+            #expect(posts.isEmpty)
         }
     }
 

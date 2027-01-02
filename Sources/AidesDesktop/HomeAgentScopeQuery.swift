@@ -38,21 +38,16 @@ extension HomeAgentSnapshot {
 struct HomeAgentTaskListMenu: View {
     let choices: [DesktopOption<WorkStatus>]
     let start: (WorkStatus) -> Void
-    @Environment(\.desktopPalette) private var palette
 
     var body: some View {
         SettingsActions {
-            DesktopActionMenu(L10n.text("View tasks by status")) {
+            DesktopActionMenu(L10n.text("Choose a status")) {
                 ForEach(choices, id: \.value) { choice in
                     Button(choice.title) { start(choice.value) }
                         .accessibilityIdentifier("home-agent-tasks-\(choice.value.rawValue)")
                 }
             }
             .accessibilityIdentifier("home-agent-tasks")
-            Text(L10n.text("Opens a new conversation and keeps your draft."))
-                .desktopUIFont(.callout)
-                .foregroundStyle(palette.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

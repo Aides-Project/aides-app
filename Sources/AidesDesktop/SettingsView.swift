@@ -327,8 +327,7 @@ struct SettingsOverlay: View {
         case .homeAgent:
             HomeAgentSettingsView(
                 workspace: workspace,
-                manageMemory: isAvailable(.memory) ? { leave(.pane(.memory)) } : nil,
-                manageModels: { leave(.pane(.models)) }
+                manageMemory: isAvailable(.memory) ? { leave(.pane(.memory)) } : nil
             )
         case .usage:
             UsageSettingsView(
@@ -444,8 +443,8 @@ enum SettingsPane: String, CaseIterable {
             return ["Download model", "Connect provider", "API Key", "Default local chat model", "Global reply preference"]
                 .contains(where: matchesKey)
         case .homeAgent:
-            return ["Home notifications", "Proactive suggestions", "Home model", "Home sources",
-                    "Show items in Home", "Clear Home data…"].contains(where: matchesKey)
+            return ["Home notifications", "Home sources", "Item categories", "Pause reminders",
+                    "Pause for one hour", "Resume now", "Clear Home data…"].contains(where: matchesKey)
         case .usage:
             return ["Requests", "Input tokens", "Output tokens", "Current connections and billing methods"]
                 .contains(where: matchesKey)
@@ -494,7 +493,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: "General"
         case .appearance: "Appearance"
         case .models: "Models"
-        case .homeAgent: "Home Agent"
+        case .homeAgent: "Home services"
         case .usage: "Usage & Billing"
         case .memory: "Memory & Instructions"
         case .permissions: "Permissions"

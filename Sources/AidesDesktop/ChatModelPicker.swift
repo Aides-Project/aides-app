@@ -180,8 +180,16 @@ struct ChatModelPicker: View {
     @Environment(\.desktopPalette) private var palette
     let workspace: Workspace
     let session: ChatSession
-    let chat: Chat
-    let composition: ChatView.Composition?
+    @Environment(\.desktopTypography) private var typography
+    private enum Target {
+        case chat(Chat, ChatView.Composition?)
+        case draft(Binding<ChatModelRoute?>)
+    }
+    private let target: Target
+    private var embedded: Bool {
+        if case .draft = target { return true }
+        return false
+    }
     let setup: (ChatModelSetup) -> Void
     @Environment(\.dismiss) private var dismiss
     // SwiftUI may lay out the drawer or rerender focus outside the presenting
@@ -206,17 +214,30 @@ struct ChatModelPicker: View {
 
     init(workspace: Workspace, session: ChatSession, chat: Chat, composition: ChatView.Composition?,
          setup: @escaping (ChatModelSetup) -> Void) {
+        self.init(workspace: workspace, session: session, target: .chat(chat, composition),
+                  initial: chat.modelID, setup: setup)
+    }
+
+    /// In a setup page the checkmark is only a draft. It must pin the same
+    /// connection and billing route as the row the user actually reviewed.
+    init(workspace: Workspace, session: ChatSession, selection: Binding<ChatModelRoute?>,
+         setup: @escaping (ChatModelSetup) -> Void) {
+        self.init(workspace: workspace, session: session, target: .draft(selection),
+                  initial: selection.wrappedValue?.modelID, setup: setup)
+    }
+
+    private init(workspace: Workspace, session: ChatSession, target: Target, initial: UUID?,
+                 setup: @escaping (ChatModelSetup) -> Void) {
         self.workspace = workspace
         self.session = session
-        self.chat = chat
-        self.composition = composition
+        self.target = target
         self.setup = setup
         let catalog = ChatModelCatalog(workspace.state)
         _catalog = ViewState(initialValue: catalog)
-        let group = catalog.initial(for: chat.modelID)
+        let group = catalog.initial(for: initial)
         _series = ViewState(initialValue: group)
-        _current = ViewState(initialValue: chat.modelID)
-        _highlighted = ViewState(initialValue: catalog.rows.first { $0.id == chat.modelID }?.id ??
+        _current = ViewState(initialValue: initial)
+        _highlighted = ViewState(initialValue: catalog.rows.first { $0.id == initial }?.id ??
             catalog.rows.first { $0.series == group }?.id)
     }
 
@@ -224,44 +245,109 @@ struct ChatModelPicker: View {
     private var results: [ChatModelCatalog.Row] { catalog.matching(search, in: series, language: language) }
     private var host: String { ModelHost.label(workspace, language: language) }
     private var activeID: UUID? {
-        if composition != nil { return chat.modelID }
-        return workspace.state.chats.first { $0.id == chat.id }?.modelID
+        switch target {
+        case .chat(let chat, let composition):
+            if composition != nil { return chat.modelID }
+            return workspace.state.chats.first { $0.id == chat.id }?.modelID
+        case .draft(let selection):
+            return selection.wrappedValue?.modelID
+        }
+    }
+
+    private func toolbar(_ layout: ManagementLayout) -> some View {
+        header(layout)
+            .onChange(of: layout.compact, initial: true) { _, value in
+                compact = value
+                if value && focus == .series { focus = .openSeries }
+                if !value && focus == .openSeries { focus = .series }
+                if !value { drawer = false }
+            }
+    }
+
+    /// Same controls as the modal picker, without sheet sizing, backdrop,
+    /// rounded mask, dismissal or a window-wide Tab loop. Narrow pages switch
+    /// the list in place, keeping the page title and step controls mounted.
+    private var inlinePicker: some View {
+        GeometryReader { geometry in
+            let layout = ManagementLayout(size: geometry.size, font: typography.uiSize)
+            HStack(spacing: 0) {
+                if !layout.compact {
+                    seriesList.frame(width: layout.sidebar)
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    toolbar(layout)
+                    Divider()
+                    if layout.compact && drawer {
+                        seriesList
+                    } else {
+                        choices
+                    }
+                }
+            }
+        }
+        .onExitCommand {
+            guard !Self.composing else { return }
+            if drawer { drawer = false } else { escape() }
+        }
     }
 
     var body: some View {
-        ManagementShell(drawer: $drawer, onEscape: escape) { _ in
-            seriesList
-        } toolbar: { layout in
-            header(layout)
-                .onChange(of: layout.compact, initial: true) { _, value in
-                    compact = value
-                    if value && focus == .series { focus = .openSeries }
-                    if !value && focus == .openSeries { focus = .series }
+        Group {
+            if embedded {
+                inlinePicker
+            } else {
+                ManagementShell(drawer: $drawer, onEscape: escape) { _ in
+                    seriesList
+                } toolbar: { layout in
+                    toolbar(layout)
+                    Divider()
+                } content: { layout in
+                    choices
+                    Divider()
+                    footer.padding(.horizontal, layout.inset).padding(.vertical, 10)
                 }
-            Divider()
-        } content: { layout in
-            choices
-            Divider()
-            footer.padding(.horizontal, layout.inset).padding(.vertical, 10)
+                .managementSheetSize()
+                .interactiveDismissDisabled(busy)
+                .modalBackdropDismiss(disabled: busy || drawer)
+            }
         }
         .desktopUIFont(.body)
-        .managementSheetSize()
         .disabled(busy)
-        .interactiveDismissDisabled(busy)
-        .modalBackdropDismiss(disabled: busy || drawer)
         .onAppear { focus = .search }
         .onChange(of: drawer) { _, shown in
             if !shown && compact && (focus == nil || focus == .series) { focus = .openSeries }
         }
-        .onChange(of: ChatSession(workspace)) { _, latest in if latest != session { dismiss() } }
+        .onChange(of: ChatSession(workspace)) { _, latest in if !embedded && latest != session { dismiss() } }
         .onChange(of: activeID) { _, live in
-            if !busy && current != live { refresh() }
+            guard !busy, current != live else { return }
+            if embedded {
+                // The parent owns authorization changes and its message
+                // persists even when the picker is offscreen on the name step.
+                current = live
+                highlighted = preferredRow
+                error = nil
+            } else { refresh() }
         }
-        .onChange(of: ChatModelCatalog(workspace.state)) { _, updated in
+        .onChange(of: ChatModelCatalog(workspace.state)) { previous, updated in
             catalog = updated
-            if !busy { refresh() }
+            if embedded {
+                // Local is always offered, even when only a cloud account was
+                // just connected. Show the first available series, not a blank
+                // local category. This does not select a model.
+                if previous.rows.isEmpty || !catalog.series.contains(series) {
+                    series = catalog.initial(for: current)
+                }
+                if !results.contains(where: { $0.id == highlighted }) { highlighted = preferredRow }
+            } else if !busy { refresh() }
+        }
+        .onChange(of: language) {
+            if searchActive && !results.contains(where: { $0.id == highlighted }) {
+                highlighted = results.first?.id
+            }
         }
         .onChange(of: search) { old, new in
+            if embedded && drawer { drawer = false }
             if old.trimmed.isEmpty && !new.trimmed.isEmpty { savedPosition = firstVisible ?? highlighted }
             highlighted = searchActive ? results.first?.id : preferredRow
         }
@@ -272,21 +358,25 @@ struct ChatModelPicker: View {
     private func escape() {
         guard !busy, !Self.composing else { return }
         if !search.isEmpty { search = ""; focus = .search }
-        else { dismiss() }
+        else if !embedded { dismiss() }
     }
 
     private func openSetup(_ destination: ChatModelSetup) {
-        guard !busy, !drawer, !Self.composing, ChatSession(workspace) == session else { return }
+        guard !busy, (!drawer || embedded), !Self.composing, ChatSession(workspace) == session else { return }
         setup(destination)
+    }
+
+    private var manage: some View {
+        Button(text("Manage models…")) { openSetup(.manage) }
+            .desktopLink()
+            .focusable().focused($focus, equals: .manage)
+            .onKeyPress(.return) { openSetup(.manage); return .handled }
+            .accessibilityIdentifier("chat-model-manage")
     }
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button(text("Manage models…")) { openSetup(.manage) }
-                .desktopLink()
-                .focusable().focused($focus, equals: .manage)
-                .onKeyPress(.return) { openSetup(.manage); return .handled }
-                .accessibilityIdentifier("chat-model-manage")
+            manage
             Spacer(minLength: 0)
             if busy {
                 ProgressView().controlSize(.small).accessibilityLabel(text("Chat model"))
@@ -374,6 +464,7 @@ struct ChatModelPicker: View {
             }
             .onKeyPress(.rightArrow) { showResults(); return .handled }
             .onKeyPress(.return) { showResults(); return .handled }
+            if embedded { manage.padding(.horizontal, 18).padding(.vertical, 8) }
         }
     }
 
@@ -385,12 +476,12 @@ struct ChatModelPicker: View {
     private func header(_ layout: ManagementLayout) -> some View {
         HStack(spacing: 8) {
             if layout.compact {
-                Button { drawer = true } label: {
+                Button { drawer.toggle() } label: {
                     Image(systemName: "sidebar.leading").desktopUIFont(.title3, weight: .light)
                 }
                 .buttonStyle(DesktopIconButtonStyle())
                 .focusable().focused($focus, equals: .openSeries)
-                .onKeyPress(.return) { drawer = true; return .handled }
+                .onKeyPress(.return) { drawer.toggle(); return .handled }
                 .accessibilityIdentifier("chat-model-series")
                 .accessibilityLabel(text("Model series"))
                 .help(text("Model series"))
@@ -403,7 +494,7 @@ struct ChatModelPicker: View {
                 TextField(text("Search models"), text: $search)
                     .textFieldStyle(.plain).focused($focus, equals: .search)
                     .accessibilityIdentifier("chat-model-search")
-                    .background(ModelPickerKeyboard(moveFocus: moveFocus))
+                    .background { if !embedded { ModelPickerKeyboard(moveFocus: moveFocus) } }
                     .onSubmit { if !Self.composing { confirmHighlighted() } }
                     .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                         guard !Self.composing else { return .ignored }
@@ -569,6 +660,15 @@ struct ChatModelPicker: View {
     private func confirm(_ row: ChatModelCatalog.Row) {
         guard !busy, !drawer, !workspace.isWorking, ChatSession(workspace) == session else { return }
         guard row.route.available(in: workspace.state), current == activeID else { refresh(); return }
+        if case .draft(let selection) = target {
+            guard !Self.composing else { return }
+            current = row.id
+            highlighted = row.id
+            error = nil
+            selection.wrappedValue = row.route
+            return
+        }
+        guard case .chat(let chat, let composition) = target else { return }
         if let composition {
             workspace.chatRoutesSeen[chat.id] = row.route
             composition.selectModel(row.id)

@@ -379,6 +379,12 @@ final class Workspace {
     var localWorkspace: SavedWorkspace? { connection.active }
     var pendingRemoval: SavedWorkspace? { connection.pendingRemoval }
     var currentWorkspaceID: UUID? { syncCursor?.workspaceID }
+
+    /// Legacy snapshot transport has no workspace ID to bind a new setup to.
+    /// An already saved Aide is an ordinary chat on either transport.
+    var offersAide: Bool {
+        state.aideChat != nil || (state.supportsAide && currentWorkspaceID != nil)
+    }
     var protectedWorkspaces: [String] {
         (connection.saved + [connection.active,connection.pendingRemoval].compactMap { $0 }).map { $0.identity.path }
     }
@@ -791,7 +797,7 @@ final class Workspace {
         #endif
         if systemNotices { notices = .system }
         home.connect(workspaceID: workspaceID, deviceID: deviceID, revision: state.revision,
-                     api: .server(client, inputCurrent: { [weak self] in self?.acceptsCurrentInput == true }), notices: notices)
+                     api: .server(client), notices: notices)
         if systemNotices { RecordNotifications.shared.homeConnected(self) }
     }
 
@@ -1259,6 +1265,23 @@ final class Workspace {
     }
 
     private var chatRoutes: ChatRoutes { ChatRoutes(syncAvailable: syncCursor != nil) }
+
+    func createAide(_ request: AideSetup) async throws -> Chat {
+        guard let session = ChatSession(self), request.workspaceID == currentWorkspaceID,
+              state.supportsAide else { throw CancellationError() }
+        if let chat = state.aideChat { return chat }
+        guard AideSetup.validName(request.name), request.expectedRoute.available(in: state) else {
+            throw ChatModelProblem.changed
+        }
+        let response: AppState = try await authenticated().post(["aide"], body: request)
+        guard session == ChatSession(self), request.workspaceID == currentWorkspaceID else { throw CancellationError() }
+        guard let saved = response.aideChat, saved.areaID == nil, saved.projectID == nil, saved.archivedAt == nil else {
+            throw ServerError.invalidResponse
+        }
+        apply(response)
+        guard let chat = state.aideChat, chat.id == saved.id else { throw CancellationError() }
+        return chat
+    }
 
     func createChat(_ request: ChatRequest) async -> UUID? {
         let id = request.id
@@ -2077,6 +2100,7 @@ final class Workspace {
     }
 
     func archive(_ id: UUID, report: String? = nil) async -> Bool {
+        guard state.aideChat?.id != id else { return false }
         var archived = false
         await perform {
             if isPreview {

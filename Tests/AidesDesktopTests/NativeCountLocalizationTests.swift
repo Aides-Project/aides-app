@@ -60,7 +60,7 @@ struct NativeCountLocalizationTests {
         #expect(L10n.plural(key, count: 2, values: [project], language: .simplifiedChinese) == "［Swift [[1]] 50%］2 项文件变更")
         #expect(L10n.plural("homeResearch.requestsSent", count: 0, language: .english) == "0 requests sent")
         #expect(L10n.plural("homeResearch.requestsSent", count: 1, language: .english) == "1 request sent")
-        #expect(L10n.plural("home.showUpdates", count: 1, language: .english) == "Show 1 update")
+        #expect(L10n.plural("homeResearch.requestsSent", count: 2, language: .english) == "2 requests sent")
         #expect(L10n.plural("cloudProvider.availableModels", count: 2, language: .english) == "2 available models")
     }
 }

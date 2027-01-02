@@ -19,7 +19,8 @@ struct ChatRequest: Encodable {
     }
 
     func matches(_ chat: Chat) -> Bool {
-        chat.role == .task && chat.projectID == projectID && chat.areaID == areaID && chat.archivedAt == nil
+        // A concurrent Aide setup may also have returned a new, identically titled Home chat.
+        !chat.isAide && chat.role == .task && chat.projectID == projectID && chat.areaID == areaID && chat.archivedAt == nil
     }
 }
 

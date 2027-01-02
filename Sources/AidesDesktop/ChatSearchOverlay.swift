@@ -180,7 +180,14 @@ struct ChatSearchOverlay: View {
                     }
                 }
             } icon: {
-                Image(systemName: chat.icon)
+                if chat.isAide {
+                    AidesMark()
+                        .fill(.foreground)
+                        .frame(width: type.uiSize + 1, height: type.uiSize + 1)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: chat.icon)
+                }
             }
         }
     }

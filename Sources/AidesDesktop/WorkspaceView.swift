@@ -52,7 +52,8 @@ struct WorkspaceView: View {
 
     private var canCreate: Bool { ChatSession(workspace) != nil && !workspace.isWorking }
     private var allowsWorkspaceCommands: Bool {
-        canCreate && !showsComponents && !showsSettings && !showsChatSearch &&
+        canCreate && !homeReading.presented && !homeReading.research.presented &&
+        !showsComponents && !showsSettings && !showsChatSearch &&
         creationSheet == nil && areaEditor == nil && archiveRequest == nil && installs.review == nil &&
         presentedError == nil && homeApproval == nil
     }
@@ -241,7 +242,7 @@ struct WorkspaceView: View {
 
     private var homeSelectionReady: Bool {
         readyForInstall && !workspace.home.isRechecking && !showsSettings && !showsChatSearch &&
-            !errorBlocked && !homeReading.research.presented
+            !errorBlocked
     }
 
     private func resumeHomeSelection() {
@@ -251,6 +252,20 @@ struct WorkspaceView: View {
 
     private var workspaceWithHome: some View {
         layeredWorkspace
+            .sheet(isPresented: $homeReading.presented, onDismiss: resumeHomeSelection) {
+                AideRecords(workspace: workspace, reading: homeReading, open: openHomeSource, editTask: editHomeTask)
+                    .managementSheetSize()
+            }
+            .sheet(isPresented: Binding(get: { homeReading.research.presented }, set: { visible in
+                if !visible { homeReading.research.close() }
+            }), onDismiss: { homeReading.research.close() }) {
+                HomeResearchSheet(workspace: workspace, draft: homeReading.research)
+                    .presentationSizing(.fitted)
+            }
+            .onChange(of: ChatSession(workspace)) {
+                homeReading.research.close()
+                homeReading.presented = false
+            }
             .sheet(item: $homeApproval) { item in
                 HomeComponentReview(workspace: workspace, item: item)
             }
@@ -337,7 +352,8 @@ struct WorkspaceView: View {
     }
 
     private var errorBlocked: Bool {
-        presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil ||
+        homeReading.presented || homeReading.research.presented ||
+            presentedError != nil || showsComponents || creationSheet != nil || areaEditor != nil ||
             archiveRequest != nil || homeApproval != nil
     }
 
@@ -552,10 +568,20 @@ struct WorkspaceView: View {
                         }.disabled(!canCreate)
                     }
                     if menuLocation == .home && offersHome {
-                        Button(L10n.text("Inbox")) {
+                        let name = aideName
+                        Button {
                             guard lease == routeLease, menuLocation == navigation.location else { return }
                             showHome()
+                        } label: {
+                            Label {
+                                Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+                            } icon: {
+                                AidesMark().frame(width: 17, height: 17).accessibilityHidden(true)
+                            }
                         }
+                        .accessibilityIdentifier("compact-home-aide")
+                        .accessibilityLabel(Text(verbatim: name))
+                        .help(Text(verbatim: AideSetup.defaultName))
                     }
                     Button(L10n.text("New Chat")) {
                         guard lease == routeLease, canCreate, menuLocation == navigation.location else { return }
@@ -622,6 +648,9 @@ struct WorkspaceView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .onChange(of: workspace.state.revision, initial: true) {
+            reconcileNavigation()
+        }
+        .onChange(of: workspace.offersAide) {
             reconcileNavigation()
         }
         .onChange(of: workspace.isConnected) {
@@ -749,7 +778,7 @@ struct WorkspaceView: View {
     }
 
     private var offersHome: Bool {
-        navigation.offersHome(supported: workspace.home.supported, reconnecting:
+        navigation.offersHome(supported: workspace.offersAide, reconnecting:
             workspace.isConnected && workspace.connectionError != nil && !workspace.hasPendingTransition)
     }
 
@@ -759,33 +788,43 @@ struct WorkspaceView: View {
             !draftAttachments[chat.id, default: []].isEmpty || workspace.turnSelections[chat.id] != nil
     }
 
-    private var homeUnread: Int {
-        workspace.home.snapshot?.inboxUnreadCount ?? 0
+    private var aideActions: AideActions {
+        AideActions(workspace: workspace, reading: homeReading, settings: { openSettings(.homeAgent) })
     }
 
-    private var homeSidebar: HomeAgentSidebar? {
+    private var aideName: String { workspace.state.aideChat?.title ?? AideSetup.defaultName }
+
+    private var homeSidebar: AideSidebar? {
         guard navigation.location == .home, offersHome else { return nil }
-        return HomeAgentSidebar(page: navigation.page, unread: homeUnread, open: showHome,
-                                resume: hasHomeDraft ? { showComposer(at: .home) } : nil)
+        let selected = navigation.page == .homeAgent ||
+            workspace.state.aideChat.map { navigation.page == .chat($0.id) } == true
+        return AideSidebar(name: aideName, selected: selected, open: showHome,
+                           resume: hasHomeDraft ? { showComposer(at: .home) } : nil,
+                           draftSelected: navigation.page == .compose(.home))
     }
 
     private func showHome() {
         guard offersHome else { navigate(to: .home); return }
         documentRequest = nil
         homeReview.clear()
-        homeReading.overview()
-        navigation.openHome()
+        if let chat = workspace.state.aideChat {
+            navigation.navigate(to: .home)
+            selectChat(chat.id)
+        } else {
+            navigation.openHome()
+        }
     }
 
     private func editHomeTask(_ target: ChatFollowUpTarget) {
         let id = target.chatID
-        guard navigation.page == .homeAgent, homeSelectionReady, target.homeTask != nil,
+        guard homeSelectionReady, target.homeTask != nil,
               target.current(in: workspace),
               let destination = WorkspaceLocation.searchDestination(chat: id, in: workspace.state) else { return }
         guard workspace.pendingFollowUps[id] == nil, workspace.pendingSubmission(in: id) == nil,
               workspace.turnSelections[id] == nil, workspace.projectSelections[id] == nil,
               workspace.files.targets[id] == nil, !workspace.nameDrafts.contains(id),
               documentRequest?.chatID != id, homeEdits[id].map({ $0.target == target || $0.text.isEmpty }) ?? true else {
+            homeReading.presented = true
             homeReading.failure = L10n.text("Review the unsent draft or selections in the original chat first.")
             return
         }
@@ -796,7 +835,7 @@ struct WorkspaceView: View {
     }
 
     private func openHomeSource(_ item: HomeAgentItem, queued: Bool) {
-        guard navigation.page == .homeAgent, !showsSettings, !showsChatSearch, !errorBlocked,
+        guard !homeReading.presented, !showsSettings, !showsChatSearch, !errorBlocked,
               let snapshot = workspace.home.snapshot, snapshot.items.contains(item),
               snapshot.workspaceID == workspace.currentWorkspaceID, ChatSession(workspace) != nil else { return }
         let state = workspace.state
@@ -818,6 +857,7 @@ struct WorkspaceView: View {
         } else if !workspace.isPreview, !workspace.home.isRechecking, item.isComponentReview(in: state, now: .now) {
             homeApproval = item
         } else {
+            homeReading.presented = true
             homeReading.failure = L10n.text("Home has changed. Check the latest items and try again.")
         }
     }
@@ -834,8 +874,10 @@ struct WorkspaceView: View {
         navigation.reconcile(areas: workspace.state.areas, projects: workspace.state.projects, chats: workspace.state.chats)
         if navigation.location == .home, navigation.page == nil || navigation.page == .homeAgent {
             guard workspace.connectionError == nil, !workspace.hasPendingTransition else { return }
-            if workspace.home.supported {
-                navigation.openHome()
+            if let aide = workspace.state.aideChat {
+                selectChat(aide.id)
+            } else if workspace.offersAide && navigation.page == .homeAgent {
+                return
             } else if workspace.isConnectionBusy {
                 return
             } else if !hasHomeDraft, let id = scopedChats.last(where: { $0.archivedAt == nil })?.id {
@@ -851,7 +893,14 @@ struct WorkspaceView: View {
         if let project = scopedChats.first(where: { $0.id == id })?.projectID {
             navigation.collapsedProjects.remove(project)
         }
-        navigation.show(.chat(id))
+        // Both the server response and the paired state stream can finish
+        // setup. Transition at this single route change, never on a revision
+        // or an ordinary chat selection.
+        if navigation.page == .homeAgent, workspace.state.aideChat?.id == id, !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.20)) { navigation.show(.chat(id)) }
+        } else {
+            navigation.show(.chat(id))
+        }
     }
 
     private func showComposer(at destination: DraftChatLocation) {
@@ -1035,13 +1084,6 @@ struct WorkspaceView: View {
         VStack(spacing: 8) {
             NavigationRailButton(L10n.text("Home"), icon: "house.fill", highlighted: navigation.location == .home,
                                  action: showHome)
-            .overlay(alignment: .topTrailing) {
-                if homeUnread > 0 && navigation.location != .home {
-                    Circle().fill(palette.link).frame(width: 7, height: 7)
-                        .allowsHitTesting(false).accessibilityHidden(true)
-                }
-            }
-            .accessibilityValue(homeUnread > 0 ? L10n.text("\(homeUnread) unread") : "")
             .accessibilityAddTraits(navigation.location == .home ? .isSelected : [])
             .accessibilityIdentifier("workspace-home")
 
@@ -1136,10 +1178,21 @@ struct WorkspaceView: View {
         // or the equivalent chat overlay, including while a session reconnects.
         switch navigation.page {
         case .homeAgent:
-            homePage
+            AideSetupPage(workspace: workspace, manageModels: manageModels, records: aideActions) { [lease = routeLease] chat in
+                guard lease == routeLease, navigation.page == .homeAgent,
+                      workspace.state.aideChat?.id == chat.id else { return }
+                selectChat(chat.id)
+            }
+            // Finish fading the form before showing the greeting. The two
+            // titles and the two sets of controls occupy the same coordinates.
+            .transition(reduceMotion ? .identity : .asymmetric(
+                insertion: .identity, removal: .opacity.animation(.easeIn(duration: 0.09))))
         case .chat(let id):
             if workspace.isConnected, let current = scopedChats.first(where: { $0.id == id }) {
                 chatView(current)
+                    .transition(current.isAide && !reduceMotion ? .asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.11).delay(0.09)),
+                        removal: .identity) : .identity)
             } else {
                 defaultPage
             }
@@ -1152,18 +1205,12 @@ struct WorkspaceView: View {
         case .component, .dashboard, .areaSettings:
             areaPage
         case nil:
-            if navigation.location == .home, offersHome || !workspace.isConnected {
-                homePage
+            if navigation.location == .home, let chat = workspace.state.aideChat {
+                pendingPage(chat.title)
             } else {
                 defaultPage
             }
         }
-    }
-
-    private var homePage: some View {
-        HomeAgentPage(workspace: workspace, reading: homeReading,
-                      covered: showsSettings || showsChatSearch || errorBlocked,
-                      settings: { openSettings(.homeAgent) }, open: openHomeSource, editTask: editHomeTask)
     }
 
     @ViewBuilder
@@ -1280,6 +1327,17 @@ struct WorkspaceView: View {
         return SelectionContext(workspace:workspace,workspaceID:workspace.currentWorkspaceID,client:client,ask:chat.archivedAt == nil ? attach : nil,active:valid)
     }
 
+    private func manageModels(_ setup: ChatModelSetup) {
+        guard !showsSettings, ChatSession(workspace) != nil else { return }
+        openSettings(.models)
+        guard showsSettings, settingsPane == .models else { return }
+        switch setup {
+        case .manage: break
+        case .cloud: setupDeparture = .model(.add)
+        case .local: setupDeparture = .model(.catalog)
+        }
+    }
+
     private func chatView(_ chat: Chat, destination: DraftChatLocation? = nil) -> some View {
         let composition = destination.map { destination in
             ChatView.Composition(
@@ -1312,24 +1370,18 @@ struct WorkspaceView: View {
             finishHomeEdit: { sent in
                 guard let edit, homeEdits[chat.id] === edit else { return }
                 homeEdits[chat.id] = nil
-                if !sent, navigation.page == .chat(chat.id) { navigation.openHome() }
+                if !sent, navigation.page == .chat(chat.id) { showHome() }
             },
-            manageModels: { setup in
-                guard !showsSettings, ChatSession(workspace) != nil else { return }
-                openSettings(.models)
-                guard showsSettings, settingsPane == .models else { return }
-                switch setup {
-                case .manage: break
-                case .cloud: setupDeparture = .model(.add)
-                case .local: setupDeparture = .model(.catalog)
-                }
-            },
+            manageModels: manageModels,
+            aideActions: chat.isAide ? aideActions : nil,
             documentRequest: $documentRequest, chatJump: $chatJump
         )
-        .id(edit?.id ?? chat.id)
         .environment(\.homeChatPosition, edit == nil && navigation.location == .home && offersHome
                      ? homeReading.ordinaryPosition(for: chat.id) : nil)
         .environment(\.selectionContext, chatSelection(chat,destination:destination))
+        // The departing view saves geometry and editor selection on disappear.
+        // Its environment must still belong to the departing conversation.
+        .id(edit?.id ?? chat.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { ChatPaper(palette: palette).equatable() }
     }
@@ -1390,6 +1442,9 @@ extension WorkspaceView {
         if page == .areaSettings, let area = location.areaID {
             _areaEditor = ViewState(initialValue: AreaEditor(id: area, reset: canvasWorkspace.workspaceResetRevision))
         } else if let page { initialNavigation.show(page) }
+        if case .compose(let target) = page, target != .home {
+            _unsentChats = ViewState(initialValue: [.home: DraftChatLocation.home.makeChat(), target: target.makeChat()])
+        }
         _navigation = ViewState(initialValue: initialNavigation)
         _showsSettings = ViewState(initialValue: settings != nil)
         _settingsPane = ViewState(initialValue: settings ?? .models)

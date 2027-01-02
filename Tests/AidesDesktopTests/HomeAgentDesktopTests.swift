@@ -6,7 +6,7 @@ import Testing
 struct HomeAgentDesktopTests {
     #if DEBUG
     @Test(arguments: [false, true])
-    @MainActor func homeEditKeepsBothDraftsSeparateAndRequiresTheSameLiveCitation(_ cloud: Bool) throws {
+    @MainActor func homeEditKeepsResearchSeparateAndRequiresTheSameLiveCitation(_ cloud: Bool) throws {
         let peer = try FollowWindowPeer(cloud: cloud)
         defer { peer.close() }
         let workspace = peer.workspace
@@ -17,7 +17,7 @@ struct HomeAgentDesktopTests {
         let source = HomeTaskContinuation(conversationID: conversation, task: reference, viewer: peer.device,
                                           origin: peer.device, attemptID: try #require(peer.task.followUpAttemptID))
         let reading = HomeAgentReading()
-        reading.draft = "Private Home question"
+        reading.research.question = "Private research question"
         workspace.home.preview(snapshot)
         func resolve() -> ChatFollowUpTarget? {
             ChatFollowUpTarget.fromHome(reference, conversation: conversation, in: workspace)
@@ -35,11 +35,11 @@ struct HomeAgentDesktopTests {
             let session = try #require(ChatSession(workspace))
             let reviewed = try #require(ChatFollowUpReview(target: target, mode: .steer, text: edit.text, session: session))
             #expect(!target.request(UUID(), mode: .queue, text: edit.text, review: reviewed).approveCloud)
-            #expect(!target.request(UUID(), mode: .steer, text: reading.draft, review: reviewed).approveCloud)
+            #expect(!target.request(UUID(), mode: .steer, text: reading.research.question, review: reviewed).approveCloud)
             let consent = target.request(UUID(), mode: .steer, text: edit.text, review: reviewed)
             #expect(consent.approveCloud && consent.homeTask == source)
         }
-        #expect(reading.draft == "Private Home question")
+        #expect(reading.research.question == "Private research question")
         #expect(ChatFollowUpTarget.fromHome(reference, conversation: UUID(), in: workspace) == nil)
         snapshot.continuations = nil
         workspace.home.preview(snapshot)
@@ -135,14 +135,6 @@ struct HomeAgentDesktopTests {
         #expect(item.queuedSource(in: state) == nil)
     }
 
-    @Test @MainActor func localInterruptionKeepsTheQuestionAndDoesNotBlameTheNetwork() {
-        let busy = HomeAgentCopy.failure(ServerError.response(status: 429, message: "private"), asking: true)
-        let timeout = HomeAgentCopy.failure(ServerError.response(status: 504, message: "private"), asking: true)
-        #expect(busy != HomeAgentCopy.failure(ServerError.response(status: 429, message: "private")))
-        #expect(busy == L10n.text("The host model is busy. Your question is still here. Try again shortly."))
-        #expect(timeout == L10n.text("The host model took too long. Your question is still here. Try again."))
-    }
-
     #if DEBUG
     @Test @MainActor func homeNamesThePairedHostWithoutUsingAnAddressOrFormerDevice() {
         let workspace = Workspace(preview: true)
@@ -163,45 +155,7 @@ struct HomeAgentDesktopTests {
     }
     #endif
 
-    @Test func savedReviewPreferenceDoesNotImplyModelAvailabilityOrAnActiveReview() {
-        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
-        snapshot.settings.suggestions = true
-        snapshot.settings.pausedUntil = .distantFuture
-        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Model review needs a model on the host."))
-        snapshot.modelAvailable = true
-        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Model review is paused."))
-        snapshot.settings.pausedUntil = nil
-        #expect(HomeAgentCopy.reviewStatus(snapshot) == nil)
-        snapshot.settings.enabled = false
-        #expect(HomeAgentCopy.reviewStatus(snapshot) == L10n.text("Preference saved. Home Agent is off."))
-        snapshot.settings.suggestions = false
-        #expect(HomeAgentCopy.reviewStatus(snapshot) == nil)
-    }
-
-    @Test func homeSidebarCountsOnlyUnreadItemsInTheInbox() {
-        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
-        var read = HomeAgentItem(id: "read", version: "v1", kind: .waiting)
-        read.isRead = true
-        snapshot.items = [read, .init(id: "new", version: "v1", kind: .approval)]
-        snapshot.snoozed = [.init(id: "later", version: "v1", kind: .connection)]
-        #expect(snapshot.inboxUnreadCount == 1)
-        snapshot.items[1].isRead = true
-        #expect(snapshot.inboxUnreadCount == 0)
-    }
-
-    @Test func askingHomeAndStartingOrdinaryChatsUseDistinctLabels() {
-        for language in [AppLanguage.english, .simplifiedChinese] {
-            let home = L10n.lookup("New Home conversation", language: language)
-            #expect(home == (language == .english ? "New Home conversation" : "新建主页对话"))
-            #expect(home != L10n.lookup("New Chat", language: language))
-            #expect(L10n.lookup("Ask Home Agent", language: language) ==
-                (language == .english ? "Ask Home Agent" : "询问主页助手"))
-            #expect(L10n.lookup("[[1]] unread", language: language) ==
-                (language == .english ? "[[1]] unread" : "[[1]] 项未读"))
-        }
-    }
-
-    @Test func homeButtonAlwaysReturnsToOverviewWithoutMakingAChat() {
+    @Test func homeButtonOpensAideWithoutMakingAChat() {
         let homeChat = Chat(title: "Choose a draft", role: .task)
         let area = Area(name: "Design", icon: .paintbrush, sortOrder: 0)
         var navigation = WorkspaceNavigation()
@@ -228,7 +182,7 @@ struct HomeAgentDesktopTests {
         #expect(navigation.page?.chatID == homeChat.id)
     }
 
-    @Test func overviewStaysSeparateFromAreaPagesAndArchivedChats() {
+    @Test func aideStaysSeparateFromAreaPagesAndArchivedChats() {
         var navigation = WorkspaceNavigation()
         var archived = Chat(title: "Old notes", role: .task)
         archived.archivedAt = .now
@@ -286,61 +240,50 @@ struct HomeAgentDesktopTests {
         #expect(SettingsPane.homeAgent.requiresConnection)
         #expect(!SettingsPane.homeAgent.isAvailable(connected: false, preview: false, previewHost: false))
         #expect(SettingsPane.homeAgent.entry(connected: false, preview: false, previewHost: false) == .server)
-        for term in ["Home Agent", "主页助手", "主动建议", "Home notifications", "Home sources", "主页来源",
-                     "Clear Home data", "清除主页数据", "Show items in Home", "在主页显示事项"] {
+        for term in ["Home services", "主页服务", "Pause for one hour", "暂停一小时", "Home notifications", "Home sources", "主页来源",
+                     "Clear Home data", "清除主页数据", "Item categories", "事项类别"] {
             #expect(SettingsPane.allCases.filter { $0.matches(term) } == [.homeAgent])
         }
     }
 
-    @Test func homeSourceAndModelLinksUseExistingSettingsHistory() throws {
+    @Test func homeSourceLinkUsesExistingSettingsHistory() throws {
         func connected(_ pane: SettingsPane) -> Bool {
             pane.isAvailable(connected: true, preview: false, previewHost: false)
         }
         var history = SettingsHistory(entry: .homeAgent)
-        for pane in [SettingsPane.memory, .models] {
-            #expect(history.leave(.pane(pane), available: connected) == true)
-            #expect(history.pane == pane)
-            let back = try #require(history.target(.back, available: connected))
-            #expect(history.leave(back, available: connected) == true)
-            #expect(history.pane == .homeAgent)
-        }
+        #expect(history.leave(.pane(.memory), available: connected) == true)
+        #expect(history.pane == .memory)
+        let back = try #require(history.target(.back, available: connected))
+        #expect(history.leave(back, available: connected) == true)
+        #expect(history.pane == .homeAgent)
         #expect(!SettingsPane.memory.isAvailable(connected: true, preview: true, previewHost: false))
     }
 }
 
 extension HomeAgentDesktopTests {
-    @Test @MainActor func draftsAndConversationTargetsNeverFallThroughToAnotherVersion() {
-        var first = HomeAgentItem(id: "a", version: "a1", kind: .meeting)
-        first.chatID = UUID()
+    @Test @MainActor func recordsNeverFallThroughToAnotherItemVersion() {
+        let first = HomeAgentItem(id: "a", version: "a1", kind: .meeting)
         let other = HomeAgentItem(id: "b", version: "b1", kind: .approval)
         let newer = HomeAgentItem(id: "a", version: "a2", kind: .meeting)
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 2)
         snapshot.items = [first, other]
         let reading = HomeAgentReading()
-        reading.draft = "Unrelated"
+        reading.research.question = "Private research question"
         reading.reply(to: first, in: snapshot)
-        reading.draft = "Why now?"
-        reading.reply(to: other, in: snapshot)
-        #expect(reading.draft.isEmpty)
-        reading.draft = "OK"
-        reading.reply(to: first, in: snapshot)
-        #expect(reading.draft == "Why now?")
-        let request = reading.question(in: snapshot)
-        #expect(request?.itemID == first.id && request?.version == first.version)
-        #expect(request?.conversationID != nil)
+        #expect(reading.item(in: snapshot) == first)
         snapshot.items = [newer, other]
-        #expect(reading.question(in: snapshot) == nil)
-        #expect(reading.draft == "Why now?")
-        reading.overview()
-        #expect(reading.draft == "Unrelated")
-        #expect(reading.question(in: snapshot)?.itemID == nil)
-        reading.reply(to: newer, in: snapshot)
-        #expect(reading.draft.isEmpty)
+        #expect(reading.item(in: snapshot) == nil && !reading.valid(in: snapshot))
         reading.reply(to: other, in: snapshot)
-        #expect(reading.draft == "OK")
+        reading.reply(to: first, in: snapshot)
+        #expect(reading.item(in: snapshot) == other)
+        reading.overview()
+        #expect(reading.target == .init() && reading.item(in: snapshot) == nil)
+        reading.reply(to: newer, in: snapshot)
+        #expect(reading.item(in: snapshot) == newer)
+        #expect(reading.research.question == "Private research question")
     }
 
-    @Test @MainActor func repliesOnlyResumeExactLiveConversations() throws {
+    @Test @MainActor func itemDetailDoesNotOpenPrivateHistoryWithoutAnExplicitSelection() {
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
         let item = HomeAgentItem(id: "a", version: "2", kind: .waiting)
         var current = HomeAgentConversation()
@@ -352,28 +295,38 @@ extension HomeAgentDesktopTests {
         archived.itemID = item.id
         archived.itemVersion = item.version
         snapshot.items = [item]
-        snapshot.conversations = [current, archived]
+        snapshot.conversations = [archived, current]
         let reader = HomeAgentReading()
         reader.reply(to: item, in: snapshot)
-        reader.draft = "Please explain"
-        let request = try #require(reader.question(in: snapshot))
-        #expect(request.conversationID == current.id)
-        #expect(request.version == item.version)
-        snapshot.conversations[0].archived = true
-        #expect(reader.question(in: snapshot) == nil)
+        #expect(reader.conversation(in: snapshot) == nil && reader.target.conversation == nil)
+        #expect(reader.item(in: snapshot) == item)
+        reader.select(current)
+        #expect(reader.conversation(in: snapshot) == current)
+        #expect(reader.item(in: snapshot) == item)
+        snapshot.conversations[1].archived = true
+        reader.reply(to: item, in: snapshot)
+        #expect(reader.target.conversation == nil)
+        #expect(reader.item(in: snapshot) == item)
         snapshot.items = []
-        #expect(reader.question(in: snapshot) == nil)
+        #expect(reader.conversation(in: snapshot) == nil)
         #expect(reader.item(in: snapshot) == nil)
     }
 
-    @Test @MainActor func homeModelOptionsOnlyOfferRunnableLocalModels() {
-        let local = ModelProfile(name: "Local test", kind: .mlx, endpoint: "", model: "model", downloadAvailable: true)
-        let removed = ModelProfile(name: "Missing", kind: .mlx, endpoint: "", model: "missing", downloadAvailable: false)
-        let remote = ModelProfile(name: "Remote", kind: .mlx, endpoint: "", model: "remote", connectionID: UUID(), downloadAvailable: true)
-        let unavailable = UUID()
-        let choices = HomeAgentSettingsView.options(current: unavailable, models: [local, removed, remote])
-        #expect(choices.filter { !$0.disabled }.map(\.value) == [nil, local.id])
-        #expect(choices.first { $0.value == unavailable }?.disabled == true)
+    @Test @MainActor func reminderChangesPreserveTheRestOfTheHostSettings() {
+        var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
+        snapshot.settings.modelID = UUID()
+        snapshot.settings.suggestions = false
+        snapshot.settings.muted = [.approval]
+        snapshot.settings.pausedUntil = .distantFuture
+        var expected = snapshot.settings
+        expected.notifications.toggle()
+        let request = HomeAgentSettingsView.settingsChange(snapshot) { $0.notifications.toggle() }
+        #expect(request.action == .settings && request.workspaceID == snapshot.workspaceID)
+        #expect(request.settings == expected)
+        expected = snapshot.settings
+        expected.muted.insert(.meeting)
+        let category = HomeAgentSettingsView.settingsChange(snapshot) { $0.muted.insert(.meeting) }
+        #expect(category.settings == expected)
     }
 }
 
@@ -482,32 +435,30 @@ extension HomeAgentDesktopTests {
 }
 
 extension HomeAgentDesktopTests {
-    @Test @MainActor func aWithdrawnReplyCanBeRecoveredWithoutRestoringItsSourceOrMigratingIt() throws {
+    @Test @MainActor func withdrawnHistoryCannotRebindToAReplacementSource() {
         let original = HomeAgentItem(id: "link", version: "1", kind: .meeting)
         let updated = HomeAgentItem(id: "link", version: "2", kind: .meeting)
+        var thread = HomeAgentConversation()
+        thread.itemID = original.id
+        thread.itemVersion = original.version
+        thread.turns = [.init(question: "When?", answer: "Monday")]
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
         snapshot.items = [original]
+        snapshot.conversations = [thread]
         let reader = HomeAgentReading()
-        reader.reply(to: original, in: snapshot)
-        reader.draft = "My unsent question"
-        reader.overview()
+        reader.select(thread)
+        #expect(reader.conversation(in: snapshot) == thread)
         snapshot.items = [updated]
-        let target = try #require(reader.savedDrafts.first)
-        reader.restoreDraft(target)
-        #expect(reader.draft == "My unsent question")
-        #expect(reader.item(in: snapshot) == nil)
-        #expect(reader.question(in: snapshot) == nil)
+        #expect(reader.item(in: snapshot) == nil && reader.conversation(in: snapshot) == nil)
+        snapshot.conversations[0].itemVersion = updated.version
+        #expect(reader.conversation(in: snapshot) == nil)
         reader.reply(to: updated, in: snapshot)
-        #expect(reader.draft.isEmpty)
-        reader.draft = "New question"
-        reader.overview()
+        #expect(reader.item(in: snapshot) == updated && reader.conversation(in: snapshot) == nil)
+        let replacement = snapshot.conversations[0]
+        reader.select(replacement)
+        #expect(reader.conversation(in: snapshot) == replacement && reader.item(in: snapshot) == updated)
         snapshot.items = []
-        reader.restoreDraft(target)
-        #expect(reader.draft == "My unsent question")
-        #expect(reader.question(in: snapshot) == nil)
-        reader.draft = ""
-        #expect(!reader.savedDrafts.contains(target))
-        #expect(reader.savedDrafts.count == 1)
+        #expect(reader.item(in: snapshot) == nil && reader.conversation(in: snapshot) == nil)
     }
 
     @Test @MainActor func aWaitingItemCountsOnlyTheConfirmedQueuedTasks() {
@@ -532,6 +483,11 @@ extension HomeAgentDesktopTests {
         var initial = HomeAgentSnapshot(workspaceID: workspace, revision: 1)
         initial.settings.notifications = true
         initial.items = [item]
+        var history = HomeAgentConversation()
+        history.itemID = item.id
+        history.itemVersion = item.version
+        history.turns = [.init(question: "Private question", answer: "Private answer")]
+        initial.conversations = [history]
         let identifier = HomeAgentNotices.identifier(workspaceID: workspace, deviceID: device, item: item)
         var taps = HomeAgentTapQueue()
         if cold {
@@ -551,28 +507,34 @@ extension HomeAgentDesktopTests {
         await home.resumeSelection()
         let opened = try #require(home.snapshot?.items.first)
         let reader = HomeAgentReading()
-        reader.draft = "Keep my question"
+        reader.research.question = "Keep my research question"
         var navigation = WorkspaceNavigation()
         navigation.show(.compose(.home))
         let covered = navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: false)
-        #expect(!covered)
+        #expect(!covered && !reader.presented)
         let differentWorkspace = navigation.openHomeNotice(opened, home: home, workspace: UUID(), reader: reader, ready: true)
-        #expect(!differentWorkspace)
+        #expect(!differentWorkspace && !reader.presented)
         #expect(navigation.page == .compose(.home))
         await home.resumeSelection()
         let routed = navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: true)
         #expect(routed)
-        #expect(navigation.page == .homeAgent)
+        #expect(navigation.page == .compose(.home) && reader.presented)
         #expect(reader.expanded?.matches(opened) == true)
         #expect(reader.target.source?.matches(opened) == true)
+        let latest = try #require(home.snapshot)
+        #expect(reader.target.conversation == nil && reader.conversation(in: latest) == nil)
+        let previous = try #require(latest.conversations.first)
+        #expect(previous == history)
+        reader.select(previous)
+        #expect(reader.conversation(in: latest) == history)
+        reader.presented = false
         reader.overview()
-        #expect(reader.draft == "Keep my question")
-        navigation.show(.compose(.home))
+        #expect(reader.research.question == "Keep my research question")
         let replay = taps.receive(identifier, home: home, restoring: false)
         #expect(replay)
         await home.resumeSelection()
         let reopened = navigation.openHomeNotice(opened, home: home, workspace: workspace, reader: reader, ready: true)
-        #expect(!reopened)
+        #expect(!reopened && !reader.presented)
         #expect(navigation.page == .compose(.home))
     }
 }
@@ -701,7 +663,7 @@ extension HomeAgentDesktopTests {
 }
 
 extension HomeAgentDesktopTests {
-    @Test @MainActor func progressUsesOnlyTheFreshlyProjectedReferenceAndKeepsTheDraft() {
+    @Test @MainActor func progressUsesOnlyTheFreshlyProjectedReferenceAndKeepsResearchSeparate() {
         let changed = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "old")
         let stable = HomeAgentTaskReference(chatID: UUID(), taskID: UUID(), messageID: UUID(), version: "other")
         let latest = HomeAgentTaskReference(chatID: changed.chatID, taskID: changed.taskID,
@@ -714,15 +676,15 @@ extension HomeAgentDesktopTests {
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 2)
         snapshot.conversations = [thread]
         reader.select(thread)
-        reader.draft = "My question"
+        reader.research.question = "My question"
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) != nil)
         snapshot.conversations[0].turns[0].updatedTaskIDs = [changed.taskID]
         snapshot.conversations[0].turns[0].tasks = [latest, stable]
         #expect(reader.openTask(latest, conversation: thread.id, turn: 0, in: snapshot)?.task == latest)
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
         #expect(reader.openTask(stable, conversation: thread.id, turn: 0, in: snapshot) != nil)
-        #expect(reader.draft == "My question")
-        #expect(reader.question(in: snapshot)?.conversationID == thread.id)
+        #expect(reader.research.question == "My question")
+        #expect(reader.conversation(in: snapshot)?.id == thread.id)
         var followup = HomeAgentConversation.Turn(question: "What about now?", answer: "One pending.")
         followup.tasks = [latest]
         snapshot.conversations[0].turns.append(followup)
@@ -730,7 +692,7 @@ extension HomeAgentDesktopTests {
         #expect(reader.openTask(stable, conversation: thread.id, turn: 1, in: snapshot) == nil)
         #expect(reader.openTask(changed, conversation: thread.id, turn: 0, in: snapshot) == nil)
         snapshot.conversations = []
-        #expect(reader.question(in: snapshot) == nil)
-        #expect(reader.draft == "My question")
+        #expect(reader.conversation(in: snapshot) == nil)
+        #expect(reader.research.question == "My question")
     }
 }

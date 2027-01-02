@@ -12,7 +12,7 @@ struct ChatSidebar: View {
     let canEdit: Bool
     let search: () -> Void
     var area: ChatSidebarArea? = nil
-    var home: HomeAgentSidebar? = nil
+    var home: AideSidebar? = nil
     var lease: WorkspaceRouteLease? = nil
     let newChat: (UUID?) -> Void
     let archiveChat: (UUID) -> Void
@@ -53,7 +53,7 @@ struct ChatSidebar: View {
     }
 
     private var sections: some View {
-        let standalone = area == nil ? chats : chats.filter { $0.projectID == nil }
+        let standalone = chats.filter { !$0.isAide && (area == nil || $0.projectID == nil) }
         return VStack(alignment: .leading, spacing: 12) {
             if let area {
                 AreaSidebar(
@@ -126,30 +126,47 @@ struct ChatSidebarSection<Content: View>: View {
                 .disabled(add == nil)
                 .controlSize(.small)
                 .padding(.leading, 4)
+            } else if namedAdd {
+                ViewThatFits(in: .horizontal) {
+                    heading(showActionTitle: true)
+                    heading(showActionTitle: false)
+                }
             } else {
-                HStack {
-                    Text(title).desktopUIFont(.callout, weight: .medium).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 4)
-                    if namedAdd {
-                        Button { add?() } label: {
-                            Label(addTitle, systemImage: "plus").desktopUIFont(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .desktopLink()
-                        .frame(minHeight: 28)
-                        .disabled(add == nil)
-                        .accessibilityIdentifier("home-new-chat")
-                    } else {
-                        Button { add?() } label: {
-                            Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
-                        }.buttonStyle(DesktopIconButtonStyle()).disabled(add == nil)
-                            .help(addTitle).accessibilityLabel(addTitle)
-                    }
-                }.foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
+                heading(showActionTitle: false)
             }
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func heading(showActionTitle: Bool) -> some View {
+        HStack {
+            Text(title).desktopUIFont(.callout, weight: .medium)
+                .fixedSize(horizontal: showActionTitle, vertical: false)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            if showActionTitle {
+                Button { add?() } label: {
+                    Label(addTitle, systemImage: "plus").desktopUIFont(.callout).fixedSize()
+                }
+                .desktopLink()
+                .frame(minHeight: 28)
+                .disabled(add == nil)
+                .accessibilityIdentifier("home-new-chat")
+            } else if namedAdd {
+                addIcon.accessibilityIdentifier("home-new-chat")
+            } else {
+                addIcon
+            }
+        }
+        .foregroundStyle(palette.secondary.color).padding(.leading, 8).padding(.trailing, 2)
+    }
+
+    private var addIcon: some View {
+        Button { add?() } label: {
+            Image(systemName: "plus").desktopUIFont(.body, weight: .medium)
+        }.buttonStyle(DesktopIconButtonStyle()).disabled(add == nil)
+            .help(addTitle).accessibilityLabel(addTitle)
     }
 }
 

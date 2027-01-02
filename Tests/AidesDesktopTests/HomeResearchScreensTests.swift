@@ -110,11 +110,14 @@ struct HomeResearchScreensTests {
         let route = try #require(ChatModelRoute(model, in: state))
         try #require(route.credentialRevision == 1)
         let local = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
-        state.models.append(local)
+        if compact { state.models.append(local) }
         let title = english ? "Exhibition lighting" : "展览布光"
-        var chat = Chat(title: title, role: .task)
-        chat.modelID = model.id
+        let greeting = english ? "Hi, I’m \(title), your personal agent!" : "你好，我是\(title)，你的私人助理！"
+        let chat = if compact { Chat(title: title, role: .task) }
+            else { Chat.aide(name: title, modelID: model.id, greeting: greeting) }
+        state.supportsAide = true
         state.chats = [chat]
+        state.chats[0].modelID = model.id
         if cancelAfterConfirmation {
             let area = Area(name: english ? "Gallery" : "展馆", icon: .hammer, sortOrder: 0)
             state.areas = [area]
@@ -131,12 +134,16 @@ struct HomeResearchScreensTests {
             ? "Lamp A leaves June 7 for setup. Lamp B is due a day after opening. Confirm the delivery time before ordering."
             : "甲灯能留出 6 月 7 日一整天布展。乙灯预计在开幕后一天到达。建议下单前核实到货时刻。"
 
+        let record = privateHistory(english: english)
         var reviewed: HomeResearchReview?
         var confirmations = 0
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision)
-            home.settings.modelID = local.id
-            home.modelAvailable = true
+            home.conversations = [record]
+            if compact {
+                home.settings.modelID = local.id
+                home.modelAvailable = true
+            }
             home.research = []
             if let review = reviewed, let task = workspace.state.tasks.first, let input = task.inputMessageID {
                 let ref = HomeResearchReference(workspaceID: id, taskID: task.id, requestID: review.proposal.requestID)
@@ -151,6 +158,8 @@ struct HomeResearchScreensTests {
         let research = HomeResearchAPI(preview: { proposal in
             try #require(proposal.workspaceID == id && proposal.question == question)
             try #require(proposal.chatID == chat.id && proposal.modelID == model.id)
+            let wire = String(decoding: try AppJSON.encoder().encode(proposal), as: UTF8.self)
+            #expect(!wire.contains("FieldNoteD7") && !wire.contains(greeting))
             let review = HomeResearchReview(proposal: proposal, token: UUID(), chatTitle: title, route: route,
                                             contextRevision: 3, preferenceRevision: state.settings.preferenceRevision)
             reviewed = review
@@ -161,7 +170,7 @@ struct HomeResearchScreensTests {
             let input = ChatSubmission.messageID(device: device.id, chat: chat.id, request: review.proposal.requestID)
             var run = RunSummary(title: title, chatID: chat.id, modelID: model.id, inputMessageID: input)
             run.status = .running
-            workspace.state.chats[0].messages = [Message(question, role: .user, id: input)]
+            workspace.state.chats[0].messages.append(Message(question, role: .user, id: input))
             workspace.state.tasks = [run]
             workspace.state.revision += 1
             return try #require(snapshot().research?.first)
@@ -189,22 +198,27 @@ struct HomeResearchScreensTests {
         try #require(workspace.home.researchLease != nil)
 
         let reading = HomeAgentReading()
-        let privateDraft = english ? "What changed today?" : "今天有哪些变化？"
-        reading.draft = privateDraft
+        reading.select(record)
+        let draft = reading.research
         let prefix = (english ? "en" : "zh") + (compact ? "-compact-" : "-wide-")
-        let homeSize = compact ? NSSize(width: 820, height: 522) : NSSize(width: 1230, height: 800)
-        func showHome(_ step: String) async throws {
-            let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
-                                      page: .homeAgent, settings: nil, search: false, home: reading)
-            let home = mount(scene, size: homeSize, defaults: defaults)
-            defer { home.contentView = nil; home.close() }
-            try await capture(home, in: directory, name: prefix + step, control: "home-research")
+        func showActions(_ step: String, open: Bool) async throws {
+            // Exercise the pinned chat's actual command content separately
+            // from the system menu. No popover or live sheet is ordered in.
+            let commands = VStack {
+                AideActions(workspace: workspace, reading: reading,
+                            settings: { Issue.record("Unexpected settings navigation") })
+            }
+            let actions = mount(commands, size: NSSize(width: compact ? 390 : 620, height: 310), defaults: defaults)
+            defer { actions.close() }
+            try await capture(actions, in: directory, name: prefix + step, control: "home-research")
+            try #require(control("home-research", in: actions, press: open, enabled: true))
+            #expect(!reading.presented && reading.conversation(in: snapshot()) == record)
         }
-        if !cancelAfterConfirmation && !legacyInput { try await showHome("home") }
+        if !cancelAfterConfirmation && !legacyInput {
+            try await showActions("actions", open: true)
+        } else { draft.show(in: workspace) }
 
         // Mount the production sheet separately so AppKit never orders it in.
-        let draft = reading.research
-        draft.show(in: workspace)
         try #require(draft.presented && draft.question.isEmpty)
         draft.question = question
         draft.chatID = chat.id
@@ -261,14 +275,15 @@ struct HomeResearchScreensTests {
             try await save("cancelled", "open")
             #expect(!control("home-research-cancel", in: sheet))
             #expect(workspace.state.chats[1].messages.isEmpty && task.chatID == chat.id)
-            #expect(reading.draft == privateDraft && draft.report(in: workspace)?.answer == nil)
+            #expect(reading.conversation(in: snapshot()) == record && draft.report(in: workspace)?.answer == nil)
             return
         }
         try await save("running", "cancel")
         try #require(draft.report(in: workspace)?.question == question)
         try #require(control("home-research-close", in: sheet, press: true))
         try await waitFor { !draft.presented }
-        try await showHome("home-running")
+        try await showActions("actions-running", open: false)
+        #expect(!draft.presented && confirmations == 1)
 
         workspace.state.tasks[0].status = .completed
         workspace.state.tasks[0].updatedAt = .now
@@ -287,7 +302,19 @@ struct HomeResearchScreensTests {
         try #require(control("home-research-open", in: sheet, press: true))
         try await waitFor { !destination.opened.isEmpty }
         #expect(destination.opened == [original])
-        #expect(reading.draft == privateDraft && confirmations == 1 && workspace.state.metrics.requests == 0)
+        if !compact {
+            let aide = try #require(workspace.state.aideChat)
+            #expect(aide.id == chat.id && aide.messages.map(\.text) == [greeting, question, answer])
+            #expect(!snapshot().modelAvailable && snapshot().settings.modelID == nil)
+        }
+        #expect(reading.conversation(in: snapshot()) == record && confirmations == 1 && workspace.state.metrics.requests == 0)
+    }
+
+    private func privateHistory(english: Bool) -> HomeAgentConversation {
+        var record = HomeAgentConversation()
+        record.turns = [.init(question: english ? "Earlier status" : "之前的进展",
+                              answer: english ? "Private note FieldNoteD7" : "私人记录 FieldNoteD7")]
+        return record
     }
 
     /// The two messages have identical titles and opening lines. The dates
@@ -338,9 +365,11 @@ struct HomeResearchScreensTests {
         var searches = 0
         var previews = [HomeResearchReview]()
         var accepted = [HomeResearchSummary]()
+        let record = privateHistory(english: english)
         let previewProbe = PreviewProbe()
         func snapshot() -> HomeAgentSnapshot {
             var home = HomeAgentSnapshot(workspaceID: id, revision: workspace.state.revision + (visible ? 0 : 1))
+            home.conversations = [record]
             home.researchComparison = true
             if subagents { home.researchSubagentVersion = ComparisonDelivery.reviewVersion }
             if separate && previewProbe.canCheckSeparately { home.researchSeparateChecks = true }
@@ -425,8 +454,7 @@ struct HomeResearchScreensTests {
         await workspace.home.refresh()
 
         let reader = HomeAgentReading()
-        let privateDraft = english ? "Private Home draft" : "留在主页的私人草稿"
-        reader.draft = privateDraft
+        reader.select(record)
         let draft = reader.research
         draft.show(in: workspace)
         draft.question = question
@@ -788,7 +816,7 @@ struct HomeResearchScreensTests {
         try await save("withdrawn", "close")
         #expect(!control("home-research-source-0", in: sheet) && !control("home-research-answer", in: sheet))
         #expect(destination.opened.count == 2 && accepted.count == 1)
-        #expect(reader.draft == privateDraft && workspace.state.metrics.requests == 0)
+        #expect(reader.conversation(in: snapshot()) == record && workspace.state.metrics.requests == 0)
     }
 
     /// Preview workspaces cannot transmit cancellation. Use the same rows and

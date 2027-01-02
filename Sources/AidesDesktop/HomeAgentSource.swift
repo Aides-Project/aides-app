@@ -57,7 +57,7 @@ extension HomeAgentReading {
     /// still belong together when the host returns from its source check.
     func openTask(_ task: HomeAgentTaskReference, conversation id: UUID, turn index: Int,
                   in snapshot: HomeAgentSnapshot) -> HomeAgentAction? {
-        guard !history, !managing, snapshot.settings.enabled,
+        guard snapshot.settings.enabled,
               let thread = conversation(in: snapshot), thread.id == id,
               thread.turns.indices.contains(index), thread.turns[index].tasks?.contains(task) == true else { return nil }
         var request = HomeAgentAction(workspaceID: snapshot.workspaceID, action: .openTask)
@@ -105,9 +105,9 @@ extension WorkspaceNavigation {
         guard ready, !home.isRechecking, let current = home.snapshot,
               current.workspaceID == workspace, current.items.contains(item),
               (item.expiresAt ?? .distantFuture) > .now, home.consumeSelection(item) else { return false }
-        openHome()
         reader.reply(to: item, in: current)
         reader.expanded = .init(item)
+        reader.presented = true
         return true
     }
 }

@@ -59,11 +59,17 @@ private final class ResearchPeer {
         app.chats[0].messages = [Message("Private prior chat text T9.", role: .user)]
         workspace.state = app
         var local = HomeAgentConversation()
-        local.turns = [.init(question: "Local question N4", answer: "Local answer P2")]
+        local.turns = [
+            .init(question: "Local question N4", answer: "Local answer P2"),
+            .init(question: "Private Home note D7", answer: "Legacy workspace only.")
+        ]
         state.conversations = [local]
         state.research = []
         reader.select(local)
-        reader.draft = "Private Home draft D7"
+    }
+
+    var selectedRecord: String? {
+        reader.conversation(in: state)?.turns.last?.question
     }
 
     func enableComparison(first: String = "Café pier: tide 3 m", localOnly: Bool = false) {
@@ -268,7 +274,7 @@ struct HomeResearchClientTests {
         await draft.confirm(review, in: workspace)
         draft.recover(in: workspace)
         #expect(draft.review == nil && draft.question == peer.question && draft.pending == nil)
-        #expect(draft.selection(in: workspace) == selected && peer.reader.draft == "Private Home draft D7")
+        #expect(draft.selection(in: workspace) == selected && peer.selectedRecord == "Private Home note D7")
         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         await draft.confirm(review, in: workspace)
         #expect(peer.confirmations.isEmpty && peer.comparisonReceipts.isEmpty && peer.subagentReceipts.isEmpty)
@@ -427,7 +433,7 @@ struct HomeResearchClientTests {
         let data = try AppJSON.encoder().encode(review)
         let wire = String(decoding: data, as: UTF8.self)
         #expect(wire.contains(peer.question))
-        for privateText in ["Private prior chat text T9", "Local question N4", "Local answer P2", "Private Home draft D7"] {
+        for privateText in ["Private prior chat text T9", "Local question N4", "Local answer P2", "Private Home note D7"] {
             #expect(!wire.contains(privateText))
         }
         peer.pauseConfirm = true
@@ -445,7 +451,7 @@ struct HomeResearchClientTests {
         await firstSend.value
         await draft.confirm(review, in: workspace)
         #expect(peer.confirmations == [review] && peer.reads.isEmpty)
-        #expect(draft.question.isEmpty && draft.pending == nil && peer.reader.draft == "Private Home draft D7")
+        #expect(draft.question.isEmpty && draft.pending == nil && peer.selectedRecord == "Private Home note D7")
         let task = try #require(draft.selected(in: workspace))
         #expect(task.status == .running && task.original(in: workspace.state)?.message == task.inputMessageID)
         draft.close()
@@ -942,7 +948,7 @@ struct HomeResearchClientTests {
         let review = try await peer.prepare()
         #expect(review.proposal.subagents == .v2 && review.materials == Array(peer.materials.prefix(2)))
         let wire = String(decoding: try AppJSON.encoder().encode(review), as: UTF8.self)
-        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home draft", "Outer buoy"] {
+        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home note", "Outer buoy"] {
             #expect(!wire.contains(withheld))
         }
         peer.lostResponse = outcome == "lost"
@@ -1302,7 +1308,7 @@ struct HomeResearchClientTests {
         let proposal = String(decoding: try AppJSON.encoder().encode(review.proposal), as: UTF8.self)
         #expect(!proposal.contains("Port") && !proposal.contains("Café"))
         let wire = String(decoding: try AppJSON.encoder().encode(review), as: UTF8.self)
-        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home draft", "Outer buoy"] {
+        for withheld in ["Private prior chat", "Local question", "Local answer", "Private Home note", "Outer buoy"] {
             #expect(!wire.contains(withheld))
         }
         peer.status = .completed
@@ -1556,7 +1562,7 @@ private extension ResearchPeer {
         try check(workspace.state)
         if let report = draft.report(in: workspace) { try check(report) }
         #expect(draft.question.utf8.elementsEqual(supplementalQuestion.utf8))
-        #expect(reader.draft == "Private Home draft D7")
+        #expect(selectedRecord == "Private Home note D7")
         #expect(previews.isEmpty && confirmations.isEmpty && comparisonInputs.isEmpty && comparisonReceipts.isEmpty)
     }
 }
@@ -1812,7 +1818,7 @@ extension HomeResearchClientTests {
             #expect(!String(decoding: bytes, as: UTF8.self).contains("Juniper906"))
         }
         draft.navigate(.compose)
-        #expect(draft.question.utf8.elementsEqual(original.utf8) && peer.reader.draft == "Private Home draft D7")
+        #expect(draft.question.utf8.elementsEqual(original.utf8) && peer.selectedRecord == "Private Home note D7")
         #expect(draft.needsSharingChoice && !draft.canPrepare(in: workspace))
     }
 }

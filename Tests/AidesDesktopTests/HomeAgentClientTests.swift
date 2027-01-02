@@ -9,7 +9,6 @@ import UserNotifications
 @MainActor
 private final class HomePeer {
     var state = HomeAgentSnapshot(workspaceID: UUID(), revision: 1)
-    var app = AppState()
     let device = UUID()
     let applicationEvents = NotificationCenter()
     let workspaceEvents = NotificationCenter()
@@ -34,7 +33,6 @@ private final class HomePeer {
     var posts = [String]()
 
     init() {
-        app.inputPolicyVersion = AppState.currentInputPolicy
         var item = HomeAgentItem(id: "private-source", version: "private-version", kind: .meeting)
         item.eligible = true
         item.expiresAt = now.addingTimeInterval(600)
@@ -67,7 +65,7 @@ private final class HomePeer {
             self.state.items[0].notificationClaimedHere = self.grant
             self.onClaim?()
             return HomeAgentClaim(granted: self.grant)
-        }, inputCurrent: { self.app.inputPolicyVersion == AppState.currentInputPolicy })
+        })
         let notices = HomeAgentNotices(permission: { self.permission }, authorize: {
             self.prompts += 1
             self.permission = "authorized"
@@ -90,6 +88,7 @@ private final class HomePeer {
         next.items = state.items
         next.settings = state.settings
         next.conversations = state.conversations
+        next.scopeQueryVersion = state.scopeQueryVersion
         state = next
     }
 }
@@ -160,7 +159,7 @@ struct HomeAgentClientTests {
         #expect(peer.prompts == 0 && peer.claims == 0 && peer.posts.isEmpty)
     }
 
-    @Test func explicitEnablementCanPromptButViewingHomePreventsAnInterruption() async throws {
+    @Test func explicitEnablementCanPromptButViewingTheSameRecordSuppressesItsNotice() async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         let first = UUID(), second = UUID()
         peer.state.settings.notifications = false
@@ -168,15 +167,41 @@ struct HomeAgentClientTests {
         peer.attach(home)
         defer { home.disconnect() }
         try await waitFor { home.snapshot != nil }
-        home.setVisible(true, window: first)
-        home.setVisible(true, window: second)
-        home.setVisible(false, window: first)
+        let visible = HomeAgentReading.Reference(try #require(peer.state.items.first))
+        home.setVisible(visible, window: first)
+        home.setVisible(visible, window: second)
+        home.setVisible(nil, window: first)
         var action = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .settings)
         action.settings = peer.state.settings
         action.settings?.notifications = true
         try await home.perform(action)
         try await waitFor { home.notificationPermission == "authorized" }
         #expect(peer.prompts == 1 && peer.claims == 0 && peer.posts.isEmpty)
+    }
+
+    @Test(arguments: ["otherRecord", "olderVersion"])
+    func viewingADifferentRecordDoesNotSuppressDelivery(_ change: String) async throws {
+        let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
+        peer.state.settings.notifications = false
+        peer.attach(home)
+        defer { home.disconnect() }
+        try await waitFor { home.snapshot != nil }
+        let current = try #require(peer.state.items.first)
+        let other = HomeAgentItem(id: change == "otherRecord" ? "other" : current.id,
+                                  version: change == "olderVersion" ? "old" : current.version, kind: current.kind)
+        let window = UUID()
+        home.setVisible(.init(other), window: window)
+        var action = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .settings)
+        action.settings = peer.state.settings
+        action.settings?.notifications = true
+        try await home.perform(action)
+        try await waitFor { peer.actions == [.settings, .delivered] }
+        let banner = try #require(peer.posts.first)
+        #expect(peer.claims == 1 && peer.posts.count == 1 && home.canPresent(banner))
+        home.setVisible(.init(current), window: window)
+        #expect(!home.canPresent(banner))
+        home.setVisible(nil, window: window)
+        #expect(home.canPresent(banner))
     }
 
     @Test func changingWorkspacesRetiresALateResponseAndRejectsOldActions() async throws {
@@ -666,38 +691,44 @@ extension HomeAgentClientTests {
 }
 
 extension HomeAgentClientTests {
-    /// Commit the turn but withhold the HTTP result while the paired
-    /// subscription advances. A follow-up deliberately repeats an old question.
-    private func delayedQuestion(_ home: HomeAgentClient, _ peer: HomePeer, followUp: Bool = false)
+    /// Commit a structured task list and withhold the POST result while a
+    /// newer device projection arrives. Repeated labels cannot identify a page.
+    private func delayedList(_ home: HomeAgentClient, _ peer: HomePeer, followUp: Bool = false)
         async throws -> Task<HomeAgentSnapshot, Error> {
         peer.state.settings.notifications = false
-        let item = followUp ? peer.state.items.first : nil
-        let question = "What changed?"
+        peer.state.scopeQueryVersion = 1
+        let caption = "View tasks"
         var thread = HomeAgentConversation()
-        thread.itemID = item?.id
-        thread.itemVersion = item?.version
         if followUp {
-            thread.turns.append(.init(question: question, answer: "Previous answer"))
+            var prior = HomeAgentConversation.Turn(question: caption, answer: "Previous answer")
+            prior.scopeQuery = .start(status: .queued, revision: 0)
+            thread.turns = [prior]
             peer.state.conversations = [thread]
+            peer.state.nextScopeTurns = [thread.id: 0]
         }
         peer.attach(home)
         try await waitFor { home.snapshot == peer.state }
-        var ask = HomeAgentAction(workspaceID: peer.state.workspaceID, action: .ask, item: item)
-        ask.conversationID = thread.id
-        ask.question = question
-        let pending = Task { try await home.perform(ask) }
+        let id = thread.id
+        let workspaceID = peer.state.workspaceID
+        let query: HomeScopeQuery = followUp ? .more(turn: 0, revision: peer.state.revision)
+            : .start(status: .queued, revision: peer.state.revision)
+        let pending = Task { try await home.listTasks(query, conversationID: id, workspaceID: workspaceID, language: "en") }
         try await waitFor { peer.delayedAnswer != nil }
-        thread.turns.append(.init(question: question, answer: "Saved answer"))
+        var saved = HomeAgentConversation.Turn(question: caption, answer: "Saved answer")
+        saved.scopeQuery = query
+        let cited = try #require(peer.state.items.first)
+        saved.itemVersions = [cited.version]
+        thread.turns.append(saved)
         peer.state.conversations = [thread]
         peer.advance()
         return pending
     }
 
     @Test(arguments: [false, true])
-    func savedQuestionUsesTheNewerVerifiedProjectionWithoutAnotherRead(followUp: Bool) async throws {
+    func savedListUsesTheNewerVerifiedProjectionWithoutAnotherRead(followUp: Bool) async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         defer { home.disconnect() }
-        let pending = try await delayedQuestion(home, peer, followUp: followUp)
+        let pending = try await delayedList(home, peer, followUp: followUp)
         let response = peer.state
         peer.state.items[0].isRead = true
         peer.advance()
@@ -710,10 +741,10 @@ extension HomeAgentClientTests {
         #expect(peer.actions == [.ask] && peer.reads == 2)
     }
 
-    @Test func delayedQuestionSharesTheSubscriptionReaderDuringARevisionBurst() async throws {
+    @Test func delayedListSharesTheSubscriptionReaderDuringARevisionBurst() async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         defer { home.disconnect() }
-        let pending = try await delayedQuestion(home, peer)
+        let pending = try await delayedList(home, peer)
         let response = peer.state
         peer.advance()
         let inFlight = peer.state
@@ -734,21 +765,21 @@ extension HomeAgentClientTests {
         #expect(peer.actions == [.ask] && peer.reads == 3)
     }
 
-    @Test(arguments: ["delete", "revoked", "archive", "samePriorQuestion", "anotherQuestion", "wrongSource"])
-    func delayedQuestionCannotRevealOrAcknowledgeAMissingTurn(change: String) async throws {
+    @Test(arguments: ["delete", "revoked", "archive", "samePriorCaption", "differentQuery", "wrongSource"])
+    func delayedListCannotRevealOrAcknowledgeAMissingTurn(change: String) async throws {
         let home = HomeAgentClient(events: NotificationCenter()), peer = HomePeer()
         defer { home.disconnect() }
-        let pending = try await delayedQuestion(home, peer, followUp: true)
+        let pending = try await delayedList(home, peer, followUp: true)
         let response = peer.state
         switch change {
         case "delete": peer.state.conversations = []
         case "revoked": peer.state.items = []
         case "archive": peer.state.conversations[0].archived = true
-        case "samePriorQuestion": peer.state.conversations[0].turns.removeLast()
-        case "anotherQuestion": peer.state.conversations[0].turns[1] = .init(question: "Different?", answer: "Other")
+        case "samePriorCaption": peer.state.conversations[0].turns.removeLast()
+        case "differentQuery": peer.state.conversations[0].turns[1].scopeQuery = .start(status: .completed, revision: 1)
         default:
-            peer.state.conversations[0].itemID = nil
-            peer.state.conversations[0].itemVersion = nil
+            peer.state.conversations[0].itemID = peer.state.items[0].id
+            peer.state.conversations[0].itemVersion = peer.state.items[0].version
         }
         peer.advance()
         home.observe(peer.state.revision)
@@ -799,7 +830,7 @@ extension HomeAgentClientTests {
         peer.state.items = [item]
         peer.delivered = ["record.keep"]
         window.navigation.show(.compose(.home))
-        window.reader.draft = "My unsent draft"
+        window.reader.research.question = "My unsent draft"
         let token = NotificationCenter.default.addObserver(forName: HomeAgentClient.selected, object: nil,
                                                             queue: .main) { note in
             guard let target = note.object as? HomeAgentItem, target.id == key else { return }
@@ -853,7 +884,7 @@ extension HomeAgentClientTests {
         }
         #expect(b.home.snapshot == nil && b.home.pendingSelection == nil && !b.home.canPresent(banner))
         #expect(window.activations == 0 && window.opened == 0 && peer.reads == reads)
-        #expect(peer.actions == [.delivered] && window.reader.draft == "My unsent draft")
+        #expect(peer.actions == [.delivered] && window.reader.research.question == "My unsent draft")
         if change == "otherDevice" || change == "otherWorkspace" {
             let other = HomePeer()
             if change == "otherDevice" { other.state = peer.state }
@@ -879,16 +910,18 @@ extension HomeAgentClientTests {
         await b.home.resumeSelection()
         let live = change == "unchanged"
         #expect(window.opened == (live ? 1 : 0))
+        #expect(window.navigation.page == .compose(.home) && window.reader.presented == live)
         if live {
-            #expect(window.navigation.page == .homeAgent && window.reader.expanded?.matches(item) == true)
+            #expect(window.reader.expanded?.matches(item) == true)
+            #expect(window.reader.item(in: peer.state)?.version == item.version)
+            window.reader.presented = false
             window.reader.overview()
-            window.navigation.show(.compose(.home))
         }
         try await waitFor { peer.delivered == ["record.keep"] }
         #expect(delegate.receiveHomeResponse(banner, action: UNNotificationDefaultActionIdentifier))
         await b.home.resumeSelection()
-        #expect(window.navigation.page == .compose(.home) && window.reader.draft == "My unsent draft")
-        #expect(b.home.pendingSelection == nil && window.opened == (live ? 1 : 0))
+        #expect(window.navigation.page == .compose(.home) && window.reader.research.question == "My unsent draft")
+        #expect(!window.reader.presented && b.home.pendingSelection == nil && window.opened == (live ? 1 : 0))
         let expected: [HomeAgentAction.Action] = live ? [.delivered, .open] : [.delivered]
         #expect(peer.actions == expected)
         #expect(peer.posts == [banner] && peer.claims == 1 && peer.prompts == 0)

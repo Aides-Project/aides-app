@@ -13,15 +13,11 @@ struct HomeResearchButton: View {
             else if count > 0 { L10n.text("Background research (\(count))") }
             else if tasks.isEmpty { L10n.text("New background research…") }
             else { L10n.text("Background research") }
-        Button { draft.show(in: workspace) } label: {
-            ViewThatFits(in: .horizontal) {
-                Text(verbatim: title).fixedSize()
-                Label(title, systemImage: "text.magnifyingglass").labelStyle(.iconOnly)
-            }
+        let lease = workspace.home.researchLease
+        Button(title) {
+            guard let lease, workspace.home.researchLease == lease else { return }
+            draft.show(in: workspace)
         }
-        .desktopLink()
-        .help(title)
-        .accessibilityLabel(title)
         .accessibilityIdentifier("home-research")
         .disabled(workspace.home.researchLease == nil)
     }

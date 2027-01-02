@@ -153,6 +153,9 @@ extension HomeAgentDesktopTests {
         defer { peer.close() }
         let origin = PairedDevice(name: "Studio")
         peer.state.devices = [origin]
+        let aide = Chat.aide(name: "Aide", modelID: peer.model.id, greeting: "Hi, I’m Aide, your personal agent!")
+        peer.state.supportsAide = true
+        peer.state.chats.append(aide)
         peer.publish()
         let workspace = peer.workspace
         let reading = HomeAgentReading()
@@ -179,46 +182,70 @@ extension HomeAgentDesktopTests {
         await workspace.home.refresh()
         reading.select(thread)
         let privateDraft = english ? "What about tomorrow?" : "明天呢？"
-        reading.draft = privateDraft
         let original = "Existing chat draft."
         let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
                                   page: .homeAgent, settings: nil, search: false, home: reading,
-                                  chatDrafts: [peer.chat.id: original])
+                                  chatDrafts: [peer.chat.id: original, aide.id: privateDraft])
         let size = NSSize(width: compact ? 862 : 1150, height: compact ? 740 : 810)
         let host = NSHostingView(rootView: scene.frame(width: size.width, height: size.height)
             .desktopWindowStyle().defaultAppStorage(defaults))
-        let window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = continuationPanel(size: size, host: host)
         defer { window.close() }
+        func openRecord(in panel: NSPanel, reading: HomeAgentReading) async throws -> NSView {
+            reading.presented = true
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(40))
+                panel.contentView?.layoutSubtreeIfNeeded()
+                if let sheet = panel.attachedSheet, let content = sheet.contentView {
+                    sheet.alphaValue = 0
+                    sheet.ignoresMouseEvents = true
+                    content.layoutSubtreeIfNeeded()
+                    if hasControl("home-agent-edit-task", in: content) { return content }
+                }
+            }
+            Issue.record("The task record did not present its edit action")
+            throw ServerError.invalidResponse
+        }
+        func waitForEdit(_ panel: NSPanel, host: NSView) async throws {
+            for _ in 0..<60 {
+                host.layoutSubtreeIfNeeded()
+                if panel.attachedSheet == nil, hasControl("home-task-edit-cancel", in: host),
+                   composer(in: host)?.string == "" { return }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            try #require(panel.attachedSheet == nil && hasControl("home-task-edit-cancel", in: host))
+            try #require(composer(in: host)?.string == "")
+        }
         func settle() async throws {
             for _ in 0..<5 {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(55))
             }
         }
-        func save(_ step: String) throws {
+        func save(_ step: String, view: NSView) throws {
             guard recovery == nil else { return }
-            try #require(!window.isVisible)
-            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
+            try #require(window.alphaValue == 0 && view.window?.alphaValue == 0)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
             let bytes = try #require(rep.representation(using: .png, properties: [:]))
             let name = (english ? "en" : "zh") + (compact ? "-compact-" : "-wide-") + step
             try bytes.write(to: directory.appendingPathComponent(name + ".png"), options: .withoutOverwriting)
         }
         try await settle()
-        try save("home")
-        try #require(hasControl("home-agent-task-source", in: host))
-        try #require(hasControl("home-agent-edit-task", in: host, press: true))
-        try await settle()
-        try #require(actions.count == 1 && actions[0].action == .openTask && actions[0].task == ref)
+        try #require(composer(in: host)?.string == privateDraft)
+        let record = try await openRecord(in: window, reading: reading)
+        try save("record", view: record)
+        try #require(hasControl("home-agent-task-source", in: record))
+        try #require(hasControl("home-agent-edit-task", in: record, press: true))
+        try await waitForEdit(window, host: host)
+        try #require(!reading.presented && actions.count == 1 && actions[0].action == .openTask && actions[0].task == ref)
         try #require(hasControl("home-task-edit-cancel", in: host))
         let editor = try #require(composer(in: host))
         try #require(editor.string.isEmpty && peer.attempts.isEmpty && peer.initialSubmissions.isEmpty)
         let text = english ? "Use the corrected dates." : "请按更正后的日期继续。"
         editor.insertText(text, replacementRange: .init(location: 0, length: 0))
         try await settle()
-        try save("edit")
+        try save("edit", view: host)
         if recovery == nil {
             let expected = compact ? (english ? "Queue after the current task" : "排在当前任务之后")
                                    : (english ? "Steer the current task" : "追加到当前任务")
@@ -235,14 +262,14 @@ extension HomeAgentDesktopTests {
                 chatDrafts: [peer.chat.id: text])
             let second = NSHostingView(rootView: secondScene.frame(width: size.width, height: size.height)
                 .desktopWindowStyle().defaultAppStorage(defaults))
-            let other = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
-            other.isReleasedWhenClosed = false
-            other.contentView = second
+            let other = continuationPanel(size: size, host: second)
             defer { other.close() }
             try await settle()
             if duplicate {
-                try #require(hasControl("home-agent-edit-task", in: second, press: true))
-                try await settle()
+                let record = try await openRecord(in: other, reading: secondReading)
+                try #require(hasControl("home-agent-edit-task", in: record, press: true))
+                try await waitForEdit(other, host: second)
+                try #require(!secondReading.presented && actions.count == 2 && actions[1].task == ref)
                 let draft = try #require(composer(in: second))
                 draft.insertText(text, replacementRange: .init(location: 0, length: 0))
                 try await settle()
@@ -273,12 +300,13 @@ extension HomeAgentDesktopTests {
             #expect(composer(in: second)?.string == text)
             #expect(hasControl("home-task-edit-cancel", in: second) == duplicate)
             #expect(peer.attempts.count == 1 && peer.state.chatFollowUps.count == 1)
-            #expect(!other.isVisible && !window.isVisible)
+            #expect(other.alphaValue == 0 && window.alphaValue == 0)
+            #expect(other.ignoresMouseEvents && window.ignoresMouseEvents)
         } else if compact {
             peer.state.tasks[0].status = .completed
             peer.publish()
             try await settle()
-            try save("changed")
+            try save("changed", view: host)
             #expect(!hasControl("chat-send-draft", in: host) && !hasControl("chat-follow-up-send", in: host))
             #expect(editor.string == text)
             try #require(hasControl("home-task-edit-cancel", in: host, press: true))
@@ -293,7 +321,29 @@ extension HomeAgentDesktopTests {
             #expect(received.mode == (english ? .queue : .steer))
             #expect(composer(in: host)?.string == original)
         }
-        #expect(reading.draft == privateDraft && peer.initialSubmissions.isEmpty && peer.cancellations.isEmpty)
+        #expect(peer.initialSubmissions.isEmpty && peer.cancellations.isEmpty)
+        #expect(workspace.state.aideChat?.messages.map(\.text) == aide.messages.map(\.text))
+    }
+
+    private final class RecordPanel: NSPanel {
+        override func addChildWindow(_ child: NSWindow, ordered place: NSWindow.OrderingMode) {
+            child.alphaValue = 0
+            child.ignoresMouseEvents = true
+            super.addChildWindow(child, ordered: place)
+        }
+    }
+
+    /// Exercise WorkspaceView's real record sheet and its edit handoff using
+    /// only the transparent, non-activating window owned by this fixture.
+    @MainActor private func continuationPanel(size: NSSize, host: NSView) -> NSPanel {
+        let panel = RecordPanel(contentRect: .init(origin: .zero, size: size), styleMask: [.titled, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.contentView = host
+        panel.orderBack(nil)
+        return panel
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_HOME_EVIDENCE"] != nil))
@@ -340,7 +390,8 @@ extension HomeAgentDesktopTests {
     }
 
     @MainActor @Observable fileprivate final class Route {
-        var overview = false
+        var destination = WorkspacePage.homeAgent
+        var aideDraft = ""
         var draft = ""
         let reading = HomeAgentReading()
     }
@@ -349,17 +400,15 @@ extension HomeAgentDesktopTests {
         @Bindable var route: Route
         let workspace: Workspace
         let chat: Chat
+        let aide: Chat
 
         var body: some View {
-            if route.overview {
-                HomeAgentPage(workspace: workspace, reading: route.reading, covered: false,
-                              settings: {}, open: { _, _ in })
-            } else {
-                ChatView(workspace: workspace, chat: chat, draft: $route.draft,
-                         draftAttachments: .constant([]), composition: nil)
-                    .id(chat.id)
-                    .environment(\.homeChatPosition, route.reading.ordinaryPosition(for: chat.id))
-            }
+            let selected = route.destination == .homeAgent ? aide : chat
+            ChatView(workspace: workspace, chat: selected,
+                     draft: selected.isAide ? $route.aideDraft : $route.draft,
+                     draftAttachments: .constant([]), composition: nil)
+                .environment(\.homeChatPosition, route.reading.ordinaryPosition(for: selected.id))
+                .id(selected.id)
         }
     }
 
@@ -372,10 +421,15 @@ extension HomeAgentDesktopTests {
         var chat = Chat(title: "Reading position", role: .task)
         let reply = (1...40).map { "Line \($0)" }.joined(separator: "\n\n")
         chat.messages = [Message("Read", role: .user), Message(reply, role: .assistant)]
-        workspace.state.chats = [chat]
+        let model = ModelProfile(name: "Test model", kind: .mock, endpoint: "", model: "context-fixture")
+        let aide = Chat.aide(name: "Aide", modelID: model.id, greeting: "Hi, I’m Aide, your personal agent!")
+        workspace.state.models = [model]
+        workspace.state.supportsAide = true
+        workspace.state.chats = [chat, aide]
         workspace.home.preview(.init(workspaceID: UUID(), revision: 1))
         let route = Route()
-        let page = RoundTrip(route: route, workspace: workspace, chat: chat)
+        route.destination = .chat(chat.id)
+        let page = RoundTrip(route: route, workspace: workspace, chat: chat, aide: aide)
             .frame(width: 860, height: 730).desktopWindowStyle().defaultAppStorage(defaults)
         let host = NSHostingView(rootView: page)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 860, height: 730),
@@ -432,16 +486,19 @@ extension HomeAgentDesktopTests {
             try await settle { abs(scroll.contentView.bounds.minY - 240) < 2 }
             #expect(route.draft == draft && editor.selectedRange() == range)
         }
-        route.reading.draft = "Only for Home"
-        route.overview = true
-        try await settle { composer(in: host)?.string == "Only for Home" && timeline(host) == nil }
-        route.overview = false
+        route.destination = .homeAgent
+        try await settle { composer(in: host)?.string == "" && timeline(host) == nil }
+        let aideEditor = try #require(composer(in: host))
+        try #require(window.makeFirstResponder(aideEditor))
+        aideEditor.insertText("Only for Aide", replacementRange: .init(location: 0, length: 0))
+        try await settle { route.aideDraft == "Only for Aide" }
+        route.destination = .chat(chat.id)
         try await settle { composer(in: host)?.string == draft && timeline(host) != nil }
         try await Task.sleep(for: .milliseconds(200))
         let restored = try #require(timeline(host))
         #expect(abs(restored.contentView.bounds.minY - 240) < 2)
         #expect(composer(in: host)?.selectedRange() == range)
-        #expect(route.reading.draft == "Only for Home")
+        #expect(route.aideDraft == "Only for Aide")
         #expect(!window.isVisible && workspace.state.metrics.requests == 0)
     }
 
@@ -467,10 +524,9 @@ extension HomeAgentDesktopTests {
     }
 
     private enum Sample: String, CaseIterable {
-        case overview, englishDark, compact, compactEnglish, quiet, noModel, paused, off, details, later, conversation, settings
-        case settingsEnglish, compactInterrupted, compactWithdrawn, compactUpdatedTask
-        case noModelChinese, noModelEnglish
-        case offline, withdrawn, cited, dependency, queue, editing, history, historyChinese, many, interrupted
+        case details, later, conversation, settings, settingsEnglish, offline, off, paused
+        case compactInterrupted, compactWithdrawn, compactUpdatedTask
+        case withdrawn, cited, dependency, queue, history, historyChinese, approvals, interrupted
         case compactKeyboard, queuedMessage, compactQueuedMessage
         case updatedTask, compactTrimmed, trimmed
         case scopeChinese, scopeEnglish, deviceChinese, deviceEnglish
@@ -478,17 +534,36 @@ extension HomeAgentDesktopTests {
         var correction: Bool { self == .correctionChinese || self == .correctionEnglish }
         var usesReplay: Bool { [.scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish].contains(self) }
         var settingsPane: Bool { self == .settings || self == .settingsEnglish }
-        var english: Bool { compact && ![.compact, .scopeChinese, .deviceChinese, .correctionChinese, .noModelChinese].contains(self) || [.englishDark, .noModel, .off, .later, .editing, .history, .dependency, .settingsEnglish].contains(self) }
-        var dark: Bool { [.correctionEnglish, .scopeEnglish, .deviceEnglish, .englishDark, .compactEnglish, .quiet, .details, .later, .withdrawn, .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self) }
-        var compact: Bool { correction || usesReplay || [.compact, .compactEnglish, .compactInterrupted, .compactWithdrawn, .compactUpdatedTask, .compactKeyboard, .compactQueuedMessage, .compactTrimmed, .noModelChinese, .noModelEnglish].contains(self) }
+        var english: Bool {
+            compact && ![.scopeChinese, .deviceChinese, .correctionChinese].contains(self) ||
+                [.off, .later, .history, .dependency, .settingsEnglish].contains(self)
+        }
+        var dark: Bool {
+            [.correctionEnglish, .scopeEnglish, .deviceEnglish, .details, .later, .withdrawn,
+             .history, .queue, .settingsEnglish, .compactWithdrawn, .compactKeyboard].contains(self)
+        }
+        var compact: Bool {
+            correction || usesReplay || [.compactInterrupted, .compactWithdrawn, .compactUpdatedTask,
+                                         .compactKeyboard, .compactQueuedMessage, .compactTrimmed].contains(self)
+        }
         var sourceWithdrawn: Bool { self == .withdrawn || self == .compactWithdrawn }
         var theme: DesktopTheme {
             switch self {
-            case .compact, .compactEnglish, .compactKeyboard, .later: .study
-            case .englishDark, .paused, .noModel, .conversation: .blueprint
+            case .compactKeyboard, .later: .study
+            case .paused, .conversation: .blueprint
             default: .sunlitIsle
             }
         }
+    }
+
+    /// Only provide a routing identity. All Home requests are in memory.
+    @MainActor private func bind(_ workspace: Workspace, to id: UUID, device: UUID = UUID()) throws {
+        let requests = ConnectionRequests(revoked: {})
+        requests.invalidate()
+        let peer = ServerClient(endpoint: try ServerEndpoint("http://127.0.0.1:53127"),
+                                credential: .init(token: "synthetic", deviceID: device), requests: requests)
+        workspace.previewPeer(peer, cursor: .init(workspaceID: id, generation: UUID(), position: 0))
+        try #require(workspace.isPreview && workspace.currentWorkspaceID == id)
     }
 
     @MainActor private func capture(_ sample: Sample, in directory: URL, defaults: UserDefaults) async throws {
@@ -498,6 +573,7 @@ extension HomeAgentDesktopTests {
         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         let model = ModelProfile(name: "Workspace MLX", kind: .mlx, endpoint: "", model: "test", downloadAvailable: true)
         let reading = HomeAgentReading()
+        reading.presented = !sample.settingsPane
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
         if sample.settingsPane || sample.usesReplay || sample.correction {
             let studio = PairedDevice(name: "Studio")
@@ -511,15 +587,11 @@ extension HomeAgentDesktopTests {
         let area = Area(name: sample.english ? "Studio" : "工作", icon: .paintbrush, sortOrder: 0)
         let chat = Chat(title: sample.english ? "Review slides for the design presentation" : "答辩演示稿导出", role: .task, areaID: area.id)
         let home = Chat(title: sample.english ? "Plan the week" : "规划这一周", role: .task)
-        if sample != .quiet {
-            workspace.state.areas = [area]
-            workspace.state.chats = [home, chat]
-        }
-        let withoutModel = [.noModel, .noModelChinese, .noModelEnglish].contains(sample)
-        if sample.settingsPane || sample == .noModelChinese || sample == .noModelEnglish {
-            snapshot.scopeQueryVersion = 1
-        }
-        if !withoutModel && sample != .settingsEnglish && !sample.usesReplay {
+        try bind(workspace, to: snapshot.workspaceID, device: workspace.deviceID ?? UUID())
+        workspace.state.areas = [area]
+        workspace.state.chats = [home, chat]
+        if sample.settingsPane { snapshot.scopeQueryVersion = 1 }
+        if sample != .settingsEnglish && !sample.usesReplay {
             workspace.state.models = [model]
             snapshot.settings.modelID = model.id
             snapshot.modelAvailable = true
@@ -556,7 +628,7 @@ extension HomeAgentDesktopTests {
                 initial: .init(revision: snapshot.revision, turn: 1, origin: .pending, target: .unrestricted)
             )]
             reading.select(thread)
-            reading.draft = sample.english ? "And tomorrow?" : "明天呢？"
+            reading.research.question = sample.english ? "And tomorrow?" : "明天呢？"
             reading.scroll.wrappedValue.scrollTo(edge: .bottom)
         case .scopeChinese, .scopeEnglish, .deviceChinese, .deviceEnglish:
             // Keep the synthetic host's turn verbatim. Translate its one
@@ -577,33 +649,31 @@ extension HomeAgentDesktopTests {
             snapshot.conversations = [thread]
             snapshot.items = []
             reading.select(thread)
-        case .quiet: snapshot.items = []
         case .paused, .settingsEnglish:
             snapshot.items = []
             snapshot.settings.pausedUntil = Date.now.addingTimeInterval(3600)
             if sample == .settingsEnglish { snapshot.settings.muted = [.connection] }
+            else { reading.section = .management }
         case .off:
             snapshot.items = []
             snapshot.settings.enabled = false
         case .details:
             linked.isRead = true
             snapshot.items = [linked, grouped, waiting]
+            reading.reply(to: linked, in: snapshot)
             reading.expanded = .init(linked)
         case .later:
             linked.snoozedUntil = Date.now.addingTimeInterval(120)
             grouped.followUntil = Date.now.addingTimeInterval(86400)
             snapshot.items = [grouped, waiting]
             snapshot.snoozed = [linked]
-            reading.managing = true
-        case .offline:
-            reading.draft = "等主机恢复后，我想再核对一下。"
-        case .withdrawn, .compactWithdrawn:
+            reading.section = .management
+        case .offline, .withdrawn, .compactWithdrawn:
             reading.reply(to: linked, in: snapshot)
-        case .editing:
-            snapshot.items = []
         case .interrupted, .compactInterrupted:
             waiting.interrupted = true
             snapshot.items = [waiting]
+            reading.reply(to: waiting, in: snapshot)
             reading.expanded = .init(waiting)
         case .queuedMessage, .compactQueuedMessage:
             let first = Message("Prepare a weekly summary", role: .user)
@@ -622,27 +692,30 @@ extension HomeAgentDesktopTests {
             waiting.blockedCount = 1
             #expect(waiting.queuedSource(in: workspace.state) == pending.id)
             snapshot.items = [waiting]
+            reading.reply(to: waiting, in: snapshot)
             reading.expanded = .init(waiting)
         case .queue:
             waiting.blockedCount = 2
             snapshot.items = [waiting]
+            reading.reply(to: waiting, in: snapshot)
         case .dependency:
             var change = HomeAgentItem(id: "transfer", version: "paused", kind: .dependency)
             change.chatID = home.id
             change.sourceNames = ["Weekly summary"]
             snapshot.items = [change]
+            reading.reply(to: change, in: snapshot)
             reading.expanded = .init(change)
-        case .many:
+        case .approvals, .compactKeyboard:
+            reading.section = .approvals
             var approval = HomeAgentItem(id: "approval", version: "pending", kind: .approval)
             approval.areaID = area.id
             var automation = HomeAgentItem(id: "automation", version: "failed", kind: .automation)
             automation.areaID = area.id
-            snapshot.items += [approval, automation]
+            let third = HomeAgentItem(id: "third", version: "third-pending", kind: .approval)
+            snapshot.items += [approval, automation, third]
+            #expect(snapshot.items.filter(\.isPendingApproval) == [linked, approval, third])
         case .history, .historyChinese:
-            reading.reply(to: linked, in: snapshot)
-            reading.draft = sample.english ? "Is there time to update the presentation?" : "还来得及更新演示稿吗？"
-            reading.overview()
-            reading.history = true
+            reading.section = .history
             var prior = HomeAgentConversation()
             prior.turns = [.init(question: sample.english ? "What’s still waiting for me?" : "还有什么需要我处理？",
                                  answer: sample.english ? "One approval." : "还有一项审批。")]
@@ -661,7 +734,6 @@ extension HomeAgentDesktopTests {
             thread.turns = [turn]
             snapshot.conversations = [thread]
             reading.select(thread)
-            if sample != .cited { reading.draft = sample.english ? "What changed?" : "现在进度如何？" }
         case .compactTrimmed, .trimmed:
             var thread = HomeAgentConversation()
             var turn = HomeAgentConversation.Turn(question: sample.english ? "What is 14 plus 26?" : "14 加 26 是多少？",
@@ -677,17 +749,24 @@ extension HomeAgentDesktopTests {
             thread.turns = [.init(question: "为什么现在提醒我？", answer: linked.explanation)]
             snapshot.conversations = [thread]
             reading.select(thread)
-        default: break
+        case .settings: break
         }
         workspace.home.preview(snapshot)
         if sample == .queuedMessage {
             try await verifyQueuePresentation(waiting, workspace: workspace, defaults: defaults)
         }
         if sample == .offline { workspace.connectionError = "Offline" }
-        let size = sample.compact ? CGSize(width: 820, height: 522) : CGSize(width: 1230, height: 800)
-        let scene = WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
-                                  page: .homeAgent, settings: sample.settingsPane ? .homeAgent : nil,
-                                  search: false, home: reading)
+        let size = sample.settingsPane ? CGSize(width: 1230, height: 800) :
+            sample.compact ? CGSize(width: 540, height: 522) : CGSize(width: 720, height: 680)
+        let scene: AnyView
+        if sample.settingsPane {
+            scene = AnyView(WorkspaceView(canvasWorkspace: workspace, updates: DesktopUpdates(), location: .home,
+                                          page: .homeAgent, settings: .homeAgent, search: false, home: reading))
+        } else {
+            scene = AnyView(AideRecords(workspace: workspace, reading: reading, open: { _, _ in
+                Issue.record("Unexpected source navigation")
+            }))
+        }
         let root = scene.frame(width: size.width, height: size.height)
             .desktopWindowStyle().defaultAppStorage(defaults)
         let host = NSHostingView(rootView: root)
@@ -699,42 +778,23 @@ extension HomeAgentDesktopTests {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(45))
         }
-        if [.overview, .englishDark, .compact, .compactEnglish].contains(sample) {
-            let editor = try #require(composer(in: host))
-            #expect(editor.placeholder == (sample.english ? "Ask the local model…" : "向本地模型提问…"))
-        }
-        if sample == .editing || sample.sourceWithdrawn {
-            let editor = try #require(composer(in: host))
-            try #require(window.makeFirstResponder(editor))
-            let draft = sample == .editing ? "What changed while I was away?" :
-                sample.english ? "Can this wait?" : "这个事项还能等一会儿吗？"
-            editor.insertText(draft, replacementRange: .init(location: 0, length: 0))
-            let selection = NSRange(location: 2, length: 3)
-            editor.setSelectedRange(selection)
-            try await Task.sleep(for: .milliseconds(80))
-            let before = editor.convert(NSPoint.zero, to: nil)
-            snapshot.items = sample == .editing ? [linked, grouped] : []
-            workspace.home.preview(snapshot)
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-            let after = editor.convert(NSPoint.zero, to: nil)
-            #expect(abs(before.y - after.y) < 2)
-            #expect(composer(in: host) === editor)
-            #expect(window.firstResponder === editor)
-            #expect(editor.selectedRange() == selection)
-            #expect(editor.string == draft)
-            #expect(reading.draft == draft)
-            if sample.sourceWithdrawn {
-                #expect(reading.question(in: snapshot) == nil)
-                if sample == .compactWithdrawn {
-                    editor.insertText("Could", replacementRange: .init(location: 0, length: 3))
-                    #expect(reading.draft == "Could this wait?")
-                    #expect(reading.question(in: snapshot) == nil)
-                    #expect(reading.savedDrafts == [reading.target])
-                    host.layoutSubtreeIfNeeded()
-                    try await Task.sleep(for: .milliseconds(80))
-                }
+        if !sample.settingsPane {
+            try #require(hasControl("aide-records-close", in: host))
+            #expect(composer(in: host) == nil)
+            #expect(!hasControl("home-agent-send", in: host))
+            if sample == .offline || sample == .off {
+                #expect(!hasControl("home-agent-open", in: host))
             }
+        }
+        if sample.sourceWithdrawn {
+            try #require(hasControl("home-agent-open", in: host))
+            snapshot.items = []
+            workspace.home.preview(snapshot)
+            try await Task.sleep(for: .milliseconds(140))
+            host.layoutSubtreeIfNeeded()
+            #expect(reading.item(in: snapshot) == nil && !reading.valid(in: snapshot))
+            #expect(!hasControl("home-agent-open", in: host))
+            #expect(!hasControl("home-agent-item", in: host))
         }
         if sample == .compactKeyboard { try await tabToNextItem(in: host, window: window) }
         func save(_ name: String) throws {
@@ -745,30 +805,24 @@ extension HomeAgentDesktopTests {
             try data.write(to: directory.appending(path: name + ".png"), options: .atomic)
         }
         try save(sample.rawValue)
-        if withoutModel {
-            let editor = try #require(composer(in: host))
-            #expect(editor.placeholder == (sample.english ? "Choose a model to ask a question…" : "选择模型后提问…"))
-            #expect(hasControl("home-agent-tasks", in: host) == (sample != .noModel))
-            let draft = sample.english ? "Unsent note" : "尚未发送的草稿"
-            reading.draft = draft
-            reading.reply(to: linked, in: snapshot)
-            try await Task.sleep(for: .milliseconds(260))
+        if sample == .history || sample == .historyChinese {
+            let prior = try #require(snapshot.conversations.first)
+            let action = "aide-history-" + prior.id.uuidString
+            try #require(hasControl(action, in: host, press: true))
+            try await Task.sleep(for: .milliseconds(160))
             host.layoutSubtreeIfNeeded()
-            let itemEditor = try #require(composer(in: host))
-            #expect(itemEditor.placeholder == (sample.english ? "Check this item’s status…" : "核对当前事项的状态…"))
-            #expect(!hasControl("home-agent-tasks", in: host))
-            try save(sample.rawValue + "-item")
-            reading.overview()
-            #expect(reading.draft == draft)
+            try #require(reading.conversation(in: snapshot) == prior && composer(in: host) == nil)
+            try save(sample.rawValue + "Record")
+            try #require(hasControl("aide-records-back", in: host, press: true))
+            try await Task.sleep(for: .milliseconds(120))
+            host.layoutSubtreeIfNeeded()
+            #expect(reading.section == .history && reading.target == .init() && hasControl(action, in: host))
         }
         if sample.correction {
             let scope = try #require(reading.scopeCorrection(in: snapshot))
             let thread = try #require(reading.target.conversation)
-            let editor = try #require(composer(in: host))
-            try #require(window.makeFirstResponder(editor))
-            let text = reading.draft
-            let range = NSRange(location: 0, length: 2)
-            editor.setSelectedRange(range)
+            let text = reading.research.question
+            #expect(!text.isEmpty && composer(in: host) == nil)
             #expect(reading.scopeEdit == nil)
             #expect(hasControl("home-agent-adjust-scope", in: host))
             #expect(!hasControl("home-agent-scope-origin", in: host))
@@ -786,8 +840,7 @@ extension HomeAgentDesktopTests {
                 #expect(hasControl("home-agent-scope-origin", in: host))
                 #expect(hasControl("home-agent-scope-target", in: host))
                 #expect(hasControl("home-agent-requery", in: host))
-                #expect(editor === composer(in: host) && window.firstResponder === editor)
-                #expect(reading.draft == text && editor.string == text && editor.selectedRange() == range)
+                #expect(reading.research.question == text && composer(in: host) == nil)
                 try save(sample.rawValue + (adjusted ? "Adjusted" : "Expanded"))
             }
             // A renamed alias can invalidate this form without changing the
@@ -801,13 +854,13 @@ extension HomeAgentDesktopTests {
             host.layoutSubtreeIfNeeded()
             #expect(hasControl("home-agent-adjust-scope", in: host))
             #expect(!hasControl("home-agent-scope-origin", in: host))
-            #expect(reading.scopeEdit == nil && reading.draft == text)
+            #expect(reading.scopeEdit == nil && reading.research.question == text)
             snapshot.scopeCorrections = nil
             workspace.home.preview(snapshot)
             try await Task.sleep(for: .milliseconds(135))
             host.layoutSubtreeIfNeeded()
             #expect(!hasControl("home-agent-adjust-scope", in: host))
-            #expect(reading.scopeEdit == nil && reading.draft == text)
+            #expect(reading.scopeEdit == nil && reading.research.question == text)
             snapshot.scopeCorrections = [thread: scope]
             try await checkScopeKeys(snapshot, draft: text, defaults: defaults)
         }
@@ -824,8 +877,7 @@ extension HomeAgentDesktopTests {
         }
         let showsTask = sample == .scopeEnglish || sample == .scopeChinese
         if sample.settingsPane || showsTask {
-            // Restrict the scroll to the active form or answer. The sidebar,
-            // composer and background inbox must keep their positions.
+            // Restrict the scroll to the active form or answer.
             func body(in view: NSView) -> NSScrollView? {
                 if let scroll = view as? NSScrollView, scroll.contentView.bounds.width > 420,
                    (scroll.documentView?.bounds.height ?? 0) > scroll.contentView.bounds.height + 20 { return scroll }
@@ -910,24 +962,17 @@ extension HomeAgentDesktopTests {
         workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         let reading = HomeAgentReading()
         let draft = english ? "A note for tomorrow" : "明天的备忘"
-        reading.draft = draft
+        reading.presented = true
+        reading.research.question = draft
         let language = english ? "en" : "zh"
         var snapshot = HomeAgentSnapshot(workspaceID: UUID(), revision: 8)
         var requests = [HomeAgentAction]()
-        var settingsOpens = 0
+        try bind(workspace, to: snapshot.workspaceID)
         let api = HomeAgentAPI(fetch: { snapshot }, action: { action in
             requests.append(action)
             let id = try #require(action.conversationID)
             try #require(action.action == .ask && action.language == language)
-            if let text = action.question {
-                try #require(action.scopeQuery == nil && action.scopeEdit == nil)
-                var reply = HomeAgentConversation(id: id)
-                reply.itemID = action.itemID
-                reply.itemVersion = action.version
-                reply.turns = [.init(question: text, answer: english ? "Reviewed" : "已核对")]
-                snapshot.conversations.append(reply)
-                return snapshot
-            }
+            try #require(action.question == nil && action.itemID == nil && action.scopeEdit == nil)
             let next = !snapshot.conversations.isEmpty
             let expected: HomeScopeQuery = next ? .more(turn: 0, revision: 9) : .start(status: .queued, revision: 8)
             try #require(action.scopeQuery == expected)
@@ -945,14 +990,14 @@ extension HomeAgentDesktopTests {
             snapshot.conversations = [thread]
             if !next { snapshot.nextScopeTurns = [id: 0] }
             return snapshot
-        }, claim: { _ in throw CancellationError() }, inputCurrent: { [weak workspace] in
-            workspace?.acceptsCurrentInput == true
-        })
-        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: UUID(), revision: 8, api: api, notices: .disabled)
+        }, claim: { _ in throw CancellationError() })
+        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: try #require(workspace.deviceID),
+                               revision: 8, api: api, notices: .disabled)
         defer { workspace.home.disconnect() }
         await workspace.home.refresh()
-        let page = HomeAgentPage(workspace: workspace, reading: reading, covered: false,
-                                 settings: { settingsOpens += 1 }, open: { _, _ in })
+        let page = AideRecords(workspace: workspace, reading: reading, open: { _, _ in
+            Issue.record("An unbound task list must not open a reminder")
+        })
             .frame(width: 540, height: 522).desktopWindowStyle().defaultAppStorage(defaults)
         let host = NSHostingView(rootView: page)
         let panel = ScopeKeyPanel(contentRect: .init(x: 0, y: 0, width: 540, height: 522),
@@ -995,35 +1040,20 @@ extension HomeAgentDesktopTests {
             }
             return nil
         }
-        func pressReturn() async throws {
-            let field = try #require(composer(in: host))
-            try #require(panel.makeFirstResponder(field))
-            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            try await settle()
-        }
         workspace.state.inputPolicyVersion = nil
         try await settle()
         #expect(!hasControl("home-agent-tasks", in: host))
-        #expect(hasControl("home-agent-input-policy", in: host))
-        let editor = try #require(composer(in: host))
-        try #require(panel.makeFirstResponder(editor))
-        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await settle()
-        #expect(requests.isEmpty && reading.draft == draft && editor.string == draft)
+        #expect(!hasControl("home-agent-send", in: host) && composer(in: host) == nil)
+        #expect(requests.isEmpty && reading.research.question == draft)
         try save("legacy", view: host)
-        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
+        // Only the task-list capability controls access to structured
+        // queries. Neither a local model nor a text composer is required.
         snapshot.scopeQueryVersion = 1
+        snapshot.settings.pausedUntil = .now.addingTimeInterval(3600)
         await workspace.home.refresh()
         try await settle()
-        #expect(!hasControl("home-agent-input-policy", in: host))
+        try #require(!snapshot.modelAvailable && hasControl("home-agent-tasks", in: host))
         try save("start", view: host)
-        #expect(hasControl("home-agent-send", in: host, enabled: false))
-        _ = hasControl("home-agent-send", in: host, press: true)
-        try await pressReturn()
-        #expect(requests.isEmpty && reading.draft == draft && editor.string == draft)
-        try #require(hasControl("home-agent-choose-model", in: host, press: true))
-        try await settle()
-        #expect(settingsOpens == 1 && requests.isEmpty && reading.draft == draft)
         let anchor = try #require(menu(in: host))
         anchor.open(fromKeyboard: true)
         let popup = try #require(anchor.popup)
@@ -1031,23 +1061,17 @@ extension HomeAgentDesktopTests {
         try await settle()
         try #require(popup.ignoresMouseEvents && !popup.isVisible && popup.selection.ordered.count == 3)
         try save("choices", view: try #require(popup.contentView))
-        #expect(requests.isEmpty && reading.draft == draft)
+        #expect(requests.isEmpty && reading.research.question == draft)
         popup.selection.move(forward: true, edge: true)
         popup.selection.confirm()
         try await settle()
         try #require(requests.count == 1 && reading.target.conversation == requests.first?.conversationID)
-        // A status list has a conversation, but no item is attached to an ordinary question.
-        #expect(composer(in: host)?.placeholder == (english ? "Choose a model to ask a question…" : "选择模型后提问…"))
-        let followUp = english ? "My unsent reply" : "还没发的追问"
-        reading.draft = followUp
-        try await settle()
-        #expect(hasControl("home-agent-send", in: host, enabled: false))
-        try await pressReturn()
-        #expect(requests.count == 1 && reading.draft == followUp)
+        let thread = try #require(reading.conversation(in: snapshot))
+        #expect(thread.turns.count == 1 && thread.turns[0].scopeQuery == requests[0].scopeQuery)
+        #expect(composer(in: host) == nil && reading.research.question == draft)
         try save("first", view: host)
         let transcript = try #require(transcriptFrame(in: host))
-        let editorFrame = try #require(composer(in: host))
-        let bottom = panel.convertToScreen(editorFrame.convert(editorFrame.bounds, to: nil)).maxY
+        let bottom = panel.convertToScreen(host.convert(host.bounds, to: nil)).minY
         let available = NSRect(x: transcript.minX, y: bottom, width: transcript.width, height: transcript.minY - bottom)
             .insetBy(dx: -1, dy: -1)
         #expect(hasControl("home-agent-tasks-more", in: host, inside: available))
@@ -1058,93 +1082,53 @@ extension HomeAgentDesktopTests {
         try #require(hasControl("home-agent-tasks-more", in: host, press: true))
         try await settle()
         try #require(requests.count == 2 && !hasControl("home-agent-tasks-more", in: host))
-        #expect(reading.draft == followUp && composer(in: host)?.string == followUp)
+        let result = try #require(reading.conversation(in: snapshot))
+        #expect(result.id == thread.id && result.turns.count == 2)
+        #expect(result.turns.first == thread.turns.first && result.turns.last?.scopeQuery == requests[1].scopeQuery)
+        #expect(result.turns.last?.answer == (english ? "3. Review the outline" : "3. 复核提纲"))
+        #expect(reading.research.question == draft && composer(in: host) == nil)
         try save("last", view: host)
         reading.overview()
         try await settle()
-        #expect(reading.draft == draft && composer(in: host)?.string == draft)
-        #expect(requests.count == 2)
+        #expect(hasControl("home-agent-tasks", in: host) && !hasControl("home-agent-tasks-more", in: host))
+        #expect(requests.count == 2 && reading.research.question == draft)
 
-        // Restoring an answerer must not send a draft. Menu version and
-        // proactive suggestions are independent of ordinary questions.
+        // A model becoming available cannot create a message path or
+        // compensate for a withdrawn menu version. Restore only the list.
+        workspace.state.inputPolicyVersion = AppState.currentInputPolicy
         snapshot.scopeQueryVersion = nil
-        snapshot.settings.pausedUntil = Date.now.addingTimeInterval(3600)
-        snapshot.settings.modelID = UUID()
-        await workspace.home.refresh()
-        try await settle()
-        #expect(hasControl("home-agent-send", in: host, enabled: false))
-        try await pressReturn()
-        #expect(requests.count == 2 && reading.draft == draft)
         snapshot.modelAvailable = true
         await workspace.home.refresh()
         try await settle()
-        try #require(hasControl("home-agent-send", in: host, enabled: true))
-        // Change the projection between handling Return and the asynchronous
-        // POST. Neither the refresh shell nor the lost model may consume text.
-        let ready = try #require(composer(in: host))
-        try #require(panel.makeFirstResponder(ready))
-        ready.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try #require(reading.sending)
-        var changed = HomeAgentSnapshot(workspaceID: snapshot.workspaceID, revision: snapshot.revision + 1)
-        changed.settings = snapshot.settings
-        changed.conversations = snapshot.conversations
-        snapshot = changed
-        workspace.home.observe(changed.revision)
-        try #require(workspace.home.isRechecking)
-        try await settle()
-        #expect(!reading.sending && !workspace.home.isRechecking && requests.count == 2)
-        #expect(hasControl("home-agent-send", in: host, enabled: false))
-        snapshot.modelAvailable = true
+        #expect(!hasControl("home-agent-tasks", in: host) && composer(in: host) == nil)
+        snapshot.scopeQueryVersion = 1
         await workspace.home.refresh()
         try await settle()
-        try #require(hasControl("home-agent-send", in: host, enabled: true))
-        #expect(requests.count == 2 && reading.draft == draft && composer(in: host)?.string == draft)
+        try #require(hasControl("home-agent-tasks", in: host))
+        #expect(requests.count == 2 && reading.research.question == draft)
         try save("restored", view: host)
-        if english {
-            try await pressReturn()
-        } else {
-            try #require(hasControl("home-agent-send", in: host, press: true))
-            try await settle()
-        }
-        try #require(requests.count == 3)
-        #expect(requests[2].question == draft && requests[2].itemID == nil && requests[2].version == nil)
-        reading.overview()
-        try await settle()
-        #expect(reading.draft.isEmpty)
 
-        // A valid item supplies status even without a model. A withdrawn
-        // binding never becomes a general question on model recovery.
-        panel.makeFirstResponder(nil)
-        var item = HomeAgentItem(id: "item", version: "first", kind: .waiting)
-        item.isRead = true
-        snapshot.settings.pausedUntil = nil
+        // An exact item is a distinct read-only destination even in a host
+        // with no model. Revocation cannot fall through to a different item.
+        let item = HomeAgentItem(id: "item", version: "first", kind: .waiting)
         snapshot.modelAvailable = false
         snapshot.items = [item]
         await workspace.home.refresh()
+        reading.reply(to: item, in: snapshot)
         try await settle()
-        if hasControl("home-agent-reveal-updates", in: host) {
-            try #require(hasControl("home-agent-reveal-updates", in: host, press: true))
-            try await settle()
-        }
+        try #require(hasControl("home-agent-open", in: host))
+        #expect(!hasControl("home-agent-tasks", in: host) && composer(in: host) == nil)
         try save("item", view: host)
-        try #require(hasControl("home-agent-reply", in: host, press: true))
-        try await settle()
-        let itemDraft = english ? "What is the status?" : "现在进展如何？"
-        reading.draft = itemDraft
-        try await settle()
-        try #require(hasControl("home-agent-send", in: host, enabled: true))
-        try save("item-ready", view: host)
-        try await pressReturn()
-        try #require(requests.count == 4)
-        #expect(requests[3].question == itemDraft && requests[3].itemID == item.id && requests[3].version == item.version)
-        reading.draft = followUp
         snapshot.modelAvailable = true
-        snapshot.items = []
+        snapshot.items = [.init(id: item.id, version: "replacement", kind: .waiting)]
         await workspace.home.refresh()
         try await settle()
-        #expect(hasControl("home-agent-send", in: host, enabled: false))
-        try await pressReturn()
-        #expect(requests.count == 4 && reading.draft == followUp)
+        #expect(!hasControl("home-agent-open", in: host) && reading.item(in: snapshot) == nil)
+        #expect(!hasControl("home-agent-tasks", in: host) && composer(in: host) == nil)
+        #expect(requests.count == 2 && reading.research.question == draft)
+        try save("withdrawn", view: host)
+        try #require(hasControl("aide-records-close", in: host, press: true))
+        #expect(!reading.presented && requests.count == 2)
     }
 
     @MainActor private func checkScopeKeys(_ snapshot: HomeAgentSnapshot, draft: String,
@@ -1155,23 +1139,25 @@ extension HomeAgentDesktopTests {
         let scope = try #require(snapshot.activeCorrection(thread.id))
         let firstDevice = try #require(scope.devices.first)
         var requests = [HomeAgentAction]()
-        // A failed retry lets the same real form handle Escape. Record every
-        // request, including any accidental send from the ordinary input.
+        // A failed retry lets the same real form handle Escape.
+        try bind(workspace, to: snapshot.workspaceID)
         let api = HomeAgentAPI(fetch: { snapshot }, action: { request in
             requests.append(request)
             throw ServerError.invalidResponse
         }, claim: { _ in throw CancellationError() })
-        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: UUID(), revision: snapshot.revision,
-                               api: api, notices: .disabled)
+        workspace.home.connect(workspaceID: snapshot.workspaceID, deviceID: try #require(workspace.deviceID),
+                               revision: snapshot.revision, api: api, notices: .disabled)
         defer { workspace.home.disconnect() }
         await workspace.home.refresh()
         let reading = HomeAgentReading()
         reading.select(thread)
-        reading.draft = draft
+        reading.presented = true
+        reading.research.question = draft
         reading.scopeEdit = scope.initial
         reading.scroll.wrappedValue.scrollTo(edge: .bottom)
-        let page = HomeAgentPage(workspace: workspace, reading: reading, covered: false,
-                                 settings: {}, open: { _, _ in })
+        let page = AideRecords(workspace: workspace, reading: reading, open: { _, _ in
+            Issue.record("A scope correction must not open a reminder")
+        })
             .frame(width: 540, height: 522).desktopWindowStyle().defaultAppStorage(defaults)
         let host = NSHostingView(rootView: page)
         let panel = ScopeKeyPanel(contentRect: .init(x: 0, y: 0, width: 540, height: 522),
@@ -1200,10 +1186,10 @@ extension HomeAgentDesktopTests {
         try await settle()
         let origin = try #require(picker("home-agent-scope-origin", in: host))
         let target = try #require(picker("home-agent-scope-target", in: host))
-        let editor = try #require(composer(in: host))
+        try #require(composer(in: host) == nil)
         func key(_ code: UInt16, _ text: String, at site: Testing.SourceLocation = #_sourceLocation) throws {
             try #require(!panel.isVisible && panel.alphaValue == 0 && panel.ignoresMouseEvents, sourceLocation: site)
-            try #require(panel.firstResponder !== editor, sourceLocation: site)
+            try #require(composer(in: host) == nil, sourceLocation: site)
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
                 characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
@@ -1220,14 +1206,14 @@ extension HomeAgentDesktopTests {
         try key(36, "\r")
         try #require(origin.isAccessibilityExpanded())
         try key(53, "\u{1B}")
-        #expect(!origin.isAccessibilityExpanded() && reading.scopeEdit == scope.initial)
+        #expect(!origin.isAccessibilityExpanded() && reading.presented && reading.scopeEdit == scope.initial)
         try key(36, "\r")
         try key(36, "\r")
         try await settle()
         var edit = scope.initial
         edit.origin = .device(firstDevice.id)
         try #require(reading.scopeEdit == edit)
-        #expect(requests.isEmpty && editor.string == draft)
+        #expect(requests.isEmpty && reading.research.question == draft)
         try key(48, "\t")
         try #require(panel.firstResponder === target)
         try key(48, "\t")
@@ -1238,12 +1224,12 @@ extension HomeAgentDesktopTests {
         let request = try #require(requests.first)
         #expect(request.action == .ask && request.scopeEdit == edit && request.question == nil)
         #expect(request.conversationID == thread.id && reading.failure != nil)
-        #expect(reading.scopeEdit == edit && reading.draft == draft)
+        #expect(reading.scopeEdit == edit && reading.research.question == draft)
         try #require(panel.makeFirstResponder(origin))
         try key(53, "\u{1B}")
         try await settle()
-        #expect(reading.scopeEdit == nil && reading.target.conversation == thread.id)
-        #expect(editor.string == draft && reading.draft == draft && requests.count == 1)
+        #expect(reading.presented && reading.scopeEdit == nil && reading.target.conversation == thread.id)
+        #expect(!reading.research.presented && reading.research.question == draft && requests.count == 1)
     }
 
     /// The queued input is deliberately absent from the timeline. Verify
