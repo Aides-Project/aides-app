@@ -71,14 +71,13 @@ struct AgentLoop: Codable, Sendable {
         case wait
         case answer
     }
-    // A checkpoint can resume before or after the one format correction.
+    // Persist only the need for feedback. Decode spent for old checkpoints.
     // No rejected bytes or selected jobs are carried forward.
     enum TeamFeedback: String, Codable, Sendable { case pending, spent }
     var teamFeedback: TeamFeedback?
     // The rejected request and its target constraints are deliberately
     // transient. A checkpoint may remember the attempt, never replay it.
     var listFeedback: TeamFeedback?
-    private(set) var misses = 0
     private(set) var finished = false
     private(set) var degraded = false
     private(set) var verified = 0
@@ -87,7 +86,7 @@ struct AgentLoop: Codable, Sendable {
     func next(eligible: Bool, consumed: Int, reads: Int, now: ContinuousClock.Instant,
               deadline: ContinuousClock.Instant, steps: [Step] = [], completed: Set<UUID> = [],
               paused: Bool = false) -> Action {
-        guard !paused, steps.count <= OperationLimits.steps,
+        guard !paused,
               Set(steps.map(\.id)).count == steps.count, completed.isSubset(of: Set(steps.map(\.id))) else { return .wait }
         if completed.count != steps.count {
             guard let ready = steps.first(where: { !completed.contains($0.id) && $0.requires.isSubset(of: completed) })
@@ -100,19 +99,14 @@ struct AgentLoop: Codable, Sendable {
     }
 
     mutating func observe(_ facts: BatchObservation) -> TaskPhase {
-        let hadGap = missing > 0
         verified = facts.verified
         missing = facts.missing
         if facts.answer {
             finished = true
             return missing > 0 ? .gap : .ready
         }
-        misses = facts.gained || (facts.openDiscovery && facts.narrowedSearch) ? 0 : misses + 1
-        // A directory or locator is not evidence. Resolving that gap says
-        // nothing about other targets in an open directory. Let the model
-        // stop or use its remaining calls. Closed plans keep their old stop.
-        finished = facts.duplicateOnly || misses >= 2 ||
-            (hadGap && facts.gained && missing == 0 && !facts.openDiscovery)
+        // Coverage is an observation. Only the planner knows whether the
+        // previous gap was the last fact needed, or another source is next.
         if facts.adjusted { return .adjusted }
         return missing > 0 || !facts.gained ? .gap : .verified
     }

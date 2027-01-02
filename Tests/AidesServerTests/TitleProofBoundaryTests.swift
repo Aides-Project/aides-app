@@ -98,9 +98,9 @@ struct TitleProofBoundaryTests {
             let fitted = try #require(plan.fittedReads)
             #expect(fitted.reads.compactMap(\.target) == [action.location])
             let queries: [[String:CJ]] = [
-                ["filter":filter], ["filter":filter,"limit":.int(101)],
+                ["filter":filter], ["filter":filter,"limit":.int(501)],
                 ["filter":filter,"limit":.int(1),"fields":.array([.string("title"),.string("priority")])],
-                ["filter":filter,"limit":.int(1),"offset":.int(100)],
+                ["filter":filter,"limit":.int(1),"offset":.int(-1)],
                 ["filter":.object(["unknown":.string("Kite")]),"limit":.int(1)],
                 ["filter":filter,"limit":.int(0)],
                 ["filter":filter,"limit":.int(1),"revision":.int(999999)]

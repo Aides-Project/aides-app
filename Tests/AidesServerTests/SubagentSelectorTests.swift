@@ -88,7 +88,7 @@ actor ColumnChecks {
                     switch failure {
                     case "field": fields["column"] = .string("undeclared")
                     case "handle": fields["handle"] = .string("expired")
-                    case "page": fields["input"] = .object(["limit":.int(101)])
+                    case "page": fields["input"] = .object(["limit":.int(501)])
                     case "revision": fields["input"] = .object(["limit":.int(1),"revision":.int(-1)])
                     default: throw Flagship.Failure.invalidFiles
                     }

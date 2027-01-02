@@ -114,12 +114,14 @@ extension RecordBindingTests {
         if filtered { page["applied"] = .object(["filtered": .bool(true), "limit": .int(3), "offset": .int(0)]) }
         let receipt = String(decoding: try JSONEncoder.sortedComponent(.object(page)), as: UTF8.self)
         let preview = try RecordRestriction.planningExcerpt(receipt)
-        let json = try JSONDecoder().decode(CJ.self, from: Data(preview.utf8))
+        #expect(preview == receipt)
+        let legacy = try RecordRestriction.planningExcerpt(receipt, legacy: true)
+        let json = try JSONDecoder().decode(CJ.self, from: Data(legacy.utf8))
         if length == 3 {
-            #expect(preview == receipt)
+            #expect(legacy == receipt)
         } else {
             #expect(json["items"] == nil && json["rowsOmitted"] == .bool(true))
-            #expect(!preview.contains("海"))
+            #expect(!legacy.contains("海"))
         }
         #expect(json["applied"] == page["applied"])
         #expect(json["total"] == .int(3) && json["partial"] == .bool(false))

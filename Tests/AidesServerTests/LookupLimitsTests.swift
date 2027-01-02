@@ -4,16 +4,21 @@ import Testing
 @testable import AidesServer
 
 struct LookupLimitsTests {
-    @Test func parserRejectsBatchesOutsideAdvertisedBounds() throws {
-        #expect(Lookup.rules.contains("1 to 3 reads"))
+    @Test func parserUsesTheCurrentFrameAndPreservesLegacyAdmission() throws {
+        #expect(!Lookup.rules.contains("1 to 3 reads"))
         #expect(Lookup.rules.contains("one proposal for approval"))
-        for count in 0...4 {
+        for count in [0, 1, 2, 3, 4, 8, 180] {
             let entries = Array(repeating: #"{"op":"list_resources"}"#, count: count).joined(separator: ",")
             let output = #"{"requests":[\#(entries)]}"#
-            if (1...3).contains(count) {
+            if count > 0 {
                 #expect(try Lookup.parse(output).count == count)
             } else {
                 #expect(throws: StorageError.self) { try Lookup.parse(output) }
+            }
+            if (1...3).contains(count) {
+                #expect(try Lookup.parse(output, continuing: false).count == count)
+            } else {
+                #expect(throws: StorageError.self) { try Lookup.parse(output, continuing: false) }
             }
         }
     }

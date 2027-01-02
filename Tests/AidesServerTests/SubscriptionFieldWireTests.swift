@@ -28,7 +28,7 @@ struct SubscriptionFieldWireTests {
             #expect((offer != nil) == permitted)
             let handle = mode == "other" ? "unissued" : (offer?.handle ?? "unissued")
             var args: [String:CJ] = ["limit":.int(1),"filter":.object(["title":.string(literal)])]
-            if mode == "broad" { args = ["limit":.int(101)] }
+            if mode == "broad" { args = ["limit":.int(501)] }
             if mode == "stale" { args["revision"] = .int(999999) }
             if mode == "twoFields" { args["fields"] = .array([.string("title")]) }
             if mode == "write" {

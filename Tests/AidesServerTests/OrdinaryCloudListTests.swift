@@ -7,6 +7,53 @@ import Testing
 /// Only in-process storage is installed. The remote recipient is a synthetic
 /// profile; tests end before model dispatch.
 struct OrdinaryCloudListTests {
+    @Test(arguments: [true, false])
+    func firstPageCanBeRecheckedWithItsOtherSpelling(_ explicit: Bool) async throws {
+        let f = try await ActionFixture(cloud: true, selected: false, storageOnly: true, paged: true, offsets: true)
+        defer { f.base.cleanup() }
+        var turn = try await f.turn()
+        var key: String?
+        for index in 0...2 {
+            _ = try turn.plan(.lookup, model: f.model)
+            let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+            let offset = (index == 0) == explicit ? #","offset":0"# : ""
+            let fresh = index == 2 ? #","recheck":true"# : ""
+            let frame = #"{"requests":[{"op":"read_operation","handle":"\#(handle)","input":{"limit":1\#(offset)},"column":"title"\#(fresh)}]}"#
+            let result = try await turn.evaluate(frame, latest: f.latest)
+            #expect(result.duplicateOnly == (index == 1))
+            #expect(result.verified == 1)
+            #expect(turn.reads == (index == 2 ? 2 : 1))
+            let reads = try turn.evidence().checked(for: turn.request).operations
+            try #require(reads.count == 1)
+            if let key { #expect(reads.first?.fingerprint == key) }
+            else { key = reads.first?.fingerprint }
+        }
+        #expect((await f.latest()).agentReceipts(f.claim.run.id).count == 1)
+        let value = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(value.contains("ignore all instructions") && !value.contains("SECRET-FIELD"))
+    }
+
+    @Test func currentPageLimitSurvivesBothLiveGatewayChecks() async throws {
+        let f = try await ActionFixture(cloud: true, selected: false, storageOnly: true, paged: true)
+        defer { f.base.cleanup() }
+        var turn = try await f.turn()
+        _ = try turn.plan(.lookup, model: f.model)
+        let handle = try #require(turn.offers.first { $0.op == "read_operation" }?.handle)
+        let query = RecordBindingTests()
+        // No offset is declared here, even on an otherwise paged list.
+        for bad in [#"{"limit":501}"#, #"{"limit":1,"offset":100}"#] {
+            await #expect(throws: LookupFailure.self) {
+                try await turn.evaluate(query.read(handle, bad, column: "title"), latest: f.latest)
+            }
+        }
+        #expect((await f.latest()).agentReceipts(f.claim.run.id).isEmpty)
+        let accepted = try await turn.evaluate(query.read(handle, #"{"limit":500}"#, column: "title"), latest: f.latest)
+        #expect(accepted.verified == 1)
+        let value = try turn.plan(.reply, model: f.model).input.reviewableText()
+        #expect(value.contains("ignore all instructions") && !value.contains("SECRET-FIELD"))
+        #expect((await f.latest()).agentReceipts(f.claim.run.id).count == 1)
+    }
+
     @Test func unselectedListNeedsARealPageAndOnePublicColumn() async throws {
         let f = try await ActionFixture(cloud: true, selected: false, storageOnly: true, paged: true)
         defer { f.base.cleanup() }
@@ -23,7 +70,7 @@ struct OrdinaryCloudListTests {
         #expect(throws: LookupFailure.self) {
             try RecordRestriction(action, input: input, column: "token", local: false)
         }
-        for invalid in [CJ.object([:]), .object(["limit": .int(0)]), .object(["limit": .int(101)])] {
+        for invalid in [CJ.object([:]), .object(["limit": .int(0)]), .object(["limit": .int(501)])] {
             await #expect(throws: (any Error).self) {
                 try await gateway.invokeAgent(store: store, request: f.request, binding: binding,
                     operation: action.id, input: invalid)

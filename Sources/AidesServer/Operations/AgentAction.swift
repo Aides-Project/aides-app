@@ -55,7 +55,8 @@ private extension RecordRestriction {
         guard basis.approvedCloud, basis.permitsAreaTool(action.binding.id),
               action.binding.eligible, !action.privateTurn, !request.steering.noLookup,
               ReadConditions(request).permits(action),
-              let page = try? Self(action, input: input, column: column, local: false)
+              let page = try? Self(action, input: input, column: column, local: false,
+                                   permitsPaging: request.permitsListPaging)
         else { throw ComponentAdapterError.denied }
         return page
     }

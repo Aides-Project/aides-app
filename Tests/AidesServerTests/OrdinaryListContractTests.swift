@@ -236,16 +236,16 @@ struct OrdinaryListContractTests {
 
     enum Retry: CaseIterable, Sendable {
         case both, second, repeatInvalid, broaden, substitute, decline, revoked
-        var succeeds: Bool { self == .both || self == .second }
+        var succeeds: Bool { [.both, .second, .broaden, .substitute].contains(self) }
     }
 
     // Both connectors have identical row keys and titles, but different answers.
     // The first proposal must have no effects, even when its first item is valid.
     @Test(arguments: Retry.allCases, [false, true])
-    func correctedBatchIsANewBoundedProposal(_ retry: Retry, _ malformed: Bool) async throws {
+    func replacementUsesTheCurrentGrantNotTheRejectedArguments(_ retry: Retry, _ malformed: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
-        let (turn, claim) = try await RecordBindingTests().prepare(f, "Compare North's note in Harbor Index and Studio Index.", ordinary: true)
+        let (turn, claim) = try await RecordBindingTests().prepare(f, "Compare the notes in Harbor Index and Studio Index. Check North, East or both.", ordinary: true)
         try #require(turn.request.basis?.defaultTools == true && turn.request.selection == nil)
         let store = f.service.store
         let task = claim.run.id
@@ -273,10 +273,13 @@ struct OrdinaryListContractTests {
                     let delivered = n >= 3 && retry.succeeds
                     #expect(invokes.withLock { $0 } == (delivered ? 2 : 0))
                     #expect(received.withLock { $0.count } == (delivered ? 2 : 0))
-                    #expect(!text.contains("-old") && !text.contains("Q74"))
-                    #expect(text.contains("Studio-new") == delivered && text.contains("Harbor-new") == delivered)
+                    let east = delivered && (retry == .substitute || retry == .broaden)
+                    let north = delivered && retry != .substitute
+                    #expect(!text.contains("Q74") && !text.contains("Q17"))
+                    #expect(text.contains("Studio-new") == north && text.contains("Harbor-new") == north)
+                    #expect(text.contains("Studio-old") == east && text.contains("Harbor-old") == east)
                     guard planning else {
-                        #expect(n == (retry.succeeds ? 4 : 3))
+                        #expect(n == (retry == .decline ? 3 : 4))
                         return ModelOutput(text: delivered ? "Both verified" : "Unconfirmed", inputTokens: 12, outputTokens: 4)
                     }
                     if n > 2 || (n == 2 && retry == .decline) {
@@ -290,10 +293,13 @@ struct OrdinaryListContractTests {
                     let reads = input.blocks.flatMap { $0.offers ?? [] }.filter { $0.op == "read_operation" }
                     try #require(reads.count == 2)
                     let requests = reads.enumerated().map { index, read -> String in
+                        if n == 2, retry == .broaden {
+                            return #"{"op":"read_operation","handle":"\#(read.handle)","input":{"limit":2},"column":"note"}"#
+                        }
                         if (n == 1 && (retry != .second || index == 1)) || (n == 2 && retry == .repeatInvalid) {
                             return #"{"op":"read_operation","handle":"\#(read.handle)","input":{"filter":{"title":"North"},"column":"note"}}"#
                         }
-                        let filter = retry == .broaden ? "" : #","filter":{"title":"\#(retry == .substitute ? "East" : "North")"}"#
+                        let filter = #","filter":{"title":"\#(retry == .substitute ? "East" : "North")"}"#
                         return #"{"op":"read_operation","handle":"\#(read.handle)","input":{"limit":1\#(filter)},"column":"note"}"#
                     }
                     let output = malformed && (n == 1 || retry == .repeatInvalid)
@@ -305,7 +311,7 @@ struct OrdinaryListContractTests {
         }
         let state = await store.snapshot()
         let lookups = state.context.calls.values.filter { $0.taskID == task && $0.purpose == .lookup && $0.dispatchedAt != nil }
-        #expect(lookups.count == (retry.succeeds ? 3 : 2))
+        #expect(lookups.count == (retry == .decline || retry == .revoked ? 2 : 3))
         #expect(invokes.withLock { $0 } == (retry.succeeds ? 2 : 0))
         if retry == .revoked { #expect(status != .completed) }
         else { #expect(status == .completed) }
@@ -317,10 +323,16 @@ struct OrdinaryListContractTests {
                 let data = Data(preview.utf8)
                 #expect(row["resultDigest"] == .string(LocalImport.digest(data)))
                 let page = try ComponentJSONDocument.decode(data, path: "synthetic")
-                #expect(page["total"] == .int(1) && page["partial"] == .bool(false))
-                #expect(page["applied"]?["titleEquals"] == .string("North"))
-                let item = try #require(page["items"]?.list.first?.objectValue)
-                #expect(Set(item.keys) == ["note"])
+                let count = retry == .broaden ? 2 : 1
+                #expect(page["total"] == .int(count) && page["partial"] == .bool(false))
+                if retry == .broaden { #expect(page["applied"] == nil) }
+                else { #expect(page["applied"]?["titleEquals"] == .string(retry == .substitute ? "East" : "North")) }
+                let items = try #require(page["items"]?.arrayValue)
+                #expect(items.count == count)
+                for cell in items {
+                    let item = try #require(cell.objectValue)
+                    #expect(Set(item.keys) == ["note"])
+                }
             }
         }
     }

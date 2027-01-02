@@ -24,8 +24,8 @@ extension RealComponentFixture.Package {
         // Adversarial proposals use real, schema-valid arguments. A receipt records
         // what the host actually returned, independent of the scripted planner.
         return [
-            .init(id:"reject-page-size",question:english,args:[["limit":.int(101)]],rows:[],total:3),
-            .init(id:"reject-page-end",question:chinese,args:[["limit":.int(2),"offset":.int(99)]],rows:[],total:3),
+            .init(id:"reject-page-size",question:english,args:[["limit":.int(501)]],rows:[],total:3),
+            .init(id:"empty-later-page",question:chinese,args:[["limit":.int(2),"offset":.int(99)]],rows:[[]],total:3),
             .init(id:"reject-unlisted",question:named,args:[["limit":.int(1),"filter":.object(["unknown":.int(1)])]],rows:[],total:3),
             .init(id:"limit",question:english,args:[first],rows:[[0,1]],total:3),
             .init(id:"explicit-zero",question:english,args:[zero],rows:[[0,1]],total:3),

@@ -15,18 +15,23 @@ struct Passage: Sendable, Codable, Hashable {
 struct LibrarySearch {
     let hits: [Passage]
     let degraded: Bool
+    let total: Int
 
     // Build the ranking corpus only from authorized partitions. Global BM25 statistics
     // would allow another Area's documents to influence even the order of results.
-    init(_ query: String, in passages: [Passage], limit: Int = 8, index: LibraryPartition? = nil) {
-        let corpus = Array(passages.prefix(2000))
+    init(_ query: String, in passages: [Passage], limit: Int = 8, index: LibraryPartition? = nil,
+         passageOffset: Int? = nil) {
+        // A paged lookup already receives one validated document. Rank the
+        // whole document; the preview cap belongs to aggregate callers.
+        let corpus = passageOffset == nil ? Array(passages.prefix(2000)) : passages
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
-        guard !phrase.isEmpty, !corpus.isEmpty else { hits = []; degraded = false; return }
+        guard !phrase.isEmpty, !corpus.isEmpty else { hits = []; total = 0; degraded = false; return }
         let page = Self.pageNumber(phrase)
         let exact = corpus.indices.filter { corpus[$0].searchable.localizedCaseInsensitiveContains(phrase) }
-        let ranked = Self.bm25(phrase, corpus, index: index)
+        let ranked = Self.bm25(phrase, corpus, index: index, paged: passageOffset != nil)
         degraded = ranked == nil
-        let lexical = ranked ?? corpus.indices.prefix(300).filter { ContextBuilder.score(phrase, in: corpus[$0].searchable) > 0 }
+        let fallback = passageOffset == nil ? 300 : corpus.count
+        let lexical = ranked ?? corpus.indices.prefix(fallback).filter { ContextBuilder.score(phrase, in: corpus[$0].searchable) > 0 }
         var scores: [Int: Double] = [:]
         if let page {
             for i in corpus.indices where corpus[i].location.position.hasPrefix("p. \(page) ") {
@@ -47,16 +52,25 @@ struct LibrarySearch {
             }
             return a < b
         }
+        // A document search may revisit any matched passage. Keep the
+        // three-hit preview per document for non-paged callers.
+        var count = 0
         for i in order {
             let item = corpus[i]
             if let page, item.name.lowercased().hasSuffix(".pdf"),
                !item.location.position.hasPrefix("p. \(page) ") { continue }
+            if let passageOffset {
+                if count >= passageOffset, selected.count < min(limit, 3) { selected.append(item) }
+                count += 1
+                continue
+            }
             if counts[item.location.id, default: 0] >= 3 { continue }
             counts[item.location.id, default: 0] += 1
             selected.append(item)
             if selected.count >= limit { break }
         }
         hits = selected
+        total = passageOffset == nil ? selected.count : count
     }
 
     private static func pageNumber(_ query: String) -> Int? {
@@ -181,8 +195,9 @@ struct LibrarySearch {
         return rank(db,terms:heading,count:2000,leadingPhrase:true)?.contains(0) == true
     }
 
-    private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?) -> [Int]? {
-        let terms = tokens(query, query: true).prefix(48)
+    private static func bm25(_ query: String, _ corpus: [Passage], index: LibraryPartition?, paged: Bool) -> [Int]? {
+        let all = tokens(query, query: true)
+        let terms = paged ? all : Array(all.prefix(48))
         guard !terms.isEmpty else { return [] }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
@@ -191,23 +206,25 @@ struct LibrarySearch {
             var info = stat()
             if lstat(sqlitePath(index.url), &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
                sqlite3_open_v2(sqlitePath(index.url), &db, flags, nil) == SQLITE_OK, matches(db, partition: index),
-               let rows = rank(db, terms: Array(terms), count: corpus.count) { return rows }
+               let rows = rank(db, terms: terms, count: corpus.count, paged: paged) { return rows }
             sqlite3_close(db)
             db = nil
         }
         guard sqlite3_open(":memory:", &db) == SQLITE_OK, fill(db, corpus) else { return nil }
-        return rank(db, terms: Array(terms), count: corpus.count)
+        return rank(db, terms: terms, count: corpus.count, paged: paged)
     }
 
-    private static func rank(_ db: OpaquePointer?, terms: [String], count: Int, leadingPhrase: Bool = false) -> [Int]? {
+    private static func rank(_ db: OpaquePointer?, terms: [String], count: Int, leadingPhrase: Bool = false,
+                             paged: Bool = false) -> [Int]? {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var cursor: OpaquePointer?
         defer { sqlite3_finalize(cursor) }
-        let sql = "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY bm25(docs),rowid LIMIT 100"
+        let sql = "SELECT rowid FROM docs WHERE docs MATCH ? ORDER BY bm25(docs),rowid LIMIT ?"
         guard sqlite3_prepare_v2(db, sql, -1, &cursor, nil) == SQLITE_OK else { return nil }
         let expression = leadingPhrase ? "^\"" + terms.joined(separator:" ") + "\"" :
             terms.map { "\"" + $0 + "\"" }.joined(separator: " OR ")
         sqlite3_bind_text(cursor, 1, expression, -1, transient)
+        sqlite3_bind_int64(cursor, 2, paged ? Int64(count) : 100)
         var result: [Int] = []
         while true {
             switch sqlite3_step(cursor) {
@@ -227,24 +244,57 @@ struct RecordFilter: Codable, Sendable {
     let operation: Operation
     let field: String
     let equals: String?
-    func apply(to text: String) throws -> String {
-        let lines = text.split(whereSeparator: \.isNewline).map { $0.split(separator: ",", omittingEmptySubsequences: false).map(String.init) }
-        guard let head = lines.first, Set(head).count == head.count, let index = head.firstIndex(of: field),
-              !text.contains("\""), lines.count <= 5001, lines.allSatisfy({ $0.count == head.count }) else {
-            throw StorageError("Use a simple CSV table with a valid field.")
+    func apply(to text: String) throws -> String { try page(in: text, offset: 0).value }
+
+    func page(in text: String, offset: Int, paged: Bool = true) throws -> (value: String, total: Int) {
+        // The authorized import is bounded and digest-checked by ComponentRead.
+        // Scan the complete table, retaining only this page or the aggregate.
+        let invalid = StorageError("Use a simple CSV table with a valid field.")
+        let lines = text.split(whereSeparator: \.isNewline)
+        guard offset >= 0, !text.contains("\""), paged || lines.count <= 5001,
+              let head = lines.first?.split(separator: ",", omittingEmptySubsequences: false),
+              Set(head).count == head.count, let index = head.firstIndex(of: Substring(field)) else { throw invalid }
+        var count = 0
+        var sum = 0.0
+        var groups = [Substring: Int]()
+        var page = [String]()
+        for line in lines.dropFirst() {
+            try Task.checkCancellation()
+            let cells = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard cells.count == head.count else { throw invalid }
+            let value = cells[index]
+            if let equals, value != equals { continue }
+            switch operation {
+            case .rows:
+                if count >= offset, page.count < 20 { page.append(String(line)) }
+            case .count: break
+            case .sum:
+                guard let number = Double(value), number.isFinite else { throw StorageError("Expected a numeric field.") }
+                sum += number
+            case .group: groups[value, default: 0] += 1
+            }
+            count += 1
         }
-        let rows = lines.dropFirst().filter { equals == nil || $0[index] == equals }
         switch operation {
-        case .rows: return rows.prefix(20).map { $0.joined(separator: ",") }.joined(separator: "\n")
-        case .count: return String(rows.count)
-        case .sum:
-            let values = rows.compactMap { Double($0[index]) }
-            guard values.count == rows.count, values.allSatisfy(\.isFinite) else { throw StorageError("Expected a numeric field.") }
-            return String(values.reduce(0,+))
+        case .count: return (String(count), 1)
+        case .sum: return (String(sum), 1)
         case .group:
-            let groups = Dictionary(grouping: rows, by: { $0[index] })
-            return groups.keys.sorted().prefix(20).map { $0 + ": " + String(groups[$0]?.count ?? 0) }.joined(separator: "\n")
+            count = groups.count
+            page = groups.keys.sorted().dropFirst(offset).prefix(20).map { String($0) + ": " + String(groups[$0] ?? 0) }
+        case .rows: break
         }
+        var result = ""
+        for line in page {
+            let separator = result.isEmpty ? "" : "\n"
+            if result.utf8.count + separator.utf8.count + line.utf8.count > 8192 {
+                guard paged else { throw StorageError("Narrow the table query.") }
+                // Preserve a first oversized row as one verified item. It can
+                // then be paged in the tool document without losing a suffix.
+                if !result.isEmpty { break }
+            }
+            result += separator + line
+        }
+        return (result, count)
     }
 }
 

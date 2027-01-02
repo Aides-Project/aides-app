@@ -269,7 +269,36 @@ struct NoteSource: ContextSource {
     var selected: Set<UUID> = []
 
     func items(in scope: ResolvedScope, purpose: ContextPurpose, budget: Int) throws -> [ContextItem] {
-        guard purpose == .reply else { return [] }
+        let (constraints, ranked) = try rankedItems(in: scope, purpose: purpose, budget: budget)
+        var remaining = budget
+        return constraints + ranked.filter { item in
+            let units = max(1, item.text.utf8.count / 2)
+            guard units <= remaining else { return false }
+            remaining -= units
+            return true
+        }.prefix(16)
+    }
+
+    /// The cursor is in the authorized matches, before fitting. Do not
+    /// silently skip a large fact to fill a page with later, smaller ones.
+    func page(in scope: ResolvedScope, offset: Int, budget: Int) throws -> (items: [ContextItem], total: Int) {
+        let (_, ranked) = try rankedItems(in: scope, purpose: .reply, budget: budget)
+        var remaining = budget
+        var page = [ContextItem]()
+        for item in ranked.dropFirst(offset).prefix(8) {
+            // This is a packing target. One saved fact (e.g. 2,000 Han
+            // characters) can be larger. Keep it whole for window fitting.
+            let units = max(1, item.text.utf8.count / 2)
+            guard page.isEmpty || units <= remaining else { break }
+            page.append(item)
+            remaining -= units
+        }
+        return (page, ranked.count)
+    }
+
+    private func rankedItems(in scope: ResolvedScope, purpose: ContextPurpose,
+                             budget: Int) throws -> ([ContextItem], [ContextItem]) {
+        guard purpose == .reply else { return ([], []) }
         let search = query.map { HistoryQuery($0) }
         var result: [ContextItem] = []
         for level in scope.path {
@@ -299,13 +328,7 @@ struct NoteSource: ContextSource {
             }
             return $0.source.id.uuidString < $1.source.id.uuidString
         }
-        var remaining = budget
-        return constraints + ranked.filter { item in
-            let units = max(1, item.text.utf8.count / 2)
-            guard units <= remaining else { return false }
-            remaining -= units
-            return true
-        }.prefix(16)
+        return (constraints, ranked)
     }
 }
 

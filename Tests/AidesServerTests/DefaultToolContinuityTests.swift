@@ -137,6 +137,88 @@ struct DefaultToolContinuityTests {
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
     }
 
+    @Test(arguments: [false, true])
+    func mixedReadsPreflightEveryMemberAndRestoreWithoutReissuing(_ reverse: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let store = f.service.store
+        let live: @Sendable () async -> ServerState = { await store.snapshot() }
+        let first = try await chat.reply("Kiln48 reference one", answer: "Clay entry")
+        try await chat.reply("Kiln48 reference two", answer: "Glaze entry")
+        let (_, setup) = try await RecordBindingTests().prepare(f, "Setup")
+        let destination = Chat(title: "Workshop", role: .task, areaID: f.chat.areaID)
+        try await store.update { state in
+            _ = try state.cancelReply(setup.run.id)
+            state.app.chats.append(destination)
+            state.revise()
+        }
+        let input = NewMessage(text: "Compare the notes and cards.", modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil, selection: nil,
+            expectedRoute: ChatModelRoute(f.model, in: (await live()).app), requestID: UUID())
+        _ = try await f.service.message(in: destination.id, input: input, deviceID: f.peer)
+        let claim = try #require(try await store.claimQueuedReply())
+        let start = await live()
+        let pin = try #require(start.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: start)
+        let seed = try await TurnSession(pin, latest: live, work: claim.run, model: f.model, registry: chat.registry,
+                                         base: base, componentStore: store, componentHost: f.service.host)
+        var turn = seed
+        _ = try turn.prepareLookup(model: f.model)
+        _ = try await turn.evaluate(#"{"requests":[{"op":"search_workspace","query":"Kiln48","pairs":true}]}"#, latest: live)
+        let menu = try turn.plan(.lookup, model: f.model).input
+        #expect(try menu.reviewableText().contains("combine independent read_workspace"))
+        let directory = menu.blocks.flatMap { $0.text.split(separator: "\n") }.filter { $0.hasSuffix(" assistant") }
+        let hits = turn.offers.filter { offer in
+            offer.op == "read_workspace" && directory.contains { $0.hasPrefix(offer.handle + " ") }
+        }.map(\.handle)
+        try #require(hits.count == 2)
+        let studio = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.contains("Studio Index") })
+        let harbor = try #require(turn.offers.first { $0.op == "read_operation" && $0.name.contains("Harbor Index") })
+        let a = #"{"op":"read_operation","handle":"\#(studio.handle)","input":{"ids":["Q74"],"limit":1},"column":"note"}"#
+        let b = #"{"op":"read_operation","handle":"\#(harbor.handle)","input":{"ids":["Q17"],"limit":1},"column":"note"}"#
+        let x = #"{"op":"read_workspace","handle":"\#(hits[0])"}"#
+        let y = #"{"op":"read_workspace","handle":"\#(hits[1])"}"#
+        func batch(_ rows: [String]) -> String { #"{"requests":[\#(rows.joined(separator: ","))]}"# }
+        let valid = reverse ? [y, b, x, a] : [a, x, b, y]
+        for tail in [
+            #"{"op":"search_workspace","query":"Kiln48"}"#,
+            #"{"op":"read_workspace","handle":"\#(hits[0])","offset":1}"#,
+            b.replacingOccurrences(of: "note", with: "unknown")
+        ] {
+            var copy = turn
+            await #expect(throws: LookupFailure.self) {
+                try await copy.evaluate(batch(valid + [tail]), latest: live)
+            }
+            #expect(copy.reads == turn.reads)
+            #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+        }
+        var forgotten = await live()
+        forgotten.context.forgotten[first.claim.origin] = true
+        let revoked = fixedState(forgotten)
+        var blocked = turn
+        await #expect(throws: (any Error).self) { try await blocked.evaluate(batch(valid), latest: revoked) }
+        #expect((await live()).agentReceipts(claim.run.id).isEmpty)
+
+        _ = try await turn.evaluate(batch(valid + [a, y]), latest: live)
+        let proof = try turn.evidence()
+        let reads = try proof.checked(for: pin).operations
+        #expect(reads.filter { $0.operation == .read_workspace }.count == 2)
+        #expect(reads.filter { $0.operation == .read_operation }.count == 2)
+        var restored = seed
+        try await restored.restore(proof, latest: live)
+        for var session in [turn, restored] {
+            let plan = try session.plan(.reply, model: f.model)
+            let text = try plan.input.reviewableText()
+            #expect(text.contains("Clay entry") && text.contains("Glaze entry"))
+            #expect(text.contains("Studio-new") && text.contains("Harbor-old"))
+            #expect(!text.contains("Studio-old") && !text.contains("Harbor-new"))
+            try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(await live())
+        }
+        #expect((await live()).agentReceipts(claim.run.id).count == 2)
+    }
+
     @Test(arguments: [false, true], [ChatFollowUpMode.steer, .queue])
     func cloudDirectoryAloneDoesNotCloseFollowUp(_ afterLookup: Bool, _ mode: ChatFollowUpMode) async throws {
         let f = try await OperationFixture()

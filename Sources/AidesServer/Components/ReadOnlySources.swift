@@ -19,15 +19,15 @@ struct BoundDocument: Sendable {
 extension BoundDocument {
     var supportsRecords: Bool { document.name.lowercased().hasSuffix(".csv") }
 
-    func query(_ filter: RecordFilter, using reader: borrowing ComponentRead) throws -> Passage {
+    func query(_ filter: RecordFilter, offset: Int?, using reader: borrowing ComponentRead) throws -> (hit: Passage, total: Int) {
         guard supportsRecords else { throw StorageError("This source does not support record queries.") }
         let record = String(decoding: try reader.verified(document), as: UTF8.self)
-        let value = try filter.apply(to: record)
-        guard value.utf8.count <= 8192 else { throw StorageError("Narrow the table query.") }
+        let (value, total) = try filter.page(in: record, offset: offset ?? 0, paged: offset != nil)
         // A trace identifies the calculation without storing raw queries or result text.
-        let key = try filter.location(in: record)
-        return Passage(location: .init(document.id, version: document.version, position: key),
-                       name: document.name, text: value)
+        let key = try filter.location(in: record) + (offset.flatMap { $0 > 0 ? ":\($0)" : nil } ?? "")
+        let hit = Passage(location: .init(document.id, version: document.version, position: key),
+                          name: document.name, text: value)
+        return (hit, total)
     }
 }
 
@@ -58,8 +58,13 @@ extension BoundDocument {
             return hit.text
         }
         let keys = location.position.split(separator: ":")
-        guard supportsRecords, keys.count == 4, let operation = RecordFilter.Operation(rawValue: String(keys[1])),
+        guard supportsRecords, (4...5).contains(keys.count), let operation = RecordFilter.Operation(rawValue: String(keys[1])),
               let column = Int(keys[2]) else { throw invalid }
+        let offset: Int
+        if keys.count == 5 {
+            guard operation == .rows || operation == .group, let start = Int(keys[4]), start > 0 else { throw invalid }
+            offset = start
+        } else { offset = 0 }
         let record = String(decoding: try reader.verified(document), as: UTF8.self)
         let rows = record.split(whereSeparator: \.isNewline)
         guard let header = rows.first?.split(separator: ",", omittingEmptySubsequences: false),
@@ -74,7 +79,8 @@ extension BoundDocument {
             guard fields.indices.contains(column) else { throw invalid }
             equals = String(fields[column])
         }
-        return try RecordFilter(operation: operation, field: String(header[column]), equals: equals).apply(to: record)
+        return try RecordFilter(operation: operation, field: String(header[column]), equals: equals)
+            .page(in: record, offset: offset).value
     }
 }
 
@@ -110,13 +116,14 @@ struct DocumentSource: Sendable {
         }
     }
 
-    mutating func search(_ query: String, in resource: BoundDocument, limit: Int = 8, using reader: borrowing ComponentRead) throws -> LibrarySearch? {
+    mutating func search(_ query: String, in resource: BoundDocument, offset: Int?, using reader: borrowing ComponentRead) throws -> LibrarySearch? {
         guard let corpus = try parts(resource, required: false, using: reader) else { return nil }
-        return LibrarySearch(query, in: corpus, limit: limit, index: try reader.index(for: resource.document))
+        return LibrarySearch(query, in: corpus, index: try reader.index(for: resource.document), passageOffset: offset)
     }
 
-    mutating func records(_ filter: RecordFilter, in resource: BoundDocument, using reader: borrowing ComponentRead) throws -> Passage {
-        let hit = try resource.query(filter, using: reader)
+    mutating func records(_ filter: RecordFilter, in resource: BoundDocument, offset: Int?,
+                          using reader: borrowing ComponentRead) throws -> (hit: Passage, total: Int) {
+        let hit = try resource.query(filter, offset: offset, using: reader)
         consulted.insert(resource.document.id)
         return hit
     }
@@ -125,13 +132,13 @@ struct DocumentSource: Sendable {
 extension BoundSkill {
     private var supplements: [(name: String, path: String)] {
         let prefix = "skills/" + entry.id + "/references/"
-        return Array(package.hashes.keys.sorted().compactMap { path -> (String, String)? in
+        return package.hashes.keys.sorted().compactMap { path -> (String, String)? in
             guard path.hasPrefix(prefix), path.hasSuffix(".md"), !path.contains("\\") else { return nil }
             let name = String(path.dropFirst(prefix.count))
             guard name.split(separator: "/", omittingEmptySubsequences: false)
                 .allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
             return (name, path)
-        }.prefix(6))
+        }
     }
 
     var supplementNames: [String] { supplements.map(\.name) }

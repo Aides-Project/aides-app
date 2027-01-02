@@ -64,11 +64,11 @@ struct ComponentContextRead: Sendable {
     // A column that cannot be matched here must not become an example.
     var canMatchTitle: Bool {
         listSelectors["title"]?["type"] == .string("string") &&
-            listFilterNames.sorted().prefix(16).contains("title")
+            listFilterNames.contains("title")
     }
     var listMenuFields: String {
-        let filters = listFilterNames.sorted().prefix(16)
-        let columns = listFieldNames.sorted().prefix(16)
+        let filters = listFilterNames.sorted()
+        let columns = listFieldNames.sorted()
         let selectors = filters.isEmpty ? "" : " input.filter {" + filters.joined(separator: ",") + "}"
         let title = canMatchTitle ? " row name = input.filter.title" : ""
         return title + selectors + (columns.isEmpty ? " counts only" : " output column {" + columns.joined(separator: ",") + "}")
@@ -259,12 +259,13 @@ struct ComponentContextRead: Sendable {
                               key != "id", key != "version", !key.isEmpty, key.utf8.count <= 64,
                               ["string","integer","number","boolean"].contains(shape["type"]?.text ?? ""),
                               key.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }),
-                              local || (try? CloudBoundary.validate(key)) != nil else { return nil }
-                        if !local, basis?.defaultTools == true {
-                            // Do not offer a column or predicate that cannot leave the host.
-                            let sample = CJ.object([key: .null])
-                            guard (try? AgentProjection.publicResult(sample)) == sample else { return nil }
-                        }
+                              shape["format"] != .string("credential"),
+                              (try? CloudBoundary.validate(key, local: local)) != nil else { return nil }
+                        // Advertise only names that survive this recipient's
+                        // projection, even when the field occurs late in a wide schema.
+                        let sample = CJ.object([key: .null])
+                        let visible = try? (local ? AgentProjection.localResult(sample) : AgentProjection.publicResult(sample))
+                        guard visible == sample else { return nil }
                         return key
                     })
                     selectors = properties.filter { fieldNames.contains($0.key) }
@@ -279,12 +280,12 @@ struct ComponentContextRead: Sendable {
             } else { revision = nil }
             let inputKeys = keys.keys.filter { !projected || $0 != "ids" || selectors["id"] != nil }.sorted()
             let ordered = paged ? ["limit"] + inputKeys.filter { $0 != "limit" } : inputKeys
-            let fields = ordered.prefix(16).map { key in
+            let fields = ordered.map { key in
                 let required = (paged && key == "limit") || schema?["required"]?.strings.contains(key) == true
                 return key + (required ? ":" : "?:") + (keys[key]?["type"]?.text ?? "")
             }
             result.append(Self(binding: binding, id: id, handle: "o" + String(offset + result.count + 1),
-                title: title, parameters: String(fields.joined(separator: ",").prefix(240)), revision: revision,
+                title: title, parameters: fields.joined(separator: ","), revision: revision,
                 choiceTitle: display, component: component, searchable: searchable,
                 effects: (op["effects"]?.strings ?? []).joined(separator: ","), descriptor: op, explicit: explicit, privateDataset: privateDataset,
                 connectorName: connector?.name, listFieldNames: fieldNames, listSelectors: selectors, projectedList: projected,

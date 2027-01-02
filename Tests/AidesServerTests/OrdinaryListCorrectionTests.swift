@@ -17,8 +17,9 @@ struct OrdinaryListCorrectionTests {
         var lookups: Int {
             switch self {
             case .correct, .correctColumn, .misplacedColumn, .missingLimit: 3
-            case .wrongAgain: 2
-            default: 1
+            case .wrongAgain: 3
+            case .revoked: 1
+            default: 2
             }
         }
     }
@@ -90,9 +91,13 @@ struct OrdinaryListCorrectionTests {
             #expect(text.contains(matched) == delivered)
             #expect(text.contains("titleEquals") == delivered)
             let retry = lookup && count == 2
+            if lookup && count > 1 && !scenario.readsOnce && count == scenario.lookups {
+                #expect(text.contains("Lookup rejected") || text.contains("Invalid filter field"))
+                return #"{"action":"answer"}"#
+            }
             if retry {
                 if scenario == .misplacedColumn || scenario == .missingLimit {
-                    #expect(text.contains("Supply input.limit (integer 1...100)"))
+                    #expect(text.contains("Supply input.limit (integer 1...500)"))
                     #expect(text.contains("column beside input, never inside it"))
                 } else {
                     let feedback = scenario == .correctColumn ? "Invalid output column" : "Invalid filter field"
@@ -161,7 +166,7 @@ struct OrdinaryListCorrectionTests {
     }
 
     @Test(arguments: [false, true], Scenario.allCases)
-    func onlyDisplayedListCanCorrectOnce(_ cloud: Bool, _ scenario: Scenario) async throws {
+    func aRejectedListCanBeCorrectedOrLeftUnverified(_ cloud: Bool, _ scenario: Scenario) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let id = try await install(f, cloud: cloud, scenario: scenario)

@@ -5,14 +5,14 @@ import Testing
 
 extension RecordBindingTests {
     @Test(arguments: [
-        #"{"limit":0}"#, #"{"limit":101}"#, #"{"limit":"2"}"#, #"{}"#,
+        #"{"limit":0}"#, #"{"limit":501}"#, #"{"limit":"2"}"#, #"{}"#,
         #"{"limit":2,"filter":{"other":"North"}}"#,
         #"{"limit":1,"where":[{"field":"missing","op":"eq","value":1}]}"#,
         #"{"limit":1,"where":[]}"#, #"{"limit":1,"filter":{}}"#,
         #"{"limit":1,"fields":["title","note"]}"#, #"{"limit":1,"fields":["id"]}"#,
         #"{"limit":1,"fields":[]}"#, #"{"limit":1,"ids":[]}"#,
-        #"{"limit":1,"ids":["Q74","Q74"]}"#, #"{"limit":1,"offset":100}"#,
-        #"{"limit":2,"offset":99}"#, #"{"limit":1,"offset":-1}"#,
+        #"{"limit":1,"ids":["Q74","Q74"]}"#, #"{"limit":1,"offset":9007199254740991}"#,
+        #"{"limit":2,"offset":0.5}"#, #"{"limit":1,"offset":-1}"#,
         #"{"limit":1,"revision":999}"#, #"{"limit":1,"unknown":true}"#
     ])
     func validateAllArgumentsBeforeFirstRead(_ invalid: String) async throws {

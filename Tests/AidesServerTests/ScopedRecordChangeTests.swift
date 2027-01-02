@@ -112,7 +112,7 @@ struct ScopedRecordChangeTests {
                 guard n == 1 else { return #"{"action":"answer"}"# }
                 let offer = try #require(frame.reads.first { $0.name.contains("Notes") })
                 #expect(!frame.reads.contains { $0.name.contains("Tasks") })
-                let fields: [String:CJ] = proposal == .broad ? ["limit":.int(101)] :
+                let fields: [String:CJ] = proposal == .broad ? ["limit":.int(501)] :
                     ["limit":.int(2),"filter":.object(["title":.string(title)])]
                 let handle = proposal == .other ? "unissued" : offer.handle
                 return try RealComponentFixture.proposal(handle,fields,column:column)

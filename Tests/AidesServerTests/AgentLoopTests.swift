@@ -42,7 +42,7 @@ struct AgentLoopTests {
         let adjusted = loop.observe(.init(answer: false, duplicateOnly: false, gained: true,
                                           adjusted: true, verified: 2, missing: 0))
         #expect(adjusted == .adjusted)
-        #expect(next(4) == .answer)
+        #expect(next(4) == .lookup(until: start + .seconds(16)))
     }
 
     @Test func openingOneResultDoesNotCompleteAnOpenDirectorySearch() throws {
@@ -70,11 +70,11 @@ struct AgentLoopTests {
         _ = loop.observe(gap)
         #expect(!loop.finished)
         _ = loop.observe(gap)
-        #expect(loop.finished && loop.verified == 0 && loop.missing == 1)
+        #expect(!loop.finished && loop.verified == 0 && loop.missing == 1)
         var repeated = AgentLoop()
         _ = repeated.observe(.init(answer: false, duplicateOnly: true, gained: false,
                                    adjusted: false, verified: 1, missing: 0))
-        #expect(repeated.finished)
+        #expect(!repeated.finished)
         var fallback = AgentLoop()
         let first = fallback.beginFallback()
         let again = fallback.beginFallback()

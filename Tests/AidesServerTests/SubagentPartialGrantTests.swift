@@ -26,7 +26,7 @@ struct SubagentPartialGrantTests {
             #expect(frame.pages.allSatisfy { $0.ids.isEmpty })
             if !frame.reads.isEmpty {
                 try #require(refs.isEmpty && frame.reads.count == selected.count)
-                let input: [String: Any] = broad ? ["limit": 101] : ["limit": 1, "filter": ["title": "Kite"]]
+                let input: [String: Any] = broad ? ["limit": 501] : ["limit": 1, "filter": ["title": "Kite"]]
                 var jobs = try selected.map { table -> [String: Any] in
                     let entry = try #require(frame.reads.first { $0.name.contains(table.label) })
                     return ["handle": entry.handle, "input": input, "goal": "Verify \(table.label)"]
@@ -118,7 +118,7 @@ struct SubagentPartialGrantTests {
                 try #require(frame.reads.count == available.count && refs.isEmpty)
                 for table in available { #expect(frame.reads.contains { $0.name.contains(table.label) }) }
                 let title = mode.partialGrant ? "Lake" : "Pine"
-                let input: [String: Any] = mode.broad ? ["limit": 101] :
+                let input: [String: Any] = mode.broad ? ["limit": 501] :
                     ["limit": 1, "filter": [mode == .partialWrong ? "undeclared" : "title": title]]
                 let jobs = try mode.tables.map { table -> [String: Any] in
                     let offer = try #require(frame.reads.first { $0.name.contains(table.label) })

@@ -44,7 +44,7 @@ struct PresenceStopTests {
                 [mode == .repeated || (step == 1) != (mode == .defaultThenOne)]
             let actions = limits.map { includeLimit -> [String:Any] in
                 var input: [String:Any] = ["filter":["title":actual]]
-                if includeLimit { input["limit"] = mode == .broad ? 101 : 1 }
+                if includeLimit { input["limit"] = mode == .broad ? 501 : 1 }
                 return ["op":"read_operation","handle":op.handle,"input":input,
                         "column":mode == .unknownColumn ? "id" : "status"]
             }

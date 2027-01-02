@@ -4,11 +4,12 @@ import Foundation
 extension RecordRestriction {
     /// This is optional capability for the current child job, never a
     /// background page fetch. Reject filters, explicit columns, changed
-    /// versions, partial responses and offsets outside the fixed ceiling.
+    /// versions and incomplete pages. Only a continuing grant can move
+    /// beyond the first hundred records.
     func continuation(_ receipt: VerifiedEvidence.Read, result: CJ, continuing: Bool = false) throws -> CJ? {
         let end = offset + limit
-        guard receipt.target == target, end < Self.maximumRows,
-              continuing || (offset == 0 && limit <= Self.maximumRows / 2),
+        guard receipt.target == target, Self.validCursor(offset: end, limit: limit),
+              continuing || (offset == 0 && limit <= Self.legacyEnd / 2),
               receipt.outcome == .hit, receipt.points.count == 1,
               try receipt.isPage(offset: offset, limit: limit),
               result["revision"] == .int(revision), result["partial"] == .bool(true),
@@ -20,7 +21,12 @@ extension RecordRestriction {
     }
 
     private static func nextPage(end: Int, limit: Int) -> CJ {
-        .object(["offset": .int(end), "limit": .int(min(limit, maximumRows - end))])
+        .object(["offset": .int(end), "limit": .int(limit)])
+    }
+
+    static func validCursor(offset: Int, limit: Int?) -> Bool {
+        guard let limit else { return (1..<legacyEnd).contains(offset) }
+        return (1...maximumRows).contains(limit) && (1...(maximumPosition - limit)).contains(offset)
     }
 
     /// Only a checked host receipt with a cursor from the original raw rows
@@ -36,10 +42,14 @@ extension RecordRestriction {
               let total = result["total"]?.intValue, total > end,
               let applied = result["applied"], applied["filtered"] == .bool(false),
               let offset = applied["offset"]?.intValue, let limit = applied["limit"]?.intValue,
-              (1..<maximumRows).contains(end), (0..<end).contains(offset), limit == end - offset,
+              validCursor(offset: end, limit: receipt.nextTeamLimit),
+              (0..<end).contains(offset), limit == end - offset,
+              receipt.nextTeamLimit == nil || receipt.nextTeamLimit == limit,
               (result["items"]?.arrayValue?.count ?? result["count"]?.intValue) == limit,
               try receipt.isPage(offset: offset, limit: limit)
         else { throw CheckpointError() }
-        return nextPage(end: end, limit: limit)
+        // A restored assignment may already have spent the older clipped
+        // cursor. Preserve its exact lookup fingerprint.
+        return nextPage(end: end, limit: receipt.nextTeamLimit ?? min(limit, legacyEnd - end))
     }
 }

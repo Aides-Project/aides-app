@@ -23,8 +23,8 @@ struct OrdinaryLookupContinuationTests {
             switch self {
             case .uninterrupted: 22
             case .restart: 23
-            case .repeatRead: 2
-            case .sameHit: 3
+            case .repeatRead: 4
+            case .sameHit: 4
             case .changedSearch: 4
             }
         }
@@ -53,6 +53,16 @@ struct OrdinaryLookupContinuationTests {
             let wire = String(decoding: bytes, as: UTF8.self)
             #expect(wire.contains(question))
             #expect(!wire.contains("Outside collection"))
+            // Check the actual subscription frame, including the final reply.
+            let marker = "Frame input ~"
+            let end = try #require(instructions.range(of: marker)?.upperBound)
+            let fields = instructions[end...].prefix(while: { $0.isNumber || $0 == "/" }).split(separator: "/")
+            try #require(fields.count == 2)
+            let occupied = try #require(Int(fields[0]))
+            let capacity = try #require(Int(fields[1]))
+            #expect(occupied > 0 && occupied < capacity && capacity <= scenario.window)
+            #expect(instructions.contains("Pre-review snapshot. Elapsed ") && instructions.contains("subscription cost unknown"))
+            #expect(instructions.components(separatedBy: marker).count == 2)
             if !Flagship.Frame.isLookup(instructions) {
                 try #require(finalBlocks.isEmpty)
                 finalBlocks = frame.blocks.filter { $0.kind == .reference }
@@ -66,18 +76,15 @@ struct OrdinaryLookupContinuationTests {
                 #expect(!wire.contains("Quartz"))
                 #expect(!frame.offers.contains { $0.name == filename(20) })
                 #expect(!instructions.contains("Task usage before this call:"))
+                #expect(instructions.contains("Task: 0 prior calls."))
             }
             if planning == 2 || (scenario == .restart && planning == 22) {
                 let meter = planning == 2
-                    ? "Task usage before this call: 1 sent, 41 input + 12 output tokens reported, 0 costs unknown."
-                    : "Task usage before this call: 21 sent, 820 input + 240 output tokens reported, 1 costs unknown."
-                let marker = meter + " Approximate input space left in this frame: "
-                let end = try #require(instructions.range(of: marker)?.upperBound)
-                let remaining = instructions[end...]
-                let amount = remaining.prefix(while: \.isNumber)
-                let available = try #require(Int(amount))
+                    ? "Task usage before this call: 1 sent, 41 input + 12 output tokens reported, 0 pending."
+                    : "Task usage before this call: 21 sent, 820 input + 240 output tokens reported, 1 pending."
+                #expect(instructions.contains(meter))
+                let available = capacity - occupied
                 #expect(available > 0 && available < scenario.window)
-                #expect(remaining.dropFirst(amount.count).hasPrefix(" tokens."))
             }
             if scenario == .changedSearch, planning <= 3 {
                 #expect(!wire.contains("Quartz"))
@@ -90,6 +97,8 @@ struct OrdinaryLookupContinuationTests {
             let repeatDocument = scenario == .repeatRead || scenario == .sameHit
             if repeatDocument {
                 if planning > 1 { #expect(wire.contains(content(issued))) }
+                if scenario == .repeatRead && planning > 2 { #expect(wire.contains("No new operation")) }
+                if planning == scenario.plans { return #"{"action":"answer"}"# }
             } else {
                 if issued == 12 && planning == 13 {
                     try #require(wire.contains("list_resources"))
@@ -139,10 +148,11 @@ struct OrdinaryLookupContinuationTests {
         let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable }, exchangeLines: { request, receive in
             let answer = try await receiver.respond(request, scenario: scenario)
             // Delay the current planning response only. Use the unchanged
-            // production clock and timeout race in the opt-in measurement.
+            // production clock in the opt-in measurement. A valid provider
+            // response can arrive later than the historic 12-second timer.
             if await receiver.finalBlocks.isEmpty {
                 if wallClock { try await Task.sleep(for: .seconds(2)) }
-                else { elapsed.withLock { $0 += .seconds(2) } }
+                else { elapsed.withLock { $0 += .seconds(scenario == .repeatRead ? 17 : 2) } }
             }
             var bytes = 0
             for line in try HomeResearchReceiverTests.ProviderReply.text.events(answer: answer) {
@@ -242,6 +252,8 @@ struct OrdinaryLookupContinuationTests {
         if wallClock {
             #expect(duration > .seconds(35))
             print("ordinaryLookup plans=\(plans) reads=\(audit.opened.count) wallTime=\(duration)")
+        } else if scenario == .repeatRead {
+            #expect(elapsed.withLock { $0 } == .seconds(17 * scenario.plans))
         } else if scenario.documents == 20 {
             #expect(elapsed.withLock { $0 } > .seconds(35))
         }
