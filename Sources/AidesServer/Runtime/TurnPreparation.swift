@@ -375,7 +375,16 @@ struct TurnPreparation: Sendable {
                     if facts.missing > 0 { reason = .insufficientEvidence }
                 }
             } catch let issue as TurnSession.RejectedProposal {
-                turn.lookupNotice = issue.notice
+                let page = turn.documentCursor.reading != nil || turn.toolDocument.reading
+                if issue == .malformed, page || turn.workingDocument?.confirmations.isEmpty == false {
+                    let choice = page ? #"Use a page action, "resume":true in context for the menu, or {"action":"answer"} for the reply."#
+                                      : #"Choose a menu action or {"action":"answer"} for the reply."#
+                    turn.lookupNotice = "No valid JSON decision object. That proposal was not executed or delivered as a reply. " + choice
+                } else if issue == .invalidRequest, page || turn.workingDocument?.confirmations.isEmpty == false {
+                    turn.lookupNotice = "Last proposal rejected. Check current handles, arguments and permitted combinations. Only that proposal was rejected."
+                } else {
+                    turn.lookupNotice = issue.notice
+                }
                 phase = .gap
                 reason = .invalidLookup
             } catch let problem as TurnSession.ListCorrection {

@@ -422,7 +422,8 @@ struct TurnSession: Sendable {
         else { return false }
         if allowsDelegation, request.permitsSubagents, calls == 0 || request.continuingTeam, request.steering.sequence == 0 { return true }
         guard lookupEnabled else { return false }
-        if documentNeedsRoom || documentCursor.pending || workingDocument?.active.isEmpty == false { return true }
+        if documentNeedsRoom || documentCursor.pending || workingDocument?.active.isEmpty == false ||
+            workingDocument?.confirmations.isEmpty == false { return true }
         if componentStore != nil, catalog.operations.contains(where: permitted) { return true }
         if local, supplements.contains(where: { !consulted.contains($0.value.0.use(.supplement($0.value.1))) }) { return true }
         guard canDiscover else { return false }
@@ -2001,6 +2002,7 @@ struct TurnSession: Sendable {
         let interactive = mode == .loop && request.permitsContinuedPlanning && returningFeedback
         do { batch = try Lookup.parse(output, continuing: request.permitsContinuedPlanning) } catch {
             if correctingLists, let correction = try await syntaxCorrection(output, latest: latest) { throw correction }
+            if interactive, workingDocument?.confirmations.isEmpty == false { throw RejectedProposal.malformed }
             if interactive, output.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
                output.contains("\"requests\"") || output.contains("\"action\"") {
                 throw RejectedProposal.malformed

@@ -292,6 +292,78 @@ struct WorkingDocumentTests {
         #expect(state.context.requests[task]?.documentChanges == nil)
     }
 
+    @Test func committedRestoreReturnsToToolsAndSurvivesRejectedChoices() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        _ = try await run(f, service: f.service, text: "Save a short entry.",
+                          script: [read, compress, answer, "Done."])
+        let service = try await AidesService(host: f.service.host)
+        let action = #"{"context":{"version":"$V","restore":"t8"}}"#
+        let back = #"{"context":{"version":"$V","resume":true}}"#
+        let (id, frames) = try await run(f, service: service, text: "Restore the full entry.",
+            script: [action, "not an object", "[]", action, read, "invalid", "invalid", back, answer, "Original restored."])
+        #expect(frames[0].blocks.contains { $0.text == "Pier 17" })
+        for frame in frames[1...8] {
+            #expect(frame.applicationInstructions.contains("Document changes this turn: t8 original restored."))
+            #expect(!frame.blocks.contains { $0.text == "Pier 17" })
+            #expect(frame.blocks.contains { $0.text.contains("old lighthouse") })
+        }
+        for i in [1, 2, 3, 4, 8] {
+            let frame = frames[i]
+            #expect(!frame.applicationInstructions.contains("Only t8 is open here"))
+            #expect(frame.applicationInstructions.contains("Summarized=-"))
+            #expect(frame.blocks.contains { $0.citation.hasPrefix("context-t8-original-0-") })
+        }
+        for i in [6, 7] {
+            let rules = frames[i].applicationInstructions
+            #expect(rules.contains("No valid JSON decision object"))
+            #expect(rules.contains(#""resume":true"#) && rules.contains(#"{"action":"answer"}"#))
+            #expect(!rules.contains("Nothing ran."))
+        }
+        #expect(frames[4].applicationInstructions.contains("Check current handles"))
+        let final = try #require(frames.last)
+        #expect(try final.reviewableText().contains("old lighthouse"))
+        #expect(final.applicationInstructions.contains("Chat context update confirmed for this request: t8 original restored."))
+        let state = await service.store.snapshot()
+        let edits = try #require(state.context.requests[id]?.documentChanges)
+        #expect(edits.count == 1 && edits.first?.summary == nil)
+        let next = try await AidesService(host: f.service.host)
+        let (_, later) = try await run(f, service: next, text: "Check it again.", script: [read, answer, "OK."])
+        #expect(later[1].blocks.first?.text.contains("old lighthouse") == true)
+        #expect(later.allSatisfy { !$0.applicationInstructions.contains("Document changes this turn:") })
+    }
+
+    @Test func staleOrWithdrawnRestoresCannotReviveContent() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let source = try await seed(f)
+        _ = try await run(f, service: f.service, text: "File the shorter note.",
+                          script: [read, compress, answer, "Filed."])
+        let service = try await AidesService(host: f.service.host)
+        let action = #"{"context":{"version":"$V","restore":"t8"}}"#
+        let (failed, frames) = try await run(f, service: service, text: "Check the old request.",
+            script: [action.replacingOccurrences(of: "$V", with: "expired"), answer, "No change."])
+        #expect(frames[1].applicationInstructions.contains("Check current handles"))
+        #expect(frames.allSatisfy { !$0.applicationInstructions.contains("original restored") })
+        #expect(frames.last?.blocks.contains { $0.text == "Pier 17" } == true)
+        try await service.store.update { state in
+            state.contextVisibility = [source: 0]
+            state.revise()
+        }
+        let (denied, unavailable) = try await run(f, service: service, text: "Check now.",
+            script: [action, answer, "No change."])
+        for frame in unavailable {
+            let wire = try frame.reviewableText()
+            #expect(!wire.contains("old lighthouse") && !wire.contains("Pier 17"))
+            #expect(!wire.contains("original restored"))
+        }
+        let state = await service.store.snapshot()
+        for task in [failed, denied] {
+            #expect(state.context.requests[task]?.documentChanges == nil)
+        }
+    }
+
     @Test func onlyTheSurvivingDocumentChangeIsConfirmed() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }

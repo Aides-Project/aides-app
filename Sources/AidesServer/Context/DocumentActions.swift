@@ -46,6 +46,7 @@ extension TurnSession {
             if !documentCursor.opened.contains(part) { documentCursor.opened.append(part) }
         }
         if separatePage {
+            guard root != nil else { throw RejectedProposal.malformed }
             if root == ["action": .string("answer")] {
                 documentCursor.reading = nil
                 choseDirectAnswer = true
@@ -158,8 +159,16 @@ extension TurnSession {
         workingDocument = changed
         documentCursor.carry = nil
         documentCursor.opened.removeAll { $0.source == pair.source }
-        documentCursor.reading = summary == nil ? (pair.reply.id, 0) : nil
-        documentCursor.message = summary == nil ? "Restored \(id)." : "Stored the model summary for \(id)."
+        // An edit is complete. Return to the ordinary menu with the new
+        // representation available for this turn. It is not a request for
+        // another isolated editing session.
+        documentCursor.reading = nil
+        if summary == nil {
+            documentCursor.opened.append(.init(source: pair.source, bytes: pair.original.utf8.count))
+            documentCursor.message = "Current form of \(id): original. Use read with an offset for any omitted part."
+        } else {
+            documentCursor.message = "Current form of \(id): summary."
+        }
         return .changed
     }
 }
