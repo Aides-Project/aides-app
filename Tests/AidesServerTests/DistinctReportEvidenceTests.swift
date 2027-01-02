@@ -60,8 +60,8 @@ struct DistinctReportEvidenceTests {
         if rolled {
             // Exclusion addresses the originating user turn, even when the
             // signed pick points to its assistant reply.
-            try live.editMemory(.init(live.contextRevision ?? 0, .exclude(first.claim.origin, true)), device: f.owner)
-            #expect(!live.includesOriginal(first.claim.origin, through: live.app.revision))
+            try live.removeFixtureExchange(containing: first.claim.origin)
+            #expect(!live.app.chats.contains { $0.messages.contains { $0.id == first.claim.origin } })
             #expect(throws: ApprovalExpired.self) { try policy.validate(live) }
         }
     }

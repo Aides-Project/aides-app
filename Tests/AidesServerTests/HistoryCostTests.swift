@@ -25,7 +25,7 @@ struct HistoryCostTests {
             #expect(throws: ApprovalExpired.self) { try policy.validate(edited) }
             #expect(HistoryClassification.level("verification code: 482913") == .credential)
             var revoked = state
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0,.exclude(first.claim.origin,true)),device:f.peer)
+            try revoked.removeFixtureExchange(containing: first.claim.origin)
             #expect(throws: ApprovalExpired.self) { try policy.validate(revoked,verifyFiles:false) }
         }
         #expect(HistoryClassification.current == nil)

@@ -131,7 +131,7 @@ struct LongRevisionTests {
                         previous = position
                         #expect(rows[position].label.contains("user") && references[position].location.id == user.id)
                         var revoked = copy
-                        try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(user.id, true)), device: f.peer)
+                        try revoked.removeFixtureExchange(containing: user.id)
                         #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
                     }
                 }
@@ -160,7 +160,7 @@ struct LongRevisionTests {
         try await advance(1)
         try await probe(reminder, queries: ["pottery festival"], requiring: [custodian], excluding: [otherQuestion])
         let last = try #require(state.app.chats[0].messages.last { $0.role == .user })
-        try state.editMemory(.init(state.contextRevision ?? 0, .exclude(last.id, true)), device: f.peer)
+        try state.removeFixtureExchange(containing: last.id)
         var afterGap = state
         let later = try submit(reminder, to: &afterGap, device: f.peer)
         let plan = try await prepare(later, in: afterGap)

@@ -29,7 +29,6 @@ struct DerivedTrialHistoryTests {
         try #require(response.utf8.count > 384)
         let change = try await chat.reply(user, answer: response)
         let id = change.claim.origin
-        #expect(change.plan.trace.localHistory == nil)
         #expect(!change.plan.input.history.contains { $0.sourceMessageID == first.claim.run.id })
         try await background(6..<(probe == .near ? 12 : 31))
 
@@ -50,7 +49,7 @@ struct DerivedTrialHistoryTests {
         #expect(history.planningRevision(id) == nil)
         try await chat.complete(claim, chat.plan(claim), answer: "No automatic quotation.")
         try await f.service.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .exclude(id,true)), device:f.owner)
+            try state.removeFixtureExchange(containing: id)
         }
         let next = try await chat.submit(ask, peer:true)
         let after = try await chat.verifyWindow(next, forbidden:[id,change.claim.run.id])

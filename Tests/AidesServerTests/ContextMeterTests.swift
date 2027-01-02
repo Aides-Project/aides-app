@@ -244,7 +244,7 @@ struct ContextMeterTests {
         let transcript = try #require(state.app.chats.first { $0.id == claim.chatID })
         #expect(transcript.messages.map(\.text) == [fake, "Noted."])
         #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: UUID()) }
-        state.contextVisibility = [claim.origin: 0]
+        try state.removeFixtureExchange(containing: claim.origin)
         for device in [f.owner, f.peer] {
             #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: device) }
         }

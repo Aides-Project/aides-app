@@ -61,7 +61,7 @@ struct TranslationScopeTests {
         #expect(plan.dependencies.lookup.isEmpty && plan.verifiedIDs.isEmpty)
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         try policy.validate(current)
-        try current.editMemory(.init(current.contextRevision ?? 0, .exclude(earlier.claim.origin, true)), device: f.peer)
+        try current.removeFixtureExchange(containing: earlier.claim.origin)
         if only {
             // The excluded original was never a dependency of this isolated turn.
             try policy.validate(current)

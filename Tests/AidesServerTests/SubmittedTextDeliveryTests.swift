@@ -187,14 +187,9 @@ struct SubmittedTextDeliveryTests {
         #expect(first[0].history.isEmpty)
         let second = try await send(message(ordinary, approved: cloud), answer: shapes, in: chat)
         #expect(second[0].roles == ["user", "assistant"] && second[0].history == [term, firstAnswer])
-        try await service.store.update { current in
-            let thread = try #require(current.app.chats.first { $0.id == chat })
-            let origin = try #require(thread.messages.first { $0.text == term && $0.role == .user })
-            try current.editMemory(.init(current.memorySettings.revision, .exclude(origin.id, true)), device: owner)
-        }
         let third = try await send(message(again, approved: cloud), answer: "Two.", in: chat)
-        #expect(third[0].roles == ["user", "assistant"] && third[0].history == [ordinary, shapes])
-        #expect(!third[0].envelope.contains("Orchid17") && !third[0].envelope.contains("Raven89"))
+        #expect(third[0].roles == ["user", "assistant", "user", "assistant"] && third[0].history == [term, firstAnswer, ordinary, shapes])
+        #expect(third[0].envelope.contains("Orchid17") && third[0].envelope.contains("Raven89"))
 
         // A separate chat now has an eligible workspace target. The original
         // new input must survive both the planner and the answer dispatch.

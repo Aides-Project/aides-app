@@ -32,7 +32,7 @@ struct FramedTaskTests {
         #expect(matched.id == sent.claim.origin && matched.text == original)
         #expect(!history.recent.contains { $0.id == matched.id })
         var revoked = await chat.service.store.snapshot()
-        try revoked.editMemory(.init(revoked.memorySettings.revision, .exclude(sent.claim.origin,true)), device: f.owner)
+        try revoked.removeFixtureExchange(containing: sent.claim.origin)
         let thread = try #require(revoked.app.chats.first { $0.id == f.chat.id })
         let idx = try #require(thread.messages.firstIndex { $0.id == claim.origin })
         #expect(ChatHistory(revoked, chat:thread, before:idx, work:claim.run, local:true).search("RK81").isEmpty)
@@ -50,8 +50,10 @@ struct FramedTaskTests {
         let file = try await chat.reply("Replace both from the file", file: .init(name: "once.txt", text: "Only once"),
                                         answer: "1. PJ39 2. PL86")
         let question = try await chat.submit(query, peer: true)
-        let window = try await chat.verifyWindow(question, forbidden:[file.claim.origin,file.claim.run.id])
-        #expect(window.previousUnavailable)
-        #expect(window.recent.map(\.id) == [first.claim.origin, first.claim.run.id])
+        let window = try await chat.verifyWindow(question)
+        #expect(!window.previousUnavailable)
+        #expect(window.recent.map(\.id) == [first, file].flatMap { [$0.claim.origin, $0.claim.run.id] })
+        let plan = try await chat.plan(question)
+        #expect(plan.input.attachments.isEmpty && !plan.input.history.contains { $0.text.contains("Only once") })
     }
 }

@@ -37,7 +37,7 @@ struct DecisionEvidenceTests {
             #expect(messages.contains { $0.0 == source.location.id && $0.1 == text })
         }
         let selected = try #require(citations.first { $0.location.id == requested })
-        try saved.editMemory(.init(saved.contextRevision ?? 0, .exclude(requested, true)), device: chat.fixture.peer)
+        try saved.removeFixtureExchange(containing: requested)
         #expect(throws: StorageError.self) { try saved.citation(claim.run.id, key: selected.id) }
     }
 
@@ -181,6 +181,12 @@ extension DecisionEvidenceTests {
         }
         #expect(text == proposal)
         saved.context.requests[last.claim.run.id] = nil
+        guard case .text(let reread) = try saved.citation(claim.run.id, key: source.id) else {
+            Issue.record("Unrelated task metadata did not supply this citation.")
+            return
+        }
+        #expect(reread == proposal)
+        try saved.removeFixtureExchange(containing: first.claim.origin)
         #expect(throws: StorageError.self) { try saved.citation(claim.run.id, key: source.id) }
     }
 
@@ -224,7 +230,7 @@ extension DecisionEvidenceTests {
 
 extension DecisionEvidenceTests {
     @Test(arguments: [false, true])
-    func mixedRecentAdoptionControlsReplayAcrossRestart(_ exclude: Bool) async throws {
+    func savedAnswerSurvivesWhenOriginalCitationDisappears(_ removed: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -244,7 +250,6 @@ extension DecisionEvidenceTests {
         let history = try await chat.verifyOriginals(claim, ordered: [design.claim.run.id, accepted.claim.origin])
         let original = try #require(history.search(design.claim.run.id.uuidString).first)
         #expect(history.recent.contains { $0.id == accepted.claim.origin && $0.text == choice })
-        #expect(plan.trace.localHistory == nil)
         let source = ContextCitation(id: "R1", kind: .history,
             location: .init(original.id, version: history.version(of: original), position: "task/pair"),
             label: "Earlier assistant")
@@ -253,11 +258,6 @@ extension DecisionEvidenceTests {
         try await chat.restoreLegacyParents([design.claim.run.id, accepted.claim.run.id], for: claim)
         try await chat.service.store.update { state in
             state.context.traces[claim.run.id]?.sources = [source]
-        }
-        if exclude {
-            try await f.service.store.update { state in
-                try state.editMemory(.init(state.contextRevision ?? 0, .exclude(accepted.claim.origin, true)), device: f.peer)
-            }
         }
         let question = NewMessage(text: "What was your last reply?", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
@@ -272,10 +272,12 @@ extension DecisionEvidenceTests {
                                             registry: chat.registry, base: base)
         let followup = try session.plan(.reply, model: f.model)
         let body = try followup.input.reviewableText()
-        #expect(body.contains(marker) == !exclude)
-        if exclude {
-            #expect(throws: StorageError.self) { try state.citation(claim.run.id, key: source.id) }
-        } else if case .text(let text) = try state.citation(claim.run.id, key: source.id) {
+        #expect(body.contains(marker))
+        var archived = state
+        if removed { try archived.removeFixtureExchange(containing: design.claim.origin) }
+        if removed {
+            #expect(throws: StorageError.self) { try archived.citation(claim.run.id, key: source.id) }
+        } else if case .text(let text) = try archived.citation(claim.run.id, key: source.id) {
             #expect(text == proposal)
         } else {
             Issue.record("Expected the original proposal to reopen after restart")

@@ -82,7 +82,7 @@ struct ContextLatencyTests {
 }
 
 extension ContextLatencyTests {
-    @Test func revalidateOnlyAnUnbrokenDirectSuffixAndNeverTrustAPriorCheck() async throws {
+    @Test func revalidateCurrentAccessRegardlessOfHistoryMetadata() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -97,26 +97,25 @@ extension ContextLatencyTests {
         let index = thread.messages.count - 1
         let ids = Set(plan.dependencies.history.keys)
         try #require(!ids.isEmpty && ids.count < index)
-        func checked(_ copy: ServerState, _ selected: Set<UUID>) -> ChatHistory {
-            ChatHistory(copy, chat: copy.app.chats[0], before: index, work: claim.run, local: true,
-                        validatingRecent: selected)
+        func checked(_ copy: ServerState) -> ChatHistory {
+            ChatHistory(copy, chat: copy.app.chats[0], before: index, work: claim.run, local: true)
         }
-        let recent = checked(state, ids)
-        #expect(Set(recent.recent.map(\.id)) == ids && recent.earlier.isEmpty)
-        #expect(!checked(state, Set(ids.dropFirst())).earlier.isEmpty)
+        let recent = checked(state)
+        #expect(Set(recent.recent.map(\.id)) == ids)
+        #expect(recent.earlier.count + recent.recent.count == index)
         let source = thread.messages[index - 2]
         let answer = thread.messages[index - 1]
         try policy.validate(state)
         var gap = state
-        try gap.editMemory(.init(gap.contextRevision ?? 0, .exclude(source.id, true)), device: f.peer)
+        try gap.removeFixtureExchange(containing: source.id)
         #expect(throws: ApprovalExpired.self) { try policy.validate(gap) }
         var missing = state
         missing.context.requests[answer.id] = nil
-        #expect(!checked(missing, ids).earlier.isEmpty)
-        #expect(throws: ApprovalExpired.self) { try policy.validate(missing) }
+        #expect(checked(missing).recent == recent.recent)
+        try policy.validate(missing)
         var restricted = state
         restricted.context.traces[answer.id]?.restricted = true
-        #expect(!checked(restricted, ids).earlier.isEmpty)
-        #expect(throws: ApprovalExpired.self) { try policy.validate(restricted) }
+        #expect(checked(restricted).recent == recent.recent)
+        try policy.validate(restricted)
     }
 }

@@ -34,19 +34,11 @@ struct PreviousAnswerBoundaryTests {
         #expect(plan.input.currentMessage.text == question)
         #expect(plan.input.attachments.isEmpty && plan.input.excerpts.isEmpty && plan.trace.sources.isEmpty)
         #expect(pin.selection == nil && !claim.run.approvedCloud)
-        try await reopened.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, true)), device: f.owner)
-        }
-        let removed = await reopened.store.snapshot()
+        var removed = live
+        try removed.removeFixtureExchange(containing: prior.claim.origin)
         #expect(throws: (any Error).self) { try policy.validate(removed) }
         let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: removed)
         #expect(!rebuilt.history.contains { $0.sourceMessageID == prior.claim.origin || $0.sourceMessageID == prior.claim.run.id })
-        try await reopened.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .exclude(prior.claim.origin, false)), device: f.owner)
-        }
-        // Restoring visibility is a later grant. It cannot repair this plan.
-        let restored = await reopened.store.snapshot()
-        #expect(throws: (any Error).self) { try policy.validate(restored) }
     }
 
     /// A real signed selection is exact even when another pair has the
@@ -111,7 +103,7 @@ struct PreviousAnswerBoundaryTests {
             #expect(throws: (any Error).self) { try policy.validate(changed) }
         }
         var blocked = state
-        try blocked.editMemory(.init(blocked.memorySettings.revision, .exclude(range.ids[0], true)), device: owner)
+        try blocked.removeFixtureExchange(containing: range.ids[0])
         #expect(throws: (any Error).self) { try policy.validate(blocked) }
         let note = ContextNote(scope: .chat(id), value: "Manually saved.", source: range.ids[1])
         try await reopened.store.update { live in
@@ -120,8 +112,8 @@ struct PreviousAnswerBoundaryTests {
         }
         let forgotten = await reopened.store.snapshot()
         #expect(forgotten.context.forgotten[range.ids[0]] == true && forgotten.context.notes[note.id] == nil)
-        #expect(throws: (any Error).self) { try policy.validate(forgotten) }
-        #expect(throws: (any Error).self) { try forgotten.reviewInterval(options, device: peer) }
+        try policy.validate(forgotten)
+        #expect(try forgotten.reviewInterval(options, device: peer).map(\.id) == range.ids)
         #expect(forgotten.context.calls.count == prior.context.calls.count)
     }
 }

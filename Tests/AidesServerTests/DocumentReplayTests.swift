@@ -9,7 +9,7 @@ import Testing
 struct DocumentReplayTests {
     enum Step { case plain, compress, restore, inherited }
 
-    @Test func documentCaptureLeavesTheSeparateLocalParentProofIntact() async throws {
+    @Test func storedDialogueIgnoresOldParentMetadata() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -31,21 +31,27 @@ struct DocumentReplayTests {
         let next = try await chat.submit("Continue planning.")
         let state = await f.service.store.snapshot()
         let id = current.run.id
-        #expect(state.context.traces[id]?.localHistory?[linked.claim.run.id] != nil)
-        #expect(state.context.requests[id]?.documentReplyCall == nil)
+        #expect(state.context.traces[linked.claim.run.id]?.restricted == true)
         let latest = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: state)
         #expect(latest.history.contains { $0.sourceMessageID == id && $0.text == "At noon." })
         var hidden = state
-        hidden.contextVisibility = [first.claim.origin: 0]
+        try hidden.removeFixtureExchange(containing: first.claim.origin)
         let removed = try ChatContextPreparation.prepare(work: next.run, model: f.model, snapshot: hidden)
-        #expect(!removed.history.contains { $0.sourceMessageID == id })
+        #expect(!removed.history.contains { $0.sourceMessageID == first.claim.origin })
+        #expect(removed.history.contains { $0.sourceMessageID == id })
     }
 
-    /// Both transports are in-process substitutes. Only the normally admitted
-    /// conversation, fit, handoff, accounting and completed response can make
-    /// an exchange eligible. No test constructs an accepted proof.
+    /// Both transports are in-process substitutes.
     @Test(arguments: [false, true])
-    func onlyCurrentCompleteEvidenceCanCarryTheCorrection(_ api: Bool) async throws {
+    func correctionPersistsAcrossRecipientChangesAndLostReceipts(_ api: Bool) async throws {
+        try await exercise(api: api, longConversation: false)
+    }
+
+    @Test func longPlainAPIChatMatchesTheLiveDocumentBeforeAnyWindowFit() async throws {
+        try await exercise(api: true, longConversation: true)
+    }
+
+    private func exercise(api: Bool, longConversation: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -130,77 +136,84 @@ struct DocumentReplayTests {
             return current
         }
 
+        if longConversation {
+            let text = "Atlas\n  let s = \"e\u{301}\"\n\n" + String(repeating: "东桥🌉", count: 1_700) + " 到站"
+            var tasks = [UUID]()
+            for i in 1...17 {
+                let turn = try await submit("Atlas \(i):\n" + text, from: f.owner, "Stop \(i).")
+                tasks.append(turn.run.id)
+            }
+            let ready = await store.snapshot()
+            let next = try await claim("Look again.", from: f.peer)
+            let current = await store.snapshot()
+            let pin = try #require(current.context.requests[next.run.id])
+            let live = try current.liveDocument(pin)
+            let ids = live.pairs.map(\.reply.id)
+            let retained = tasks.enumerated().filter { ids.contains($0.element) }.map { $0.offset + 1 }
+            let liveText = live.pairs.flatMap { [$0.user.text, $0.reply.text] }
+            let restricted = tasks.enumerated().filter { ready.context.traces[$0.element]?.restricted == true }.map { $0.offset + 1 }
+            print("Ordinary API control / saved", retained, "/ restricted", restricted)
+            #expect(!liveText.isEmpty)
+            for device in [f.owner, f.peer] {
+                let shown = try ready.currentChatDocument(chatID: f.chat.id, device: device)
+                #expect(shown.entries.count == liveText.count)
+                #expect(zip(shown.entries, liveText).allSatisfy { $0.text.utf8.elementsEqual($1.utf8) })
+            }
+            return
+        }
+
         let original = try await submit("Where is the boat?", from: f.owner, "Dock 17 by the red lighthouse.")
         // Offer ordinary discovery even when a short conversation fits.
         _ = try await submit("Separate topic.", from: f.owner, "Other conversation only.", chatID: other.id)
         let folded = try await submit("Organize the boat details.", from: f.peer, "Done.", step: .compress)
+        let compact = await store.snapshot()
+        for viewer in [f.owner, f.peer] {
+            let view = try compact.currentChatDocument(chatID: f.chat.id, device: viewer)
+            #expect(view.entries.map(\.role) == [nil, .user, .assistant])
+            #expect(view.entries.map(\.text) == ["Dock 17", "Organize the boat details.", "Done."])
+        }
         let corrected = try await submit("We moved to Dock 29.", from: f.owner, "Noted the new departure point.")
         let restored = try await submit("Restore the full record.", from: f.peer, "Reopened.", step: .restore)
         let inherited = try await submit("Keep the updated route.", from: f.peer, "Acknowledged.", step: .inherited)
+        let reopened = try await AidesService(host: service.host)
+        let live = await reopened.store.snapshot()
+        for viewer in [f.owner, f.peer] {
+            let view = try live.currentChatDocument(chatID: f.chat.id, device: viewer)
+            #expect(view.entries.map(\.text) == ["Where is the boat?", "Dock 17 by the red lighthouse.",
+                "Organize the boat details.", "Done.", "We moved to Dock 29.", "Noted the new departure point.",
+                "Restore the full record.", "Reopened.", "Keep the updated route.", "Acknowledged."])
+        }
         let next = try await claim("Where shall I go?", from: f.peer)
         let state = await store.snapshot()
         let pin = try #require(state.context.requests[next.run.id])
         let summary = try #require(state.context.requests[folded.run.id]?.documentChanges?.first)
-        let stored = try #require(state.context.requests[corrected.run.id]?.documentReplyCall)
-        let receipt = try #require(state.context.calls[stored]?.documentFrame)
-        #expect(receipt.entries.contains { $0.fragment?.change == summary.call })
-        #expect(receipt.entries.contains { $0.id == folded.run.id })
-        let finalID = try #require(state.context.requests[inherited.run.id]?.documentReplyCall)
-        let final = try #require(state.context.calls[finalID]?.documentFrame)
-        #expect(final.entries.contains { $0.id == corrected.run.id })
-        #expect(!final.entries.contains { $0.fragment != nil })
-        #expect(state.context.traces[corrected.run.id]?.restricted == true)
-        #expect(!state.canReplay(corrected.run, for: pin, local: !api))
-        func history(_ live: ServerState, _ viewer: UUID) throws -> ChatHistory {
-            let chat = try #require(live.app.chats.first { $0.id == f.chat.id })
+        let expected = [original, folded, corrected, restored, inherited].map(\.run.id)
+        func history(_ snapshot: ServerState, _ device: UUID) throws -> ChatHistory {
+            let chat = try #require(snapshot.app.chats.first { $0.id == f.chat.id })
             let index = try #require(chat.messages.firstIndex { $0.id == next.origin })
-            return ChatHistory(live, chat: chat, before: index, work: next.run, local: !api, viewingDevice: viewer)
+            return ChatHistory(snapshot, chat: chat, before: index, work: next.run, local: !api, viewingDevice: device)
         }
+        #expect(state.context.calls[summary.call]?.documentFrame?.isolated == true)
         for viewer in [f.peer, f.owner] {
             let accepted = try history(state, viewer)
-            #expect(accepted.documentPairs == Set([folded.run.id, corrected.run.id, restored.run.id, inherited.run.id]))
-            #expect(accepted.restrictedIDs.contains(corrected.run.id))
-            #expect(accepted.localPairs[corrected.run.id] == nil)
+            #expect(accepted.saved.map(\.reply.id) == expected)
             #expect(accepted.automaticRecent.contains { $0.id == corrected.origin && $0.text.contains("Dock 29") })
         }
-        #expect(try history(state, UUID()).documentPairs.isEmpty)
-        func stripped(_ change: (inout ServerState) -> Void) throws -> Bool {
-            var copy = state
-            change(&copy)
-            let replay = try history(copy, f.owner)
-            return [corrected, restored, inherited].allSatisfy {
-                !replay.documentPairs.contains($0.run.id) && replay.order[$0.origin] == nil && replay.order[$0.run.id] == nil
-            }
+        #expect(try history(state, UUID()).saved.isEmpty)
+        var legacy = state
+        legacy.context.calls = [:]
+        for run in expected {
+            legacy.context.requests[run] = nil
+            legacy.context.traces[run] = nil
         }
-        #expect(try stripped { $0.context.forgotten[original.origin] = true })
-        #expect(try stripped { $0.contextVisibility = [original.origin: 0] })
-        #expect(try stripped { $0.contextVisibility = [folded.origin: 0] })
-        #expect(try stripped { $0.context.requests[folded.run.id]?.documentChanges = nil })
-        #expect(try stripped { $0.context.calls[summary.call]?.documentFrame = nil })
-        #expect(try stripped { $0.context.calls[summary.call]?.receivedAt = nil })
-        #expect(try stripped { $0.context.calls[stored]?.receivedAt = nil })
-        #expect(try stripped { $0.context.calls[stored]?.documentFrame?.replay = nil })
-        #expect(try stripped { $0.context.requests[folded.run.id]?.documentReplyCall = stored })
-        #expect(try stripped { $0.context.traces[folded.run.id]?.restricted = false })
-        #expect(try stripped {
-            $0.context.traces[folded.run.id]?.sources = [
-                .init(id: "R1", kind: .memory, location: .init(UUID()), label: "Unrelated")
-            ]
-        })
-        let chat = try #require(state.app.chats.firstIndex { $0.id == f.chat.id })
-        for target in [original.run.id, folded.run.id, corrected.run.id] {
-            let i = try #require(state.app.chats[chat].messages.firstIndex { $0.id == target })
-            #expect(try stripped {
-                $0.app.chats[chat].messages[i] = Message("Different text.", role: .assistant, id: target)
-            })
-        }
-        #expect(try stripped { $0.context.requests[corrected.run.id]?.needsNewApproval = true })
-        #expect(try stripped { $0.context.requests[next.run.id]?.documentSequence = nil })
-        #expect(try stripped { $0.context.requests[folded.run.id]?.steeredReplyID = UUID() })
-        #expect(try stripped { $0.app.devices.removeAll { $0.id == f.peer } })
-        if api {
-            #expect(try stripped { $0.app.cloudConnections = [] })
-        }
+        if api { legacy.app.cloudConnections = [] }
+        #expect(try history(legacy, f.owner).saved.map(\.reply.id) == expected)
+        var forgotten = state
+        forgotten.context.forgotten[original.origin] = true
+        #expect(try history(forgotten, f.owner).saved.map(\.reply.id) == expected)
+        try forgotten.removeFixtureExchange(containing: original.origin)
+        #expect(try history(forgotten, f.owner).saved.map(\.reply.id) == Array(expected.dropFirst()))
+        #expect(try forgotten.liveDocument(pin).pairs.map(\.source.reply) == Array(expected.dropFirst()))
     }
 }
 #endif

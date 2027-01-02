@@ -221,6 +221,15 @@ extension SteerRuntimeTests {
         #expect(final != stale.id && after.context.calls[final]?.receivedAt != nil)
         #expect(after.context.calls[stale.id]?.receivedAt != nil)
         #expect(after.context.traces[parent.run.id]?.calls == 2)
+        let savedAnswer = try #require(after.app.chats.first?.messages.first { $0.id == parent.run.id })
+        for reader in [f.peer, f.owner] {
+            let view = try after.currentChatDocument(chatID: f.chat.id, device: reader)
+            #expect(view.entries.map(\.text) == ["Write a welcome.", "Use a gentle tone.", savedAnswer.text])
+        }
+        var altered = after
+        altered.context.requests[parent.run.id]?.followUps?[0].independentQuestion = true
+        let ordinary = try altered.currentChatDocument(chatID: f.chat.id, device: f.peer)
+        #expect(ordinary.entries.map(\.text) == ["Write a welcome.", savedAnswer.text])
         let restarted = try await AidesService(host: service.host)
         let successor = try #require(try await restarted.store.claimQueuedReply())
         #expect(successor.run.id == queued.queuedTaskID)

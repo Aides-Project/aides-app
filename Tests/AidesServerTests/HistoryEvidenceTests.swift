@@ -85,7 +85,7 @@ struct HistoryEvidenceTests {
             #expect(cites.map(\.location.id) == [seed.claim.origin])
             #expect(cites.first?.location.position.isEmpty == false)
             #expect(cites.first?.location.position.contains("LH-341") == false)
-            #expect(candidate.trace.localHistory == nil && candidate.trace.restricted)
+            #expect(candidate.trace.restricted)
             #expect(candidate.trace.estimatedBytes == (try candidate.input.inputBytes()))
         }
         let state = await chat.service.store.snapshot()
@@ -103,10 +103,11 @@ struct HistoryEvidenceTests {
         }
         #expect(value == source)
         var revoked = final
-        try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(seed.claim.origin, true)), device: f.owner)
+        try revoked.removeFixtureExchange(containing: seed.claim.origin)
         #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: key) }
         let follow = try await chat.reply("继续")
-        #expect(!follow.plan.input.history.contains { $0.sourceMessageID == claim.run.id })
+        #expect(follow.plan.input.history.contains { $0.sourceMessageID == claim.run.id })
+        #expect(follow.plan.dependencies.lookup.isEmpty)
     }
 
     @Test(arguments: [true, false])
@@ -151,7 +152,7 @@ struct HistoryEvidenceTests {
         for plan in [before, after] {
             #expect(try plan.input.reviewableText().contains(evidence))
             #expect(plan.trace.sources.filter { $0.location.id == source.id }.count == 1)
-            #expect(plan.trace.restricted && plan.trace.localHistory == nil)
+            #expect(plan.trace.restricted)
         }
         #expect(before.trace.sources.map(\.location) == after.trace.sources.map(\.location))
     }
@@ -194,6 +195,8 @@ extension HistoryEvidenceTests {
         try policy.validate(current)
         var changed = current
         changed.context.traces[b.claim.run.id] = nil
+        try policy.validate(changed)
+        try changed.removeFixtureExchange(containing: b.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
     }
 
@@ -335,7 +338,7 @@ extension HistoryEvidenceTests {
         let answer = try reply.input.reviewableText()
         #expect(answer.contains(choice) && answer.contains(change) && answer.contains(last))
         #expect(f.audit.recorded.filter { $0.action == "selected_skill" }.count == 2) // reopen on recovery
-        #expect(reply.trace.restricted && reply.trace.localHistory == nil)
+        #expect(reply.trace.restricted)
     }
 
     @Test(arguments: ["是第二个。", "不含第 3 项。"])
@@ -488,7 +491,6 @@ extension HistoryEvidenceTests {
         let exception = "航标通常用 SX-81，南岸露台是例外，禁止使用 SX-81，必须用 LK-27。"
         let body = String(repeating: "临时背景材料", count: 108) + "\n" + exception
         let seed = try await chat.reply(body, answer: "收到")
-        #expect(seed.plan.trace.localHistory == nil)
         try await shift(chat, 10)
         let (question, base, plan) = try await search(chat, "南岸露台应该用哪个？", queries: ["南岸露台"])
         let state = await chat.service.store.snapshot()
@@ -498,6 +500,8 @@ extension HistoryEvidenceTests {
         let policy = DispatchPolicy(claim: question, model: f.model, plan: plan, registry: chat.registry)
         var gone = state
         gone.context.requests[seed.claim.run.id] = nil
+        try policy.validate(gone)
+        try gone.removeFixtureExchange(containing: seed.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(gone) }
     }
 }
@@ -529,6 +533,8 @@ extension HistoryEvidenceTests {
         try policy.validate(state)
         var changed = state
         changed.context.requests[one.claim.run.id] = nil
+        try policy.validate(changed)
+        try changed.removeFixtureExchange(containing: one.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(changed) }
         try await chat.complete(claim, plan)
         let saved = try #require(try StateStore<ServerState>.readExisting(directory: f.service.host.directory))
@@ -555,7 +561,6 @@ extension HistoryEvidenceTests {
         try await shift(chat, 0)
         let correction = noChange ? "修理铺来电，焊接箱不要换成 G6L。" : "修理铺来电，焊接箱换成 G6L。"
         let edit = try await chat.reply(correction, answer: "不应召回这条回复 S84。")
-        #expect(edit.plan.trace.localHistory == nil)
         try await shift(chat, 10)
         let claim = try await chat.submit("焊接用的是哪只箱子？给我编号。", peer: true)
         let window = try await chat.verifyOriginals(claim, ordered: [seed.claim.origin, edit.claim.origin])
@@ -575,7 +580,7 @@ extension HistoryEvidenceTests {
         try await shift(chat, 0)
         let claim = try await chat.submit("晚班做哪个雕刻样，确定了吗？")
         let window = try await chat.verifyOriginals(claim, ordered: [seed.claim.run.id, reply.claim.origin])
-        #expect(window.search("Q9B").isEmpty && window.search("K6V").isEmpty)
+        #expect(window.search("Q9B").isEmpty && window.search("K6V").isEmpty == !broken)
         let text = try await chat.plan(claim).input.reviewableText()
         #expect(!text.contains("Q9B") && !text.contains("K6V"))
     }

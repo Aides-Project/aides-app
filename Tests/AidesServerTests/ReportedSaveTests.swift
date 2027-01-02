@@ -39,7 +39,7 @@ struct ReportedSaveTests {
         let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
         var current = await chat.service.store.snapshot()
         try policy.validate(current)
-        try current.editMemory(.init(current.contextRevision ?? 0, .exclude(first.claim.origin, true)), device: f.peer)
+        try current.removeFixtureExchange(containing: first.claim.origin)
         #expect(throws: ApprovalExpired.self) { try policy.validate(current) }
     }
 

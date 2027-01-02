@@ -111,7 +111,7 @@ struct MemoryMaintenanceTests {
         #expect(after.memorySettings.notes.filter { $0.source == first.claim.origin }.map(\.id) == [saved.id])
         #expect(after.context.notes[other.claim.run.id]?.status == .candidate)
         #expect(after.context.forgotten[first.claim.origin] == nil)
-        #expect(after.includesOriginal(first.claim.origin, through: after.app.revision))
+        #expect(after.app.chats.contains { $0.messages.contains { $0.id == first.claim.origin } })
         var stale = pending
         stale.status = .confirmed
         var copy = after

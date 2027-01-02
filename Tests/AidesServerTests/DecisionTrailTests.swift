@@ -112,7 +112,6 @@ extension ContinuityConversation {
                          retiring: UUID? = nil) async throws -> ChatHistory {
         let state = await service.store.snapshot()
         let chat = try #require(state.app.chats.first { $0.id == claim.run.chatID })
-        let index = try #require(chat.messages.firstIndex { $0.id == claim.origin })
         let history = try await verifyWindow(claim)
         let rows = history.earlier + history.recent
         #expect(rows.map(\.id).filter(ordered.contains) == ordered)
@@ -126,8 +125,10 @@ extension ContinuityConversation {
         }
         if let retiring {
             var changed = state
-            try changed.editMemory(.init(changed.contextRevision ?? 0, .exclude(retiring, true)), device: fixture.peer)
-            let checked = ChatHistory(changed, chat: chat, before: index, work: claim.run, local: true)
+            try changed.removeFixtureExchange(containing: retiring)
+            let updated = try #require(changed.app.chats.first { $0.id == chat.id })
+            let end = try #require(updated.messages.firstIndex { $0.id == claim.origin })
+            let checked = ChatHistory(changed, chat: updated, before: end, work: claim.run, local: true)
             #expect(checked.search(retiring.uuidString).isEmpty)
             #expect(!checked.recent.contains { $0.id == retiring })
             let plan = try await plan(claim)

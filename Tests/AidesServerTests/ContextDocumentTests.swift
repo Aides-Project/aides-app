@@ -29,11 +29,11 @@ struct ContextDocumentTests {
         #expect(!String(decoding: receipt, as: UTF8.self).contains("ABC9"))
         #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: UUID()) }
         #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: f.owner, call: UUID()) }
-        state.contextVisibility = [first.claim.origin: 0]
+        try state.removeFixtureExchange(containing: first.claim.origin)
         let redacted = try state.contextDocument(for: task, device: f.owner)
         #expect(redacted.revision != view.revision)
         #expect(redacted.sections.filter { $0.detail == nil }.compactMap(\.text) == ["What was the number?"])
-        state.contextVisibility = [next.claim.origin: 0]
+        try state.removeFixtureExchange(containing: next.claim.origin)
         #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: f.owner) }
     }
 }

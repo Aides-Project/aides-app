@@ -85,7 +85,7 @@ struct DistanceEvidenceTests {
             try policy.validate(state)
             if kept.contains(ids[2]) {
                 var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(ids[2], true)), device: f.peer)
+                try revoked.removeFixtureExchange(containing: ids[2])
                 #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
             }
         }
@@ -116,7 +116,7 @@ extension DistanceEvidenceTests {
         #expect(try !plan.input.reviewableText().contains("Peyton"))
     }
 
-    @Test func aOneTurnAttachmentStillBreaksTheChain() async throws {
+    @Test func retainedAnswerDoesNotReloadAnAttachment() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -128,7 +128,7 @@ extension DistanceEvidenceTests {
         try await drift(chat, count: 19)
         let plan = try await chat.plan(chat.submit(Story.orchestra.question, peer: true))
         let body = try plan.input.reviewableText()
-        #expect(!body.contains("XK99") && !body.contains("narrow drawer"))
+        #expect(!body.contains("Cabinet XK99") && plan.input.attachments.isEmpty)
         #expect(plan.verifiedIDs.isEmpty)
     }
 }

@@ -42,7 +42,7 @@ struct KeyedHistorySwitchTests {
         #expect(history.search(key).map(\.id) == [changed.claim.origin, start.claim.origin])
         #expect(history.search(key).map(\.text) == [edit, first])
         var withdrawn = await chat.service.store.snapshot()
-        try withdrawn.editMemory(.init(withdrawn.memorySettings.revision, .exclude(changed.claim.origin,true)), device:f.owner)
+        try withdrawn.removeFixtureExchange(containing: changed.claim.origin)
         let thread = try #require(withdrawn.app.chats.first { $0.id == f.chat.id })
         let idx = try #require(thread.messages.firstIndex { $0.id == request.origin })
         let rebuilt = ChatHistory(withdrawn, chat: thread, before: idx, work:request.run, local:true)

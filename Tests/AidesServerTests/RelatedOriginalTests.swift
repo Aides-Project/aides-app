@@ -107,7 +107,7 @@ struct RelatedOriginalTests {
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
             var revoked = state
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(two.claim.origin, true)), device: f.owner)
+            try revoked.removeFixtureExchange(containing: two.claim.origin)
             #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
         }
     }

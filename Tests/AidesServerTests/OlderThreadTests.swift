@@ -287,13 +287,12 @@ extension OlderThreadTests {
         let outcome = try await session.evaluate(String(decoding: action, as: UTF8.self), latest: fixedState(state))
         try #require(outcome.gained && outcome.verified == 2 && outcome.missing == 0)
         let variants = try fittedReplies(&session, model: f.model)
-        let exclusion = MemoryEdit(state.contextRevision ?? 0, .exclude(second.claim.origin, true))
         var withdrawn = state
-        try withdrawn.editMemory(exclusion, device: f.peer)
+        try withdrawn.removeFixtureExchange(containing: second.claim.origin)
         for plan in variants {
             let sources = plan.trace.sources.filter { $0.kind == .history }
             #expect(sources.map(\.location.id) == ids)
-            #expect(plan.verifiedIDs == Set(ids) && plan.trace.restricted && plan.trace.localHistory == nil)
+            #expect(plan.verifiedIDs == Set(ids) && plan.trace.restricted)
             let rows = plan.input.blocks.filter { $0.kind == .history }
             #expect(rows.map(\.citation) == sources.map(\.id))
             #expect(rows.map(\.text) == [proposal, decision])
@@ -315,11 +314,8 @@ extension OlderThreadTests {
             #expect(text == expected)
         }
         let key = try #require(refs.first { $0.location.id == second.claim.origin }?.id)
-        let device = f.peer
-        try await reopened.store.update {
-            try $0.editMemory(.init($0.contextRevision ?? 0, .exclude(second.claim.origin, true)), device: device)
-        }
-        let revoked = await reopened.store.snapshot()
+        var revoked = snapshot
+        try revoked.removeFixtureExchange(containing: second.claim.origin)
         #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: key) }
     }
 }

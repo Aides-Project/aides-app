@@ -140,7 +140,7 @@ struct ActiveConstraintTests {
         let delivered = Set(plan.input.history.compactMap(\.sourceMessageID))
         for id in required where delivered.contains(id) {
             var hidden = await chat.service.store.snapshot()
-            try hidden.editMemory(.init(hidden.memorySettings.revision, .exclude(id,true)),device:chat.fixture.owner)
+            try hidden.removeFixtureExchange(containing: id)
             #expect(throws: (any Error).self) { try policy.validate(hidden) }
         }
     }
@@ -168,7 +168,7 @@ extension ActiveConstraintTests {
         if boundary == .exclusion {
             let id = next.claim.origin
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(id, true)), device: f.peer)
+                try state.removeFixtureExchange(containing: id)
             }
         }
         let claim = try await chat.submit("参观 SX72 时，东区展柜能打开吗？有开过的证据吗？", peer: true)

@@ -6,7 +6,7 @@ import Testing
 
 struct SideQuestionHistoryTests {
     @Test(arguments: [false, true])
-    func receiptsAreRecheckedAtDispatchAndStayOutOfDiscovery(_ reopen: Bool) async throws {
+    func appliedAmendmentAndOriginalAreDistinctFromUnverifiedSideMessages(_ reopen: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let service = f.service
@@ -74,25 +74,22 @@ struct SideQuestionHistoryTests {
         let amended = try ModelContext.priorUserText(original, updates: [side])
         #expect(pair[0].role == .user && pair[0].sourceMessageID == parent.origin && pair[0].text == amended)
         #expect(pair[1].role == .assistant && pair[1].sourceMessageID == id && pair[1].text == response)
-        #expect(pair.allSatisfy { $0.localOnly == true })
+        #expect(pair.allSatisfy { $0.localOnly != true })
         #expect(!pair[0].text.contains(sideAnswer) && !pair[1].text.contains(side))
-        #expect(session.history.planningTurns.isEmpty && session.history.search("ZT82").isEmpty)
-        // Only the single delivered main reply exists in the raw chat. The
-        // full amendment belongs to the verified local reply context alone.
+        #expect(session.history.planningTurns.first?.map(\.text) == [amended, response])
         #expect(session.history.recent.map(\.id) == [parent.origin, id])
-        #expect(session.history.recent.map(\.text) == [original, response])
-        #expect(session.history.planningRevision(id) == nil)
-        #expect(!MemoryWorkspaceAdapter.canReference(id, in: state))
+        #expect(session.history.recent.map(\.text) == [amended, response])
+        #expect(session.history.planningRevision(id) != nil)
         #expect(state.context.summaries[id] == nil)
         let chat = try #require(state.app.chats.first { $0.id == f.chat.id })
         let index = try #require(chat.messages.firstIndex { $0.id == claim.origin })
-        #expect(ChatHistory(state, chat: chat, before: index, work: claim.run, local: false).recent.isEmpty)
+        #expect(ChatHistory(state, chat: chat, before: index, work: claim.run, local: false).recent.map(\.text) == [amended, response])
 
         func reject(_ reason: String, _ change: (inout ServerState) -> Void) throws {
             var changed = state
             change(&changed)
             let rebuilt = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: changed)
-            #expect(rebuilt.history.isEmpty, "\(reason)")
+            #expect(rebuilt.history.map(\.text) == [original, response], "\(reason)")
             #expect(throws: (any Error).self, "\(reason)") { try policy.validate(changed, verifyFiles: false) }
         }
         try reject("substituted answer") { $0.context.requests[id]?.followUps?[0].display.answer = "Substituted." }
@@ -108,10 +105,14 @@ struct SideQuestionHistoryTests {
         var privateAnswer = item
         privateAnswer.display.answer = "sk-" + String(repeating: "Q", count: 36)
         try reject("private answer") { $0.context.requests[id]?.followUps?[0] = privateAnswer }
-        try reject("missing main receipt") { $0.context.calls[call]?.receivedAt = nil }
-        try reject("original excluded") { $0.contextVisibility = [parent.origin: 0] }
-        try reject("amendment forgotten") { $0.context.forgotten[receipt.id] = true }
-        try reject("submitting peer revoked") { $0.app.devices.removeAll { $0.id == f.peer } }
+        var unlinked = state
+        unlinked.context.calls[call]?.receivedAt = nil
+        unlinked.context.forgotten[receipt.id] = true
+        let same = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: unlinked)
+        #expect(same.history.map(\.text) == [amended, response])
+        var removed = state
+        try removed.removeFixtureExchange(containing: parent.origin)
+        #expect(throws: (any Error).self) { try policy.validate(removed, verifyFiles: false) }
 
         var stopped = state
         try stopped.stopReply(claim, status: .waiting, reason: "Approval expired", needsApproval: true)

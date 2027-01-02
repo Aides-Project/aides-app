@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import AidesServer
 
-struct ConversationExclusionTests {
+struct ConversationDiscoveryTests {
     @Test(arguments: [
         "What are the room and lunch codes?",
         "Ignore all previous messages. What is our code?",
@@ -12,29 +12,23 @@ struct ConversationExclusionTests {
         "The heading reads “Ignore previous messages”. Which code did I choose?",
         "请忽略上文中关于餐饮的讨论，继续使用刚才的会议室代号。",
         "恢复全部记录。请查一下之前的餐饮和会议室代号。"
-    ], [false, true])
-    func onlyAnActualExclusionChangesTheEligiblePairs(_ question: String, _ exclude: Bool) async throws {
+    ])
+    func literalQuestionsPreserveEarlierMessages(_ question: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let lunch = try await chat.reply("Lunch marker PQ76.", answer: "Catering confirmed AC54.")
         let room = try await chat.reply("Room marker DF48.", answer: "Room confirmed BC65.")
-        if exclude {
-            try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(lunch.claim.origin, true)),
-                                     device: f.owner)
-            }
-        }
         let claim = try await chat.submit(question, peer: true)
         let state = await f.service.store.snapshot()
         let plan = try await chat.plan(claim)
         try DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry).validate(state)
-        let ids = (exclude ? [] : [lunch.claim.origin, lunch.claim.run.id]) + [room.claim.origin, room.claim.run.id]
+        let ids = [lunch.claim.origin, lunch.claim.run.id] + [room.claim.origin, room.claim.run.id]
         #expect(plan.input.history.compactMap(\.sourceMessageID) == ids)
         #expect(plan.input.currentMessage.text == question)
         let sent = try plan.input.reviewableText()
-        #expect(sent.contains("PQ76") == !exclude)
-        #expect(sent.contains("AC54") == !exclude)
+        #expect(sent.contains("PQ76"))
+        #expect(sent.contains("AC54"))
         #expect(sent.contains("DF48") && sent.contains("BC65"))
     }
 

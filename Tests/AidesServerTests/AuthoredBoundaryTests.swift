@@ -64,7 +64,7 @@ struct AuthoredBoundaryTests {
             try policy.validate(state)
             for id in picks.map(\.id) {
                 var denied = state
-                try denied.editMemory(.init(denied.contextRevision ?? 0, .exclude(id, true)), device: chat.fixture.peer)
+                try denied.removeFixtureExchange(containing: id)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(denied) }
             }
         }

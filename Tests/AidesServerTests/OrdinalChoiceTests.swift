@@ -32,14 +32,11 @@ struct OrdinalChoiceTests {
         let menu = try await chat.reply("Give me two routes.",
             file: once ? .init(name: "once.txt", text: "Private material.") : nil,
             answer: "First A6V, second E4G.")
-        if !once {
-            try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(menu.claim.origin,true)), device: f.peer)
-            }
-        }
         let pending = try await chat.submit("I choose the second one.")
-        let view = try await chat.verifyWindow(pending, forbidden: [menu.claim.origin,menu.claim.run.id])
-        #expect(view.recent.isEmpty && view.earlier.isEmpty)
-        #expect(view.planningTurns.isEmpty)
+        let view = try await chat.verifyWindow(pending)
+        #expect(view.recent.map(\.id) == [menu.claim.origin, menu.claim.run.id])
+        #expect(view.planningTurns.flatMap { $0 }.map(\.id) == view.recent.map(\.id))
+        let chatPlan = try await chat.plan(pending)
+        #expect(try !chatPlan.input.reviewableText().contains("Private material."))
     }
 }

@@ -71,24 +71,18 @@ struct ShortReplyEchoTests {
         try #require(ordinary.plan.input.history.contains {
             $0.sourceMessageID == next.claim.run.id && $0.text == sample.answer
         })
-        let before = await f.service.store.snapshot()
         #expect(next.plan.input.currentMessage.text == sample.followUp)
         #expect(sample.followUp.contains(sample.name) == sample.userSuppliedValue)
-        let links = before.context.requests[next.claim.run.id]?.echoOrigins
-        #expect(links == (sample.userSuppliedValue ? nil : [first.claim.run.id]))
-        try await f.service.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.peer)
-        }
         let final = try await chat.reply("Review the earlier names in this chat.", answer: "Done.")
         let ids = Set(final.plan.input.history.compactMap(\.sourceMessageID))
-        #expect(!ids.contains(first.claim.origin) && !ids.contains(first.claim.run.id))
-        #expect(ids.contains(next.claim.run.id) == sample.userSuppliedValue)
+        #expect(ids.contains(first.claim.origin) && ids.contains(first.claim.run.id))
+        #expect(ids.contains(next.claim.run.id))
         #expect(ids.contains(ordinary.claim.origin) && ids.contains(ordinary.claim.run.id))
-        #expect(try final.plan.input.reviewableText().contains(sample.name) == sample.userSuppliedValue)
+        #expect(try final.plan.input.reviewableText().contains(sample.name))
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func legacySameFieldReplyWithoutCopyMetadata(excluded: Bool, proposal: Bool) async throws {
+    @Test(arguments: [false, true])
+    func legacySameFieldReplyWithoutCopyMetadata(proposal: Bool) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -110,15 +104,7 @@ struct ShortReplyEchoTests {
         }
         let other = try await chat.reply("我另一篇小说的主人公也叫若岚。", answer: "若岚")
         let task = claim.run.id
-        let legacy = await f.service.store.snapshot()
-        let request = try #require(legacy.context.requests[task])
-        try #require(request.echoOrigins == nil && request.echoDigest == nil)
         let reopened = try await AidesService(host: f.service.host)
-        if excluded {
-            try await reopened.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.peer)
-            }
-        }
         let input = NewMessage(text: "回看这段聊天里的人名。", modelID: f.model.id, approveCloud: false,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, selection: nil)
@@ -127,8 +113,8 @@ struct ShortReplyEchoTests {
         let state = await reopened.store.snapshot()
         let prepared = try ChatContextPreparation.prepare(work: finalClaim.run, model: f.model, snapshot: state)
         let ids = Set(prepared.history.compactMap(\.sourceMessageID))
-        #expect(ids.contains(first.claim.origin) == !excluded)
-        #expect(ids.contains(task) == !excluded)
+        #expect(ids.contains(first.claim.origin))
+        #expect(ids.contains(task))
         #expect(ids.contains(other.claim.origin) && ids.contains(other.claim.run.id))
     }
 }

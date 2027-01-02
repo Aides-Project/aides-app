@@ -231,7 +231,7 @@ extension LookupTests {
         #expect(answerText.components(separatedBy: selected.text).count == 2)
         #expect(try !final.trimOptional())
         #expect(final.input.history.count == 2)
-        #expect(final.trace.restricted && final.trace.localReplayRevision == nil)
+        #expect(final.trace.restricted)
         var changed = f.state
         changed.app.chats[0].messages[0] = Message("Replacement", role: .user, id: selected.id)
         #expect(throws: StorageError.self) { try final.dependencies.validate(f.pin, state: changed, registry: f.registry) }

@@ -26,7 +26,7 @@ struct DistributedDecisionTests {
         try await background(16..<34, in:chat)
         if path == .excluded {
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin,true)), device: f.peer)
+                try state.removeFixtureExchange(containing: first.claim.origin)
             }
         }
         let final = try await chat.submit("What are the admission requirements at Coronet?", peer:true)
@@ -57,7 +57,7 @@ struct DistributedDecisionTests {
         try await background(16..<34, in:chat)
         if example == .revoked {
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(first.claim.origin,true)), device: f.peer)
+                try state.removeFixtureExchange(containing: first.claim.origin)
             }
         }
         let question = english ? "What are the NC73 orchard gate visitor access terms before dawn?"
@@ -127,7 +127,7 @@ extension DistributedDecisionTests {
         for i in 12..<33 { try await aside(i) }
         if hidden {
             try await f.service.store.update { state in
-                try state.editMemory(.init(state.memorySettings.revision, .exclude(proposal.claim.origin,true)), device: f.peer)
+                try state.removeFixtureExchange(containing: proposal.claim.origin)
             }
         }
         let ask = english ? "When does the orchard gate visitor briefing start this Friday?" : "本周五果园侧门访客说明会几点开始？"

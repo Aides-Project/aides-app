@@ -37,7 +37,7 @@ struct RegistrationTurnTests {
         var updated = await chat.service.store.snapshot()
         let dispatch = DispatchPolicy(claim: follow, model: f.model, plan: plan, registry: chat.registry)
         try dispatch.validate(updated)
-        try updated.editMemory(.init(updated.contextRevision ?? 0, .exclude(sent.claim.origin, true)), device: f.peer)
+        try updated.removeFixtureExchange(containing: sent.claim.origin)
         #expect(throws: ApprovalExpired.self) { try dispatch.validate(updated) }
     }
 

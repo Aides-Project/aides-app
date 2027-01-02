@@ -67,7 +67,7 @@ extension LookupTests {
             // Withdraw the fact and the earlier turn through actual user controls.
             // The standing Area instruction remains independently authorized.
             try state.editMemory(.init(3, .forget(decision.id)), device: device.id)
-            try state.editMemory(.init(4, .exclude(chat.messages[0].id, true)), device: device.id)
+            try state.removeFixtureExchange(containing: chat.messages[0].id)
         }
         let model = ModelProfile(name: "Fixture", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
         var reply = Run(chatID: chat.id, input: user, modelID: model.id, authority: .frozen(cutoff: state.app.revision))

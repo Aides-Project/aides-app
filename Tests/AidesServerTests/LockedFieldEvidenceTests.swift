@@ -105,7 +105,7 @@ struct LockedFieldEvidenceTests {
         let extra = try await gateway.readWorkspace(unselected, caller: .run(pin), in: state)
         #expect(extra == (english ? "Noted." : "收到。"))
         var withdrawn = state
-        try withdrawn.editMemory(.init(withdrawn.memorySettings.revision, .exclude(first.claim.origin, true)), device: f.owner)
+        try withdrawn.removeFixtureExchange(containing: first.claim.origin)
         await #expect(throws: (any Error).self) {
             try await gateway.readWorkspace(unselected, caller: .run(pin), in: withdrawn)
         }
@@ -133,7 +133,7 @@ struct LockedFieldEvidenceTests {
             let policy = DispatchPolicy(claim: claim, model: f.model, plan: plan, registry: chat.registry)
             try policy.validate(state)
             #expect(plan.trace.calls == 1 && plan.verifiedIDs == ids && plan.dependencies.lookup.isEmpty)
-            #expect(plan.trace.restricted && plan.trace.localHistory == nil)
+            #expect(plan.trace.restricted)
             #expect(!plan.dependencies.mandatory.contains(.workspace(unselected)))
             #expect(plan.input.applicationInstructions.contains("Quoting a proposal does not adopt it."))
             #expect(plan.input.applicationInstructions.contains("An assistant reply alone cannot establish a user decision"))
@@ -162,7 +162,7 @@ struct LockedFieldEvidenceTests {
             }
             for entry in entries where entry.key != .suggestion {
                 var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(entry.id, true)), device: f.owner)
+                try revoked.removeFixtureExchange(containing: entry.id)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
             }
         }
@@ -183,7 +183,7 @@ struct LockedFieldEvidenceTests {
             // Excluding a user turn invalidates the paired assistant reply too.
             var revoked = saved
             let origin = entry.key == .suggestion ? second.claim.origin : entry.id
-            try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(origin, true)), device: f.owner)
+            try revoked.removeFixtureExchange(containing: origin)
             #expect(throws: (any Error).self) { try revoked.citation(claim.run.id, key: ref.id) }
         }
     }

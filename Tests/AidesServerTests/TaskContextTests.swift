@@ -25,7 +25,7 @@ extension ContinuityConversation {
             #expect(other.recent.map(\.id) == recent)
             #expect(other.earlier.map(\.id) == earlier)
             #expect(other.previousUnavailable == history.previousUnavailable)
-            #expect(other.restrictedIDs == history.restrictedIDs)
+            #expect(other.saved.map(\.reply.id) == history.saved.map(\.reply.id))
         }
         let normal = try await plan(claim)
         var small = fixture.model
@@ -78,7 +78,7 @@ struct TaskContextTests {
         #expect(state.context.notes.isEmpty && state.context.summaries.isEmpty)
     }
 
-    @Test func aGapDoesNotMakeTheOneTurnFileReusable() async throws {
+    @Test func savedDialogueDoesNotReattachAOneTurnFile() async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -86,12 +86,13 @@ struct TaskContextTests {
         let unavailable = try await chat.reply("用资料重新列", file: .init(name: "once.txt", text: "only once"),
                                                answer: "第一项 C，第二项 D。")
         let follow = try await chat.submit("上次答复中的第二项？")
-        let history = try await chat.verifyWindow(follow, forbidden: [unavailable.claim.run.id, unavailable.claim.origin])
-        #expect(history.previousUnavailable)
-        #expect(history.recent.map(\.id) == [ordinary.claim.origin, ordinary.claim.run.id])
-        #expect(history.planningTurns.isEmpty)
-        #expect(history.recentSinceGap == 0)
+        let history = try await chat.verifyWindow(follow)
+        #expect(!history.previousUnavailable)
+        let ids = [ordinary.claim.origin, ordinary.claim.run.id, unavailable.claim.origin, unavailable.claim.run.id]
+        #expect(history.recent.map(\.id) == ids)
         let plain = try await chat.plan(follow)
-        #expect(plain.input.history.isEmpty && !plain.trace.omissions.isEmpty)
+        #expect(plain.input.history.compactMap(\.sourceMessageID) == ids)
+        #expect(plain.input.attachments.isEmpty)
+        #expect(try !plain.input.reviewableText().contains("only once"))
     }
 }

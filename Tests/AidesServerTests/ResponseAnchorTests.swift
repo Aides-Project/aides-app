@@ -128,7 +128,7 @@ struct ResponseAnchorTests {
             try policy.validate(state)
             if body.contains(update) || body.contains(ack) {
                 var revoked = state
-                try revoked.editMemory(.init(revoked.contextRevision ?? 0, .exclude(change.claim.origin, true)), device:f.peer)
+                try revoked.removeFixtureExchange(containing: change.claim.origin)
                 #expect(throws: ApprovalExpired.self) { try policy.validate(revoked) }
                 if picked {
                     let denied = revoked
