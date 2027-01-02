@@ -9,7 +9,7 @@ struct WidgetLayoutQueueTests {
     /// Network failures can be injected on either side of the commit.
     @MainActor private final class Host {
         let area = UUID(), workspace = UUID(), generation = UUID()
-        let ids = (0..<4).map { _ in UUID().uuidString }
+        let ids = ["small","medium","small","medium"].map { UUID().uuidString + ":" + $0 }
         var columns = 4
         var rows: [ComponentJSON] = []
         var local = 1, global = 4
@@ -21,8 +21,8 @@ struct WidgetLayoutQueueTests {
 
         init() {
             rows = ids.enumerated().map { index, id in
-                .object(["id": .string(id), "version": .number(3), "generation": .string(generation.uuidString),
-                         "placeholder": .bool(index == 3), "size": .string("medium"), "name": .string(""),
+                .object(["id": .string(id), "binding": .string(WidgetGridItem.bindingID(for: id)), "version": .number(3), "generation": .string(generation.uuidString),
+                         "placeholder": .bool(index == 3), "size": .string(index.isMultiple(of: 2) ? "small" : "medium"), "name": .string(""),
                          "hidden": .bool(true), "order": .number(Double(index))])
             }
         }
@@ -37,7 +37,7 @@ struct WidgetLayoutQueueTests {
             switch fields["action"]?.stringValue {
             case "catalog":
                 let layout = ComponentJSON.object([
-                    "version": .number(2), "areaRevision": .number(Double(local)),
+                    "version": .number(3), "areaRevision": .number(Double(local)),
                     "columns": .number(Double(columns)), "items": .array(rows)
                 ])
                 return ComponentJSON.object([
@@ -59,7 +59,7 @@ struct WidgetLayoutQueueTests {
                 columns = try #require(fields["columns"]?.intValue)
                 let proposed = try #require(fields["items"]?.arrayValue)
                 rows = proposed.enumerated().map { index, item in
-                    item.updating("placeholder", .bool(item.fieldID == ids[3]))
+                    item.updating("name", .string("")).updating("placeholder", .bool(item.fieldID == ids[3]))
                         .updating("order", .number(Double(index + 20)))
                 }
                 global += 2 // another Area also committed
@@ -97,7 +97,7 @@ struct WidgetLayoutQueueTests {
         #expect(layout.place(ids[1], size: .medium))
         #expect(layout.place(ids[2], size: .small))
         #expect(!layout.place(ids[2], size: .small))
-        #expect(!layout.resize(ids[2], to: .large))
+        #expect(!layout.place(ids[2], size: .large))
         #expect(layout.isPlacing(ids[1]))
         #expect(layout.isPlaceholder(ids[3]) && !layout.place(ids[3], size: .medium))
         #expect(!layout.place(UUID().uuidString, size: .large))
@@ -117,14 +117,14 @@ struct WidgetLayoutQueueTests {
         for (index, fields) in host.writes.enumerated() {
             #expect(Set(fields.keys) == ["area", "workspaceID", "action", "revision", "widgetRevision",
                                          "areaRevision", "layoutVersion", "requestID", "columns", "items"])
-            #expect(fields["revision"] == .number(5) && fields["layoutVersion"] == .number(2))
+            #expect(fields["revision"] == .number(5) && fields["layoutVersion"] == .number(3))
             #expect(fields["workspaceID"] == .string(host.workspace.uuidString))
             #expect(fields["area"] == .string(host.area.uuidString))
             let items = try #require(fields["items"]?.arrayValue)
             #expect(items.count == 4 && items.filter { !$0.flag("hidden") }.count == index + 1)
             for item in items {
                 let keys = try #require(item.objectValue?.keys)
-                let base: Set<String> = ["id", "version", "generation", "size", "name", "hidden"]
+                let base: Set<String> = ["id", "version", "generation", "size", "binding", "hidden"]
                 #expect(Set(keys) == (item.flag("hidden") ? base : base.union(["row", "column"])))
             }
         }
@@ -134,7 +134,7 @@ struct WidgetLayoutQueueTests {
         let host = Host()
         let client = await host.open()
         let layout = client.widgetLayout
-        let a = host.ids[0], b = host.ids[1]
+        let a = host.ids[0], b = host.ids[2]
         #expect(layout.place(a, size: .small))
         #expect(layout.place(b, size: .small))
         try await settled(layout)
@@ -149,16 +149,16 @@ struct WidgetLayoutQueueTests {
         #expect(layout.move(a, to: target, token: layout.token))
         try await settled(layout)
         #expect(layout.grid?[a]?.position == target && layout.grid?[b]?.position == original[a]?.position)
-        #expect(layout.canUndo && host.writes.count == 3 && host.lookups.count == 1)
+        #expect(host.writes.count == 3 && host.lookups.count == 1)
         let lookup = try #require(host.lookups.first)
         #expect(Set(lookup.keys) == ["action", "area", "workspaceID", "requestID"])
         #expect(lookup["requestID"] == host.writes.last?["requestID"])
         host.global += 1
         await client.refresh(force: true)
-        #expect(layout.canUndo && layout.undo())
+        #expect(layout.move(a, to: .init(row: 0, column: 0), token: layout.token))
         try await settled(layout)
         #expect(layout.grid?[a]?.position == original[a]?.position && layout.grid?[b]?.position == target)
-        #expect(!layout.canUndo && host.writes.count == 4 && host.lookups.count == 2)
+        #expect(host.writes.count == 4 && host.lookups.count == 2)
     }
 
     @Test func failedReservationReleasedAndRemainingEditsUseTheVacancy() async throws {
@@ -168,31 +168,54 @@ struct WidgetLayoutQueueTests {
         let layout = client.widgetLayout
         let a = host.ids[0], b = host.ids[1]
         #expect(layout.place(a, size: .small))
-        #expect(layout.place(b, size: .small))
+        #expect(layout.place(b, size: .medium))
         try await settled(layout)
         #expect(layout.message != nil && host.lookups.count == 1 && host.writes.count == 2)
         #expect(layout.grid?[a]?.hidden == true)
         #expect(layout.grid?[b]?.position == WidgetGridPosition(row: 0, column: 0))
-        #expect(!layout.rename(b, to: "invalid\nname"))
-        #expect(layout.rename(b, to: "  会议  "))
-        try await settled(layout)
-        #expect(layout.name(b) == "会议")
-        #expect(layout.resize(b, to: .large))
-        try await settled(layout)
         #expect(layout.hide(b))
         try await settled(layout)
-        #expect(layout.grid?[b]?.size == .large && layout.grid?[b]?.hidden == true)
-        #expect(layout.name(b) == "会议" && layout.message == nil)
+        #expect(layout.grid?[b]?.size == .medium && layout.grid?[b]?.hidden == true)
+        #expect(layout.message == nil)
     }
 
-    @Test func staleSecondClientCannotOverwriteOrUndoAnotherDevicesMove() async throws {
+    @Test func threeSizesShareOneReadScopeAndSurviveIndependentEdits() async throws {
+        let host = Host()
+        let client = await host.open()
+        let layout = client.widgetLayout
+        let binding = WidgetGridItem.bindingID(for: host.ids[0])
+        let ids = WidgetGridSize.allCases.map { WidgetGridItem.instanceID(bindingID: binding, size: $0) }
+        for (size, id) in zip(WidgetGridSize.allCases, ids) {
+            #expect(layout.place(id, size: size))
+            #expect(!layout.place(id, size: size))
+        }
+        #expect(!layout.isVisible(bindingID: binding))
+        try await settled(layout)
+        #expect(layout.message == nil)
+        #expect(layout.isVisible(bindingID: binding))
+        let remote = await host.open()
+        #expect(remote.widgetLayout.grid == layout.grid)
+        #expect(remote.widgetLayout.grid?.visible.count == 3)
+        #expect(layout.move(ids[2], to: .init(row: 4, column: 2), token: layout.token))
+        try await settled(layout)
+        for (index, id) in ids.enumerated() {
+            #expect(layout.hide(id))
+            #expect(layout.isVisible(bindingID: binding) == (index < 2))
+            try await settled(layout)
+            await remote.refresh(force: true)
+            #expect(remote.widgetLayout.grid == layout.grid)
+            #expect(layout.grid?[ids[2]]?.position == .init(row: 4, column: 2))
+        }
+    }
+
+    @Test func staleSecondClientCannotOverwriteAnotherDevicesMove() async throws {
         let host = Host()
         let first = await host.open()
         let second = await host.open()
         let a = host.ids[0], b = host.ids[1]
         #expect(first.widgetLayout.place(a, size: .small))
         try await settled(first.widgetLayout)
-        #expect(second.widgetLayout.place(b, size: .small))
+        #expect(second.widgetLayout.place(b, size: .medium))
         try await settled(second.widgetLayout)
         #expect(second.widgetLayout.message != nil)
         #expect(second.widgetLayout.grid?[a]?.hidden == false && second.widgetLayout.grid?[b]?.hidden == true)
@@ -200,12 +223,11 @@ struct WidgetLayoutQueueTests {
         let layout = first.widgetLayout
         #expect(layout.move(a, to: .init(row: 2, column: 0), token: layout.token))
         try await settled(layout)
-        #expect(layout.canUndo)
         await second.refresh(force: true)
-        #expect(second.widgetLayout.rename(a, to: "Another device"))
+        #expect(second.widgetLayout.hide(a))
         try await settled(second.widgetLayout)
         await first.refresh(force: true)
-        #expect(!layout.canUndo && !layout.undo() && layout.name(a) == "Another device")
+        #expect(layout.grid?[a]?.hidden == true)
         #expect(host.writes.count == 4)
     }
 
@@ -218,11 +240,10 @@ struct WidgetLayoutQueueTests {
             let client = await host.open()
             let layout = client.widgetLayout
             #expect(layout.place(host.ids[0], size: .small))
-            #expect(layout.place(host.ids[1], size: .small))
+            #expect(layout.place(host.ids[1], size: .medium))
             try await settled(layout)
             #expect(host.writes.count == 1)
             #expect(layout.message != nil && layout.pending.isEmpty)
-            #expect(!layout.canUndo)
             if mode == 2 { #expect(layout.grid?[host.ids[0]] == nil) }
         }
     }
@@ -233,7 +254,7 @@ struct WidgetLayoutQueueTests {
         let layout = client.widgetLayout
         host.cancel = true
         #expect(layout.place(host.ids[0], size: .small))
-        #expect(layout.place(host.ids[1], size: .small))
+        #expect(layout.place(host.ids[1], size: .medium))
         try await settled(layout)
         #expect(layout.pending.isEmpty && layout.grid == nil && !layout.canEdit)
         #expect(host.writes.count == 1 && host.lookups.isEmpty)
@@ -248,7 +269,7 @@ struct WidgetLayoutQueueTests {
         let client = await host.open()
         let layout = client.widgetLayout
         let id = host.ids[0]
-        let binding = ComponentJSON.object(["id": .string(id), "version": .number(3),
+        let binding = ComponentJSON.object(["id": .string(WidgetGridItem.bindingID(for:id)), "version": .number(3),
             "installation": .string("source"), "area": .string(host.area.uuidString)])
         let installation = ComponentJSON.object(["id": .string("source"), "generation": .string(host.generation.uuidString)])
         #expect(layout.matches(binding, installation: installation))

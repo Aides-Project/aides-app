@@ -3,23 +3,25 @@ import AidesCore
 import Foundation
 import Observation
 
-/// One serial editor per Area client, shared by the gallery, Dashboard and
-/// keyboard commands. Closing a sheet never cancels a user's queued placements.
+/// One serial editor per Area client, shared by the gallery and Dashboard.
+/// Closing a sheet never cancels a user's queued placements.
 @MainActor @Observable
 final class WidgetLayoutQueue {
     private enum Edit {
-        case place(WidgetGridSize), resize(WidgetGridSize), hide, rename(String)
-        case move(WidgetGridPosition), restore(WidgetGrid)
+        case place(WidgetGridSize), hide, move(WidgetGridPosition)
 
         func apply(_ id: String, to input: WidgetLayoutProjection) throws -> WidgetLayoutProjection {
             var next = input
             switch self {
-            case .place(let size): next.grid = try input.grid.placing(id, size: size)
-            case .resize(let size): next.grid = try input.grid.resizing(id, to: size)
+            case .place(let size):
+                if input.grid[id] == nil {
+                    let item = WidgetGridItem(id: id, size: size, hidden: true)
+                    next.grid = try WidgetGrid(projecting: input.grid.items + [item], columns: input.grid.columns)
+                    next.names[id] = ""
+                }
+                next.grid = try next.grid.placing(id)
             case .hide: next.grid = try input.grid.hiding(id)
-            case .rename(let name): next.names[id] = name
             case .move(let target): next.grid = try input.grid.moving(id, to: target)
-            case .restore(let before): next.grid = before
             }
             return next
         }
@@ -36,7 +38,6 @@ final class WidgetLayoutQueue {
     private var snapshot: WidgetLayoutSnapshot?
     private var projection: WidgetLayoutProjection?
     private var viewport: Int?
-    private var undoMove: (id: String, before: WidgetGrid)?
     private var queue = [Request]()
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var proposal: WidgetLayoutProjection?
@@ -44,7 +45,7 @@ final class WidgetLayoutQueue {
     private(set) var token = UUID()
     private var editMessage: String?
 
-    /// A present, unreadable v2 response is not evidence of an old host.
+    /// A present, unreadable v3 response is not evidence of an old host.
     /// Resolve copy when displaying it, including after a language change.
     enum ReadOnlyReason: Equatable {
         case legacyHost, unverified
@@ -61,7 +62,7 @@ final class WidgetLayoutQueue {
 
     var readOnlyReason: ReadOnlyReason? {
         guard !editable, let catalog = client?.catalog else { return nil }
-        guard let layout = catalog["widgetGrid"], layout["version"]?.intValue != 1 else { return .legacyHost }
+        guard let layout = catalog["widgetGrid"], layout["version"]?.intValue != 1, snapshot?.scope.format != 2 else { return .legacyHost }
         return .unverified
     }
 
@@ -72,13 +73,23 @@ final class WidgetLayoutQueue {
         catalogChanged()
     }
 
-    var editable: Bool { snapshot != nil && grid != nil }
+    var editable: Bool { snapshot?.scope.format == 3 && grid != nil }
     var canEdit: Bool { editable && (busy || client?.busy == false) }
     var grid: WidgetGrid? { projection?.grid }
     var busy: Bool { !queue.isEmpty }
-    var canUndo: Bool { canEdit && !busy && undoMove?.before.columns == columns }
     func name(_ id: String) -> String { projection?.names[id] ?? "" }
-    func isPlaceholder(_ id: String) -> Bool { snapshot?.scope.members[id]?.placeholder == true }
+    func isPlaceholder(_ id: String) -> Bool { snapshot?.scope.members[WidgetGridItem.bindingID(for: id)]?.placeholder == true }
+
+    /// Never start reading a newly placed variant until the host confirms it.
+    /// Removing the last size stops its read immediately.
+    func isVisible(bindingID: String) -> Bool {
+        guard let grid else { return false }
+        if snapshot?.scope.format != 3 { return grid[bindingID]?.hidden == false }
+        return WidgetGridSize.allCases.contains { size in
+            let id = WidgetGridItem.instanceID(bindingID: bindingID, size: size)
+            return grid[id]?.hidden == false && !isPlacing(id) && !isPlaceholder(id)
+        }
+    }
 
     func isPlacing(_ id: String) -> Bool {
         guard pending.contains(id) else { return false }
@@ -129,7 +140,6 @@ final class WidgetLayoutQueue {
         queue.removeAll()
         pending.removeAll()
         proposal = nil
-        undoMove = nil
         token = UUID()
         snapshot = latest
         editMessage = interrupted && latest != nil ? Self.conflict : nil
@@ -162,13 +172,10 @@ final class WidgetLayoutQueue {
     }
 
     @discardableResult func place(_ id: String, size: WidgetGridSize) -> Bool {
-        guard grid?[id]?.hidden == true, !isPlaceholder(id) else { return false }
+        let binding = WidgetGridItem.bindingID(for: id)
+        guard id == WidgetGridItem.instanceID(bindingID: binding, size: size),
+              grid?[id]?.hidden != false, snapshot?.scope.members[binding]?.placeholder == false else { return false }
         return submit(id, .place(size))
-    }
-
-    @discardableResult func resize(_ id: String, to size: WidgetGridSize) -> Bool {
-        guard grid?[id]?.hidden == false else { return false }
-        return submit(id, .resize(size))
     }
 
     @discardableResult func hide(_ id: String) -> Bool {
@@ -176,26 +183,13 @@ final class WidgetLayoutQueue {
         return submit(id, .hide)
     }
 
-    @discardableResult func rename(_ id: String, to name: String) -> Bool {
-        guard WidgetLayoutSnapshot.validName(name) else {
-            editMessage = L10n.text("Use up to 80 characters without line breaks.")
-            return false
-        }
-        return submit(id, .rename(name.trimmed))
-    }
-
     @discardableResult func move(_ id: String, to target: WidgetGridPosition, token: UUID) -> Bool {
         guard !busy, token == self.token else { return false }
         return submit(id, .move(target))
     }
 
-    @discardableResult func undo() -> Bool {
-        guard canUndo, let undoMove else { return false }
-        return submit(undoMove.id, .restore(undoMove.before))
-    }
-
     @discardableResult private func submit(_ id: String, _ edit: Edit) -> Bool {
-        guard canEdit, let projection, projection.grid[id] != nil, !pending.contains(id) else { return false }
+        guard canEdit, let projection, !pending.contains(id) else { return false }
         do {
             let result = try edit.apply(id, to: projection)
             guard result != projection else { return false }
@@ -230,8 +224,6 @@ final class WidgetLayoutQueue {
                     return
                 }
                 snapshot = latest
-                undoMove = nil
-                if case .move = request.edit { undoMove = (request.id, before.grid) }
                 announce(request, in: result.grid)
             } catch {
                 guard queue.first?.requestID == request.requestID else { return }
@@ -262,11 +254,8 @@ final class WidgetLayoutQueue {
     private func announce(_ request: Request, in grid: WidgetGrid) {
         var text = switch request.edit {
         case .place: L10n.text("Widget added.")
-        case .resize: L10n.text("Widget resized.")
         case .hide: L10n.text("Widget removed from the dashboard.")
-        case .rename: L10n.text("Display name saved.")
         case .move: L10n.text("Widget moved.")
-        case .restore: L10n.text("Move undone.")
         }
         if let item = grid[request.id], !item.hidden, let p = item.position {
             text += " " + WidgetGalleryCard.specification(item.size)
@@ -280,7 +269,6 @@ final class WidgetLayoutQueue {
         queue.removeAll()
         pending.removeAll()
         worker = nil
-        undoMove = nil
         token = UUID()
         catalogChanged()
         reproject()

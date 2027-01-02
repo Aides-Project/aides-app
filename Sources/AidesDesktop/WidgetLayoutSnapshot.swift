@@ -11,6 +11,7 @@ struct WidgetLayoutSnapshot: Equatable {
     }
 
     struct Scope: Equatable {
+        let format: Int
         let epoch: UUID
         let workspace: String
         let area: UUID
@@ -30,7 +31,7 @@ struct WidgetLayoutSnapshot: Equatable {
               let workspace = catalog["workspaceID"]?.stringValue, UUID(uuidString: workspace) != nil,
               let revision = client.revision, revision >= 0,
               let global = client.widgetRevision, global >= 0,
-              let layout = catalog["widgetGrid"], layout["version"]?.intValue == 2,
+              let layout = catalog["widgetGrid"], let format = layout["version"]?.intValue, [2, 3].contains(format),
               let local = layout["areaRevision"]?.intValue, (0...global).contains(local),
               let rows = layout["items"]?.arrayValue, rows.count <= WidgetGrid.maxItems
         else { return nil }
@@ -39,13 +40,17 @@ struct WidgetLayoutSnapshot: Equatable {
         var cards = [WidgetGridItem]()
         for row in rows {
             let id = row.fieldID
-            guard UUID(uuidString: id)?.uuidString == id, members[id] == nil,
+            let binding = format == 3 ? row.text("binding") : id
+            guard UUID(uuidString: binding)?.uuidString == binding, aliases[id] == nil,
                   let version = row["version"]?.intValue, version > 0,
                   let generation = row["generation"]?.stringValue, UUID(uuidString: generation)?.uuidString == generation,
                   let placeholder = row["placeholder"]?.boolValue, let hidden = row["hidden"]?.boolValue,
                   let size = WidgetGridSize(rawValue: row.text("size")), let name = row["name"]?.stringValue,
                   Self.validName(name) else { return nil }
-            members[id] = Member(version: version, generation: generation, placeholder: placeholder)
+            guard format == 2 || id == WidgetGridItem.instanceID(bindingID: binding, size: size) else { return nil }
+            let member = Member(version: version, generation: generation, placeholder: placeholder)
+            if let previous = members[binding], previous != member { return nil }
+            members[binding] = member
             aliases[id] = name
             var position: WidgetGridPosition?
             if let r = row["row"]?.intValue, let c = row["column"]?.intValue {
@@ -54,7 +59,7 @@ struct WidgetLayoutSnapshot: Equatable {
             cards.append(.init(id: id, size: size, order: row["order"]?.intValue ?? .max,
                                position: position, hidden: hidden))
         }
-        scope = Scope(epoch: client.epoch, workspace: workspace, area: area, revision: revision, members: members)
+        scope = Scope(format: format, epoch: client.epoch, workspace: workspace, area: area, revision: revision, members: members)
         areaRevision = local
         widgetRevision = global
         columns = layout["columns"]?.intValue.flatMap { WidgetGrid.columnRange.contains($0) ? $0 : nil }
@@ -92,15 +97,16 @@ struct WidgetLayoutSnapshot: Equatable {
     }
 
     func payload(_ result: WidgetLayoutProjection, requestID: UUID) throws -> [String: ComponentJSON] {
-        guard result.grid.items.count == scope.members.count else { throw WidgetGrid.Failure.invalidIdentity }
+        guard scope.format == 3, items.allSatisfy({ result.grid[$0.id] != nil }) else { throw WidgetGrid.Failure.invalidIdentity }
         let rows = try result.grid.items.map { item -> ComponentJSON in
-            guard let member = scope.members[item.id], let name = result.names[item.id] else {
+            guard let member = scope.members[item.bindingID],
+                  item.id == WidgetGridItem.instanceID(bindingID: item.bindingID, size: item.size) else {
                 throw WidgetGrid.Failure.invalidIdentity
             }
             var row: [String: ComponentJSON] = [
-                "id": .string(item.id), "version": .number(Double(member.version)),
+                "id": .string(item.id), "binding": .string(item.bindingID), "version": .number(Double(member.version)),
                 "generation": .string(member.generation), "size": .string(item.size.rawValue),
-                "hidden": .bool(item.hidden), "name": .string(name)
+                "hidden": .bool(item.hidden)
             ]
             if let p = item.position {
                 row["row"] = .number(Double(p.row))
@@ -110,7 +116,7 @@ struct WidgetLayoutSnapshot: Equatable {
         }
         return [
             "area": .string(scope.area.uuidString), "workspaceID": .string(scope.workspace),
-            "layoutVersion": .number(2), "requestID": .string(requestID.uuidString),
+            "layoutVersion": .number(3), "requestID": .string(requestID.uuidString),
             "widgetRevision": .number(Double(widgetRevision)), "areaRevision": .number(Double(areaRevision)),
             "columns": .number(Double(result.grid.columns)), "items": .array(rows)
         ]
