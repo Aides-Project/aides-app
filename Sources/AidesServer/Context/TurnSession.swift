@@ -1347,13 +1347,25 @@ struct TurnSession: Sendable {
     // to revalidate it and promote its offers into the current window.
     func shouldRevisitDirectory(_ op: Lookup, key: String) -> Bool {
         guard request.permitsContinuedPlanning else { return false }
+        // Duplicate delivery of the same decision cannot have seen any
+        // newly issued result handles yet. Do not reopen the original.
+        if componentPages.contains(where: { $0.call == calls && $0.key == key }) { return false }
         switch op.op {
         case .search_components, .search_operations:
             // The checkpoint never restores live handles. Reuse a lookup
             // only if all its handles are still in this attempt's menu.
             guard case let .directory(_, handles) = operationPages[key] else { return true }
             return handles.contains { !advertised.contains($0) }
-        case .list_resources, .search_skills, .search_resources, .search_memory, .describe_operation: break
+        case .search_resources:
+            // Restoring a complete hit reopens and verifies the immutable
+            // document and issues new passage handles. Reuse the receipt only
+            // when the entire result was already offered on this attempt.
+            if let prior = checked.first(where: { $0.fingerprint == key }),
+               prior.outcome == .hit, prior.page == nil, !prior.points.isEmpty,
+               prior.points.allSatisfy({ point in
+                   handles.contains { name, hit in advertised.contains(name) && Point(hit.location, hit.text) == point }
+               }) { return false }
+        case .list_resources, .search_skills, .search_memory, .describe_operation: break
         case .query_records where op.filter?.operation == .rows || op.filter?.operation == .group: break
         default: return false
         }

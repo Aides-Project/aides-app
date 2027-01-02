@@ -525,7 +525,7 @@ extension LookupTests {
         #expect(f.audit.opened == [f.first.id])
     }
 
-    @Test func lateReadDiscardsItsHitAndStopsItsBatchOnly() async throws {
+    @Test func lateReadDiscardsOnlyItsOwnHitAndTheNextReadGetsAFreshWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try LookupFixture(root)
@@ -537,14 +537,16 @@ extension LookupTests {
         let batch = #"{"requests":[{"op":"search_resources","handle":"r1","query":"Offline"},{"op":"search_resources","handle":"r2","query":"Another"}]}"#
         let observed = try await turn.evaluate(batch, latest: fixedState(f.state))
         #expect(!observed.gained && observed.missing == 2 && observed.verified == 0)
-        #expect(turn.needsLookup && turn.reads == 1 && f.audit.opened == [f.first.id])
+        // The second document is deliberately unreadable, but the first
+        // timeout does not consume its independent opportunity to run.
+        #expect(turn.needsLookup && turn.reads == 2 && f.audit.opened == [f.first.id, f.missing.id])
         let final = try turn.plan(.reply, model: f.model)
         #expect(try !final.input.reviewableText().contains("Offline evidence"))
         _ = try turn.plan(.lookup, model: f.model)
         let corrected = #"{"requests":[{"op":"search_resources","handle":"r1","query":"evidence"}]}"#
         let fresh = try await turn.evaluate(corrected, latest: fixedState(f.state))
         #expect(fresh.gained && fresh.verified == 1 && fresh.missing == 1)
-        #expect(f.audit.opened == [f.first.id, f.first.id])
+        #expect(f.audit.opened == [f.first.id, f.missing.id, f.first.id])
     }
 }
 

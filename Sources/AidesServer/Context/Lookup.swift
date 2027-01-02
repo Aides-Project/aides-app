@@ -36,8 +36,13 @@ struct Lookup: Codable, Sendable {
             let canonical = query.precomposedStringWithCompatibilityMapping
                 .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            if !canonical.utf8.elementsEqual(query.utf8) {
-                return try TaskBasis.fingerprint([key, LocalImport.digest(Data(query.utf8))])
+            // LibrarySearch trims the phrase boundary and matches without
+            // regard to case. Interior whitespace still affects literal hits.
+            let literal = op == .search_resources
+                ? query.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
+                : query
+            if !canonical.utf8.elementsEqual(literal.utf8) {
+                return try TaskBasis.fingerprint([key, LocalImport.digest(Data(literal.utf8))])
             }
         }
         if op == .read_history, offset == 0 { return try TaskBasis.fingerprint([key, "from-start"]) }
