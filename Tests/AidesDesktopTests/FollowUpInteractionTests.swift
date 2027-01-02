@@ -926,6 +926,7 @@ struct FollowUpInteractionTests {
     let session: URLSession
     var state = AppState()
     var attempts = [ChatFollowUpRequest]()
+    var componentRequest: ((ComponentClient.Payload) throws -> ComponentJSON)?
     var acceptsChatCreation = false
     var chatCreations = [Data]()
     var initialSubmissions = [UUID]()
@@ -1133,6 +1134,9 @@ private final class FollowWindowTransport: URLProtocol, @unchecked Sendable {
         var status = 200
         var payload: Data?
         switch (request.httpMethod,url.lastPathComponent) {
+        case ("POST", "manage") where url.path == "/api/v1/components/manage" && peer.componentRequest != nil:
+            let receive = try #require(peer.componentRequest)
+            payload = try AppJSON.encoder().encode(receive(decoder.decode(ComponentClient.Payload.self, from: body())))
         case ("GET", "changes") where peer.waitForRestart:
             peer.resumeChanges = { try self.deliver() }
             return

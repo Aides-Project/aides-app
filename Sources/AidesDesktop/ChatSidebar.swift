@@ -218,7 +218,7 @@ struct SidebarListRow<Content: View>: View {
     let rowActions: SidebarRowActions?
     let labelHelp: String
     let action: () -> Void
-    var shortcut: SidebarPageShortcut? = nil
+    var isPage = false
     @ViewBuilder let content: () -> Content
 
     @ViewState private var isHovering = false
@@ -256,7 +256,7 @@ struct SidebarListRow<Content: View>: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
 
             if case let .project(_, id, _, _) = rowActions {
-                projectControl(button, control: .row, action: action)
+                keyboardControl(button, control: .row, action: action)
                     .accessibilityIdentifier("project-settings-row-" + id.uuidString)
                     .task {
                         // AppKit may choose the first project as the initial
@@ -266,8 +266,14 @@ struct SidebarListRow<Content: View>: View {
                             focusedControl = nil
                         }
                     }
-            } else if let shortcut {
-                button.modifier(SidebarPageInteraction(shortcut: shortcut, selected: selected))
+            } else if isPage {
+                keyboardControl(button, control: .row, action: action)
+                    .focusEffectDisabled()
+                    .overlay(alignment: .leading) {
+                        if active, focusedControl == .row, isEnabled {
+                            SidebarPageFocus(palette: palette, selected: selected)
+                        }
+                    }
             } else {
                 button.focused($focusedControl, equals: .row)
             }
@@ -314,7 +320,7 @@ struct SidebarListRow<Content: View>: View {
         // A click also focuses a focusable button. In a fast click the focus
         // change may land after the action. Never clear a different control.
         // Keyboard activation runs directly in onKeyPress.
-        if isProject, readerControl == nil {
+        if isProject || isPage, readerControl == nil {
             if focusedControl == control {
                 focusedControl = nil
             } else {
@@ -326,7 +332,7 @@ struct SidebarListRow<Content: View>: View {
         action()
     }
 
-    private func projectControl(_ button: some View, control: Control, enabled: Bool = true,
+    private func keyboardControl(_ button: some View, control: Control, enabled: Bool = true,
                                 action: @escaping () -> Void) -> some View {
         button
             .focusable(enabled && isEnabled)
@@ -342,7 +348,7 @@ struct SidebarListRow<Content: View>: View {
     private func projectButton(_ icon: String, title: LocalizedText, control: Control,
                                enabled: Bool, action: @escaping () -> Void) -> some View {
         let button = rowButton(icon, title: title, enabled: enabled) { perform(action, from: control) }
-        return projectControl(button, control: control, enabled: enabled, action: action)
+        return keyboardControl(button, control: control, enabled: enabled, action: action)
     }
 
     private func rowButton(
@@ -405,4 +411,25 @@ struct SidebarActionHint: PreferenceKey {
 
 func chatTitle(_ chat: Chat) -> String {
     chat.hasLegacySecretaryTitle ? L10n.text("Chat") : chat.title
+}
+
+struct SidebarPageFocus: View {
+    let palette: DesktopPalette
+    let selected: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(palette.focus)
+            .frame(width: palette.increased ? 4 : 3, height: 16)
+            .padding(1)
+            .background {
+                // Give the focus mark a known adjacent color even over
+                // translucent material. The selection is already opaque.
+                if !selected { Capsule().fill(palette.sidebar.color) }
+            }
+            .clipped()
+            .padding(.leading, 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 }

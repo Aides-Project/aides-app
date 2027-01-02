@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 @Suite(.serialized)
-struct SidebarPageShortcutTests {
+struct SidebarPageNavigationTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_APPROVAL_RENDER"] != nil))
     func keyboardMarkFitsInsideTheLeadingInsetEvenOverTranslucentMaterial() throws {
         for theme in DesktopTheme.allCases {
@@ -76,11 +76,12 @@ struct SidebarPageShortcutTests {
     func mouseAndKeyboardOpenOnlyOneDestination() async throws {
         _ = NSApplication.shared
         var events = [String]()
-        let shortcut = SidebarPageShortcut(title: "Manage", show: { events.append("view") },
-                                           manage: { events.append("manage") })
-        let row = SidebarListRow(rowActions: nil, labelHelp: "Demo", action: shortcut.show, shortcut: shortcut) {
+        let row = SidebarListRow(rowActions: nil, labelHelp: "Demo", action: {
+            events.append("view")
+        }, isPage: true) {
             Label("Demo", systemImage: "rectangle.split.1x2")
         }.frame(width: 180, height: 60)
+        .environment(\.appearsActive, true)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 180, height: 60),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -99,16 +100,14 @@ struct SidebarPageShortcutTests {
                 window.sendEvent(event)
             }
         }
-        // AppKit can report zero for a hidden test process even though the
-        // recognizer still uses the system double-click interval.
-        let delay = Duration.seconds(max(1.0, NSEvent.doubleClickInterval + 0.3))
         try click(1)
-        try await Task.sleep(for: delay)
+        try await Task.sleep(for: .milliseconds(100))
         #expect(events == ["view"])
         try click(1)
         try click(2)
-        try await Task.sleep(for: delay)
-        #expect(events == ["view", "manage"])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(events.count >= 2 && events.allSatisfy { $0 == "view" })
+        events.removeAll()
 
         let target = try #require(host.nextValidKeyView)
         #expect(window.makeFirstResponder(target))
@@ -123,11 +122,11 @@ struct SidebarPageShortcutTests {
         try key("\r", 36, flags: .option)
         try key(" ", 49)
         try await Task.sleep(for: .milliseconds(100))
-        #expect(events == ["view", "manage", "view", "manage", "view"])
+        #expect(events == ["view", "view"])
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
-    func calendarSelectionIsIndependentOfTabAndManagement() async throws {
+    func calendarSelectionAndKeyboardMarkAreIndependent() async throws {
         let app = AXUIElementCreateApplication(getpid())
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows) != .success {
@@ -140,7 +139,7 @@ struct SidebarPageShortcutTests {
         }
         let area = ChatSidebarArea(id: UUID(), name: "Test", projects: [], legacyProjects: [],
             workspace: Workspace(preview: true), pages: pages, current: .component("Calendar"), show: { _ in },
-            openPage: { actions.append("open-" + $0.title) }, managePage: { actions.append("manage-" + $0.title) },
+            openPage: { actions.append("open-" + $0.title) },
             collapsedPages: .constant([]),
             collapsedProjects: .constant([]), openSettings: {}, newProject: {}, adoptProject: { _ in })
         let size = CGSize(width: 242, height: 280)
@@ -225,7 +224,7 @@ struct SidebarPageShortcutTests {
         }
         window.sendEvent(try event(.leftMouseDown))
         window.sendEvent(try event(.leftMouseUp))
-        try await Task.sleep(for: .seconds(max(1.0, NSEvent.doubleClickInterval + 0.3)))
+        try await settle()
         try #require(actions == ["open-Calendar"])
         try capture("clicked")
         func isFocused(_ row: CGRect) -> Bool {
@@ -264,20 +263,155 @@ struct SidebarPageShortcutTests {
             if view === host { break }
             candidate = view.superview
         }
-        let contextMenu = try #require(menu)
-        contextMenu.performActionForItem(at: contextMenu.indexOfItem(withTitle: title))
-        try await settle()
-        #expect(actions == ["open-Calendar", "manage-Calendar"])
+        #expect(menu == nil)
         let commands = try element("Calendar").accessibilityCustomActions?() ?? []
-        let command = try #require(commands.first { $0.name == title })
-        if let handler = command.handler { _ = handler() }
-        else {
-            let receiver = try #require(command.target)
-            let selector = try #require(command.selector)
-            _ = receiver.perform(selector, with: command)
+        #expect(commands.allSatisfy { $0.name != title })
+        #expect(throws: MissingPage.self) { _ = try element("manage-Calendar") }
+        #expect(actions == ["open-Calendar"])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func footerIsKeyboardAndReaderAccessibleAndRetainsTheExactInstallation() async throws {
+        _ = NSApplication.shared
+        let installed = ContextInstallation(id: "id-2", generation: "generation-1")
+        let page = AreaDestination(id: "calendar2", title: "Calendar", qualifier: "Atlas (AA2)",
+                                   source: "Test", installation: installed, epoch: UUID())
+        let absent = AreaDestination(id: "calendar1", title: "Calendar", qualifier: "Atlas (AA1)",
+                                     source: "Test", installation: nil, epoch: UUID())
+        var selected = [AreaDestination]()
+        let view = WorkspacePageLayout(page.title) { EmptyView() } content: {
+            Text(verbatim: "28")
+        } footer: {
+            HStack {
+                WorkspaceManageFeaturesButton(page: absent) { _ in Issue.record("Missing installation opened") }
+                WorkspaceManageFeaturesButton(page: page) { selected.append($0) }
+            }
         }
-        try await settle()
-        #expect(actions == ["open-Calendar", "manage-Calendar", "manage-Calendar"])
+        .frame(width: 390, height: 230)
+        let host = SidebarTestHost(rootView: view)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 390, height: 230),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(160))
+        host.layoutSubtreeIfNeeded()
+        let app = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+        _ = host.accessibilityHitTest(window.convertPoint(toScreen: .init(x: 30, y: 28)))
+        var todo: [AnyObject] = [host]
+        var seen = Set<ObjectIdentifier>()
+        var controls = [AnyObject]()
+        while let node = todo.popLast(), seen.count < 128 {
+            guard seen.insert(ObjectIdentifier(node)).inserted else { continue }
+            if let id = node.accessibilityIdentifier?(), id.hasPrefix("component-page-manage-") {
+                controls.append(node)
+            }
+            todo += (node.accessibilityChildren?() ?? []).map { $0 as AnyObject }
+        }
+        try #require(controls.count == 1)
+        let button = controls[0]
+        #expect(button.accessibilityIdentifier?() == "component-page-manage-calendar2")
+        let title = L10n.text("Manage features for \(page.name)")
+        #expect(button.accessibilityLabel?() == title || button.accessibilityTitle?() == title)
+        let bounds = window.convertFromScreen(try #require(button.accessibilityFrame?()))
+        #expect(bounds.minY >= 10 && bounds.maxY < 60)
+        try #require(selected.isEmpty)
+        window.selectNextKeyView(nil)
+        try await Task.sleep(for: .milliseconds(120))
+        let focus = try #require(window.firstResponder as? NSView)
+        let rect = focus.convert(focus.bounds, to: nil)
+        try #require(bounds.contains(CGPoint(x: rect.midX, y: rect.midY)))
+        for (characters, code) in [(" ", UInt16(49)), ("\r", UInt16(36))] {
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+                keyCode: code))
+            let count = selected.count
+            window.sendEvent(key)
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(selected.count == count + 1)
+        }
+        #expect(button.accessibilityPerformPress?() == true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(selected.count == 3)
+        #expect(selected.allSatisfy { $0.id == page.id && $0.installation == installed && $0.epoch == page.epoch })
+    }
+
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_TEST_AREA_FOCUS"] == "1"))
+    func closingManagementReturnsKeyboardFocusToTheButton() async throws {
+        _ = NSApplication.shared
+        let fixture = ManagerFixture()
+        let host = SidebarTestHost(rootView: ManagerPage(fixture: fixture))
+        let window = ManagerWindow(contentRect: .init(x: 0, y: 0, width: 460, height: 370),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        window.contentView = host
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(until ready: () -> Bool) async throws {
+            for _ in 0..<80 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+            }
+            try #require(ready())
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        window.selectNextKeyView(nil)
+        try await Task.sleep(for: .milliseconds(100))
+        let original = try #require(window.firstResponder as? NSView)
+        let frame = original.convert(original.bounds, to: nil)
+        try #require(frame.maxY < 70)
+        for cycle in 1...2 {
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            window.sendEvent(key)
+            try await settle { window.attachedSheet != nil }
+            #expect(fixture.count == cycle)
+            #expect(fixture.presented)
+            fixture.presented = false
+            try await settle { window.attachedSheet == nil }
+            try await settle { window.firstResponder === original }
+            #expect(fixture.count == cycle)
+        }
+    }
+
+    @MainActor @Observable fileprivate final class ManagerFixture {
+        var count = 0
+        var presented = false
+    }
+
+    private final class ManagerWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+
+    private struct ManagerPage: View {
+        @Bindable var fixture: ManagerFixture
+        let page = AreaDestination(id: "calendar", title: "Calendar", qualifier: nil, source: "Fixture",
+                                   installation: .init(id: "calendar", generation: "original"), epoch: UUID())
+        var body: some View {
+            WorkspacePageLayout(page.title) { EmptyView() } content: {
+                Text(verbatim: "28")
+            } footer: {
+                WorkspaceManageFeaturesButton(page: page) { _ in
+                    fixture.count += 1
+                    fixture.presented = true
+                }
+            }
+            .frame(width: 460, height: 370)
+            .sheet(isPresented: $fixture.presented) {
+                Button("Cancel") { fixture.presented = false }.frame(width: 200, height: 120)
+            }
+            .managementFocusRestore(coveredBy: fixture.presented)
+        }
     }
 
     private struct MissingPage: Error {}

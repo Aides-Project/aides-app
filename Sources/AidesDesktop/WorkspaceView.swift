@@ -104,7 +104,7 @@ struct WorkspaceView: View {
         guard lease == routeLease, currentArea?.id == area, !showsSettings, !showsChatSearch,
               !errorBlocked, let client = active?.client, page.matches(client, in: area) else { return }
         if manage {
-            guard let installation = page.installation else { return }
+            guard navigation.page == .component(page.id), let installation = page.installation else { return }
             areaEditor = AreaEditor(id: area, reset: lease.reset, installation: installation)
         } else if navigation.page != .component(page.id) {
             navigation.show(.component(page.id))
@@ -435,7 +435,7 @@ struct WorkspaceView: View {
             WindowSidebarToggle(isExpanded: $showsChatSidebar)
         }
         .background { keyboardCommands }
-        .managementFocusRestore(coveredBy: showsSettings || showsChatSearch)
+        .managementFocusRestore(coveredBy: showsSettings || showsChatSearch || areaEditor != nil)
         .disabled(showsSettings || showsChatSearch)
         .allowsHitTesting(!showsSettings && !showsChatSearch)
         .accessibilityHidden(showsSettings || showsChatSearch)
@@ -540,11 +540,6 @@ struct WorkspaceView: View {
                             Button(page.name) {
                                 selectPage(page, in: area.id, lease: lease, manage: false)
                             }
-                            if page.installation != nil, navigation.page == .component(page.id) {
-                                Button(L10n.text("Manage features for \(page.name)")) {
-                                    selectPage(page, in: area.id, lease: lease, manage: true)
-                                }
-                            }
                         }
                         Button(L10n.text("Area Settings")) {
                             guard lease == routeLease, menuLocation == navigation.location else { return }
@@ -606,14 +601,13 @@ struct WorkspaceView: View {
             ZStack(alignment: .leading) {
                 // Lay out the chat once at its destination width. Only the navigation panel slides.
                 VStack(spacing: 0) {
-                    connectionBanner(width: geometry.size.width - navigationWidth)
+                    compactNavigation
                     detailPage
+                        .environment(\.workspacePageNotice, connectionNotice(width: geometry.size.width - navigationWidth))
                         .environment(\.chatTimelineWindowHeight, geometry.size.height)
                         .id(workspace.workspaceResetRevision)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.top, showsChatSidebar ? 0 : windowControlsInset)
-                .overlay(alignment: .topTrailing) { compactNavigation }
                 .scrollContentBackground(.hidden)
                 .frame(width: max(0, geometry.size.width - navigationWidth))
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -718,7 +712,6 @@ struct WorkspaceView: View {
                 legacyProjects: workspace.state.projects.filter { $0.areaID == nil },
                 workspace: workspace, pages: pages, current: navigation.page, show: { showPage($0, in: area.id) },
                 openPage: { selectPage($0, in: area.id, lease: lease, manage: false) },
-                managePage: { selectPage($0, in: area.id, lease: lease, manage: true) },
                 collapsedPages: $navigation.collapsedPages, collapsedProjects: $navigation.collapsedProjects,
                 openSettings: { showPage(.areaSettings, in: area.id) },
                 newProject: { creationSheet = .project(area.id) },
@@ -963,9 +956,9 @@ struct WorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func connectionBanner(width: CGFloat) -> some View {
-        if !workspace.isConnected || workspace.connectionError != nil || workspace.hasPendingTransition {
+    private func connectionNotice(width: CGFloat) -> AnyView? {
+        guard !workspace.isConnected || workspace.connectionError != nil || workspace.hasPendingTransition else { return nil }
+        return AnyView(VStack(spacing: 0) {
             let stacked = width < max(520, typography.uiSize * 38)
             let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
                                  : AnyLayout(HStackLayout(spacing: 10))
@@ -1005,9 +998,10 @@ struct WorkspaceView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(palette.shade.color)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("workspace-connection-status")
             palette.edge.color.frame(height: 1)
-        }
+        })
     }
 
     private var connectionTitle: String {
@@ -1138,48 +1132,101 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private var detailPage: some View {
-        if navigation.location == .home,
-           navigation.page == .homeAgent || (navigation.page == nil && (offersHome || !workspace.isConnected)) {
-            HomeAgentPage(workspace: workspace, reading: homeReading,
-                          covered: showsSettings || showsChatSearch || errorBlocked,
-                          settings: { openSettings(.homeAgent) }, open: openHomeSource, editTask: editHomeTask)
-        } else if workspace.isConnected, let id = navigation.page?.chatID,
-           let current = scopedChats.first(where: { $0.id == id }) {
-            chatView(current)
-        } else if case let .compose(destination) = navigation.page, let draft = unsentChats[destination] {
-            chatView(draft, destination: destination)
-        } else if let area = currentArea {
-            if let active {
-                AreaDashboard(workspace: workspace, area: area, session: active,
-                    selection: navigation.page, show: { showPage($0, in: area.id) },
-                    openSettings: { showsComponents = true })
-                    .id(active.scope.id)
-                    // Only a child with an explicit active binding may hand off Area content.
-                    .environment(\.selectionSource,ComponentJSON.null)
-                    .environment(\.selectionContext, areaSelection(active))
-                    .environment(\.recordOffer, { offer in
-                        guard self.active === active, navigation.location.areaID == area.id,
-                              let id = UUID(uuidString:offer.text("token")) else { return }
-                        let location = DraftChatLocation(location:.area(area.id),projectID:nil)
-                        showComposer(at:location)
-                        if let chat = unsentChats[location] {
-                            documentRequest = ChatDocumentRequest(document:id,version:0,chatID:chat.id,offer:offer,
-                                offerSession:active.scope.session, offerRevision:active.client.revision)
-                        }
-                    })
-                    .environment(\.componentReference, { id, version in
-                        guard self.active === active, navigation.location.areaID == area.id else { return }
-                        let location = DraftChatLocation(location: .area(area.id), projectID: nil)
-                        showComposer(at: location)
-                        if let chat = unsentChats[location] {
-                            documentRequest = ChatDocumentRequest(document: id, version: version, chatID: chat.id)
-                        }
-                    })
-            } else if workspace.isConnected {
-                ProgressView().controlSize(.small)
+        // Keep this exhaustive. Every destination owns a WorkspacePageLayout
+        // or the equivalent chat overlay, including while a session reconnects.
+        switch navigation.page {
+        case .homeAgent:
+            homePage
+        case .chat(let id):
+            if workspace.isConnected, let current = scopedChats.first(where: { $0.id == id }) {
+                chatView(current)
+            } else {
+                defaultPage
             }
-        } else if let draft = unsentChats[.home] {
-            chatView(draft, destination: .home)
+        case .compose(let destination):
+            if let draft = unsentChats[destination] {
+                chatView(draft, destination: destination)
+            } else {
+                defaultPage
+            }
+        case .component, .dashboard, .areaSettings:
+            areaPage
+        case nil:
+            if navigation.location == .home, offersHome || !workspace.isConnected {
+                homePage
+            } else {
+                defaultPage
+            }
+        }
+    }
+
+    private var homePage: some View {
+        HomeAgentPage(workspace: workspace, reading: homeReading,
+                      covered: showsSettings || showsChatSearch || errorBlocked,
+                      settings: { openSettings(.homeAgent) }, open: openHomeSource, editTask: editHomeTask)
+    }
+
+    @ViewBuilder
+    private var defaultPage: some View {
+        switch navigation.location {
+        case .area:
+            areaPage
+        case .home:
+            if let draft = unsentChats[.home] {
+                chatView(draft, destination: .home)
+            } else {
+                pendingPage(L10n.text("New Chat"))
+            }
+        }
+    }
+
+    private func pendingPage(_ title: String) -> some View {
+        WorkspacePageLayout(title) {} content: {
+            if workspace.isConnected {
+                ProgressView().controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var areaPage: some View {
+        if let area = currentArea, let active {
+            AreaDashboard(workspace: workspace, area: area, session: active,
+                selection: navigation.page, show: { showPage($0, in: area.id) },
+                openSettings: { showsComponents = true },
+                managePage: { [lease = routeLease] page in
+                    guard self.active === active else { return }
+                    selectPage(page, in: area.id, lease: lease, manage: true)
+                })
+                .id(active.scope.id)
+                // Only a child with an explicit active binding may hand off Area content.
+                .environment(\.selectionSource,ComponentJSON.null)
+                .environment(\.selectionContext, areaSelection(active))
+                .environment(\.recordOffer, { offer in
+                    guard self.active === active, navigation.location.areaID == area.id,
+                          let id = UUID(uuidString:offer.text("token")) else { return }
+                    let location = DraftChatLocation(location:.area(area.id),projectID:nil)
+                    showComposer(at:location)
+                    if let chat = unsentChats[location] {
+                        documentRequest = ChatDocumentRequest(document:id,version:0,chatID:chat.id,offer:offer,
+                            offerSession:active.scope.session, offerRevision:active.client.revision)
+                    }
+                })
+                .environment(\.componentReference, { id, version in
+                    guard self.active === active, navigation.location.areaID == area.id else { return }
+                    let location = DraftChatLocation(location: .area(area.id), projectID: nil)
+                    showComposer(at: location)
+                    if let chat = unsentChats[location] {
+                        documentRequest = ChatDocumentRequest(document: id, version: version, chatID: chat.id)
+                    }
+                })
+        } else {
+            if case .component = navigation.page {
+                pendingPage(L10n.text("Components"))
+            } else {
+                pendingPage(L10n.text("Dashboard"))
+            }
         }
     }
 
@@ -1334,7 +1381,8 @@ extension WorkspaceView {
         settings: SettingsPane?,
         search: Bool,
         home: HomeAgentReading? = nil,
-        chatDrafts: [UUID: String] = [:]
+        chatDrafts: [UUID: String] = [:],
+        previewSession: AreaSession? = nil
     ) {
         self.init(workspace: canvasWorkspace, updates: updates)
         var initialNavigation = WorkspaceNavigation()
@@ -1346,6 +1394,9 @@ extension WorkspaceView {
         _showsSettings = ViewState(initialValue: settings != nil)
         _settingsPane = ViewState(initialValue: settings ?? .models)
         _showsChatSearch = ViewState(initialValue: search)
+        if canvasWorkspace.isPreview, let previewSession {
+            _areaSession = ViewState(initialValue: previewSession)
+        }
         if let home { _homeReading = ViewState(initialValue: home) }
         if !chatDrafts.isEmpty { _drafts = ViewState(initialValue: chatDrafts) }
     }

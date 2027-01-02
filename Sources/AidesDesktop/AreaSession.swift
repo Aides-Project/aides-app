@@ -46,6 +46,9 @@ struct AreaSubscription: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: scope, initial: true) {
+                #if DEBUG
+                if workspace.isPreview, let lease, lease.scope == scope { return }
+                #endif
                 lease?.invalidate()
                 lease = scope.map { AreaSession($0, workspace: workspace) }
             }

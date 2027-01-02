@@ -11,7 +11,6 @@ struct ChatSidebarArea {
     let current: WorkspacePage?
     let show: (WorkspacePage) -> Void
     let openPage: (AreaDestination) -> Void
-    let managePage: (AreaDestination) -> Void
     @Binding var collapsedPages: Set<UUID>
     @Binding var collapsedProjects: Set<UUID>
     let openSettings: () -> Void
@@ -60,9 +59,7 @@ struct AreaSidebar: View {
                 .accessibilityValue(L10n.text(showsPages ? "Expanded" : "Collapsed"))
                 if showsPages {
                     ForEach(area.pages) { page in
-                        VStack(alignment: .leading, spacing: 4) {
-                            pageRow(page)
-                        }.id(page.installation)
+                        pageRow(page).id(page.installation)
                     }
                 }
             }
@@ -114,11 +111,8 @@ struct AreaSidebar: View {
 
     @ViewBuilder private func pageRow(_ page: AreaDestination) -> some View {
         let selected = area.current == .component(page.id)
-        let show = { area.openPage(page) }
-        let manage = { area.managePage(page) }
-        let shortcut = page.installation == nil ? nil :
-            SidebarPageShortcut(title: AreaFeatureShortcut.title, show: show, manage: manage)
-        SidebarListRow(selected: selected, rowActions: nil, labelHelp: page.source, action: show, shortcut: shortcut) {
+        SidebarListRow(selected: selected, rowActions: nil, labelHelp: page.source,
+                       action: { area.openPage(page) }, isPage: true) {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: page.title)
@@ -132,14 +126,6 @@ struct AreaSidebar: View {
                 Image(systemName: "rectangle.split.1x2")
             }
         }.accessibilityIdentifier("component-page-" + page.id)
-        if selected, shortcut != nil {
-            Button(AreaFeatureShortcut.title, action: manage)
-                .desktopLink()
-                .desktopUIFont(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 8)
-                .accessibilityIdentifier("component-page-manage-" + page.id)
-        }
     }
 }
 
