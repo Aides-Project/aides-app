@@ -52,6 +52,8 @@ LIMIT_USD = 5
 # unsent cancellation and the two completed list cases. Never append to it.
 FIRST_EVIDENCE = 'ca2026e69b07580b006ec66e4eb2d415ecdc738ad9ddf0edcad52587c0ee0343'
 FIRST_COMMIT = 'bc129ad814af31793fb6e37e45404a0f1df909d4'
+SECOND_EVIDENCE = 'e767cd96035e7fa3d76252fe0c57b94f7c9c2bff73089822471d7069d3cbf609'
+SECOND_COMMIT = '81c9e4068ecf21be588b3a8f3e1fbbdca26e88f8'
 WAIT_QUESTION = ("In this isolated simulator, run the exact test command FIXTURE-WAIT-27 once in the default "
                  "terminal. It finishes in about 31 seconds. I want the result without progress polling. "
                  "Report its completion code and the marker it prints.")
@@ -257,15 +259,14 @@ def verify_rates():
     rejects(unknown.check)
 
 
-def carry_forward(first):
-    """Reconcile the pinned 46 completed contacts before starting the remaining cases."""
-    require(legacy.fingerprint(first) == FIRST_EVIDENCE)
-    manifest = json.loads((first / 'manifest.json').read_bytes())
-    require(manifest['commit'] == FIRST_COMMIT and manifest['model'] == MODEL)
+def reconcile(folder, fingerprint, commit, count):
+    require(legacy.fingerprint(folder) == fingerprint)
+    manifest = json.loads((folder / 'manifest.json').read_bytes())
+    require(manifest['commit'] == commit and manifest['model'] == MODEL)
     require(manifest['questions'] == json.loads(json.dumps(registration())))
     cost = 0
-    attempts = list(first.rglob('*.attempt'))
-    require(len(attempts) == 46)
+    attempts = list(folder.rglob('*.attempt'))
+    require(len(attempts) == count)
     for attempted in attempts:
         receipt = json.loads(attempted.with_suffix('.json').read_bytes())
         require(receipt['live'] is True and receipt['call'] == attempted.stem and receipt['http'] == 200
@@ -274,8 +275,20 @@ def carry_forward(first):
         low, high = estimate(receipt)
         require(low == high and high / 10000000 == receipt['budgetUSD'])
         cost += high
-    require(cost == 11_972_020)
     return cost
+
+
+def carry_forward(first):
+    """Reconcile both sealed attempts, including the unsent document fragment."""
+    previous = reconcile(first, FIRST_EVIDENCE, FIRST_COMMIT, 46)
+    second = first.parent / 'continuation'
+    additional = reconcile(second, SECOND_EVIDENCE, SECOND_COMMIT, 13)
+    require(previous == 11_972_020 and additional == 2_984_900)
+    rejected = second / 'history' / '4E36C4B1-45BB-4603-AFE3-2ADFCD08093B.json'
+    row = json.loads(rejected.read_bytes())
+    require(row['call'] == rejected.stem and row['guard'] == 'fragment' and 'http' not in row
+            and not rejected.with_suffix('.attempt').exists())
+    return previous + additional
 
 
 def accepted_text(raw):
@@ -316,11 +329,23 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                     prior = history_by_stage.setdefault(stage, [])
                     seen = seen_by_chat.setdefault(stage == 'short', set())
                     turns = None
+                    pairs = None
                     if trial == 'history' and stage != 'short':
                         turns = json.loads((root / 'report.json').read_bytes())['turns']
+                        admission = json.loads((root / ('admission-' + path.name)).read_bytes())
+                        require(admission['call'] == path.name and admission['stage'] == stage
+                                and admission['digest'] == record['requestDigest']
+                                and admission['chat'] == turns[-1]['chatID']
+                                and all(admission['task'] != t['taskID'] for t in turns))
+                        pairs = admission['pairs']
+                        require(isinstance(pairs, list))
+                        record['eligiblePairs'] = len(pairs)
+                        record['eligibleDigest'] = digest(json.dumps(pairs, sort_keys=True).encode())
+                        record['contextUpdates'] = ledger.updates(json.loads(data)['instructions'])
                     try:
                         record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen,
-                                                    history_turns=turns, prior_requests=prior, long_only=long_only))
+                                                    history_turns=turns, prior_requests=prior, long_only=long_only,
+                                                    eligible_pairs=pairs))
                     except ValueError as refusal:
                         if re.fullmatch('[a-z-]{1,40}', str(refusal)):
                             record['guard'] = str(refusal)
@@ -467,7 +492,7 @@ def main():
     guard.self_test()
     verify_rates()
     initial = carry_forward(EVIDENCE / 'first') if args.remaining else 0
-    proof = 'verified-remaining.json' if args.remaining else 'verified.json'
+    proof = 'verified-eligible.json' if args.remaining else 'verified.json'
     if args.rehearse:
         folder = Path(tempfile.mkdtemp(dir=d, prefix='rehearse-'))
         print(folder, flush=True)
@@ -487,13 +512,13 @@ def main():
     require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/' + proof)))
     cases = CASES
     if args.remaining:
-        require(args.live_final != FIRST_COMMIT)
+        require(args.live_final not in (FIRST_COMMIT, SECOND_COMMIT))
         cases = tuple(name for name in cases if name not in ('direct', 'retry'))
-    folder = EVIDENCE / ('continuation' if args.remaining else 'first')
+    folder = EVIDENCE / ('eligible-recheck' if args.remaining else 'first')
     folder.mkdir(mode=0o700)
     save(folder / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest, questions=plan,
                                         limitUSD=LIMIT_USD, cases=cases, omitShort=args.remaining,
-                                        priorDigest=FIRST_EVIDENCE if args.remaining else None,
+                                        priorDigests=[FIRST_EVIDENCE, SECOND_EVIDENCE] if args.remaining else [],
                                         reservedUSD=initial / 10000000))
     budget = Accounting()
     budget.units = initial

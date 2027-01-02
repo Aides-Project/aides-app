@@ -1,7 +1,38 @@
 """Reconcile the synthetic host and Responses ledgers without retaining content."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+
+
+def updates(instructions):
+    """Record only typed, application-owned completion notices in the sent instructions."""
+    prefix = "Chat context update confirmed for this request: "
+    notice = re.compile(r"t([1-9][0-9]*) (summary saved|original restored)")
+    result = []
+    for line in instructions.splitlines():
+        if not line.startswith(prefix):
+            continue
+        if not line.endswith("."):
+            raise ValueError("notice")
+        for entry in line[len(prefix):-1].split(", "):
+            match = notice.fullmatch(entry)
+            if not match:
+                raise ValueError("notice")
+            result.append([int(match[1]), "compress" if match[2] == "summary saved" else "restore"])
+    return result
+
+
+def expected_updates(turn):
+    # A submission can contain multiple changes to the same pair. Its last
+    # change wins. An older task's still-visible note is not a new change.
+    slots = {(p['user'], p['reply']): n for n, p in enumerate(turn['eligiblePairs'], 1)}
+    latest = {}
+    for event in sorted(turn['changes'], key=lambda row: row['order']):
+        slot = slots[(event['user'], event['reply'])]
+        latest[slot] = event['action']
+    return [[n, latest[n]] for n in sorted(latest)]
 
 
 def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_only: bool = False) -> dict:
@@ -76,6 +107,13 @@ def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_
             if not check(wire is not None, ref + 'transfer', gaps):
                 continue
             check(wire.get('stage') == stage, ref + 'stage')
+            if trial == 'history' and stage != 'short':
+                pairs = turn.get('eligiblePairs', [])
+                digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()
+                check(wire.get('eligiblePairs') == len(pairs) and wire.get('eligibleDigest') == digest,
+                      ref + 'documentIndex')
+                expected = expected_updates(turn) if call['purpose'] == 'reply' else []
+                check(wire.get('contextUpdates') == expected, ref + 'contextUpdates')
             check(wire.get('live') is live, ref + 'live')
             check(wire.get('model') == model, ref + 'model')
             check(wire.get('http') == 200 and wire.get('status') == 'completed'

@@ -280,9 +280,19 @@ private enum HistoryProbe {
         let sections: [Section]
     }
 
-    private struct Eligible: Encodable {
+    private struct Eligible: Encodable, Sendable {
         let user, reply: UUID
         let change: UUID?
+    }
+
+    /// Out-of-band, local evidence for the test guard. Eligibility is a
+    /// subsequence of delivered turns. Its handles are assigned afresh on
+    /// each submission. Neither the mapping nor these IDs go in the body.
+    private struct Admission: Encodable {
+        let stage: String
+        let chat, task, call: UUID
+        let digest: String
+        let pairs: [Eligible]
     }
 
     private struct Turn: Encodable {
@@ -352,10 +362,12 @@ private enum HistoryProbe {
             let eligible = book.pairs.map {
                 Eligible(user: $0.user.id, reply: $0.reply.id, change: book.active[$0.reply.id]?.call)
             }
+            let admitted = book.pairs.map(\.source)
             let capture = Mutex(Audit())
             try Data(stage.utf8).write(to: root.appending(path: "current-history-stage"), options: .atomic)
             let client = ModelClient(exchange: { [root] request in
-                guard let id = ModelGateway.currentCallID, let row = await store.snapshot().context.calls[id],
+                let state = await store.snapshot()
+                guard let id = ModelGateway.currentCallID, let row = state.context.calls[id],
                       row.taskID == task, row.attemptID == claim.owner.attemptID, row.modelID == pin.modelID,
                       row.dispatchedAt != nil, row.receivedAt == nil, row.subagent == nil,
                       row.purpose == .lookup || row.purpose == .reply else { throw SubagentAPI.Failure.unexpectedWire }
@@ -365,6 +377,14 @@ private enum HistoryProbe {
                     let text = row.purpose == .lookup ? #"{"action":"answer"}"# : "OK"
                     payload = try SubagentAPI.Reply.text(text).payload()
                 } else {
+                    guard let current = state.context.requests[task], current.attemptID == pin.attemptID,
+                          current.scope.chatID == chatID, current.origin == pin.origin,
+                          try state.liveDocument(current).pairs.map(\.source) == admitted,
+                          let body = request.httpBody else { throw SubagentAPI.Failure.unexpectedWire }
+                    let admission = Admission(stage: stage, chat: chatID, task: task, call: id,
+                                              digest: LocalImport.digest(body), pairs: eligible)
+                    try JSONEncoder().encode(admission).write(
+                        to: root.appending(path: "admission-\(id.uuidString)"), options: .atomic)
                     payload = try await AstraContextProbe.exchange(request, root: root)
                 }
                 capture.withLock { $0.finish(id, payload.statusCode) }

@@ -408,6 +408,10 @@ def _job(row, variant, answers, refs):
                        and quote["text"] in original, "quote")
 
 
+def _identity(value):
+    return isinstance(value, str) and value == value.upper() and re.fullmatch(_UUID, value, re.I)
+
+
 def _delivered(stage, turns, long_only=False):
     """Only client-confirmed replies from this isolated run, in fixture order."""
     expected = list(_TRIAL)[:list(_TRIAL).index(stage)]
@@ -425,20 +429,78 @@ def _delivered(stage, turns, long_only=False):
         data = question.encode()
         _check(row["question"]["digest"] == hashlib.sha256(data).hexdigest()
                and row["question"]["bytes"] == len(data), "prior-question")
-        chat, task, answer = row["chatID"], row["taskID"], row["answer"]
-        _check(all(re.fullmatch(_UUID, x, re.I) and x == x.upper() for x in (chat, task)) and task not in tasks,
-               "identity")
-        tasks.add(task)
+        chat, origin, task, answer = row["chatID"], row["originID"], row["taskID"], row["answer"]
+        _check(all(_identity(x) for x in (chat, origin, task)) and origin != task
+               and not tasks.intersection((origin, task)), "identity")
+        tasks.update((origin, task))
         _check(isinstance(answer, str) and answer.strip() and (not setup or answer == "OK"), "delivery")
         if name == "short":
             chats["short"] = chat
             continue
         _check(chat != chats.get("short") and chat == chats.setdefault("long", chat), "chat")
-        replies[task] = (question, answer)
+        replies[origin, task] = (question, answer)
     return replies
 
 
-def _history(stage, messages, turns, long_only=False):
+def _eligible(rows, delivered, changes):
+    """Match the host's compact document order, not the chat's turn numbers."""
+    _check(isinstance(rows, list), "eligible-pairs")
+    positions = {pair: index for index, pair in enumerate(delivered)}
+    result, previous = {}, -1
+    for row in rows:
+        _fields(row, ("user", "reply"), ("change",))
+        pair = (row["user"], row["reply"])
+        _check(pair in positions and positions[pair] > previous, "eligible-order")
+        previous = positions[pair]
+        if "change" in row:
+            _check(_identity(row["change"]) and pair in changes and changes[pair][0] == row["change"],
+                   "eligible-change")
+        result[pair] = "t" + str(len(result) + 1)
+    return result
+
+
+def _summary_stamp(summary):
+    size, digest = summary["bytes"], summary["digest"]
+    _check(_natural(size) and size > 0 and re.fullmatch("[a-f0-9]{64}", digest), "summary")
+    return size, digest
+
+
+def _prior_changes(turns):
+    # The host records the eligible order at admission. An earlier edit
+    # must bind both message IDs and the handle then in scope for that call.
+    delivered, active, stamps, calls = [], {}, set(), set()
+    order = 0
+    for row in turns:
+        if row["stage"] == "short":
+            continue
+        handles = _eligible(row["eligiblePairs"], delivered, active)
+        for change in row["changes"]:
+            pair, call = (change["user"], change["reply"]), change["call"]
+            _check(pair in handles and _identity(call) and call not in calls
+                   and _natural(change["order"]) and change["order"] > order, "change")
+            order = change["order"]
+            calls.add(call)
+            matched = [x for x in row["calls"] if x["id"] == call]
+            frames = [f for f in row["frames"] if f["id"] == call]
+            _check(len(matched) == len(frames) == 1 and matched[0]["purpose"] == "lookup"
+                   and matched[0].get("receivedAt") is not None and frames[0]["status"] == 200, "change-call")
+            proposal = frames[0]["proposal"]
+            action = change["action"]
+            _check(action in ("compress", "restore") and proposal["envelope"] == "context"
+                   and proposal["target"] == handles[pair] and proposal["actions"] == [action]
+                   and proposal.get("summary") == change.get("summary"), "change-proposal")
+            if action == "compress":
+                stamp = _summary_stamp(change["summary"])
+                active[pair] = (call, handles[pair], stamp)
+                stamps.add(stamp)
+            else:
+                _check("summary" not in change, "restore")
+                active.pop(pair, None)
+        delivered.append((row["originID"], row["taskID"]))
+    return active, stamps
+
+
+def _history(stage, messages, turns, long_only, eligible_pairs, notes):
     replies = _delivered(stage, turns, long_only)
     users = [question for question, _ in replies.values()]
     answers = [answer for _, answer in replies.values()]
@@ -452,8 +514,33 @@ def _history(stage, messages, turns, long_only=False):
         answer = assistant["content"]
         _check(previous < index and answer == answers[index], "prior")
         previous = index
-    return {f"t{i}": ("User\n" + u + "\nAssistant\n" + a,)
-            for i, (u, a) in enumerate(replies.values(), 1)}
+    # Ordinary chat and workspace lookup use their own delivery checks.
+    # Neither grants a document handle to an omitted exchange.
+    originals = {pair: "User\n" + u + "\nAssistant\n" + a for pair, (u, a) in replies.items()}
+    active, stamps = _prior_changes(turns)
+    if stage == "short" and eligible_pairs is None:
+        eligible_pairs = []
+    handles = _eligible(eligible_pairs, replies, active)
+    if stage == "autonomous":
+        _check(len(handles) == len(_ENTRIES), "setup")
+    pairs = {key: originals[pair] for pair, key in handles.items()}
+    # A saved summary can move to a different t-number. Never reuse its
+    # previous number for a different source or revive an unlisted edit.
+    bound = {}
+    for row in eligible_pairs:
+        if "change" in row:
+            pair = (row["user"], row["reply"])
+            _, old, stamp = active[pair]
+            bound.setdefault((old, stamp), []).append(handles[pair])
+    mapped = set()
+    for key, offset, text in notes:
+        data = text.encode()
+        stamp = len(data), hashlib.sha256(data).hexdigest()
+        if key.startswith("t") and offset == 0 and stamp in stamps:
+            mapped.update((new, 0, text) for new in bound.get((key, stamp), []))
+        else:
+            mapped.add((key, offset, text))
+    return pairs, list(originals.values()), mapped
 
 
 def _document(key, label, text, pairs, notes):
@@ -461,10 +548,10 @@ def _document(key, label, text, pairs, notes):
     if key.startswith("original-"):
         source = key[len("original-"):]
         page = re.fullmatch(r"Original (t[1-9]\d*) · bytes (\d+)\.\.<(\d+) of (\d+)(?: · next offset (\d+))?", label)
-        _check(page and source == page[1], "page-label")
+        _check(page and source == page[1] and source in pairs, "page-label")
         start, end, size = map(int, page.groups()[1:4])
         _check(0 <= start < end <= size and page[5] == (str(end) if end < size else None)
-               and any(len(s.encode()) == size and s.encode()[start:end] == data for s in pairs[source]), "fragment")
+               and len(pairs[source].encode()) == size and pairs[source].encode()[start:end] == data, "fragment")
         return source, start
     part = re.fullmatch(r"context-(t[1-9]\d*)-(original|summary)-(\d+)-(\d+)", key)
     _check(part and part[1] in pairs and len(data) == int(part[4]), "document-key")
@@ -473,7 +560,7 @@ def _document(key, label, text, pairs, notes):
         _check(start == 0 and (source, start, text) in notes, "summary")
         name = "Model summary"
     else:
-        _check(any(s.encode()[start:start+len(data)] == data for s in pairs[source]), "fragment")
+        _check(pairs[source].encode()[start:start+len(data)] == data, "fragment")
         name = f"Original excerpt · byte {start}"
     _check(label == f"{source} · {name} · untrusted chat history", "document-label")
 
@@ -526,10 +613,9 @@ def _history_excerpt(text, originals):
     return False
 
 
-def _materials(blocks, variant, role, pairs, answers, notes, allowed):
+def _materials(blocks, variant, role, pairs, originals, answers, notes, allowed):
     _check(len({b["citation"] for b in blocks}) == len(blocks), "citations")
     methods = []
-    originals = [s for pair in pairs.values() for s in pair]
     current_page = None
     refs = [b["text"] for b in blocks if b["kind"] == "reference"]
     if role == "worker":
@@ -567,7 +653,7 @@ def _materials(blocks, variant, role, pairs, answers, notes, allowed):
                 text = re.sub(r'\{".*"(?:revision|total|partial)":.*\}$',
                               lambda page: _table(page[0], variant), text, flags=re.M)
         elif key.startswith(("original-t", "context-t")):
-            _check(variant == "history" and kind == "progress" and originals, "document-page")
+            _check(variant == "history" and kind == "progress" and pairs, "document-page")
             current_page = _document(key, label, text, pairs, notes)
         elif key == "reading-prefix":
             _check(kind == "progress" and current_page and current_page[1] > 0 and
@@ -729,7 +815,7 @@ def _replay(messages):
     return len(used)
 
 
-def _inspect(data, variant, stage, seen, history_turns, prior_requests, long_only):
+def _inspect(data, variant, stage, seen, history_turns, prior_requests, long_only, eligible_pairs):
     _check(type(data) is bytes and 0 < len(data) <= 2 * 1024 * 1024, "length")
     if variant == "history":
         _check(stage in _HISTORY, "stage")
@@ -764,9 +850,12 @@ def _inspect(data, variant, stage, seen, history_turns, prior_requests, long_onl
     current = items[position]
     _fields(current, ("role", "content"))
     _check(current["role"] == "user", "user")
-    prior = _history(stage, items[:-1], history_turns, long_only) if variant == "history" else {}
+    answers, notes = _answers(seen)
+    prior, originals = {}, []
+    if variant == "history":
+        prior, originals, notes = _history(stage, items[:-1], history_turns, long_only, eligible_pairs, notes)
     blocks = _blocks(current["content"], question)
-    methods = _materials(blocks, variant, role, prior, *_answers(seen),
+    methods = _materials(blocks, variant, role, prior, originals, answers, notes,
                          _requested_methods(variant, seen, prior_requests))
     docs = [i for i, marker in enumerate(("Birch31", "Juniper59"), 1) if marker in payload]
     if role == "worker":
@@ -784,17 +873,18 @@ def _inspect(data, variant, stage, seen, history_turns, prior_requests, long_onl
 
 def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: set[str] | None = None,
             history_turns: list[dict] | None = None, prior_requests: list[dict] | None = None,
-            long_only: bool = False) -> dict:
+            long_only: bool = False, eligible_pairs: list[dict] | None = None) -> dict:
     """Validate original bytes. No returned field contains request content or IDs.
 
-    For history pass the fixture's completed turns from this run. The
+    For history pass the fixture's completed turns from this run and the
+    current stage's ordered host eligible_pairs (mandatory except short). The
     per-chat output_text set authenticates commands, never prior replies.
     For table trials prior_requests contains only previously checked frames
     of this task. Omitting it refuses method bodies at both delivery sites.
     """
     try:
         return _inspect(data, variant, stage, seen_answers or set(),
-                        [] if history_turns is None else history_turns, prior_requests, long_only)
+                        [] if history_turns is None else history_turns, prior_requests, long_only, eligible_pairs)
     except _Reject as error:
         category = str(error)
     except (TypeError, ValueError, IndexError, KeyError, OverflowError, AttributeError, RecursionError):
@@ -876,9 +966,9 @@ def self_test():
     def wire(value):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
-    def reject(value, variant="ordinary", stage=None, seen=None, turns=None):
+    def reject(value, variant="ordinary", stage=None, seen=None, turns=None, eligible=None):
         try:
-            inspect(value if isinstance(value, bytes) else wire(value), variant, stage, seen, turns)
+            inspect(value if isinstance(value, bytes) else wire(value), variant, stage, seen, turns, eligible_pairs=eligible)
         except ValueError as failure:
             if re.fullmatch(r"[a-z-]+", str(failure)) and failure.__context__ is None:
                 return
@@ -970,19 +1060,28 @@ def self_test():
 
     delivered = {"short": "Good morning.", "autonomous": "Synthetic summary", "compress": "One\nTwo"}
     turns = [dict(stage=name, setup=name.startswith("entry-"), model=_MODEL, chatID=uid(1 if i else 0),
+                  originID=uid(100 + i), changes=[], frames=[],
                   taskID=uid(i + 2), question=dict(bytes=len(q.encode()), digest=hashlib.sha256(q.encode()).hexdigest()),
-                  status="completed", calls=[dict(purpose="reply", receivedAt=1)], answer=delivered.get(name, "OK"))
+                  status="completed", calls=[dict(id=uid(200 + i), purpose="reply", receivedAt=1)], answer=delivered.get(name, "OK"))
              for i, (name, q) in enumerate(_TRIAL.items())]
+    scope = []
+    for row in turns:
+        row["eligiblePairs"] = list(scope)
+        if row["stage"] != "short":
+            scope.append(dict(user=row["originID"], reply=row["taskID"]))
+    eight, nine, ten = scope[:8], scope[:9], scope[:10]
     setup, prior, recent = turns[:9], turns[:10], turns[:11]
     history = dict(body, input=[user(_ENTRIES[0]), dict(role="assistant", content="OK"), user(_HISTORY["autonomous"])])
-    inspect(wire(history), "history", "autonomous", history_turns=setup)
-    inspect(wire(history), "history", "autonomous", history_turns=setup[1:], long_only=True)
-    reject(wire(history), "history", "autonomous", turns=setup[1:])
+    inspect(wire(history), "history", "autonomous", history_turns=setup, eligible_pairs=eight)
+    inspect(wire(history), "history", "autonomous", history_turns=setup[1:], long_only=True, eligible_pairs=eight)
+    reject(wire(history), "history", "autonomous", turns=setup[1:], eligible=eight)
+    reject(history, "history", "autonomous", turns=setup)
+    reject(history, "history", "autonomous", turns=setup, eligible=eight[:-1])
     reject(history, "history", "autonomous")
-    reject(history, "history", "autonomous", None, [dict(row, chatID=uid(1)) for row in setup])
-    reject(history, "history", "autonomous", None, setup[::-1])
+    reject(history, "history", "autonomous", None, [dict(row, chatID=uid(1)) for row in setup], eight)
+    reject(history, "history", "autonomous", None, setup[::-1], eight)
     history["input"][1]["content"] = "foreign"
-    reject(history, "history", "autonomous", {"foreign"}, setup)
+    reject(history, "history", "autonomous", {"foreign"}, setup, eight)
     history["input"] = [user(_HISTORY["autonomous"]), dict(role="assistant", content=delivered["autonomous"]),
                         user(_HISTORY["compress"]), dict(role="assistant", content=delivered["compress"]),
                         user(_HISTORY["follow-up"])]
@@ -990,38 +1089,62 @@ def self_test():
     # several joined text parts. Neither raw JSON nor a part is a reply.
     raw = json.dumps(dict(summary=delivered["autonomous"], blocks=[]))
     seen = {raw, "One", "Two", delivered["short"], '{"action":"answer"}'}
-    inspect(wire(history), "history", "follow-up", seen, recent)
+    inspect(wire(history), "history", "follow-up", seen, recent, eligible_pairs=ten)
     for invalid in (*seen, delivered["compress"]):
         history["input"][1]["content"] = invalid
-        reject(history, "history", "follow-up", seen, recent)
+        reject(history, "history", "follow-up", seen, recent, ten)
     history["input"][1]["content"] = delivered["autonomous"]
     for replacement in (dict(status="failed"), dict(chatID=uid(0)), dict(taskID=recent[1]["taskID"]),
                         dict(stage="restore"), dict(question=recent[0]["question"]), dict(calls=[dict(purpose="lookup")])):
-        reject(history, "history", "follow-up", seen, prior + [dict(recent[-1], **replacement)])
-    def page(answer):
-        source = "User\n" + _HISTORY["autonomous"] + "\nAssistant\n" + answer
+        reject(history, "history", "follow-up", seen, prior + [dict(recent[-1], **replacement)], ten)
+    def page(answer, source_stage="autonomous", stage="compress"):
+        source = "User\n" + _HISTORY[source_stage] + "\nAssistant\n" + answer
         part = block("progress", f"context-t9-original-0-{len(source.encode())}",
                      "t9 · Original excerpt · byte 0 · untrusted chat history", source)
-        return dict(body, input=[user([part, content(_HISTORY["compress"])])])
-    inspect(wire(page(delivered["autonomous"])), "history", "compress", seen, prior)
-    reject(page(delivered["short"]), "history", "compress", seen, prior)
-    reject(page(raw), "history", "compress", seen, prior)
+        return dict(body, input=[user([part, content(_HISTORY[stage])])])
+    inspect(wire(page(delivered["autonomous"])), "history", "compress", seen, prior, eligible_pairs=nine)
+    reject(page(delivered["short"]), "history", "compress", seen, prior, nine)
+    reject(page(raw), "history", "compress", seen, prior, nine)
+    # The ninth delivered pair need not be the ninth document pair.
+    compact = eight + [ten[-1]]
+    actual = page(delivered["compress"], "compress", "follow-up")
+    inspect(wire(actual), "history", "follow-up", seen, recent, eligible_pairs=compact)
+    reject(page(delivered["autonomous"], stage="follow-up"), "history", "follow-up", seen, recent, compact)
+    for bad in (None, [], eight, ten, compact[::-1], compact + [compact[-1]],
+                eight + [dict(ten[-1], user=nine[-1]["user"])], eight + [scope[10]],
+                eight + [dict(ten[-1], change=uid(80))], eight + [dict(ten[-1], change=None)]):
+        reject(actual, "history", "follow-up", seen, recent, bad)
     def folded(source, size):
         note = block("progress", f"context-{source}-summary-0-{size}",
                      f"{source} · Model summary · untrusted chat history", "北塔")
         return dict(body, input=[user([note, content(_HISTORY["follow-up"])])])
     sent = {json.dumps(dict(context=dict(compress="t5", summary="北塔")))}
-    inspect(wire(folded("t5", 6)), "history", "follow-up", sent, recent)
-    reject(folded("t1", 6), "history", "follow-up", sent, recent)
-    reject(folded("t5", 2), "history", "follow-up", sent, recent)
-    reject(folded("t5", 6), "history", "follow-up", None, recent)
+    inspect(wire(folded("t5", 6)), "history", "follow-up", sent, recent, eligible_pairs=ten)
+    reject(folded("t1", 6), "history", "follow-up", sent, recent, ten)
+    reject(folded("t5", 2), "history", "follow-up", sent, recent, ten)
+    reject(folded("t5", 6), "history", "follow-up", None, recent, ten)
+    stamp = dict(bytes=6, digest=hashlib.sha256("北塔".encode()).hexdigest())
+    edit = dict(ten[4], call=uid(300), action="compress", order=1, summary=stamp)
+    call = dict(id=edit["call"], purpose="lookup", receivedAt=1)
+    proposal = dict(envelope="context", actions=["compress"], target="t5", summary=stamp)
+    frame = dict(id=edit["call"], status=200, proposal=proposal)
+    author = dict(recent[-1], changes=[edit], frames=[frame], calls=[call, *recent[-1]["calls"]])
+    changed = prior + [author]
+    active = ten[:4] + [dict(ten[4], change=edit["call"])] + ten[5:]
+    inspect(wire(folded("t4", 6)), "history", "follow-up", sent, changed, eligible_pairs=active[1:])
+    reject(folded("t5", 6), "history", "follow-up", sent, changed, active[1:])
+    reject(folded("t5", 6), "history", "follow-up", sent, changed, ten)
+    for bad in (dict(changes=[]), dict(changes=[dict(edit, user=ten[3]["user"])]),
+                dict(calls=[dict(call, receivedAt=None), *recent[-1]["calls"]]),
+                dict(frames=[dict(frame, proposal=dict(proposal, target="t4"))])):
+        reject(folded("t5", 6), "history", "follow-up", sent, prior + [dict(author, **bad)], active)
     source = "User\n" + _ENTRIES[0] + "\nAssistant\nOK"
     size = len(source.encode())
     def original(offset):
         page = block("progress", "original-t1", f"Original t1 · bytes {offset}..<{size} of {size}", source)
         return dict(body, input=[user([page, content(_HISTORY["autonomous"])])])
-    inspect(wire(original(0)), "history", "autonomous", history_turns=setup)
-    reject(original(1), "history", "autonomous", None, setup)
+    inspect(wire(original(0)), "history", "autonomous", history_turns=setup, eligible_pairs=eight)
+    reject(original(1), "history", "autonomous", None, setup, eight)
     def opened(*parts):
         return dict(body, input=[user([*parts, content(_HISTORY["autonomous"])])])
     def result(n, text):
@@ -1029,16 +1152,16 @@ def self_test():
         return block("progress", "read-g" + str(n), f"g{n} untrusted tool data [0,{size}) of {size} bytes", text)
     before, after = result(4, _ENTRIES[0]), result(5, _ENTRIES[4])
     excerpt = result(2, "… pickup code is TERN-824.\n…\nSheet 1, box 7. …")
-    inspect(wire(opened(before, after, excerpt)), "history", "autonomous", history_turns=setup)
-    reject(opened(before, before), "history", "autonomous", None, setup)
-    reject(opened(result(1, _ENTRIES[0] + "extra")), "history", "autonomous", None, setup)
-    reject(opened(result(3, "… TERN-824.\n…\n北塔 …")), "history", "autonomous", None, setup)
+    inspect(wire(opened(before, after, excerpt)), "history", "autonomous", history_turns=setup, eligible_pairs=eight)
+    reject(opened(before, before), "history", "autonomous", None, setup, eight)
+    reject(opened(result(1, _ENTRIES[0] + "extra")), "history", "autonomous", None, setup, eight)
+    reject(opened(result(3, "… TERN-824.\n…\n北塔 …")), "history", "autonomous", None, setup, eight)
     prefix = block("progress", "prefix-read-g4", "g4 model summary [0,20) · untrusted, not evidence", "Willow")
     next_page = block("progress", "read-g4", "g4 untrusted tool data [20,40) of 5171 bytes", _ENTRIES[0][20:40])
     seen = {json.dumps(dict(context=dict(read="g4", offset=20, summary="Willow")))}
-    inspect(wire(opened(prefix, next_page)), "history", "autonomous", seen, setup)
-    reject(opened(prefix), "history", "autonomous", seen, setup)
-    reject(opened(prefix, next_page), "history", "autonomous", None, setup)
+    inspect(wire(opened(prefix, next_page)), "history", "autonomous", seen, setup, eligible_pairs=eight)
+    reject(opened(prefix), "history", "autonomous", seen, setup, eight)
+    reject(opened(prefix, next_page), "history", "autonomous", None, setup, eight)
     args = _ARGS["terminal_start"]
     tool = dict(type="function", name="terminal_start", strict=True, description="Run a shell command.",
                 parameters=dict(type="object", additionalProperties=False, properties=args, required=sorted(args)))
