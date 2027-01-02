@@ -10,6 +10,7 @@ import Testing
 struct AgentActionReviewWindowTests {
     enum Scenario: CaseIterable {
         case decline, withdrawn, pairedRemote, hostReviewsPeer, thirdReviewer, revokedRequester, changedRequest, missingProof
+        case interruptedCheck, changedAfterInterruption, revokedAfterInterruption, lostPostReply
 
         var local: Bool { self == .decline || self == .withdrawn || self == .hostReviewsPeer }
         var approve: Bool { self != .decline }
@@ -22,7 +23,7 @@ struct AgentActionReviewWindowTests {
         let host = PairedDevice(name: "Studio-186")
         let peer = PairedDevice(name: "Notebook-224")
         let third = PairedDevice(name: "Review-593")
-        let otherReviewer = scenario == .thirdReviewer || scenario == .revokedRequester
+        let otherReviewer = [.thirdReviewer, .revokedRequester, .revokedAfterInterruption].contains(scenario)
         let device = scenario.local ? host.id : otherReviewer ? third.id : peer.id
         let requester = scenario == .decline || scenario == .withdrawn ? host.id : peer.id
         let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
@@ -49,7 +50,7 @@ struct AgentActionReviewWindowTests {
         let prompt = AgentActionPrompt(task: run.id, action: "terminal_start", value: "FIXTURE-ONLY-862",
                                        offset: nil, offer: offer, modelID: model.id,
                                        requester: requester, attempt: run.followUpAttemptID)
-        let receiver = ReviewReceiver(prompt, allow: scenario.approve)
+        let receiver = ReviewReceiver(prompt, allow: scenario.approve && scenario != .interruptedCheck)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ReviewTransport.self]
         configuration.urlCache = nil
@@ -104,6 +105,8 @@ struct AgentActionReviewWindowTests {
                     workspace.state.tasks[0].agentActionReview = false
                 case .revokedRequester:
                     workspace.state.devices.removeAll { $0.id == requester }
+                case .interruptedCheck, .changedAfterInterruption, .revokedAfterInterruption, .lostPostReply:
+                    try await interruptedDecision(scenario, view: view, workspace: workspace, receiver: receiver)
                 default:
                     let reads = receiver.reads
                     receiver.changeOnRefresh = scenario == .changedRequest
@@ -124,6 +127,52 @@ struct AgentActionReviewWindowTests {
                 }
                 #expect(receiver.localCalls == 0 && receiver.unexpectedPosts == 0)
             }
+        }
+    }
+
+    private func interruptedDecision(_ scenario: Scenario, view: ChatTimelineFixture,
+                                     workspace: Workspace, receiver: ReviewReceiver) async throws {
+        // Hold a real, valid polling response until the click's fresh GET (or POST) fails.
+        receiver.holdNextRead = true
+        try await view.settle { receiver.held != nil }
+        let allow = try #require(decisionButton(view.window, allow: true))
+        let reads = receiver.reads
+        receiver.interruptRead = scenario != .lostPostReply
+        receiver.losePostReply = scenario == .lostPostReply
+        try #require(allow.accessibilityPerformPress?() == true)
+        try await view.settle { workspace.error != nil && view.window.attachedSheet == nil }
+        #expect(receiver.reads == reads + 1)
+        let expected = scenario == .lostPostReply ? [receiver.prompt.id] : []
+        #expect(receiver.decisions == expected)
+        workspace.error = nil
+        if scenario == .revokedAfterInterruption {
+            workspace.state.devices.removeAll { $0.id == receiver.prompt.requester }
+        }
+        receiver.changeValue = scenario == .changedAfterInterruption
+        receiver.omitProof = scenario == .interruptedCheck
+        receiver.holdNextRead = true
+        try receiver.releaseRead()
+        try await view.settle { receiver.held != nil }
+        #expect(view.window.attachedSheet == nil, "The pre-click GET must not restore a decision")
+        receiver.omitProof = false
+        receiver.holdNextRead = scenario == .interruptedCheck || scenario == .lostPostReply
+        try receiver.releaseRead()
+        if receiver.holdNextRead {
+            try await view.settle { receiver.held != nil }
+            #expect(view.window.attachedSheet == nil, "Missing tickets and already posted IDs stay hidden")
+            try receiver.releaseRead()
+        }
+        if scenario == .interruptedCheck {
+            try await view.settle { showsFullRequest(receiver.prompt.value, in: view.window) }
+            try #require(receiver.decisions.isEmpty)
+            // The new choice must win, not the earlier Allow.
+            let decline = try #require(decisionButton(view.window, allow: false))
+            try #require(decline.accessibilityPerformPress?() == true)
+            try await view.settle { receiver.decisions == [receiver.prompt.id] }
+        } else {
+            try await view.settle()
+            #expect(view.window.attachedSheet == nil)
+            #expect(receiver.decisions == expected)
         }
     }
 
@@ -188,12 +237,23 @@ struct AgentActionReviewWindowTests {
     var localCalls = 0
     var changeOnRefresh = false
     var omitProof = false
+    var changeValue = false
+    var interruptRead = false
+    var losePostReply = false
+    var holdNextRead = false
+    var held: (() -> Void)?
     var decisions: [UUID] = []
     var unexpectedPosts = 0
 
     init(_ prompt: AgentActionPrompt, allow: Bool) {
         self.prompt = prompt
         self.allow = allow
+    }
+
+    func releaseRead() throws {
+        let send = try #require(held)
+        held = nil
+        send()
     }
 }
 
@@ -233,19 +293,35 @@ private final class ReviewTransport: URLProtocol, @unchecked Sendable {
             else { throw ServerError.invalidResponse }
             host.unexpectedPosts -= 1
             host.decisions.append(host.prompt.id)
+            if host.losePostReply { throw URLError(.timedOut) }
         } else if request.httpMethod == "GET", url.path == route, url.query == nil {
             host.reads += 1
+            if host.interruptRead {
+                host.interruptRead = false
+                throw URLError(.timedOut)
+            }
         } else { throw ServerError.invalidAddress }
         var prompt = host.prompt
         if host.changeOnRefresh { prompt.requester = prompt.offer.host }
-        let state = AgentActionReviewState(pending: host.decisions.isEmpty ? prompt : nil,
-                                           proof: host.omitProof || !host.decisions.isEmpty ? nil : host.proof)
-        let data = try JSONEncoder().encode(state)
+        let pending = host.decisions.isEmpty || host.losePostReply
+        let state = AgentActionReviewState(pending: pending ? prompt : nil,
+                                           proof: host.omitProof || !pending ? nil : host.proof)
+        var data = try JSONEncoder().encode(state)
+        if host.changeValue {
+            data = Data(String(decoding: data, as: UTF8.self)
+                .replacingOccurrences(of: prompt.value, with: "CHANGED-FIXTURE").utf8)
+        }
         guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
         else { throw ServerError.invalidResponse }
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        let send = { [self, data] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        if host.holdNextRead, request.httpMethod == "GET" {
+            host.holdNextRead = false
+            host.held = send
+        } else { send() }
     }
 
     private func body() throws -> Data {

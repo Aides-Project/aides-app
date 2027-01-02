@@ -58,6 +58,15 @@ private struct ActionDecision: Encodable, Sendable {
     let proof: String
 }
 
+private extension AgentActionReviewState {
+    var reviewProof: String? {
+        guard let proof, proof.utf8.count == 64,
+              proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { return nil }
+        return proof
+    }
+}
+
 extension AgentActionPrompt {
     // Swift String equality alone equates canonically equivalent byte sequences.
     func matchesReview(_ other: AgentActionPrompt?) -> Bool {
@@ -122,16 +131,18 @@ extension AgentActionPrompt {
 
 @MainActor @Observable
 private final class ActionReviewMonitor {
+    private enum Phase { case waiting, showing, submitting }
     let target: ActionReviewTarget
     private let workspace: Workspace
     private let client: ServerClient
+    // Keep the exact prompt across a lost GET, never the ticket or the user's decision.
     private var received: AgentActionPrompt?
     var pending: AgentActionPrompt? {
-        guard let received, valid(received) else { return nil }
+        guard phase == .showing, let received, valid(received) else { return nil }
         return received
     }
     private var consumed = Set<UUID>()
-    private var submitting = false
+    private var phase = Phase.waiting
     private var active = true
 
     init?(workspace: Workspace, target: ActionReviewTarget) {
@@ -160,26 +171,43 @@ private final class ActionReviewMonitor {
         received = nil
     }
 
+    private func retire(_ prompt: AgentActionPrompt) {
+        consumed.insert(prompt.id)
+        received = nil
+    }
+
+    private static func interrupted(_ error: Error) -> Bool {
+        if case ServerError.response(let status, _) = error { return (500...599).contains(status) }
+        guard let error = error as? URLError else { return false }
+        return [.networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost,
+                .cannotFindHost, .dnsLookupFailed].contains(error.code)
+    }
+
     func watch() async {
         defer { discard() }
         while current, !Task.isCancelled {
-            if !submitting {
-                let before = consumed.count
+            let before = phase
+            if before != .submitting {
                 do {
                     let state: AgentActionReviewState = try await client.get(route)
                     guard current, !Task.isCancelled else { return }
-                    // A late GET must never revive the question just answered.
-                    if before == consumed.count {
+                    // Only this serial poll can enter .showing. A click leaves it even if
+                    // the decision's own GET fails before this older poll comes back.
+                    if phase == before {
                         if let next = state.pending, !consumed.contains(next.id) {
-                            guard valid(next), received?.id != next.id || next.matchesReview(received) else { return }
-                            if received != next { received = next }
+                            if let received, received.id != next.id { retire(received) }
+                            guard valid(next), received == nil || next.matchesReview(received) else { return }
+                            if received == nil { received = next }
+                            phase = state.reviewProof == nil ? .waiting : .showing
                         } else {
-                            received = nil
+                            phase = .waiting
                         }
                     }
                 } catch {
-                    received = nil
-                    if case ServerError.response(let code, _) = error, (400...499).contains(code) { return }
+                    if phase == before {
+                        phase = .waiting
+                        if case ServerError.response(let code, _) = error, (400...499).contains(code) { return }
+                    }
                 }
             }
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -187,24 +215,23 @@ private final class ActionReviewMonitor {
     }
 
     func decide(_ shown: AgentActionPrompt, allow: Bool) {
-        guard !submitting, shown.matchesReview(pending),
-              consumed.insert(shown.id).inserted else { return }
-        received = nil
-        submitting = true
+        guard shown.matchesReview(pending) else { return }
+        phase = .submitting
         Task {
-            defer { submitting = false }
+            defer { phase = .waiting }
             do {
                 // Obtain a fresh ticket on the reviewer's authenticated lease.
                 // A local host-registration proof must never authorize a step.
                 guard valid(shown), !Task.isCancelled else { return }
                 let live: AgentActionReviewState = try await client.get(route)
+                // A changed/invalid reply or any attempted POST retires this presentation.
+                retire(shown)
                 guard shown.matchesReview(live.pending), valid(shown), !Task.isCancelled else { return }
-                guard let proof = live.proof, proof.utf8.count == 64,
-                      proof.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
-                else { throw ServerError.invalidResponse }
+                guard let proof = live.reviewProof else { throw ServerError.invalidResponse }
                 let answer = ActionDecision(id: shown.id, allow: allow, proof: proof)
                 let _: AgentActionReviewState = try await client.post(route, body: answer)
             } catch {
+                if !Self.interrupted(error) { retire(shown) }
                 guard current, workspace.error == nil else { return }
                 workspace.error = L10n.text("Couldn’t confirm your decision. Check the task before continuing.")
             }
