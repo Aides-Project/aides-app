@@ -37,9 +37,9 @@ def directory(instructions):
     return dict(result, ranges=dict(zip(labels, values.groups())))
 
 
-def updates(instructions):
+def updates(instructions, *, planning=False):
     """Record only typed, application-owned completion notices in the sent instructions."""
-    prefix = "Chat context update confirmed for this request: "
+    prefix = "Document changes this turn: " if planning else "Chat context update confirmed for this request: "
     notice = re.compile(r"t([1-9][0-9]*) (summary saved|original restored)")
     result = []
     for line in instructions.splitlines():
@@ -55,18 +55,27 @@ def updates(instructions):
     return result
 
 
-def expected_updates(turn):
+def expected_updates(turn, before=None):
     # A submission can contain multiple changes to the same pair. Its last
     # change wins. An older task's still-visible note is not a new change.
     slots = {(p['user'], p['reply']): n for n, p in enumerate(turn['eligiblePairs'], 1)}
     latest = {}
+    allowed = []
+    if before is not None:
+        for frame in turn['frames']:
+            if frame['id'] == before:
+                break
+            allowed.append(frame['id'])
     for event in sorted(turn['changes'], key=lambda row: row['order']):
+        if before is not None and event['call'] not in allowed:
+            continue
         slot = slots[(event['user'], event['reply'])]
         latest[slot] = event['action']
     return [[n, latest[n]] for n in sorted(latest)]
 
 
-def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_only: bool = False) -> dict:
+def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_only: bool = False,
+           restore_only: bool = False) -> dict:
     """Compare by call UUID, never by completion order or by provider text."""
     model = 'gpt-6.3-astra'
     errors, gaps, failures = [], [], []
@@ -145,7 +154,17 @@ def verify(trial: str, report: dict, transfers: list[dict], *, live: bool, long_
                       ref + 'documentIndex')
                 expected = expected_updates(turn) if call['purpose'] == 'reply' else []
                 check(wire.get('contextUpdates') == expected, ref + 'contextUpdates')
-            check(wire.get('live') is live, ref + 'live')
+                if restore_only:
+                    progress = expected_updates(turn, before=uid) if call['purpose'] == 'lookup' else []
+                    if call.get('isolated'):
+                        selected = wire.get('directory', {}).get('isolated')
+                        progress = [item for item in progress if item[0] == selected]
+                    check(wire.get('planningUpdates') == progress, ref + 'planningUpdates')
+            physical = live and (not restore_only or stage == 'restore')
+            check(wire.get('live') is physical, ref + 'live')
+            if restore_only:
+                check(trial == 'history' and long_only, ref + 'scope')
+                check(('budgetUSD' in wire) == physical, ref + 'fee')
             check(wire.get('model') == model, ref + 'model')
             check(wire.get('http') == 200 and wire.get('status') == 'completed'
                   and wire.get('cancelledBeforeReturn') is False and 'error' not in wire,

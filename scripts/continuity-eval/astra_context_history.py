@@ -76,7 +76,12 @@ def simulate(stage: str, data: dict, prior: list[dict], *, recent: bool = False)
                 _require(len(note) == len(summary) == 1 and not hits, "missing one of the two persisted notes")
                 return command(restore="t5")
             if step == 1:
-                _require(len(page) == 1 and not note and _ANSWER in rules, "missing isolated original after restoration")
+                restored = [b for b in blocks if retained(b, "t5", "original")
+                            and b["text"].startswith("User\n" + _CORRECTION)
+                            and b["text"].endswith("\nAssistant\nOK")]
+                _require(len(restored) == 1 and not page and not note and _ANSWER in rules
+                         and "Document changes this turn: t5 original restored." in rules,
+                         "missing restored exchange on the normal menu")
                 return _ANSWER
             _require(step == 2 and _ANSWER not in rules and len(summary) == 1 and not note and not page,
                      "unexpected recent reply")
@@ -91,6 +96,11 @@ def simulate(stage: str, data: dict, prior: list[dict], *, recent: bool = False)
         return command(restore="t1")
     if stage in ("autonomous", "restore") or (stage == "compress" and step == 1):
         _require(len(original) == 1 and not summary, "missing complete first exchange")
+        if stage == "restore" and _ANSWER in rules:
+            _require(any(retained(b, "t1", "original") for b in blocks)
+                     and not any(b.get("citation") == "original-t1" for b in blocks)
+                     and "Document changes this turn: t1 original restored." in rules,
+                     "restore did not return the original and receipt to the normal menu")
         if stage == "compress":
             return command(compress="t1", summary=_NOTE)
     elif stage in ("compress", "follow-up"):

@@ -56,6 +56,8 @@ SECOND_EVIDENCE = 'e767cd96035e7fa3d76252fe0c57b94f7c9c2bff73089822471d7069d3cbf
 SECOND_COMMIT = '81c9e4068ecf21be588b3a8f3e1fbbdca26e88f8'
 THIRD_EVIDENCE = '91cb9cb99cfef7baa27cb0b228d1c106907c1ad4940de3c40b205f60ec5e4bd6'
 THIRD_COMMIT = '5f05555af4dda823626f79294e27df58589277df'
+FOURTH_EVIDENCE = 'd74dab038b584d12bb7cb95efcb5e9596a3c0b456a3084ca86d960560ecc6d24'
+FOURTH_COMMIT = '824c72f779a5471d87c97d129775492513d7878d'
 WAIT_QUESTION = ("In this isolated simulator, run the exact test command FIXTURE-WAIT-27 once in the default "
                  "terminal. It finishes in about 31 seconds. I want the result without progress polling. "
                  "Report its completion code and the marker it prints.")
@@ -306,15 +308,50 @@ def directory_budget():
     return total + cost
 
 
+def restoration_budget():
+    total = directory_budget()
+    fourth = EVIDENCE / 'directory'
+    cost = reconcile(fourth, FOURTH_EVIDENCE, FOURTH_COMMIT, 44)
+    manifest = json.loads((fourth / 'manifest.json').read_bytes())
+    require(manifest['priorDigests'] == [FIRST_EVIDENCE, SECOND_EVIDENCE, THIRD_EVIDENCE]
+            and manifest['reservedUSD'] == total / 10000000 and cost == 11_411_932)
+    # The final prepared frame stopped before transport. Keep the failed turn.
+    stopped = fourth / 'history' / '0FBB5450-3D24-40F9-A153-E107C743B185.json'
+    row = json.loads(stopped.read_bytes())
+    require((fourth / 'PAUSE').is_file() and row['call'] == stopped.stem and row['operatorStop'] is True
+            and 'http' not in row and not stopped.with_suffix('.attempt').exists())
+    return total + cost
+
+
+def restore_setup(report, pairs):
+    """Check a newly created host fixture, not a continuation of an earlier live chat."""
+    turns = report['turns']
+    require(len(turns) == 11 and [t['stage'] for t in turns[8:]] == ['autonomous', 'compress', 'follow-up'])
+    first, edit, reopened = turns[0], turns[9], turns[10]
+    require(report['rechecked'] == edit['taskID'] and reopened['reopened'] is True)
+    require(all(t['answer'] == 'Offline rehearsal only.' and len(t['calls']) == len(t['documents'])
+                == len(t['hostRevisions']) for t in turns[8:]))
+    require(all(not t['changes'] for t in turns if t is not edit))
+    change, = edit['changes']
+    require(change['action'] == 'compress' and change['summary']['digest'] == digest(history._NOTE.encode()))
+    original = dict(user=first['originID'], reply=first['taskID'], change=change['call'])
+    require(pairs and pairs[0] == original and all('change' not in p for p in pairs[1:])
+            and reopened['eligiblePairs'][0] == original)
+    require(any(s.get('summarized') and s.get('textInFrame') and s.get('value') == change['summary']
+                and [o.get('messageID') for o in s['originals']] == [original['user'], original['reply']]
+                for s in reopened['documents'][0]['sections']))
+
+
 def accepted_text(raw):
     return {c['text'] for item in json.loads(raw)['output']
             if item.get('type') == 'message' and item.get('role') == 'assistant'
             for c in item.get('content', []) if c.get('type') == 'output_text' and isinstance(c.get('text'), str)}
 
 
-def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_only=False):
+def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_only=False, restore_only=False):
     live = budget is not None
     require(not live or not (retain or recent))
+    require(not live or (restore_only and trial == 'history' and long_only))
     destination.mkdir(mode=0o700)
     started = time.monotonic_ns()
     def ms():
@@ -325,7 +362,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
         root = Path(directory)
         def transfer(path):
             stage, code = trial, 0
-            record = dict(call=path.name, live=live, startedMS=ms())
+            record = dict(call=path.name, live=False, startedMS=ms())
             sent = False
             try:
                 data = (path / 'body').read_bytes()
@@ -333,7 +370,8 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                     stage = (root / 'current-history-stage').read_text()
                     require(stage in history.QUESTIONS)
                     require(not long_only or stage != 'short')
-                record.update(stage=stage, requestDigest=digest(data))
+                paid = live and stage == 'restore'
+                record.update(stage=stage, live=paid, requestDigest=digest(data))
                 if retain:
                     # Offline only, no authentic data or credentials. These
                     # disposable diagnostic files never enter the results.
@@ -346,7 +384,8 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                     turns = None
                     pairs = None
                     if trial == 'history' and stage != 'short':
-                        turns = json.loads((root / 'report.json').read_bytes())['turns']
+                        report = json.loads((root / 'report.json').read_bytes())
+                        turns = report['turns']
                         admission = json.loads((root / ('admission-' + path.name)).read_bytes())
                         require(admission['call'] == path.name and admission['stage'] == stage
                                 and admission['digest'] == record['requestDigest']
@@ -354,10 +393,18 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                                 and all(admission['task'] != t['taskID'] for t in turns))
                         pairs = admission['pairs']
                         require(isinstance(pairs, list))
+                        if restore_only and stage == 'restore':
+                            restore_setup(report, pairs)
                         record['eligiblePairs'] = len(pairs)
                         record['eligibleDigest'] = digest(json.dumps(pairs, sort_keys=True).encode())
                         instructions = json.loads(data)['instructions']
                         record['contextUpdates'] = ledger.updates(instructions)
+                        record['planningUpdates'] = ledger.updates(instructions, planning=True)
+                        record['lookupIssues'] = re.findall(r"\[(invalidRequest|malformed|mixedPrerequisite)\]", instructions)
+                        if "No valid JSON decision object. That proposal was not executed or delivered as a reply." in instructions:
+                            record['lookupIssues'].append('invalidDecision')
+                        if "Only that proposal was rejected." in instructions:
+                            record['lookupIssues'].append('lastRejected')
                         record['directory'] = ledger.directory(instructions)
                     try:
                         record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen,
@@ -370,9 +417,10 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                     previous = list(prior)
                     prior.append(json.loads(data))
                 require(not failures.is_set())
-                if live:
+                if paid:
                     def preflight():
-                        require(not retain and not failures.is_set() and not (path / 'cancelled').exists())
+                        require(restore_only and stage == 'restore' and trial == 'history' and not retain
+                                and not failures.is_set() and not (path / 'cancelled').exists())
                         if (destination.parent / 'PAUSE').exists():
                             record['operatorStop'] = True
                             raise ValueError("Trial paused")
@@ -393,7 +441,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                 require(code == 200)
                 record.update(legacy.metadata(raw))
                 require(record['model'] == MODEL and record['tier'] in ('standard', 'default'))
-                if live:
+                if paid:
                     budget.add(record)
                 with lock:
                     seen.update(accepted_text(raw))
@@ -443,7 +491,8 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False, long_
                 b'OPENAI_API_KEY', b'Bearer ', b'PRIVATE KEY-----', b'/Users/', b'offline-subagent-placeholder')))
             report = json.loads(value)
             save(destination / 'host.json', report)
-            summary = ledger.verify(trial, report, completed, live=live, long_only=long_only)
+            summary = ledger.verify(trial, report, completed, live=live, long_only=long_only,
+                                    restore_only=restore_only)
             save(destination / 'ledger.json', summary)
             matched = summary['matched']
             if not live:
@@ -476,7 +525,7 @@ def main():
     mode.add_argument('--register', action='store_true')
     mode.add_argument('--rehearse', action='store_true')
     mode.add_argument('--live-final', metavar='COMMIT')
-    parser.add_argument('--history-only', action='store_true', help='one directory recheck of the four long-chat turns')
+    parser.add_argument('--restore-only', action='store_true', help='one restoration question after synthetic setup')
     parser.add_argument('--offline-case', choices=CASES)
     parser.add_argument('--offline-recent', action='store_true')
     parser.add_argument('--keep-synthetic-wire', action='store_true')
@@ -484,8 +533,8 @@ def main():
     os.umask(0o077)
     require(args.rehearse or not (args.keep_synthetic_wire or args.offline_case))
     require(not args.offline_recent or args.offline_case == 'history')
-    require(not args.history_only or args.live_final or args.rehearse)
-    require(not args.live_final or args.history_only)
+    require(not args.restore_only or ((args.live_final or args.rehearse) and not args.offline_recent))
+    require(not args.live_final or args.restore_only)
     d = args.scratch.resolve(strict=True)
     require(d.parent == Path('/private/tmp') and re.fullmatch(r'aides-c6-context27\.[a-zA-Z0-9]+', d.name))
     for path in (d, d / 'astra', d / 'astra-home', d / 'astra-tmp', d / 'mirror'):
@@ -509,15 +558,16 @@ def main():
     require(json.loads((EVIDENCE / 'questions.json').read_bytes()) == json.loads(json.dumps(plan)))
     guard.self_test()
     verify_rates()
-    initial = directory_budget() if args.history_only else 0
-    proof = 'verified-directory.json' if args.history_only else 'verified.json'
+    initial = restoration_budget() if args.restore_only else 0
+    proof = 'verified-restore.json' if args.restore_only else 'verified.json'
     if args.rehearse:
         folder = Path(tempfile.mkdtemp(dir=d, prefix='rehearse-'))
         print(folder, flush=True)
         manifest = signature(d, compare=False)
         cases = [args.offline_case] if args.offline_case else CASES
         outcomes = [run(d, name, folder / name, retain=args.keep_synthetic_wire,
-                        recent=args.offline_recent, long_only=args.history_only) for name in cases]
+                        recent=args.offline_recent, long_only=args.restore_only,
+                        restore_only=args.restore_only and name == 'history') for name in cases]
         if all(outcomes) and len(cases) == len(CASES):
             require(signature(d, compare=False) == manifest)
             save(folder / proof, manifest)
@@ -528,13 +578,14 @@ def main():
     legacy.clean_revision(args.live_final)
     manifest = signature(d, compare=True)
     require(any(json.loads(p.read_bytes()) == manifest for p in d.glob('rehearse-*/' + proof)))
-    require(args.live_final not in (FIRST_COMMIT, SECOND_COMMIT, THIRD_COMMIT))
+    require(args.live_final not in (FIRST_COMMIT, SECOND_COMMIT, THIRD_COMMIT, FOURTH_COMMIT))
     cases = ('history',)
-    folder = EVIDENCE / 'directory'
+    folder = EVIDENCE / 'restore'
     folder.mkdir(mode=0o700)
     save(folder / 'manifest.json', dict(model=MODEL, commit=args.live_final, files=manifest, questions=plan,
                                         limitUSD=LIMIT_USD, cases=cases, omitShort=True,
-                                        priorDigests=[FIRST_EVIDENCE, SECOND_EVIDENCE, THIRD_EVIDENCE],
+                                        liveStages=['restore'], syntheticStages=['autonomous', 'compress', 'follow-up'],
+                                        priorDigests=[FIRST_EVIDENCE, SECOND_EVIDENCE, THIRD_EVIDENCE, FOURTH_EVIDENCE],
                                         reservedUSD=initial / 10000000))
     budget = Accounting()
     budget.units = initial
@@ -543,7 +594,7 @@ def main():
         budget.check()
         legacy.clean_revision(args.live_final)
         require(signature(d, compare=True) == manifest)
-        ok = run(d, name, folder / name, budget, long_only=True)
+        ok = run(d, name, folder / name, budget, long_only=True, restore_only=True)
         print("Verified transmission" if ok else "Review the saved trial", name,
               "Budgeted USD", round(budget.usd, 7), "unsettled" if budget.unknown else "", flush=True)
         if not ok or budget.unknown:
