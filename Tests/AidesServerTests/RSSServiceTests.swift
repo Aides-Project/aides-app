@@ -131,7 +131,7 @@ private struct RSSFixture: Sendable {
     }
 
     func call(_ page:ComponentBinding, _ operation:String, _ input:[String:CJ] = [:], automatic:Bool = false,
-              device: UUID? = nil, on server: AidesService? = nil) async throws -> CJ {
+              device: UUID? = nil, on server: AidesService? = nil, envelope: Bool = false) async throws -> CJ {
         let key = UUID()
         func invoke(_ action:String) async throws -> CJ {
             try await (server ?? service).invokePage(.object(["action":.string(action),
@@ -142,6 +142,7 @@ private struct RSSFixture: Sendable {
         }
         let pending = try await invoke("invoke")
         let result = pending["status"] == .string("waiting") ? try await invoke("approve") : pending
+        if envelope { return result }
         return try #require(result["data"])
     }
 
@@ -259,6 +260,60 @@ struct RSSServiceTests {
             let secret = ["id":try #require(changed["id"]),"version":try #require(changed["version"])]
             await #expect(throws: ComponentAdapterError.denied) { try await f.agent(connector,"extract",secret) }
             await #expect(throws: ComponentAdapterError.conflict) { try await f.agent(connector,"extract",selection) }
+        }
+    }
+
+    @Test func unchangedRefreshCanSupersedeAPrivateForegroundRead() async throws {
+        try await RSSFixture.run { f in
+            let (connector, page) = try await f.bind(f.area)
+            try await f.manage("bind", ["binding": .object(["installation": .id(f.installation), "area": .id(f.area.id),
+                "kind": .string("widget"), "entry": .string("card"), "connector": .id(connector.id)])])
+            let initial = await f.service.store.snapshot()
+            let widget = try #require(initial.bindings?.last)
+            try await placeFirstBoundWidget(widget, on: f.service, as: f.owner.id)
+            func stamp(_ state: ServerState, _ reader: UUID) throws -> String {
+                try #require(state.componentPublication(for: reader)?.sources[widget.id.uuidString]?.content)
+            }
+            try await f.manage("automate", ["binding": .id(connector.id), "name": .string("Read"),
+                "operation": .string("refresh"), "network": .bool(true), "budget": .int(10),
+                "trigger": .string("schedule"), "schedule": .string("14:00"),
+                "input": .object(["resource": .string(f.url)]), "timeZone": .string("UTC")])
+            let enabled = await f.service.store.snapshot()
+            let id = try #require(enabled.components.rules.keys.first)
+            let first = try await f.sync(id)
+            try #require(first.status == .completed)
+            let a = await f.service.store.snapshot()
+            var staged = a
+            var checkpoint = try #require(try a.components.checkpoint(id))
+            try checkpoint.accept(.unchanged)
+            try staged.components.saveCheckpoint(checkpoint, for: id)
+            #expect(try stamp(staged, f.remote.id) == stamp(a, f.remote.id))
+
+            // The service orders private and scheduled reads by whole seconds.
+            try await Task.sleep(for: .milliseconds(1100))
+            try f.mode("new")
+            _ = try await f.call(page, "timeline")
+            let b = await f.service.store.snapshot()
+            #expect(try stamp(a, f.owner.id) == stamp(b, f.owner.id))
+            #expect(try stamp(a, f.remote.id) != stamp(b, f.remote.id))
+            let foreground = try await f.call(widget, "cached", envelope: true)
+            let newer = try #require(foreground["data"])
+            #expect(foreground["widgetTiming"]?["unavailableAt"] != nil)
+            let original = try await f.call(widget, "cached", device: f.owner.id)
+            #expect(newer["items"] != original["items"])
+
+            try f.mode("")
+            let completed = try await f.sync(id)
+            try #require(completed.status == .completed)
+            let c = await f.service.store.snapshot()
+            #expect(try a.components.checkpoint(id)?.publicationDigest() == c.components.checkpoint(id)?.publicationDigest())
+            #expect(try stamp(c, f.remote.id) != stamp(b, f.remote.id))
+            #expect(try stamp(c, f.owner.id) != stamp(b, f.owner.id))
+            let scheduled = try await f.call(widget, "cached", envelope: true)
+            #expect(scheduled["widgetTiming"] == nil)
+            let current = try #require(scheduled["data"])
+            #expect(current["items"] == original["items"] && current["asOf"] == completed.result?["asOf"])
+            #expect(f.calls == ["/feed ", "/feed ", "/feed \"first\""])
         }
     }
 

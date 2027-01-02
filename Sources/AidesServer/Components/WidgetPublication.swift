@@ -100,7 +100,11 @@ extension ServerState {
             if rule.isSync(in: self) {
                 guard let saved = try? components.checkpoint(id), saved.lock == rule.lock,
                       let digest = try? saved.publicationDigest() else { continue }
-                content.append(try TaskBasis.fingerprint([id.uuidString, digest, String(rule.syncStale)]))
+                // A successful conditional refresh may leave every committed
+                // row unchanged but update the visible as-of time or overtake
+                // a foreground snapshot. Drafts never enter this stamp.
+                content.append(try TaskBasis.fingerprint([id.uuidString, digest, String(time),
+                                                          TaskBasis.fingerprint(value), String(rule.syncStale)]))
             } else if operations.contains(rule.operation) {
                 content.append(try TaskBasis.fingerprint([id.uuidString, String(time), TaskBasis.fingerprint(value),
                                                           String(rule.syncStale)]))
