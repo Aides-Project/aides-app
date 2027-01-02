@@ -6,6 +6,7 @@ struct RSSContent: View {
     let snapshot: RSSSnapshot
     let result: ComponentJSON?
     let perform: (String,ComponentJSON) -> Void
+    var stale = false
     @Environment(\.dashboardWidgetSize) private var widgetSize
     @Environment(\.dashboardWidgetPresentation) private var presentation
     @Environment(\.dashboardWidgetTitle) private var widgetTitle
@@ -31,7 +32,7 @@ struct RSSContent: View {
         if reader.widget {
             let model = RSSWidgetFace.model(title: widgetTitle ?? page.title, size: widgetSize,
                                             presentation: presentation, copy: page.copy,
-                                            snapshot: snapshot, result: result)
+                                            snapshot: snapshot, result: result, stale: stale)
             WidgetFaceContent(model: model)
                 .help([reader.source, date(snapshot.cache.text("asOf")), text("help.widget")]
                     .filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -219,7 +220,7 @@ struct RSSContent: View {
 /// dashboard. An unread count never describes the whole feed.
 enum RSSWidgetFace {
     static func model(title: String, size: WidgetGridSize, presentation: WidgetPresentation?,
-                      copy: ComponentCopy, snapshot: RSSSnapshot, result: ComponentJSON?) -> WidgetFaceModel {
+                      copy: ComponentCopy, snapshot: RSSSnapshot, result: ComponentJSON?, stale: Bool = false) -> WidgetFaceModel {
         let reader = snapshot.reader
         let language = copy.controlLanguage
         func label(_ key: String, _ fallback: String) -> String {
@@ -257,7 +258,7 @@ enum RSSWidgetFace {
         }
 
         var notices: [String] = []
-        if cache.flag("stale") {
+        if stale || cache.flag("stale") {
             let warning = L10n.text("May be stale", id: "widget.rss.stale", language: language)
             notices.append(small ? warning : label("status.stale", warning))
         }

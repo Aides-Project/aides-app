@@ -1040,7 +1040,9 @@ extension AidesService {
             return try WidgetReads.key(page:page,connector:binding,operation:operation,input:context,state:snapshot)
         }
         let key = try authorizedKey(state)
-        let response = try await widgetReads.join(key:key) { try await invocation.dispatch() }
+        let response = try await widgetReads.join(key:key) {
+            try await WidgetReadTiming.project { try await invocation.dispatch() }
+        }
         try Task.checkCancellation()
         let delivered = await store.snapshot()
         guard try authorizedKey(delivered) == key else { throw ComponentAdapterError.denied }

@@ -136,17 +136,22 @@ private struct RSSReader: Sendable {
 
     func cached() async throws -> CJ {
         let grant = CJ.object(["resource":.string(source.address)])
-        var latest = await RSSReadWindow.shared.snapshot(key)
+        var foreground = await RSSReadWindow.shared.foreground(key)
+        var latest = foreground?.snapshot
         var inputs: [CJ] = [grant]
         if session.request.settings["resources"]?.strings.count == 1 { inputs.append(.object([:])) }
         for input in inputs {
             if let sync = try await session.cachedSync(operation:"refresh",input:input,queryVersion:Self.revision),
-               sync.lastRefresh >= (latest?.lastRefresh ?? 0) { latest = sync }
+               sync.lastRefresh >= (latest?.lastRefresh ?? 0) {
+                latest = sync
+                foreground = nil
+            }
         }
         guard let latest, latest.result["source"] == .string(source.address), var result = latest.result.objectValue
         else { return output([], status:"unavailable", stale:true) }
         result["stale"] = .bool(latest.stale)
         if session.request.caller == "widget" {
+            if let foreground { WidgetReadTiming.rss(stored: foreground.stored) }
             if (result["items"]?.list.count ?? 0) > 5 { result["status"] = .string("partial") }
             result["items"] = .array((result["items"]?.list ?? []).prefix(5).map { row in
                 .object((row.objectValue ?? [:]).filter { $0.key != "summary" })
@@ -289,11 +294,14 @@ private actor RSSReadWindow {
     private var records = [String:Record]()
     private var active = Set<String>()
 
-    func snapshot(_ key: String) -> SyncSnapshot? {
+    func snapshot(_ key: String) -> SyncSnapshot? { foreground(key)?.snapshot }
+
+    func foreground(_ key: String) -> (snapshot: SyncSnapshot, stored: Date)? {
         guard let record = records[key], let page = record.page else { return nil }
         let age = -page.time.timeIntervalSinceNow
-        guard (0..<86_400).contains(age) else { return nil }
-        return .init(result:page.result,lastRefresh:Int(page.time.timeIntervalSince1970),stale:record.failed || age > 3600)
+        guard (0..<WidgetReadTiming.rssLifetime).contains(age) else { return nil }
+        return (.init(result: page.result, lastRefresh: Int(page.time.timeIntervalSince1970),
+                      stale: record.failed || age > WidgetReadTiming.rssAge), page.time)
     }
 
     func begin(_ key: String) throws -> Page? {

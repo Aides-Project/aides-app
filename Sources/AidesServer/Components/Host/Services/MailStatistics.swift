@@ -127,6 +127,7 @@ enum MailStatisticsService: ServiceAdapter {
             guard let start = value["start"]?.intValue, let end = value["end"]?.intValue,
                   start < end else { return empty }
             stale = stale || !(start..<end).contains(Int(now.timeIntervalSince1970))
+            if !stale { WidgetReadTiming.today(ending: end) }
         }
         return .object(["status":.string(partial ? "partial":"ok"), "count":.int(count),
                         "stale":.bool(stale), "updated":.string(updated)])

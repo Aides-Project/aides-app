@@ -675,6 +675,7 @@ struct ComponentPanel: View {
     @ViewState private var observation = UUID()
     @ViewState private var projection: Task<Void, Never>?
     @ViewState private var delivered: UUID?
+    @ViewState private var widgetTiming: WidgetCacheTiming?
 
     private var widgetInput: UUID? {
         guard isWidget && online && canRead else { return nil }
@@ -700,6 +701,7 @@ struct ComponentPanel: View {
                 offers = [:]
                 highlight = nil
                 rss = nil
+                widgetTiming = nil
             }
             await refresh()
             if !Task.isCancelled, input == widgetInput { delivered = input }
@@ -1020,13 +1022,25 @@ struct ComponentPanel: View {
         } else if let page {
             if isRSS {
                 if let rss {
-                    RSSContent(page: page, snapshot: rss, result: form.result, perform: perform)
+                    WidgetCacheDisplay(timing: widgetTiming) { date in
+                        let age = widgetTiming?.age(at: date)
+                        if age == .unavailable {
+                            widgetStatus(.error, L10n.text("Feed unavailable", id: "widget.rss.unavailable"))
+                        } else {
+                            RSSContent(page: page, snapshot: rss, result: form.result, perform: perform,
+                                       stale: age == .stale)
+                        }
+                    }
                 } else { widgetStatus(.loading) }
             } else if let mail = client.mailWidget(binding) {
                 if let connector = client.bindings.first(where: { $0["id"] == binding["connector"] }),
                    let account = mail.account(for: connector, client: client) {
-                    MailWidgetContent(counter: mail.counter, account: account, page: page,
-                                      response: data[mail.counter.rawValue], accountLabel: client.accountLabel(account))
+                    WidgetCacheDisplay(timing: widgetTiming) { date in
+                        let value = data[mail.counter.rawValue]
+                        MailWidgetContent(counter: mail.counter, account: account, page: page,
+                                          response: widgetTiming?.mail(value, at: date) ?? value,
+                                          accountLabel: client.accountLabel(account))
+                    }
                 } else { widgetStatus(.setup, MailWidget.setupHint) }
             } else if isArtWidget {
                 if let saved = data["saved"], !saved.items("items").isEmpty {
@@ -2389,6 +2403,10 @@ struct ComponentPanel: View {
             "input": input, "source": .string(action.fieldID),
             "requestID": .string(requestID.uuidString), "readOnly": .bool(readOnly)
         ])
+        if readOnly, isWidget, ["cached", "today"].contains(action.text("operation")) {
+            try Task.checkCancellation()
+            widgetTiming = WidgetCacheTiming(response)
+        }
         if response.text("status") == "waiting" {
             guard PageReviewBookmarks.matches(response, requestID: .string(requestID.uuidString),
                                              operation: action.text("operation"), readOnly: readOnly)
