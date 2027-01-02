@@ -6,6 +6,7 @@ only accepted output_text strings from this trial, held in memory.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -56,6 +57,9 @@ def _entry(n, name):
 
 _ENTRIES = tuple(_entry(i, name) for i, name in
                  enumerate(("Willow", "Elm", "Maple", "Cedar", "Willow", "Birch", "Beech", "Oak"), 1))
+_TRIAL = dict(short=_HISTORY["short"])
+_TRIAL.update({f"entry-{i}": question for i, question in enumerate(_ENTRIES, 1)})
+_TRIAL.update(_HISTORY)
 
 
 class _Reject(ValueError):
@@ -186,6 +190,120 @@ def _answers(seen):
     return {s for s in values if s.strip()}, notes
 
 
+# Pinned mirrors from component-mirror.mjs. The searchable menu title and
+# full UTF-8 SKILL.md have separate digests. Never infer a method from s1/s2.
+_METHODS = {
+    "Plan tasks by source": dict(
+        package="tasks", version="1.2.0", skill="tasks", bytes=4064,
+        sha256="fc1fc34949dd55b31a966d49a6fb1c98a66a5cd45663d1fab63a98224ab47836"),
+    "Choose a notes source": dict(
+        package="notes", version="1.3.0", skill="noteguide", bytes=1829,
+        sha256="7c51addc9ca21d25a3a0a447454b575d55cbb09b51787a8f99836562237cc4f5"),
+}
+_DIRECTORY = {
+    "Plan tasks by source": "f487154d18cf1f8142d392f670224d254e166db5f541d6ba5f175fe1d853d2a3",
+    "Choose a notes source": "2d1d51dd39dbcd4aae6216cba4a3e81928dae14eb3e50d323c6665445b877d0f",
+}
+_TITLES = {**{name: name for name in _METHODS},
+           "按来源规划任务": "Plan tasks by source", "选择笔记来源": "Choose a notes source"}
+
+
+def _method_title(name):
+    for label, title in _TITLES.items():
+        if name.startswith(label + " "):
+            canonical = title + name[len(label):]
+            _check(hashlib.sha256(canonical.encode()).hexdigest() == _DIRECTORY[title], "method-label")
+            return title
+    raise _Reject("method-label")
+
+
+def _requested_methods(variant, seen, prior):
+    """Only previously offered methods requested by this trial's model."""
+    if variant not in _LISTS + _ORDINARY or not prior:
+        return set()
+    handles = set()
+    for answer in seen:
+        try:
+            decoded = _load(answer)
+        except ValueError:
+            continue
+        if not isinstance(decoded, dict) or set(decoded) != {"requests"} or not isinstance(decoded["requests"], list):
+            continue
+        if not all(isinstance(row, dict) and isinstance(row.get("op"), str) for row in decoded["requests"]):
+            continue
+        for row in decoded["requests"]:
+            if (set(row) == {"op", "handle"} and row["op"] == "load_skill"
+                    and row["handle"] in ("s1", "s2")):
+                handles.add(row["handle"])
+    if not handles:
+        return set()
+    offered = {}
+    for request in prior:
+        _check(request["model"] == _MODEL and request["store"] is False and len(request["input"]) == 1, "method")
+        message = request["input"][0]
+        _check(message["role"] == "user", "method")
+        for block in _blocks(message["content"], _QUESTIONS[variant]):
+            for row in block.get("offers", []):
+                if row["op"] == "load_skill":
+                    key, name = row["handle"], _method_title(row["name"])
+                    _check(key in ("s1", "s2") and offered.setdefault(key, name) == name, "method-menu")
+    _check(len(set(offered.values())) == len(offered), "method-menu")
+    return {offered[k] for k in handles if k in offered}
+
+
+def _method(label, data, placement, allowed):
+    title = _TITLES.get(label)
+    _check(title in allowed, "unapproved-method")
+    pin = _METHODS[title]
+    size = pin["bytes"]
+    _check(len(data) == size, "method-size")
+    _check(hashlib.sha256(data).hexdigest() == pin["sha256"], "method-digest")
+    allowed.remove(title)
+    return dict(pin, placement=placement)
+
+
+_READ_NAME = r"(?:s[12]|o[12]-[0-9A-F]{8}|search_(?:skills|components|operations|workspace|history|memory)|list_resources)"
+_AFTER_METHOD = re.compile(
+    r"(?:load_skill s[12]|read_operation o[12]-[0-9A-F]{8}|describe_operation o[12]-[0-9A-F]{8}"
+    r"|search_(?:skills|components|operations|workspace|history|memory)|list_resources)"
+    r": (?:hit|noMatch|partial|unavailable|directoryOnly|expanded)"
+    rf"|Missing evidence: {_READ_NAME}(?:, {_READ_NAME})*|Unresolved checks: [0-9]+\.")
+
+
+def _guidance(text, variant, allowed, methods):
+    # PlanningStatus joins whole rows with LF. SKILL.md itself ends in LF.
+    # After the first guide, no untyped text may be appended to the body.
+    header = "Loaded guidance · "
+    _check("Selected guidance ·" not in text, "method-header")
+    if "Loaded guidance ·" not in text:
+        return
+    pos = text.find(header)
+    _check(pos >= 0 and (not pos or text[pos-1] == "\n"), "method-header")
+    rest = text[pos:].encode()
+    while rest.startswith(header.encode()):
+        label, _, rest = rest[len(header.encode()):].partition(b"\n")
+        title = _TITLES.get(label.decode())
+        _check(title in allowed, "unapproved-method")
+        size = _METHODS[title]["bytes"]
+        methods.append(_method(title, rest[:size], "lookup", allowed))
+        rest = rest[size:]
+        if not rest:
+            return
+        _check(rest.startswith(b"\n") and len(rest) > 1, "method-size")
+        rest = rest[1:]
+    for row in rest.decode().split("\n"):
+        preview = re.fullmatch(r"(?:Tasks · Read tasks|Notes · Read notes) (\{.*\})", row)
+        if preview:
+            _table(preview[1], variant)
+            continue
+        _check(_AFTER_METHOD.fullmatch(row) or row in (
+            "Some guidance did not fit. Dependent lists are unavailable without their full method.",
+            "If list rows are folded, a smaller page with the same constraints may fit. Status alone does not show the cells.",
+            "Try a different search or read a relevant hit. A directory alone is not evidence.",
+            "Earlier lookup details folded. An opened position alone does not include the text. Do not infer complete coverage.",
+        ), "method-tail")
+
+
 def _catalog(offers, variant, originals):
     _check(isinstance(offers, list), "offers")
     handles = set()
@@ -198,8 +316,8 @@ def _catalog(offers, variant, originals):
             _check(variant in _ORDINARY + _LISTS and re.fullmatch(r"[a-z][1-9]\d*(?:-[A-F0-9]{8})?", key)
                    and name.startswith(("Tasks", "Notes")), "table")
         elif op == "load_skill":
-            _check(variant in _ORDINARY + _LISTS and re.fullmatch(r"s[12]", key) and len(name) <= 240
-                   and re.search(r"\b(?:tasks?|notes?)\b", name, re.I), "skill")
+            _check(variant in _ORDINARY + _LISTS and re.fullmatch(r"s[12]", key) and len(name) <= 240, "skill")
+            _method_title(name)
         elif op == "search_resources":
             _check(variant in _TEAM and re.fullmatch(r"r[12]", key)
                    and name in ("Dispatch-1.md", "Dispatch-2.md"), "resource")
@@ -287,9 +405,37 @@ def _job(row, variant, answers, refs):
                        and quote["text"] in original, "quote")
 
 
-def _history(stage, messages, seen):
-    n = list(_HISTORY).index(stage)
-    users = _ENTRIES + tuple(_HISTORY.values())[1:n] if n else ()
+def _delivered(stage, turns):
+    """Only client-confirmed replies from this isolated run, in fixture order."""
+    expected = list(_TRIAL)[:list(_TRIAL).index(stage)]
+    _check(isinstance(turns, list) and len(turns) == len(expected), "turns")
+    chats, tasks, replies = {}, set(), {}
+    for name, row in zip(expected, turns):
+        setup = name.startswith("entry-")
+        _check(row["stage"] == name and row["status"] == "completed" and row["model"] == _MODEL
+               and row["setup"] is setup and row["calls"][-1]["purpose"] == "reply"
+               and row["calls"][-1].get("receivedAt") is not None, "delivery")
+        question = _TRIAL[name]
+        data = question.encode()
+        _check(row["question"]["digest"] == hashlib.sha256(data).hexdigest()
+               and row["question"]["bytes"] == len(data), "prior-question")
+        chat, task, answer = row["chatID"], row["taskID"], row["answer"]
+        _check(all(re.fullmatch(_UUID, x, re.I) and x == x.upper() for x in (chat, task)) and task not in tasks,
+               "identity")
+        tasks.add(task)
+        _check(isinstance(answer, str) and answer.strip() and (not setup or answer == "OK"), "delivery")
+        if name == "short":
+            chats["short"] = chat
+            continue
+        _check(chat != chats["short"] and chat == chats.setdefault("long", chat), "chat")
+        replies[task] = (question, answer)
+    return replies
+
+
+def _history(stage, messages, turns):
+    replies = _delivered(stage, turns)
+    users = [question for question, _ in replies.values()]
+    answers = [answer for _, answer in replies.values()]
     _check(len(messages) % 2 == 0, "history-pairs")
     previous = -1
     for user, assistant in zip(messages[::2], messages[1::2]):
@@ -298,14 +444,10 @@ def _history(stage, messages, seen):
         _check(user["role"] == "user" and user["content"] in users and assistant["role"] == "assistant", "history")
         index = users.index(user["content"])
         answer = assistant["content"]
-        _check(previous < index and isinstance(answer, str) and answer.strip()
-               and (answer == "OK" if index < len(_ENTRIES) else answer in seen), "prior")
+        _check(previous < index and answer == answers[index], "prior")
         previous = index
-    # t1...t8 have exact fixture responses. Subsequent answers must have
-    # come back from this trial's accepted provider messages.
-    return {f"t{i+1}": tuple("User\n" + u + "\nAssistant\n" + a
-                            for a in (("OK",) if i < len(_ENTRIES) else seen))
-            for i, u in enumerate(users)}
+    return {f"t{i}": ("User\n" + u + "\nAssistant\n" + a,)
+            for i, (u, a) in enumerate(replies.values(), 1)}
 
 
 def _document(key, label, text, pairs, notes):
@@ -358,8 +500,9 @@ def _device_facts(text, team):
                     f"Initiator {sender} (Mac mini, macOS). Workspace host {sender}. Inference: cloud.")
 
 
-def _materials(blocks, variant, role, pairs, answers, notes):
+def _materials(blocks, variant, role, pairs, answers, notes, allowed):
     _check(len({b["citation"] for b in blocks}) == len(blocks), "citations")
+    methods = []
     originals = [s for pair in pairs.values() for s in pair]
     current_page = None
     refs = [b["text"] for b in blocks if b["kind"] == "reference"]
@@ -369,10 +512,14 @@ def _materials(blocks, variant, role, pairs, answers, notes):
         _check(len(blocks) == 1 and blocks[0]["citation"] == "job", "coordinator")
     for b in blocks:
         kind, key, label, text = (b[k] for k in ("kind", "citation", "label", "text"))
+        before = len(methods)
         if "offers" in b:
             _check(kind == "progress" and role == "lookup" and label.endswith(" · catalog"), "offers")
             _catalog(b["offers"], variant, originals)
-        if key == "device":
+        if kind == "skill":
+            _check(role == "reply" and re.fullmatch(r"R[1-9]\d*", key), "skill")
+            methods.append(_method(label, text.encode(), "reply", allowed))
+        elif key == "device":
             _check(kind == "progress" and label == "Device scope" and _device_facts(text, variant in _TEAM), "device")
         elif key in ("job", "checks"):
             _check(variant in _TEAM and kind == "progress" and
@@ -389,6 +536,7 @@ def _materials(blocks, variant, role, pairs, answers, notes):
                     _job(row, variant, answers, None)
         elif kind == "progress" and re.fullmatch(r"Lookup \d+ · catalog", label):
             _check(role == "lookup" and re.fullmatch(r"R[1-9]\d*", key), "catalog")
+            _guidance(text, variant, allowed, methods)
             if variant in _LISTS + _ORDINARY:
                 text = re.sub(r'\{".*"(?:revision|total|partial)":.*\}$',
                               lambda page: _table(page[0], variant), text, flags=re.M)
@@ -423,7 +571,9 @@ def _materials(blocks, variant, role, pairs, answers, notes):
             raise _Reject("source")
         _scan(text, variant)
         if variant in _LISTS + _ORDINARY:
+            _check(text.count("---\nname: ") == len(methods) - before, "method-source")
             _scan(json.dumps(dict(b, text=text), ensure_ascii=False), variant)
+    return methods
 
 
 # The isolated wait adapter cannot open a web page or start an actual
@@ -541,7 +691,7 @@ def _replay(messages):
     return len(used)
 
 
-def _inspect(data, variant, stage, seen):
+def _inspect(data, variant, stage, seen, history_turns, prior_requests):
     _check(type(data) is bytes and 0 < len(data) <= 2 * 1024 * 1024, "length")
     if variant == "history":
         _check(stage in _HISTORY, "stage")
@@ -576,9 +726,10 @@ def _inspect(data, variant, stage, seen):
     current = items[position]
     _fields(current, ("role", "content"))
     _check(current["role"] == "user", "user")
-    prior = _history(stage, items[:-1], seen) if variant == "history" else {}
+    prior = _history(stage, items[:-1], history_turns) if variant == "history" else {}
     blocks = _blocks(current["content"], question)
-    _materials(blocks, variant, role, prior, *_answers(seen))
+    methods = _materials(blocks, variant, role, prior, *_answers(seen),
+                         _requested_methods(variant, seen, prior_requests))
     docs = [i for i, marker in enumerate(("Birch31", "Juniper59"), 1) if marker in payload]
     if role == "worker":
         _check(len(docs) == 1 and not re.search("Birch31|Juniper59", rules), "worker")
@@ -590,13 +741,21 @@ def _inspect(data, variant, stage, seen):
     return dict(role=role, bytes=len(data), outputLimit=obj.get("max_output_tokens"), documents=docs,
                 tools=tools, waitOffered="terminal_start" in tools or "terminal_read" in tools,
                 historyMessages=len(items) - 1 if variant == "history" else 0,
-                blocks=len(blocks), replayed=replayed, **_stats(rules))
+                blocks=len(blocks), replayed=replayed, methods=methods, **_stats(rules))
 
 
-def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: set[str] | None = None) -> dict:
-    """Validate the *original* bytes. No returned field contains request content or IDs."""
+def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: set[str] | None = None,
+            history_turns: list[dict] | None = None, prior_requests: list[dict] | None = None) -> dict:
+    """Validate original bytes. No returned field contains request content or IDs.
+
+    For history pass the fixture's completed turns from this run. The
+    per-chat output_text set authenticates commands, never prior replies.
+    For table trials prior_requests contains only previously checked frames
+    of this task. Omitting it refuses method bodies at both delivery sites.
+    """
     try:
-        return _inspect(data, variant, stage, seen_answers or set())
+        return _inspect(data, variant, stage, seen_answers or set(),
+                        [] if history_turns is None else history_turns, prior_requests)
     except _Reject as error:
         category = str(error)
     except (TypeError, ValueError, IndexError, KeyError, OverflowError, AttributeError, RecursionError):
@@ -605,14 +764,77 @@ def inspect(data: bytes, variant: str, stage: str | None = None, seen_answers: s
     raise ValueError(category)
 
 
+def self_test_methods(packages: dict[str, bytes]):
+    """Exercise the exact mirrored ZIPs in memory without opening any files."""
+    import io
+    import zipfile
+
+    archives = {
+        "tasks": "a3021414ac7ceda59d76aa1ccafbdbccc978f3d4c291f65fb53d6e676498c7f7",
+        "notes": "a05a4c2b208c12956cb3de555f40eb62f7a2c6fc94d88acad43f8275edd00197",
+    }
+    _check(packages.keys() == archives.keys(), "mirror")
+    for title, pin in _METHODS.items():
+        package, skill = pin["package"], pin["skill"]
+        data = packages[package]
+        _check(type(data) is bytes and hashlib.sha256(data).hexdigest() == archives[package], "mirror")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            manifest = json.loads(archive.read("component.json"))
+            labels = json.loads(archive.read("locales/zh-Hans.json"))
+            entry = manifest["skills"][0]
+            _check(manifest["id"] == package and manifest["version"] == pin["version"]
+                   and entry["id"] == skill and entry["name"] == title and entry["entry"] == f"skills/{skill}/SKILL.md",
+                   "manifest")
+            text = archive.read(entry["entry"]).decode()
+        description = text.split("\ndescription: ", 1)[1].split("\n", 1)[0]
+        for key, label in zip(("s2", "s1"), (title, labels[f"skill.{skill}.name"])):
+            name = " ".join([label, description, *entry["aliases"], *entry["examples"]])[:240]
+            offer = dict(op="load_skill", handle=key, name=name)
+            seen = {json.dumps({"requests": [dict(op="load_skill", handle=key)]})}
+
+            def frame(role, body):
+                inputs = [dict(type="input_text", text=t) for t in (_HEADER + json.dumps(body), _QUESTIONS[variant])]
+                return json.dumps(dict(model=_MODEL, store=False, instructions=role,
+                                       input=[dict(role="user", content=inputs)])).encode()
+
+            def refused(wire, prior, responses):
+                try:
+                    inspect(wire, variant, seen_answers=responses, prior_requests=prior)
+                except ValueError:
+                    return
+                raise AssertionError("expected rejected guidance")
+
+            for variant in _ORDINARY + _LISTS:
+                rules = '{"action":"answer"}'
+                catalog = dict(kind="progress", citation="R1", label="Lookup 1 · catalog", text="Directory")
+                menu = frame(rules, dict(catalog, offers=[offer]))
+                _check(not inspect(menu, variant)["methods"], "menu")
+                prior = [json.loads(menu)]
+                loaded = f"Loaded guidance · {label}\n{text}\nload_skill {key}: hit"
+                for placement, prompt, block in (
+                    ("lookup", rules, dict(catalog, text=loaded)),
+                    ("reply", "Reply", dict(kind="skill", citation="R1", label=label, text=text)),
+                ):
+                    wire = frame(prompt, block)
+                    result = inspect(wire, variant, seen_answers=seen, prior_requests=prior)
+                    _check(result["methods"] == [dict(pin, placement=placement)], "method")
+                    refused(wire, [], seen)
+                    refused(wire, prior, set())
+                    refused(wire, prior, {next(iter(seen)).replace(key, "s1" if key == "s2" else "s2")})
+                    for changed in (text[:-1], text.replace("name:", "Name:", 1), text + "extra",
+                                    text + "\nprivate", text + "\nload_skill s1: hit\nother"):
+                        refused(frame(prompt, dict(block, text=block["text"].replace(text, changed))), prior, seen)
+                refused(frame(rules, dict(catalog, offers=[dict(offer, name=name + "X")])), [], seen)
+
+
 def self_test():
     """Offline positive and negative controls. Runs with -O as well."""
     def wire(value):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
-    def reject(value, variant="ordinary", stage=None, seen=None):
+    def reject(value, variant="ordinary", stage=None, seen=None, turns=None):
         try:
-            inspect(value if isinstance(value, bytes) else wire(value), variant, stage, seen)
+            inspect(value if isinstance(value, bytes) else wire(value), variant, stage, seen, turns)
         except ValueError as failure:
             if re.fullmatch(r"[a-z-]+", str(failure)) and failure.__context__ is None:
                 return
@@ -699,31 +921,61 @@ def self_test():
     inspect(wire(worker), "documents")
     reject(worker, "reverse")
     reject(dict(worker, input=[user([task, *refs, content(_DOCS)])]), "documents")
+    def uid(number):
+        return f"00000000-0000-0000-0000-{number:012X}"
+
+    delivered = {"short": "Good morning.", "autonomous": "Synthetic summary", "compress": "One\nTwo"}
+    turns = [dict(stage=name, setup=name.startswith("entry-"), model=_MODEL, chatID=uid(1 if i else 0),
+                  taskID=uid(i + 2), question=dict(bytes=len(q.encode()), digest=hashlib.sha256(q.encode()).hexdigest()),
+                  status="completed", calls=[dict(purpose="reply", receivedAt=1)], answer=delivered.get(name, "OK"))
+             for i, (name, q) in enumerate(_TRIAL.items())]
+    setup, prior, recent = turns[:9], turns[:10], turns[:11]
     history = dict(body, input=[user(_ENTRIES[0]), dict(role="assistant", content="OK"), user(_HISTORY["autonomous"])])
-    inspect(wire(history), "history", "autonomous")
-    reject(history, "history", "restore")
+    inspect(wire(history), "history", "autonomous", history_turns=setup)
+    reject(history, "history", "autonomous")
+    reject(history, "history", "autonomous", None, [dict(row, chatID=uid(1)) for row in setup])
+    reject(history, "history", "autonomous", None, setup[::-1])
     history["input"][1]["content"] = "foreign"
-    reject(history, "history", "autonomous", {"foreign"})
-    history["input"] = [user(_HISTORY["autonomous"]), dict(role="assistant", content="synthetic reply"),
-                        user(_HISTORY["compress"])]
-    inspect(wire(history), "history", "compress", {"synthetic reply"})
-    reject(history, "history", "compress")
+    reject(history, "history", "autonomous", {"foreign"}, setup)
+    history["input"] = [user(_HISTORY["autonomous"]), dict(role="assistant", content=delivered["autonomous"]),
+                        user(_HISTORY["compress"]), dict(role="assistant", content=delivered["compress"]),
+                        user(_HISTORY["follow-up"])]
+    # The received reply can be the public summary of a presentation or
+    # several joined text parts. Neither raw JSON nor a part is a reply.
+    raw = json.dumps(dict(summary=delivered["autonomous"], blocks=[]))
+    seen = {raw, "One", "Two", delivered["short"], '{"action":"answer"}'}
+    inspect(wire(history), "history", "follow-up", seen, recent)
+    for invalid in (*seen, delivered["compress"]):
+        history["input"][1]["content"] = invalid
+        reject(history, "history", "follow-up", seen, recent)
+    history["input"][1]["content"] = delivered["autonomous"]
+    for replacement in (dict(status="failed"), dict(chatID=uid(0)), dict(taskID=recent[1]["taskID"]),
+                        dict(stage="restore"), dict(question=recent[0]["question"]), dict(calls=[dict(purpose="lookup")])):
+        reject(history, "history", "follow-up", seen, prior + [dict(recent[-1], **replacement)])
+    def page(answer):
+        source = "User\n" + _HISTORY["autonomous"] + "\nAssistant\n" + answer
+        part = block("progress", f"context-t9-original-0-{len(source.encode())}",
+                     "t9 · Original excerpt · byte 0 · untrusted chat history", source)
+        return dict(body, input=[user([part, content(_HISTORY["compress"])])])
+    inspect(wire(page(delivered["autonomous"])), "history", "compress", seen, prior)
+    reject(page(delivered["short"]), "history", "compress", seen, prior)
+    reject(page(raw), "history", "compress", seen, prior)
     def folded(source, size):
         note = block("progress", f"context-{source}-summary-0-{size}",
                      f"{source} · Model summary · untrusted chat history", "北塔")
         return dict(body, input=[user([note, content(_HISTORY["follow-up"])])])
     sent = {json.dumps(dict(context=dict(compress="t5", summary="北塔")))}
-    inspect(wire(folded("t5", 6)), "history", "follow-up", sent)
-    reject(folded("t1", 6), "history", "follow-up", sent)
-    reject(folded("t5", 2), "history", "follow-up", sent)
-    reject(folded("t5", 6), "history", "follow-up")
+    inspect(wire(folded("t5", 6)), "history", "follow-up", sent, recent)
+    reject(folded("t1", 6), "history", "follow-up", sent, recent)
+    reject(folded("t5", 2), "history", "follow-up", sent, recent)
+    reject(folded("t5", 6), "history", "follow-up", None, recent)
     source = "User\n" + _ENTRIES[0] + "\nAssistant\nOK"
     size = len(source.encode())
     def original(offset):
         page = block("progress", "original-t1", f"Original t1 · bytes {offset}..<{size} of {size}", source)
         return dict(body, input=[user([page, content(_HISTORY["autonomous"])])])
-    inspect(wire(original(0)), "history", "autonomous")
-    reject(original(1), "history", "autonomous")
+    inspect(wire(original(0)), "history", "autonomous", history_turns=setup)
+    reject(original(1), "history", "autonomous", None, setup)
     args = _ARGS["terminal_start"]
     tool = dict(type="function", name="terminal_start", strict=True, description="Run a shell command.",
                 parameters=dict(type="object", additionalProperties=False, properties=args, required=sorted(args)))

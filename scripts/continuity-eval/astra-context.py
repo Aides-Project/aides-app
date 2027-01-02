@@ -94,6 +94,15 @@ def files(directory, ignore=()):
 
 def signature(d, *, compare):
     package = d / 'astra'
+    # These exact archives contain the only two reviewed static tool guides.
+    # A rebuilt or additional component needs a new review before use.
+    packages = d / 'mirror/packages'
+    archives = {'notes/1.3.0/notes-1.3.0.zip': 'notes', 'tasks/1.2.0/tasks-1.2.0.zip': 'tasks'}
+    require(not any(p.is_symlink() for p in (d / 'mirror').rglob('*')))
+    require({p.relative_to(packages).as_posix() for p in packages.rglob('*.zip')} == archives.keys())
+    originals = {name: (packages / path).read_bytes() for path, name in archives.items()}
+    guard.self_test_methods(originals)
+    expected_packages = {path: digest(originals[name]) for path, name in archives.items()}
     templates = sources()
     extra = set()
     for name, expected in templates.items():
@@ -108,7 +117,7 @@ def signature(d, *, compare):
                 scripts={k: digest((HERE / k).read_bytes()) for k in SCRIPTS},
                 package=digest(json.dumps(current, sort_keys=True).encode()),
                 binary=digest(binary.read_bytes()), mirror=legacy.fingerprint(d / 'mirror'),
-                lock=digest((WORKSPACE / 'with-aides-lock').read_bytes()))
+                packages=expected_packages, lock=digest((WORKSPACE / 'with-aides-lock').read_bytes()))
 
 
 def command(d, variant=None):
@@ -162,6 +171,9 @@ def estimate(stats):
     require(all(type(n) is int and n >= 0 for n in (i, o, c, w)))
     require(c + w <= i and 1 <= i <= 922000 and o <= 128000)
     require(stats['model'] == MODEL and stats['tier'] == 'default')
+    require(stats['status'] in ('completed', 'incomplete', 'failed', 'cancelled'))
+    require(not stats['hasTotal'] or stats['total'] == i + o)
+    require(stats['reasoning'] is None or stats['reasoning'] <= o)
     base, read, short, long, out = (160, 8, 200, 400, 600) if i > 272000 else (80, 4, 100, 200, 400)
     fixed = (i-c-w)*base + c*read + o*out
     if not stats['cacheWriteDetails']:
@@ -209,8 +221,8 @@ def verify_rates():
         if split:
             details.update(cache_write_tokens_details=dict(ttl_30m_tokens=split[0], ttl_12h_tokens=split[1]))
         return legacy.metadata(json.dumps(dict(
-            model=MODEL, service_tier='default', usage=dict(input_tokens=count, output_tokens=3,
-                                                            input_tokens_details=details))))
+            model=MODEL, status='completed', service_tier='default',
+            usage=dict(input_tokens=count, output_tokens=3, total_tokens=count+3, input_tokens_details=details))))
     require(estimate(stats(272000, (7, 3))) == (21760180, 21760180))
     require(estimate(stats(272001, (7, 3))) == (43519920, 43519920))
     require(estimate(stats(30, None, writes=0)) == (2080, 2080))
@@ -225,7 +237,10 @@ def verify_rates():
         except ValueError:
             return
         raise ValueError("Invalid metering accepted")
+    rejects(lambda: legacy.metadata(b'{"usage":{"total_tokens":32,"total_tokens":33}}'))
     for rejected in (stats(30, (7, 4)), stats(30, (7, None)), stats(29, (7, 3)),
+                     dict(upper, status='queued'), dict(upper, status=None), dict(upper, total=None),
+                     dict(upper, total=32), dict(upper, reasoning=4),
                      stats(922001, None), dict(stats(30, None), tier='priority'),
                      dict(stats(30, None), cached=True), dict(stats(30, None), model='unknown')):
         rejects(lambda: estimate(rejected))
@@ -251,7 +266,7 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
     started = time.monotonic_ns()
     def ms():
         return (time.monotonic_ns() - started) // 1_000_000
-    seen, lock, history_by_stage = set(), threading.Lock(), {}
+    seen_by_chat, lock, history_by_stage = {}, threading.Lock(), {}
     failures = threading.Event()
     with tempfile.TemporaryDirectory(dir=d / 'astra-tmp') as directory:
         root = Path(directory)
@@ -273,7 +288,17 @@ def run(d, trial, destination, budget=None, *, retain=False, recent=False):
                     (debug / path.name).write_bytes(data)
                 with lock:
                     prior = history_by_stage.setdefault(stage, [])
-                    record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen))
+                    seen = seen_by_chat.setdefault(stage == 'short', set())
+                    turns = None
+                    if trial == 'history' and stage != 'short':
+                        turns = json.loads((root / 'report.json').read_bytes())['turns']
+                    try:
+                        record.update(guard.inspect(data, trial, stage if trial == 'history' else None, seen,
+                                                    history_turns=turns, prior_requests=prior))
+                    except ValueError as refusal:
+                        if re.fullmatch('[a-z-]{1,40}', str(refusal)):
+                            record['guard'] = str(refusal)
+                        raise
                     previous = list(prior)
                     prior.append(json.loads(data))
                 require(not failures.is_set())

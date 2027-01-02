@@ -155,7 +155,11 @@ def simulate(case, role, blocks, first, control=None):
 
 
 def metadata(raw):
-    value = json.loads(raw)
+    def unique(pairs):
+        fields = dict(pairs)
+        require(len(fields) == len(pairs))
+        return fields
+    value = json.loads(raw, object_pairs_hook=unique)
     usage = value.get('usage') or {}
     model = value.get('model')
     reason = (value.get('incomplete_details') or {}).get('reason')
@@ -173,11 +177,11 @@ def metadata(raw):
                 input=number(usage, 'input_tokens'), output=number(usage, 'output_tokens'),
                 cached=number(details, 'cached_tokens'),
                 cacheWrite=number(details, 'cache_write_tokens'),
-                cacheWriteDetails=writes is not None,
+                cacheWriteDetails=isinstance(details, dict) and 'cache_write_tokens_details' in details,
                 cacheWrite30m=number(writes, 'ttl_30m_tokens'),
                 cacheWrite12h=number(writes, 'ttl_12h_tokens'),
                 reasoning=number(usage.get('output_tokens_details'), 'reasoning_tokens'),
-                total=number(usage, 'total_tokens'))
+                hasTotal='total_tokens' in usage, total=number(usage, 'total_tokens'))
 
 
 def save(path, value):
