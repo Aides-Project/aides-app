@@ -94,10 +94,10 @@ def validate_edits(row, fitted_history):
         if type(after) is not int or not previous <= after <= len(row["turns"]):
             raise SystemExit("Edits must be ordered by the number of completed, expanded turns.")
         previous = after
-        if action in ("pause", "resume") and set(edit) == {"after", "action"}:
+        if action in ("pause", "resume", "saveNote", "forgetNote") and set(edit) == {"after", "action"}:
             continue
         target = edit.get("turn")
-        if (action not in ("save", "confirm", "forget") or
+        if (action not in ("confirm", "forget") or
                 set(edit) != {"after", "action", "turn"} or type(target) is not int or not 1 <= target <= after):
             raise SystemExit("Expected a supported edit and a one-based completed turn number.")
 

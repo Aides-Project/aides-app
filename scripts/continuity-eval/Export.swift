@@ -43,36 +43,37 @@ struct OfflineContinuityExport {
 
     #if __FITTED_HISTORY__
     struct Edit: Decodable, Sendable {
-        enum Action: String, Decodable, Sendable { case pause, resume, save, confirm, forget }
+        enum Action: String, Decodable, Sendable { case pause, resume, saveNote, forgetNote, confirm, forget }
         let action: Action
         let after: Int
         let turn: Int?
 
-        func apply(to state: inout ServerState, chat: UUID, device: UUID) throws {
+        func apply(to state: inout ServerState, chat: UUID, device: UUID, standalone: ContextNote) throws {
             let settings = state.memorySettings
             let change: MemoryChange
-            if action == .pause || action == .resume {
+            switch action {
+            case .pause, .resume:
                 change = .automatic(.chat(chat), action == .resume)
-            } else {
+            case .saveNote:
+                try #require(turn == nil && standalone.source == nil)
+                change = .save(standalone)
+            case .forgetNote:
+                try #require(turn == nil)
+                change = .forget(standalone.id)
+            case .confirm, .forget:
                 let number = try #require(turn)
                 let thread = try #require(state.app.chats.first { $0.id == chat })
                 let users = thread.messages.filter { $0.role == .user }
                 try #require(number > 0 && number <= users.count && users.count == after)
-                let origin = users[number - 1].id
-                let matches = settings.notes.filter { $0.source == origin }
-                if action == .save {
-                    try #require(matches.isEmpty)
-                    change = .save(ContextNote(scope: .chat(chat), value: users[number - 1].text, source: origin))
+                let matches = settings.notes.filter { $0.source == users[number - 1].id }
+                try #require(matches.count == 1)
+                var item = matches[0]
+                if action == .confirm {
+                    try #require(item.status == .candidate && item.automatic)
+                    item.status = .confirmed
+                    change = .save(item)
                 } else {
-                    try #require(matches.count == 1)
-                    var item = matches[0]
-                    if action == .confirm {
-                        try #require(item.status == .candidate && item.automatic)
-                        item.status = .confirmed
-                        change = .save(item)
-                    } else {
-                        change = .forget(item.id)
-                    }
+                    change = .forget(item.id)
                 }
             }
             try state.editMemory(.init(settings.revision, change), device: device)
@@ -83,6 +84,7 @@ struct OfflineContinuityExport {
     // No source text, workspace UUIDs or evaluator answers are added here.
     private struct HistoryAudit: Encodable {
         let paused: Bool
+        let standaloneNotes: Int
         let forgotten, candidates, confirmed: [Int]
 
         init(state: ServerState, chat: UUID, messages: [Message]) {
@@ -90,6 +92,9 @@ struct OfflineContinuityExport {
             let offsets = Dictionary(uniqueKeysWithValues: messages.enumerated().map { ($1.id, $0) })
             func positions(_ ids: [UUID]) -> [Int] { ids.compactMap { offsets[$0] }.sorted() }
             paused = settings.disabled.contains(.chat(chat))
+            standaloneNotes = settings.notes.filter {
+                $0.scope == .chat(chat) && $0.source == nil && $0.status == .confirmed
+            }.count
             forgotten = positions(Array(state.context.forgotten.keys))
             candidates = positions(settings.notes.compactMap { $0.status == .candidate ? $0.source : nil })
             confirmed = positions(settings.notes.compactMap { $0.status == .confirmed ? $0.source : nil })
@@ -125,6 +130,7 @@ struct OfflineContinuityExport {
             let registry = ComponentRegistry(workspace: f.service.host.directory)
             #if __FITTED_HISTORY__
             try #require(model.kind == .mock && model.model == "context-fixture")
+            let standalone = ContextNote(scope: .chat(f.chat.id), value: "Fixture preference: uncoated paper.")
             let client = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
                                      exchangeLines: { _, _ in throw ModelExecutionError.unavailable })
             let gateway = ModelGateway(host: f.service.host, store: store, chatGPT: f.service.chatGPT,
@@ -134,7 +140,7 @@ struct OfflineContinuityExport {
                 #if __FITTED_HISTORY__
                 for edit in row.edits ?? [] where edit.after == i {
                     try await store.update { state in
-                        try edit.apply(to: &state, chat: f.chat.id, device: f.peer)
+                        try edit.apply(to: &state, chat: f.chat.id, device: f.peer, standalone: standalone)
                     }
                 }
                 #endif

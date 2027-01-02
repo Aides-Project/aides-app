@@ -6,9 +6,8 @@ python3 -B run.py export --repo CHECKOUT --lock LOCK --cases /private/tmp/UNIQUE
     --initial-window 4096 --capture-input --fitted-history --out /private/tmp/UNIQUE/export.json
 python3 -B test-fitted-history.py check /private/tmp/UNIQUE/export.json
 
-Edits run after N expanded pairs, before the next submission. The target
-turn is one-based. Offsets in the export count individual messages from zero.
-Use the manual save action before forgetting a note. No answer key goes to the host.
+Edits run after N expanded pairs, before the next submission. Standalone memory edits never reference a turn. Offsets in the export count individual messages from zero.
+Only the settings fixture creates a standalone note. No answer key goes to the host.
 """
 import argparse
 import json
@@ -18,8 +17,8 @@ from pathlib import Path
 def cases():
     pause = dict(after=0, action="pause")
     resume = dict(after=1, action="resume")
-    save = dict(after=2, action="save", turn=1)
-    forget = dict(after=2, action="forget", turn=1)
+    save = dict(after=2, action="saveNote")
+    forget = dict(after=2, action="forgetNote")
     for name, edits in {
         "open": [], "paused": [pause], "resumed": [pause, resume],
         "confirmed": [save], "forgotten": [save, forget],
@@ -46,12 +45,13 @@ def check(export):
         sent = set(fitted["history"]["entered"])
         assert audit["paused"] == (name == "paused"), (name, audit)
         assert audit["candidates"] == [], (name, audit)
-        assert audit["confirmed"] == ([0] if name == "confirmed" else []), (name, audit)
-        assert audit["forgotten"] == ([0] if name == "forgotten" else []), (name, audit)
+        assert audit["standaloneNotes"] == int(name == "confirmed"), (name, audit)
+        assert audit["confirmed"] == audit["forgotten"] == [], (name, audit)
+        assert "uncoated paper" not in row["text"], name
         assert sent == set(range(6)), (name, sent)
         assert "WX93" in row["text"] and "GT47" in row["text"], name
         # This is a direct reply with no memory selection or tool calls.
-        # A separately saved fact must not duplicate its source in history.
+        # No standalone note should be sent alongside the original messages.
         assert all(r["kind"] != "memory" for r in fitted["references"]), name
         assert all(s["role"] != "memory" for s in row["sources"]), name
         assert row["extraCalls"] == 0
