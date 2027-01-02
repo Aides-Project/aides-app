@@ -198,11 +198,6 @@ struct ArtWidgetContent: View {
                     step(count, backward: false)
                 }
                 Spacer(minLength: 0)
-                if !rotation.list {
-                    control(L10n.text("Work details and usage rights"), "info.circle", "details",
-                            action: showDetails)
-                        .accessibilityHint(Text(verbatim: notice))
-                }
                 if count > 1 { modes }
             }
         }

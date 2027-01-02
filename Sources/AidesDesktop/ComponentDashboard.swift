@@ -413,8 +413,9 @@ struct BoundComponentPanel: View {
             return true
         }
         if AnalyticsTileFocus.applies(item,client:client) {
-            AnalyticsTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            ExternalReportWidget(workspace: workspace, client: client, binding: item, title: title,
+                                 target: item.text("entry"), navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if let issue = client.accountIssue(for:item) {
             VStack(alignment:.leading,spacing:10) {
                 Text(verbatim:title).desktopUIFont(.title3,weight:.semibold)
@@ -425,82 +426,86 @@ struct BoundComponentPanel: View {
             }
         } else if AnalyticsNativePanel.applies(item,client:client) {
             AnalyticsNativePanel(workspace:workspace,client:client,binding:item,title:title)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.noteSource(for: item) != nil {
             ComponentNotesPanel(workspace: workspace, client: client, binding: item, alias: title)
                 .environment(\.selectionSource, item)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if SentryNativePanel.applies(item,client:client) {
             SentryNativePanel(workspace:workspace,client:client,binding:item,title:title)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if SentryTileFocus.applies(item,client:client) {
-            SentryTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            ExternalReportWidget(workspace: workspace, client: client, binding: item, title: title,
+                                 target: "sentry", navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.miroView(item) {
             MiroPanel(workspace:workspace,client:client,binding:item,title:title,focus:miroFocus)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.mapConnector(for: item) != nil {
             ComponentMapPanel(workspace:workspace,client:client,binding:item,title:title)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.contactSource(for: item) != nil {
             ComponentContactsPanel(workspace: workspace, client: client, binding: item, alias: title)
         } else if client.usesApplePhotos(item) {
             ComponentPhotosPanel(workspace: workspace, client: client, binding: item, alias: title, scroll: scroll)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.usesAppleWeather(item) {
             ComponentWeatherPanel(workspace:workspace, client:client, binding:item, alias:title, navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if StripeTileFocus.applies(item,client:client) {
-            StripeTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            ExternalReportWidget(workspace: workspace, client: client, binding: item, title: title,
+                                 target: "stripe", navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if XeroTileFocus.applies(item,client:client) {
-            XeroTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            ExternalReportWidget(workspace: workspace, client: client, binding: item, title: title,
+                                 target: "xero", navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.usesLogs(item) {
             ComponentLogPanel(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if item.text("kind") == "view", item.text("entry") == "mastodon",
                   client.installations.contains(where:{ $0["id"] == item["installation"] && $0["manifest"]?.fieldID == "mastodon" }) {
             MastoNativePanel(workspace:workspace,client:client,binding:item,title:title)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.isMastoTile(item) {
             MastoTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if let package = client.healthTilePackage(item) {
             HealthTile(workspace: workspace, client: client, binding: item, item: package, title: title, navigate: navigate)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.botPackage(for: item) != nil {
             BotChannelPanel(workspace: workspace, client: client, binding: item, alias: title, show: show)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.musicSource(for: item) != nil {
             ComponentMusicPanel(workspace: workspace, client: client, binding: item, alias: title)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.usesTranslation(item) {
             ComponentTranslationPanel(workspace:workspace,client:client,binding:item,alias:title)
                 .environment(\.selectionSource,item)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if client.systemConnector(for: item) != nil {
             ComponentSystemMonitor(workspace: workspace, client: client, binding: item, alias: title, navigate: navigate)
                 .environment(\.componentNavigation, route)
                 .environment(\.selectionSource,item)
-                .id(client.epoch.uuidString + item.fieldID)
+                .id(client.displayEpoch(item).uuidString + item.fieldID)
         } else if HubSpotTileFocus.applies(item,client:client) {
-            HubSpotTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            HubSpotTile(workspace: workspace, client: client, binding: item, title: title, navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if ShopTileFocus.applies(item,client:client) {
-            ShopTile(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+            ExternalReportWidget(workspace: workspace, client: client, binding: item, title: title,
+                                 target: "shopify", navigate: navigate)
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else if client.serviceWidgetKind(item) != nil {
             ServiceWidgetPanel(workspace:workspace,client:client,binding:item,title:title,navigate:navigate)
                 .environment(\.componentNavigation, route)
-                .id(client.epoch.uuidString + item.fieldID + String(workspace.connectionRevision))
+                .id(client.displayEpoch(item).uuidString + item.fieldID + String(workspace.connectionRevision))
         } else {
             let lease = client.isArtWidget(item) ? String(workspace.connectionRevision) : ""
             ComponentPanel(workspace: workspace, client: client, binding: item, alias: title,
                            label: client.pagePresentation(item).label, inbox: inbox, scroll: scroll, navigate: navigate, daySelection:$daySelection)
                 // InboxGroup already remounts the collection on a new lease.
                 // Changing both identities can launch a second read on revocation.
-                .id(inbox == nil ? client.epoch.uuidString + item.fieldID + lease : item.fieldID)
+                .id(inbox == nil ? client.displayEpoch(item).uuidString + item.fieldID + lease : item.fieldID)
         }
     }
 }
@@ -667,6 +672,43 @@ struct ComponentPanel: View {
     private var online: Bool { workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition }
 
     @ViewState private var inViewport = false
+    @ViewState private var observation = UUID()
+    @ViewState private var projection: Task<Void, Never>?
+    @ViewState private var delivered: UUID?
+
+    private var widgetInput: UUID? {
+        guard isWidget && online && canRead else { return nil }
+        return client.widgetValue(binding)
+    }
+
+    private func present(_ input: UUID?) async {
+        let previous = projection
+        previous?.cancel()
+        guard let input, !Task.isCancelled else { return }
+        // Joining the cancelled task avoids losing an event to its busy flag.
+        // A notification arriving during this await invalidates this task too.
+        await previous?.value
+        // A user action can still be completing when its commit arrives.
+        // Let it finish, then retire derived results without replaying it.
+        await work?.value
+        guard !Task.isCancelled, input == widgetInput else { return }
+        let task = Task { @MainActor in
+            guard !Task.isCancelled, input == widgetInput, !busy else { return }
+            if input != delivered {
+                form.result = nil
+                data = [:]
+                offers = [:]
+                highlight = nil
+                rss = nil
+            }
+            await refresh()
+            if !Task.isCancelled, input == widgetInput { delivered = input }
+        }
+        projection = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if !Task.isCancelled { projection = nil }
+    }
+
     let client: ComponentClient
     let binding: ComponentJSON
     let alias: String
@@ -973,7 +1015,7 @@ struct ComponentPanel: View {
     @ViewBuilder private var widgetContents: some View {
         if !online {
             widgetStatus(.offline)
-        } else if !inViewport || busy {
+        } else if !inViewport || busy || (widgetInput != nil && delivered != widgetInput) {
             widgetStatus(.loading)
         } else if let message {
             widgetStatus(.error, message)
@@ -1378,7 +1420,10 @@ struct ComponentPanel: View {
     var body: some View {
         monitoredPanel
         .onScrollVisibilityChange(threshold: 0.01) { visible in
-            if isWidget { inViewport = visible }
+            if isWidget {
+                inViewport = visible
+                client.widgetValues.observe(binding.fieldID, reader: observation, visible: visible)
+            }
         }
         .onChange(of:canRead) {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
@@ -1386,28 +1431,16 @@ struct ComponentPanel: View {
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
         }
         .task(id: metricLease) {
-            guard let lease = metricLease else { return }
-            do {
-                try await Task.sleep(for:.seconds(2))
-                try await client.checkCellMetric(binding)
-                guard !Task.isCancelled, metricLease == lease, canRead else { return }
-                metricLease = UUID()
-            } catch { expireMetric(lease) }
-        }
-        .task(id: metricLease) {
             // A stalled network cannot leave a previously granted number on screen.
             guard let lease = metricLease else { return }
             do { try await Task.sleep(for:.seconds(5)) } catch { return }
             expireMetric(lease)
         }
-        .task(id: canRead) {
-            guard canRead else { return }
-            await refresh()
-            guard binding.text("kind") == "widget", let seconds = page?.content["refresh"]?.intValue, seconds > 0 else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(min(86400, max(60, seconds)))) } catch { break }
-                if inViewport, phase == .active, !busy, waiting == nil { await refresh() }
-            }
+        .task(id: !isWidget && canRead) {
+            if !isWidget && canRead { await refresh() }
+        }
+        .task(id: widgetInput) {
+            if isWidget { await present(widgetInput) }
         }
         .onChange(of: pendingSelection != nil && !busy && waiting == nil && !uncertain) {
             if pendingSelection != nil && !busy && waiting == nil && !uncertain {
@@ -1415,6 +1448,10 @@ struct ComponentPanel: View {
             }
         }
         .onDisappear {
+            if isWidget {
+                projection?.cancel()
+                client.widgetValues.observe(binding.fieldID, reader: observation, visible: false)
+            }
             if isHubSpotView { work?.cancel(); discardPage() }
             if confluenceView {
                 work?.cancel()
@@ -2890,6 +2927,9 @@ struct ComponentPanel: View {
                               form.submittedFields == submitted else { discardPage(); return }
                         form.result = response["data"]
                         guard XeroNativeResult(form) != nil else { throw ServerError.invalidResponse }
+                        if id == "week", let output = form.result {
+                            client.publishReport(view: binding, input: submitted, data: output, until: lease.deadline(in: client))
+                        }
                         return
                     }
                     var visible = response["data"]
@@ -2960,6 +3000,9 @@ struct ComponentPanel: View {
                         guard let page, let access = stripeAccess(page),
                               let read = StripeNativeResult(form,account:access.account),
                               access.allowed.contains(read.operation) else { discardPage(); return }
+                        if read.operation == "overdue", let lease = serviceDraft {
+                            client.publishReport(view: binding, input: read.fields, data: read.output, until: lease.deadline(in: client))
+                        }
                         return
                     }
                     if isShopView {
@@ -2967,6 +3010,10 @@ struct ComponentPanel: View {
                               let access = ShopNativeAccess(client,binding:binding,page:page),
                               let selection = ShopNativeSelection(form,shop:access.shop),
                               access.allowed.contains(selection.read.name) else { discardPage(); return }
+                        if selection.read.name == "low", selection.ready {
+                            client.publishReport(view: binding, input: selection.read.input, data: selection.result,
+                                                 until: lease.deadline(in: client))
+                        }
                         return
                     }
                     if binding.text("entry") == "met", let page, let action,

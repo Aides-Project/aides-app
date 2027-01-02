@@ -7,14 +7,23 @@ struct WidgetFace<Controls: View>: View {
     let model: WidgetFaceModel
     @Environment(\.desktopPalette) private var palette
 
+    private let reservesBadge: Bool
     private let controls: Controls?
     private let open: (() -> Void)?
 
     /// Both previews use this initializer, with no actions or child controls.
-    init(model: WidgetFaceModel) where Controls == EmptyView {
+    init(model: WidgetFaceModel, reservesBadge: Bool = false) where Controls == EmptyView {
         self.model = model
+        self.reservesBadge = reservesBadge
         controls = nil
         open = nil
+    }
+
+    init(model: WidgetFaceModel, open: (() -> Void)?) where Controls == EmptyView {
+        self.model = model
+        self.open = open
+        controls = nil
+        reservesBadge = false
     }
 
     /// Access and navigation remain in the live panel. Controls are siblings
@@ -23,10 +32,11 @@ struct WidgetFace<Controls: View>: View {
         self.model = model
         self.open = open
         self.controls = controls()
+        reservesBadge = false
     }
 
     var body: some View {
-        if controls == nil {
+        if controls == nil && open == nil {
             face
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(verbatim: model.accessibilityLabel))
@@ -69,17 +79,14 @@ struct WidgetFace<Controls: View>: View {
                     .help(L10n.text("Open view"))
                     .accessibilityHint(L10n.text("Open view"))
                 } else {
-                    heading.accessibilityHidden(true)
+                    heading
                 }
                 if model.size != .small { tools }
             }
-            // Keep the same heading width whether the corner menu is visible or not.
-            .padding(.trailing, 28)
+            .padding(.trailing, reservesBadge ? 28 : 0)
             .frame(minHeight: 24)
             .layoutPriority(1)
             WidgetFaceContent(model: model)
-            // Keeping two buttons next to a compact title leaves as little
-            // as one readable character for the widget's identity.
             if model.size == .small, controls != nil {
                 HStack(spacing: 6) { tools }
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -169,18 +176,18 @@ struct WidgetFaceContent: View {
                     .help(Text(verbatim: message))
             }
         } icon: {
-            Image(systemName: statusIcon)
+            if let statusIcon { Image(systemName: statusIcon) }
         }
         .labelStyle(.titleAndIcon)
     }
 
-    private var statusIcon: String {
+    private var statusIcon: String? {
         switch model.state {
         case .normal, .error: "exclamationmark.triangle"
         case .denied: "lock"
         case .empty: "tray"
         case .offline: "wifi.slash"
-        case .setup: "slider.horizontal.3"
+        case .setup: nil
         case .expired: "clock.badge.exclamationmark"
         case .loading: "hourglass"
         }

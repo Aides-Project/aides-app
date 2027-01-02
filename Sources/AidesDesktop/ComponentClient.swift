@@ -50,7 +50,31 @@ final class ComponentClient {
     private(set) var epoch = UUID() {
         didSet { mastoBookmarks.removeAll() }
     }
+    let widgetValues = WidgetProjections()
+    private var pendingGrants = Set<String>()
     private var refreshID = UUID()
+
+    /// Retire changed grants immediately, before the replacement catalog
+    /// travels. A data-only update keeps all unaffected widget leases alive.
+    func observe(_ next: ComponentPublication?) {
+        let previous = widgetValues.publication
+        guard previous != next else { return }
+        if let previous {
+            let changed = previous.sources.keys.filter { previous.sources[$0]?.access != next?.sources[$0]?.access }
+            pendingGrants.formUnion(changed)
+        }
+        widgetValues.publish(next)
+    }
+
+    func displayEpoch(_ page: ComponentJSON) -> UUID {
+        if page.text("kind") == "widget", let id = widgetValues.access(page.fieldID) { return id }
+        return epoch
+    }
+
+    func widgetValue(_ page: ComponentJSON) -> UUID {
+        widgetValues.value(page.fieldID) ?? epoch
+    }
+
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     // A signed presentation must remain scoped to the same live connection
     // even when a management sheet outlives the workspace that opened it.
@@ -152,6 +176,8 @@ final class ComponentClient {
     }
 
     func invalidate() {
+        widgetValues.publish(nil)
+        pendingGrants.removeAll()
         noticeSelection = nil
         expiryTask?.cancel()
         expiryTask = nil
@@ -161,11 +187,16 @@ final class ComponentClient {
         message = nil
     }
 
-    func refresh(force: Bool = false, languagesOnly: Bool = false, refreshRuns: Bool = false) async {
+    func refresh(force: Bool = false, languagesOnly: Bool = false, refreshRuns: Bool = false,
+                 publication: ComponentPublication? = nil) async {
         let id = UUID()
         refreshID = id
         do {
-            if !force, let revision {
+            if let publication {
+                guard publication == widgetValues.publication else { return }
+                if revision == publication.revision, widgetRevision == publication.widgetRevision,
+                   pendingGrants.isEmpty { return }
+            } else if !force, let revision {
                 let stamp = try await request("revision")
                 guard id == refreshID else { return }
                 if stamp["revision"]?.intValue != revision {
@@ -206,6 +237,7 @@ final class ComponentClient {
                         $0["generation"] == item["generation"] && $0["digest"] == item["digest"] }) else { return item }
                 return item.updating("locales", old["locales"])
             }
+            pendingGrants.removeAll()
             catalog = next.updating("installations",.array(packages))
             pruneMastoBookmarks()
             if reconcilesLocalDrafts && !languagesOnly && project == nil && area != nil {
@@ -224,7 +256,8 @@ final class ComponentClient {
         }
     }
 
-    func request(_ action: String, _ fields: Payload = [:], waitingForApple: Bool = false) async throws -> ComponentJSON {
+    func request(_ action: String, _ fields: Payload = [:], waitingForApple: Bool = false,
+                 widget: String? = nil) async throws -> ComponentJSON {
         // Even a stale editor or replayed command must not write either
         // retired switch to a host which still accepts it.
         guard action != "areaEnabled", action != "componentEnabled" else {
@@ -242,7 +275,8 @@ final class ComponentClient {
                 throw ServerError.response(status: 409, message: package.retirementNotice)
             }
         }
-        let start = epoch
+        func sourceEpoch() -> UUID { widget.flatMap { widgetValues.value($0) } ?? epoch }
+        let start = sourceEpoch()
         try Task.checkCancellation()
         var payload = fields
         payload["action"] = .string(action)
@@ -256,7 +290,7 @@ final class ComponentClient {
         }
         let value = try await transport(payload, waitingForApple)
         try Task.checkCancellation()
-        guard start == epoch else { throw CancellationError() }
+        guard start == sourceEpoch() else { throw CancellationError() }
         return value
     }
 
@@ -539,21 +573,15 @@ final class ComponentClient {
         return ComponentCellMetric.resource(in: package["connectors"]?[connector.text("entry")]) != nil
     }
 
-    /// Revalidate an already-visible projection without re-reading any workbook data.
-    func checkCellMetric(_ page: ComponentJSON) async throws {
-        guard usesCellMetric(page) else { throw ServerError.invalidResponse }
-        let response = try await pageRequest("page", binding: page, fields: ["checkMetric":.bool(true)])
-        guard response["current"] == .bool(true) else { throw ServerError.invalidResponse }
-    }
-
-    /// The timer retains the original widget while layout edits keep the page alive.
+    /// Keep the original widget grant while layout edits keep the page alive.
     /// Only presentation may drift. Never follow a replacement grant or a hidden card.
     func visibleWidget(matching original: ComponentJSON) throws -> ComponentJSON {
+        guard !pendingGrants.contains(original.fieldID),
+              mediaHost == nil || catalog?["widgetGrid"]?["version"] == .number(3) else { throw CancellationError() }
         let matches = bindings.filter { $0.fieldID == original.fieldID }
         guard matches.count == 1, let current = matches.first, current.flag("enabled"),
               current.items("projects").isEmpty, current["widgetLayout"]?.flag("hidden") != true,
-              layoutQueue?.grid?[current.fieldID]?.hidden != true,
-              layoutQueue?.isPlacing(current.fieldID) != true,
+              layoutQueue?.isVisible(bindingID: current.fieldID) != false,
               current.updating("widgetLayout", nil) == original.updating("widgetLayout", nil),
               !pagePresentation(current).needsReview else { throw CancellationError() }
         return current
@@ -617,10 +645,20 @@ final class ComponentClient {
                 waitingForApple = true
             }
         }
-        let result = try await request(action, body, waitingForApple: waitingForApple)
+        let result: ComponentJSON
+        if widgetRead {
+            let ticket = widgetValue(binding)
+            result = try await widgetValues.read(binding.fieldID, fields: body, action: action) { [body, waitingForApple] in
+                try await self.request(action, body, waitingForApple: waitingForApple, widget: binding.fieldID)
+            }
+            try Task.checkCancellation()
+            guard ticket == widgetValue(binding) else { throw CancellationError() }
+        } else {
+            result = try await request(action, body, waitingForApple: waitingForApple)
+        }
         if body["inspect"] == nil, body["pickup"] == nil,
            action == "approve" || result.text("status") == "waiting" || result.text("status") == "unknown" {
-            activityChanged()
+            reviewChanged()
         }
         if widgetRead { _ = try visibleWidget(matching: original) }
         else if !bindings.contains(binding) || pagePresentation(binding).needsReview { throw CancellationError() }

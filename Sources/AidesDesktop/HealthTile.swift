@@ -69,7 +69,6 @@ struct HealthTile: View {
 
     @ViewBuilder
     private func readingControls(_ face: HealthTileFace, available: [HealthReviewChoice]) -> some View {
-        ComponentSourceButton(workspace: workspace, client: client, binding: binding)
         switch face {
         case .hidden:
             if let first = available.first {
@@ -93,13 +92,7 @@ struct HealthTile: View {
                 .accessibilityLabel(L10n.text("Show one metric"))
                 .accessibilityIdentifier("health-tile-select")
             }
-        case let .reading(option, metric, result, _):
-            if result == .timedOut {
-                let retry = L10n.text("Try again")
-                Button(retry, systemImage: "arrow.clockwise") { show(option, metric: metric) }
-                    .help(retry)
-                    .accessibilityIdentifier("health-tile-retry")
-            }
+        case let .reading(_, _, result, _):
             let action = actionTitle(result)
             Button(action, systemImage: hideIcon(result)) { session.clear() }
                 .help(action)

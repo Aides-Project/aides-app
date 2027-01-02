@@ -1,5 +1,15 @@
 import AidesCore
 import Foundation
+import CoreGraphics
+
+/// Created only after a foreground component view obtained a verified
+/// report and its required attribution. A widget never requests either.
+struct WeatherProjection {
+    let view: ComponentJSON
+    let report: WeatherDisplay
+    let markURL: URL
+    let mark: CGImage
+}
 
 /// A matching operation name or a provider string in a result is not authority.
 /// Even a malformed weather binding must stay out of the general page renderer.
@@ -22,6 +32,12 @@ struct WeatherSession: Equatable {
     let target: UUID
     let restart: UUID
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.epoch == rhs.epoch && lhs.target == rhs.target && lhs.restart == rhs.restart &&
+        lhs.connector == rhs.connector &&
+        lhs.binding.updating("widgetLayout", nil) == rhs.binding.updating("widgetLayout", nil)
+    }
+
     @MainActor
     init?(client: ComponentClient, binding: ComponentJSON, restart: UUID) {
         let kind = binding.text("kind")
@@ -40,7 +56,7 @@ struct WeatherSession: Equatable {
               AppleRoute.resolve(operation, caller: kind)?.profile == Self.profile,
               Set(operation.strings("availability")).isSubset(of: ["view","widget"])
         else { return nil }
-        self.epoch = client.epoch
+        self.epoch = client.displayEpoch(binding)
         self.binding = binding
         self.connector = connector
         self.target = target
@@ -48,25 +64,33 @@ struct WeatherSession: Equatable {
     }
 
     @MainActor
-    func read(client: ComponentClient, current: () -> Bool, now: () -> Date = { .now }) async throws
-        -> (ComponentPage, WeatherDisplay) {
-        func check() throws {
-            try Task.checkCancellation()
-            guard client.epoch == epoch, current() else { throw CancellationError() }
-        }
-        try check()
+    func loadPage(client: ComponentClient, current: () -> Bool) async throws -> ComponentPage {
+        try Task.checkCancellation()
+        guard current(), client.displayEpoch(binding) == epoch else { throw CancellationError() }
         let response = try await client.pageRequest("page", binding: binding)
-        try check()
+        try Task.checkCancellation()
+        guard current(), client.displayEpoch(binding) == epoch else { throw CancellationError() }
         let item = client.installations.first { $0["id"] == binding["installation"] }
         let page = try ComponentPage(response["page"] ?? .null, tables: item?["locales"]?.objectValue ?? [:],
                                      preferences: client.componentPreferences)
-        guard AppleRoute.acceptsWeatherPage(page.content), let source = page.sources.first
+        guard AppleRoute.acceptsWeatherPage(page.content), page.sources.count == 1
         else { throw ComponentPage.Invalid.unsupported }
+        return page
+    }
+
+    @MainActor
+    func read(client: ComponentClient, current: () -> Bool, now: () -> Date = { .now }) async throws
+        -> (ComponentPage, WeatherDisplay) {
+        let page = try await loadPage(client: client, current: current)
+        guard binding.text("kind") == "view", let source = page.sources.first else {
+            throw ComponentPage.Invalid.unsupported
+        }
         let result = try await client.pageRequest("invoke", binding: binding, fields: [
             "operation": .string("forecast"), "source": .string(source.fieldID), "input": .object([:]),
             "readOnly": .bool(true), "requestID": .string(UUID().uuidString)
         ])
-        try check()
+        try Task.checkCancellation()
+        guard current(), client.displayEpoch(binding) == epoch else { throw CancellationError() }
         if let issue = AppleFailure(rawValue: result.text("appleFailure")), let message = WeatherSetup.message(issue) {
             throw ServerError.response(status: 400, message: message)
         }

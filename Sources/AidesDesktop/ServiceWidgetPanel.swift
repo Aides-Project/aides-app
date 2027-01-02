@@ -17,7 +17,6 @@ struct ServiceWidgetPanel: View {
     @ViewState private var unavailable = false
     @ViewState private var visible = false
     @ViewState private var session = ServiceWidgetSession()
-    @ViewState private var reload = UUID()
 
     private var online: Bool {
         workspace.isConnected && workspace.connectionError == nil && !workspace.hasPendingTransition &&
@@ -34,11 +33,6 @@ struct ServiceWidgetPanel: View {
     }
 
     private var scope: ServiceWidgetLease? { try? access.get() }
-
-    private struct Request: Equatable {
-        let lease: ServiceWidgetLease?
-        let reload: UUID
-    }
 
     private func open(_ target: String) {
         guard session.current(scope), let page = session.snapshot?.page,
@@ -61,38 +55,24 @@ struct ServiceWidgetPanel: View {
 
     var body: some View {
         let decision = access
-        let request = Request(lease:try? decision.get(),reload:reload)
-        let current = session.current(request.lease)
+        let lease = try? decision.get()
+        let current = session.current(lease)
         let snapshot = current ? session.snapshot : nil
         let deadline = session.deadline
         let face = ServiceWidgetFace(title: dashboardTitle ?? title, size: size, presentation: presentation)
         let content = model(face, decision: decision, snapshot: snapshot)
-        WidgetFace(model: content, open: navigation(snapshot)) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-            Button { reload = UUID() } label: {
-                Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                    .frame(width: 20, height: 24).contentShape(.rect)
-            }
-            .help(L10n.text("Reload"))
-            .disabled(request.lease == nil || session.busy)
-        }
+        WidgetFace(model: content, open: navigation(snapshot))
         .privacySensitive()
         .onScrollVisibilityChange(threshold:0.01) { shown in
             if !shown { session.clear() }
             visible = shown
         }
         .onDisappear { session.clear() }
-        .task(id:request) {
+        .task(id: lease) {
             guard !Task.isCancelled else { return }
             unavailable = false
-            guard let lease = request.lease else { session.clear(); return }
-            repeat {
-                guard !Task.isCancelled, scope == lease else { return }
-                await session.load(client,binding:binding,scope:{ scope })
-                guard session.current(scope), let seconds = session.snapshot?.page.content["refresh"]?.intValue,
-                      seconds > 0 else { return }
-                do { try await Task.sleep(for:.seconds(min(86_400,max(60,seconds)))) } catch { return }
-            } while !Task.isCancelled && session.current(scope)
+            guard let lease, scope == lease else { session.clear(); return }
+            await session.load(client, binding: binding, scope: { scope })
         }
         .task(id:deadline) {
             guard let deadline else { return }

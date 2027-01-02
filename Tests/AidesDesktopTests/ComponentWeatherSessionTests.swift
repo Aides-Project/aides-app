@@ -153,24 +153,44 @@ struct WeatherSessionTests {
         }
     }
 
-    @Test func bothSurfacesOnlyUseTheSelectedHostOperation() async throws {
+    @Test func forecastIsPublishedByTheViewAndNeverFetchedByTheWidget() async throws {
         let catalog = Catalog()
         let client = await catalog.client()
-        for kind in ["view","widget"] {
-            let binding = try #require(client.pages(kind).first)
-            #expect(client.usesAppleWeather(binding))
-            let session = try #require(WeatherSession(client: client, binding: binding, restart: UUID()))
-            #expect(session.target == catalog.target)
-            let (_, weather) = try await session.read(client: client, current: { true }, now: { WeatherFixture.now })
-            #expect(weather.alerts.first?.summary == WeatherFixture.alert.summary)
-            let sent = try #require(catalog.requests.last)
-            #expect(sent["readOnly"] == .bool(true))
-            #expect(sent["input"] == .object([:]))
-            #expect(sent["source"] == .string("forecast"))
-            #expect(sent["workspaceID"] == .string(catalog.workspace.uuidString))
-            #expect(sent["binding"] == binding["id"])
+        let permit = ComponentPublication.Source(access: "p", content: "1", calendar: false, shareable: false)
+        client.observe(.init(revision: 1, widgetRevision: 1, sources: ["widget": permit]))
+        let view = try #require(client.pages("view").first)
+        let widget = try #require(client.pages("widget").first)
+        let display = try #require(WeatherSession(client: client, binding: widget, restart: UUID()))
+        let reader = try #require(WeatherSession(client: client, binding: view, restart: UUID()))
+        #expect(client.usesAppleWeather(widget) && client.usesAppleWeather(view))
+        #expect(display.target == catalog.target && reader.target == catalog.target)
+        let now = WeatherFixture.now
+        #expect(client.widgetValues.forecast(display, client: client, now: now) == nil)
+        _ = try await display.loadPage(client: client, current: { true })
+        await #expect(throws: ComponentPage.Invalid.self) {
+            try await display.read(client: client, current: { true }, now: { now })
         }
-        #expect(catalog.requests.count == 2)
+        #expect(catalog.requests.isEmpty)
+        let (_, weather) = try await reader.read(client: client, current: { true }, now: { now })
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let mark = try #require(bitmap.cgImage)
+        client.widgetValues.publish(.init(view: view, report: weather, markURL: weather.light, mark: mark),
+                                    from: reader, client: client, now: now)
+        let snapshot = try #require(client.widgetValues.forecast(display, client: client, now: now))
+        #expect(snapshot.report.alerts.first?.summary == WeatherFixture.alert.summary)
+        #expect(snapshot.markURL == weather.light)
+        #expect(client.widgetValues.forecast(display, client: client, now: weather.expiry) == nil)
+        client.observe(.init(revision: 2, widgetRevision: 1, sources: [:]))
+        #expect(client.widgetValues.forecast(display, client: client, now: now) == nil)
+        let sent = try #require(catalog.requests.last)
+        #expect(sent["readOnly"] == .bool(true))
+        #expect(sent["input"] == .object([:]))
+        #expect(sent["source"] == .string("forecast"))
+        #expect(sent["workspaceID"] == .string(catalog.workspace.uuidString))
+        #expect(sent["binding"] == view["id"])
+        #expect(catalog.requests.count == 1)
     }
 
     @Test func denialAndThrottlingDoNotTriggerAnotherReadOrExposeAProjection() async throws {
@@ -183,6 +203,14 @@ struct WeatherSessionTests {
                 catalog.output = .object(["status": .string("denied"), "appleFailure": .string(failure.rawValue),
                                           "data": try WeatherFixture.report().value(cached: true)])
                 let before = catalog.requests.count
+                if kind == "widget" {
+                    await #expect(throws: ComponentPage.Invalid.self) {
+                        try await session.read(client: client, current: { true }, now: { WeatherFixture.now })
+                    }
+                    #expect(catalog.requests.count == before)
+                    #expect(client.widgetValues.forecast(session, client: client, now: WeatherFixture.now) == nil)
+                    continue
+                }
                 do {
                     _ = try await session.read(client: client, current: { true }, now: { WeatherFixture.now })
                     Issue.record("Denied result was displayed")
@@ -258,7 +286,13 @@ struct WeatherSessionTests {
             let session = try #require(WeatherSession(client:client,binding:binding,restart:UUID()))
             for language in ["en","zh-Hans","fr"] {
                 client.componentPreferences = [language]
-                let (page, data) = try await session.read(client:client,current:{ true },now:{ now })
+                let page: ComponentPage, data: WeatherDisplay
+                if kind == "widget" {
+                    page = try await session.loadPage(client: client, current: { true })
+                    data = try WeatherDisplay(sample, now: now)
+                } else {
+                    (page, data) = try await session.read(client:client,current:{ true },now:{ now })
+                }
                 #expect(data.values == sample)
                 #expect(page.copy.message("ui.weather.now") == catalog.locales[language == "zh-Hans" ? language : "en"]?["ui.weather.now"]?.stringValue)
                 #expect(page.copy.message("ui.weather.legal") != nil)

@@ -38,7 +38,8 @@ struct ComponentLogPanel: View {
               let session = ChatSession(workspace), let target = workspace.files.board.host,
               ComponentLogSession(client: client, binding: binding, visible: onScreen && inViewport,
                                   localHost: false, pairedRead: true) != nil else { return nil }
-        return PairedRead(session:session,epoch:client.epoch,target:target,binding:binding)
+        return PairedRead(session: session, epoch: client.displayEpoch(binding), target: target,
+                          binding: widget ? binding.updating("widgetLayout", nil) : binding)
     }
     private var session: ComponentLogSession? {
         ComponentLogSession(client: client, binding: binding, visible: onScreen && inViewport && connected,
@@ -84,7 +85,6 @@ struct ComponentLogPanel: View {
             consentHost: consent == nil ? nil : hostLabel
         )
         return WidgetFace(model: model, open: openView(active)) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding, deviceLabel: hostLabel)
             if let consent {
                 let prompt = L10n.text("View redacted logs on this device")
                 Button(L10n.text("View here")) {
@@ -94,13 +94,6 @@ struct ComponentLogPanel: View {
                 .desktopUIFont(.callout, weight: .medium)
                 .foregroundStyle(palette.link)
                 .help(prompt).accessibilityLabel(prompt).accessibilityIdentifier("logs-paired-read")
-            } else {
-                Button { reader.reset(session) } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                        .frame(minWidth: 20, minHeight: 20).contentShape(.rect)
-                }
-                .help(L10n.text("Reload")).disabled(active == nil || reader.busy)
-                .accessibilityIdentifier("log-reload")
             }
         }
     }

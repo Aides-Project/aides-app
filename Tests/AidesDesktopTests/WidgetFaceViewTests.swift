@@ -59,10 +59,7 @@ struct WidgetFaceViewTests {
         var actions = 0
         let face = WidgetFaceModel(title: "Calendar", size: .small,
                                    rows: [.init(title: "Design review", value: "10:30")])
-        let panel = WidgetFace(model: face, open: { actions += 1 }) {
-            Button("Details", systemImage: "info.circle") { actions += 1 }
-            Button("Reload", systemImage: "arrow.clockwise") { actions += 1 }
-        }
+        let panel = WidgetFace(model: face, open: { actions += 1 })
         .frame(width: 184, height: 184)
         let renderer = ImageRenderer(content: panel)
         renderer.scale = 1

@@ -12,7 +12,7 @@ private enum MonitorHelp {
     }
 }
 
-/// Short polling is reserved for exactly one native, read-only system source.
+/// Only the dedicated system view follows a sample stream. Widgets consume one snapshot.
 /// A component cannot enlist other data sources or change the interval.
 struct SystemMonitorSession: Equatable {
     let epoch: UUID
@@ -35,8 +35,8 @@ struct SystemMonitorSession: Equatable {
               operation["resources"] == .array([.string("startup")]),
               operation["effects"] == .array([.string("read")]), operation.strings("availability").contains(kind),
               connector.strings("operations").contains(operation.fieldID) else { return nil }
-        self.epoch = client.epoch
-        self.pageBinding = binding
+        self.epoch = kind == "widget" ? client.widgetValue(binding) : client.epoch
+        self.pageBinding = binding.updating("widgetLayout", nil)
         self.target = target
         self.operation = operation.fieldID
         self.restart = restart
@@ -49,7 +49,8 @@ struct SystemMonitorSession: Equatable {
               display: (ComponentPage, [String: ComponentJSON]) -> Void) async throws {
         func check() throws {
             try Task.checkCancellation()
-            guard binding == pageBinding, client.epoch == epoch, current() else { throw CancellationError() }
+            guard binding.updating("widgetLayout", nil) == pageBinding,
+                  (widget ? client.widgetValue(binding) : client.epoch) == epoch, current() else { throw CancellationError() }
         }
         try check()
         let response = try await client.pageRequest("page", binding: binding)
@@ -75,8 +76,8 @@ struct SystemMonitorSession: Equatable {
                 throw ServerError.response(status: 403, message: message)
             }
             display(page, [source.fieldID: data])
-            if rows.isEmpty { return } // Empty widget response: wait for explicit reload.
-            try await sleep(.seconds(widget ? 15 : 5))
+            if widget { return }
+            try await sleep(.seconds(5))
         }
     }
 }
@@ -161,6 +162,7 @@ struct ComponentSystemMonitor: View {
     @ViewState private var inViewport = false
     @ViewState private var restart = UUID()
     @ViewState private var displayed: SystemMonitorSession?
+    @ViewState private var sampleDeadline: Date?
     @ViewState private var page: ComponentPage?
     @ViewState private var data: [String: ComponentJSON] = [:]
     @ViewState private var failure: String?
@@ -221,6 +223,9 @@ struct ComponentSystemMonitor: View {
             case .online: return face.status(.denied, MonitorHelp.binding)
             }
         }
+        if displayed == active, page != nil, sampleDeadline.map({ $0 <= .now }) ?? true {
+            return face.status(.empty, L10n.text("No recent check"))
+        }
         if displayed == active, let failure { return face.status(widgetFailure, failure) }
         guard displayed == active, let page else { return face.status(.loading, L10n.text("Reading system metrics…")) }
         return face.snapshot(page: page, data: data, device: workspace.deviceLabel(active.target.device))
@@ -232,19 +237,7 @@ struct ComponentSystemMonitor: View {
         let open: (() -> Void)? = destination.map { entry in
             { if destination == entry { _ = navigate(entry) } }
         }
-        return WidgetFace(model: model, open: open) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding,
-                                  deviceLabel: active.map { workspace.deviceLabel($0.target.device) })
-            if presence == .unknown {
-                Button { workspace.files.registration.retry() } label: {
-                    Label(L10n.text("Retry"), systemImage: "arrow.clockwise")
-                }.help(L10n.text("Retry")).disabled(workspace.files.registration.checking)
-            } else {
-                Button { restart = UUID() } label: {
-                    Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                }.help(L10n.text("Reload")).disabled(active == nil || displayed != active)
-            }
-        }
+        return WidgetFace(model: model, open: open)
     }
 
     private var heading: some View {
@@ -300,6 +293,10 @@ struct ComponentSystemMonitor: View {
                     displayed = active
                     page = loaded
                     self.data = data
+                    if active.widget {
+                        sampleDeadline = Self.deadline(data)
+                        if sampleDeadline == nil { self.data = [:] }
+                    }
                 }
             } catch {
                 guard !Task.isCancelled, session == active else { return }
@@ -314,11 +311,24 @@ struct ComponentSystemMonitor: View {
                 }
             }
         }
+        .task(id: sampleDeadline) {
+            guard let sampleDeadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, sampleDeadline.timeIntervalSinceNow))) }
+            catch { return }
+            if self.sampleDeadline == sampleDeadline { data = [:] }
+        }
         .onDisappear { clear() }
+    }
+
+    static func deadline(_ data: [String: ComponentJSON]) -> Date? {
+        guard data.count == 1, let stamp = data.values.first?.items("items").first?["timestamp"]?.stringValue,
+              let instant = ISO8601DateFormatter().date(from: stamp) else { return nil }
+        return instant.addingTimeInterval(15)
     }
 
     private func clear() {
         displayed = nil
+        sampleDeadline = nil
         page = nil
         data = [:]
         fields = .object([:])

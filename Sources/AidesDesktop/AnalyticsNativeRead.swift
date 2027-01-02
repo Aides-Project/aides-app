@@ -176,3 +176,26 @@ struct AnalyticsNativeReceipt {
         return true
     }
 }
+
+extension AnalyticsNativeReceipt {
+    /// GA4 detail pages and the two complete provider totals are different
+    /// data. Only use verified top-level totals; never count rows locally.
+    var widgetTotals: ComponentJSON? {
+        guard request.name == "report", hasPeriods, request.input["endDate"] == nil,
+              value["host"] == nil, value["keyword"] == nil, value["topRowsOnly"] == nil else { return nil }
+        var keys: Set<String> = ["source", "resource", "unit", "timeZone", "fetched", "status", "partial",
+                                 "previousStart", "previousEnd", "currentStart", "currentEnd", "previous", "current"]
+        switch request.source {
+        case .ga4:
+            guard page == 1, request.input["traffic"] == .string("organic"),
+                  value["site"] == nil, value["dataState"] == nil else { return nil }
+            keys.formUnion(["traffic", "sampled", "thresholded", "otherRow"])
+        case .searchconsole:
+            guard page == nil, rows.isEmpty, value["traffic"] == nil else { return nil }
+            keys.formUnion(["site", "dataState"])
+        }
+        var fields = (value.objectValue ?? [:]).filter { keys.contains($0.key) }
+        fields["items"] = .array([])
+        return .object(fields)
+    }
+}

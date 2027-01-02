@@ -89,11 +89,16 @@ struct ComponentSystemMonitorTests {
                     #expect(data["current"] == fixture.result["data"])
                     shown += 1
                 })
-            Issue.record("Read loop outlived its visible session")
+            #expect(kind == "widget")
         } catch is CancellationError {}
-        #expect(delays == Array(repeating: .seconds(kind == "widget" ? 15 : 5), count: 2))
-        #expect(fixture.requests.count == 2 && shown == 2)
-        #expect(fixture.session == nil)
+        if kind == "widget" {
+            #expect(delays.isEmpty)
+            #expect(fixture.requests.count == 1 && shown == 1)
+        } else {
+            #expect(delays == [.seconds(5), .seconds(5)])
+            #expect(fixture.requests.count == 2 && shown == 2)
+            #expect(fixture.session == nil)
+        }
         for body in fixture.requests {
             #expect(body["input"] == .object([:]) && body["readOnly"] == .bool(true))
             #expect(body["operation"] == .string("sample") && body["binding"] == .string("view-id"))
@@ -267,21 +272,21 @@ extension ComponentSystemMonitorTests {
         try await settle(expected: (1, 1))
         try #require(fixture.requests.count == 1 && widget.requests.count == 1)
         try await observe("visible", seconds: 16)
-        #expect(fixture.requests.count == 4 && widget.requests.count == 2)
+        #expect(fixture.requests.count == 4 && widget.requests.count == 1)
         window.exposed = false
         try await settle()
         try await observe("covered", seconds: 16)
-        #expect(fixture.requests.count == 4 && widget.requests.count == 2)
+        #expect(fixture.requests.count == 4 && widget.requests.count == 1)
         for index in workspace.files.board.profiles.indices {
             workspace.files.board.profiles[index].lastSeen = .now
         }
         window.exposed = true
-        try await settle(expected: (5, 3))
-        #expect(fixture.requests.count == 5 && widget.requests.count == 3)
+        try await settle(expected: (5, 2))
+        #expect(fixture.requests.count == 5 && widget.requests.count == 2)
         workspace.files.board.profiles = []
         try await settle()
         try await observe("revoked", seconds: 16)
-        #expect(fixture.requests.count == 5 && widget.requests.count == 3)
+        #expect(fixture.requests.count == 5 && widget.requests.count == 2)
     }
 }
 #endif

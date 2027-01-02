@@ -182,6 +182,9 @@ final class AnalyticsNativeSession {
                 guard ["ok","success","empty"].contains(reply.text("status")), let data = reply["data"],
                       let verified = AnalyticsNativeReceipt(data,request:read) else { throw ServerError.invalidResponse }
                 receipt = verified
+                if let totals = verified.widgetTotals {
+                    client.publishReport(view: binding, input: read.input, data: totals, until: deadline)
+                }
             } catch {
                 guard !Task.isCancelled, current else { close(); return }
                 clear()

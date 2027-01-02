@@ -60,7 +60,7 @@ struct ComponentLogSession: Equatable {
         } else {
             action = nil
         }
-        epoch = client.epoch
+        epoch = client.displayEpoch(binding)
         connector = link
         source = list
     }

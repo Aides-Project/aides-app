@@ -291,6 +291,7 @@ final class Workspace {
     // The transcript subscribes to changes in drafts and durable messages.
     // Only individual progress rows observe taskProgress on a pure step.
     private var draftOwners: [UUID: TaskProgress]?
+    private(set) var componentPublication: ComponentPublication?
     @ObservationIgnored private var syncCursor: SyncCursor?
     private let subscriptions = WorkspaceSubscriptions()
     @ObservationIgnored private var client: ServerClient?
@@ -834,6 +835,7 @@ final class Workspace {
         drafts = ReplyDrafts()
         taskProgress = initial.sync?.progress
         replyOrigins = initial.sync?.origins
+        componentPublication = initial.sync?.components
         syncCursor = initial.sync?.cursor
         draftOwners = taskProgress?.filter { $0.value.status == .running }
         installProjection(initial.state)
@@ -861,6 +863,7 @@ final class Workspace {
         drafts = ReplyDrafts()
         taskProgress = nil
         replyOrigins = nil
+        componentPublication = nil
         syncCursor = nil
         draftOwners = nil
         deviceID = nil
@@ -886,6 +889,7 @@ final class Workspace {
                next.position >= previous.position {
                 hostSupportsHome = initial.sync?.supportsHomeAgent == true
                 apply(initial.state)
+                componentPublication = initial.sync?.components
                 syncCursor = next
                 taskProgress = initial.sync?.progress
                 replyOrigins = initial.sync?.origins
@@ -898,6 +902,7 @@ final class Workspace {
             connectionError = nil
         case .merged(let merge):
             if let next = merge.state { apply(next) }
+            if componentPublication != merge.sync.components { componentPublication = merge.sync.components }
             syncCursor = merge.sync.cursor
             if !merge.events.isEmpty { taskProgress = merge.sync.progress }
             if merge.events.contains(where: { $0.phase == .started || $0.status != .running }) {

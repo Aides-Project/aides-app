@@ -152,7 +152,7 @@ final class ComponentLogReader {
         guard ticket == token, let active = session, let request = pending else { return }
         func check() throws {
             try Task.checkCancellation()
-            guard ticket == token, current() == active, client.epoch == active.epoch else { throw CancellationError() }
+            guard ticket == token, current() == active, client.displayEpoch(binding) == active.epoch else { throw CancellationError() }
         }
         func invoke(_ target: ComponentJSON, input: ComponentJSON, automatic: Bool) async throws -> ComponentJSON {
             try check()

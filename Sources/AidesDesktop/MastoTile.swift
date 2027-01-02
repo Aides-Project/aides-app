@@ -47,9 +47,7 @@ struct MastoTile: View {
 
     private func card(_ model: WidgetFaceModel, canOpen: Bool) -> some View {
         let destination: (() -> Void)? = canOpen ? { self.open() } : nil
-        return WidgetFace(model: model, open: destination) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-        }
+        return WidgetFace(model: model, open: destination)
     }
 
     private func open() {

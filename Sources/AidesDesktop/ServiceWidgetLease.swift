@@ -107,7 +107,7 @@ struct ServiceWidgetLease: Equatable {
         expires = dates.min()
         guard expires.map({ $0 > now }) != false else { throw .expired }
         self.kind = kind
-        epoch = client.epoch
+        epoch = client.widgetValue(binding)
         self.device = device
         self.connection = connection
         self.workspace = workspace
@@ -121,7 +121,7 @@ struct ServiceWidgetLease: Equatable {
 
     @MainActor
     func matches(_ client: ComponentClient, widget: ComponentJSON) -> Bool {
-        epoch == client.epoch && widget.updating("widgetLayout",nil) == binding
+        epoch == client.widgetValue(widget) && widget.updating("widgetLayout",nil) == binding
     }
 
     var blogger: Bool { connector.text("entry") == "blogger" }

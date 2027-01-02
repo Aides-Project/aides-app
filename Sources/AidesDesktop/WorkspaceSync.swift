@@ -15,6 +15,7 @@ struct WorkspaceSync {
         let events: [TaskProgress]
     }
 
+    private(set) var components: ComponentPublication?
     let supportsHomeAgent: Bool
     private(set) var cursor: SyncCursor
     private(set) var progress: [UUID: TaskProgress]
@@ -22,6 +23,7 @@ struct WorkspaceSync {
 
     init(_ bootstrap: SyncBootstrap) {
         supportsHomeAgent = bootstrap.homeAgentVersion == 1
+        components = bootstrap.components
         cursor = bootstrap.cursor
         progress = [:]
         origins = bootstrap.archivedProgress ?? [:]
@@ -80,7 +82,10 @@ struct WorkspaceSync {
         guard position == max(page.cursor.position, cursor.position),
               !page.hasMore || position > cursor.position,
               page.hasMore || page.revision <= state.revision else { throw Repair.bootstrap }
-        if position > cursor.position { next.cursor = page.cursor }
+        if position > cursor.position {
+            next.cursor = page.cursor
+            if let components = page.components { next.components = components }
+        }
         return Merge(sync: next, state: state.revision > current.revision ? state : nil, events: events)
     }
 

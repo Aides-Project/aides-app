@@ -13,6 +13,7 @@ struct ComponentWeatherPanel: View {
     var requestedDay: String? = nil
 
     @Environment(\.dashboardWidgetSize) private var size
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dashboardWidgetPresentation) private var presentation
     @Environment(\.dashboardWidgetTitle) private var dashboardTitle
     @ViewState private var failureState = WidgetFaceState.error
@@ -66,6 +67,11 @@ struct ComponentWeatherPanel: View {
             clear()
             guard let active else { return }
             do {
+                if widget {
+                    page = try await active.loadPage(client: client, current: { session == active })
+                    loaded = active
+                    return
+                }
                 let result = try await active.read(client: client, current: { session == active })
                 loaded = active
                 (page, report) = result
@@ -117,7 +123,11 @@ struct ComponentWeatherPanel: View {
                     if let requestedDay {
                         ForecastCoverage(day:requestedDay,dates:report.values.items("daily").map { $0.text("day") })
                     }
-                    WeatherForecastContent(report: report) { image, failed in
+                    WeatherForecastContent(report: report, onCredit: { url, image in
+                        guard session == active, active == loaded else { return }
+                        client.widgetValues.publish(.init(view: binding, report: report, markURL: url, mark: image),
+                                                    from: active, client: client)
+                    }) { image, failed in
                         if let image {
                             WeatherReadings(report: report, copy: page.copy, widget: false, image: image)
                         } else if failed {
@@ -139,22 +149,30 @@ struct ComponentWeatherPanel: View {
 
     @ViewBuilder private func tile(_ active: WeatherSession?) -> some View {
         let face = WeatherWidgetFace(title: dashboardTitle ?? alias, size: size, presentation: presentation)
-        if let active, active == loaded, let page, let report, report.current(at: .now) {
-            WeatherForecastContent(report: report) { image, failed in
-                let model = face.project(report, copy: page.copy, mark: image, failed: failed)
-                WidgetFace(model: model, open: navigation(active)) {
-                    if model.state == .normal, let image {
-                        WeatherCreditButton(report: report, copy: page.copy, image: image)
+        if let active, active == loaded, let page {
+            if let snapshot = client.widgetValues.forecast(active, client: client),
+               snapshot.markURL == (scheme == .dark ? snapshot.report.dark : snapshot.report.light) {
+                TimelineView(.explicit([Date.now, snapshot.report.expiry])) { context in
+                    if snapshot.report.current(at: context.date) {
+                        let model = face.project(snapshot.report, copy: page.copy, mark: snapshot.mark, failed: false)
+                        WidgetFace(model: model, open: navigation(active)) {
+                            if model.state == .normal {
+                                WeatherCreditButton(report: snapshot.report, copy: page.copy, image: snapshot.mark)
+                            }
+                        }
+                        .environment(\.layoutDirection, page.copy.direction)
+                    } else {
+                        WidgetFace(model: face.status(.empty, L10n.text("No recent check")), open: navigation(active))
                     }
-                    tools(active)
                 }
-                .environment(\.layoutDirection, page.copy.direction)
-            }.id(active.restart)
+            } else {
+                WidgetFace(model: face.status(.empty, L10n.text("No recent check")), open: navigation(active))
+            }
         } else {
             let model = face.status(eligible: eligible, online: online, visible: visible,
                                     authorized: active != nil, loaded: active == loaded,
                                     failure: failure, failureState: failureState)
-            WidgetFace(model: model, open: navigation(active)) { tools(active) }
+            WidgetFace(model: model, open: navigation(active))
                 .help(model.message ?? "")
         }
     }
@@ -167,15 +185,6 @@ struct ComponentWeatherPanel: View {
         }
     }
 
-    @ViewBuilder private func tools(_ active: WeatherSession?) -> some View {
-        ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-        Button { restart = UUID() } label: {
-            Label(L10n.text("Reload"), systemImage: "arrow.clockwise")
-                .frame(width: 20, height: 24).contentShape(.rect)
-        }
-        .help(L10n.text("Reload")).disabled(active == nil || loaded != active)
-    }
-
     private func clear() {
         loaded = nil
         page = nil
@@ -186,6 +195,7 @@ struct ComponentWeatherPanel: View {
 
 private struct WeatherForecastContent<Content: View>: View {
     let report: WeatherDisplay
+    let onCredit: (URL, CGImage) -> Void
     @ViewBuilder var content: (CGImage?, Bool) -> Content
     @Environment(\.colorScheme) private var scheme
     @ViewState private var mark: (url: URL, image: CGImage)?
@@ -205,6 +215,7 @@ private struct WeatherForecastContent<Content: View>: View {
                     let image = try await WeatherAttributionAccess.load(url)
                     guard !Task.isCancelled, report.current(at: .now), markURL == url else { return }
                     mark = (url, image)
+                    onCredit(url, image)
                 } catch {
                     if !Task.isCancelled { failed = url }
                 }

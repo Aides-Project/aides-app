@@ -50,9 +50,7 @@ struct HubSpotTile: View {
         let model = Self.widgetFace(title: widgetTitle ?? title, size: size, presentation: presentation,
                                     copy: copy, online: online, active: visible && active && phase == .active,
                                     grant: grant, session: session, expired: expired, unavailable: unavailable)
-        WidgetFace(model: model, open: grant.map { current in { open(current) } }) {
-            ComponentSourceButton(workspace: workspace, client: client, binding: binding)
-        }
+        WidgetFace(model: model, open: grant.map { current in { open(current) } })
         .privacySensitive()
         .onScrollVisibilityChange(threshold:0.01) { shown in
             visible = shown
@@ -63,7 +61,9 @@ struct HubSpotTile: View {
             guard !Task.isCancelled, grant == access else { return }
             expired = false
             unavailable = false
-            guard grant != nil else { session.clear(); return }
+            guard grant != nil,
+                  client.widgetValues.publication?.sources[binding.fieldID]?.snapshotAvailable != false
+            else { session.clear(); return }
             await session.load(client,widget:binding,access:{ access })
         }
         .task(id:deadline) {
