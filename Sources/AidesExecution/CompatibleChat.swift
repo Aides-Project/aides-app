@@ -29,9 +29,12 @@ extension ModelClient {
             let http = try modelPOST(endpoint, payload: input, headers: headers, accept: "text/event-stream")
             let events = CompatibleChatStream(onText: onText, meterFailures: request.recordRejectedUsage != nil)
             let sent = http.httpBody?.count ?? 0
+            // Only newly admitted requests without a fixed output budget can
+            // exclude non-resident event wrappers from the text limit.
+            let stream = request.generationBudget == .providerDefault ? exchangeResponseEvents : exchangeLines
             var received: Int?
             do {
-                let bytes = try await exchangeLines(http) { line in
+                let bytes = try await stream(http) { line in
                     try await events.consume(line, rejectRefusal: request.rejectsProviderRefusal)
                 }
                 received = bytes
@@ -164,7 +167,8 @@ private actor CompatibleChatStream {
     private var observedBytes = 0
     private var acceptsTrailer = false
     private var terminal = false
-    private var refused = false
+    private var rejected: ModelExecutionError?
+    private var visibleBytes = 0
     private var done = false
     private var terminalID: String?
 
@@ -215,18 +219,25 @@ private actor CompatibleChatStream {
         try event.checkError()
         observe(event, payload: payload)
         try Task.checkCancellation()
-        guard !refused else { return }
+        guard rejected == nil else { return }
         if rejectRefusal {
             do { try event.checkForRefusal() }
-            catch {
-                guard meterFailures else { throw error }
-                refused = true
+            catch let issue as ModelExecutionError {
+                guard meterFailures else { throw issue }
+                rejected = issue
                 return
             }
         }
         if event.usage != nil { usageEvent = event }
         if let choice = event.choices?.first {
             if let chunk = choice.delta?.content ?? choice.delta?.refusal, !chunk.isEmpty {
+                let count = chunk.utf8.count
+                guard count <= ModelTransport.maximumResponseBytes - visibleBytes else {
+                    guard meterFailures else { throw ModelExecutionError.outputLimit }
+                    rejected = .outputLimit
+                    return
+                }
+                visibleBytes += count
                 text += chunk
                 await onText(chunk)
             }
@@ -238,7 +249,7 @@ private actor CompatibleChatStream {
     }
 
     func result(networkBytes: Int) throws -> ModelOutput {
-        if refused { throw ModelExecutionError.rejected }
+        if let rejected { throw rejected }
         guard let event = usageEvent ?? resultEvent, finishReason != nil else {
             throw ModelExecutionError.unavailable
         }

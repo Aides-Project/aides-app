@@ -125,4 +125,39 @@ struct CompatibleRejectedUsageTests {
             #expect(await ledger.entries.isEmpty)
         }
     }
+
+    @Test func onlyProviderDefaultStreamsIgnoreDiscardedEnvelopeBytes() async throws {
+        let ledger = Ledger()
+        let fixed = request(ledger)
+        var updated = fixed
+        updated.generationBudget = .providerDefault
+        let current = updated
+        let padding = String(repeating: "g", count: 8192)
+        let line = Data(#"data: {"choices":[{"delta":{"content":"o","reasoning_content":"\#(padding)"}}]}"#.utf8)
+        let lines = 1 + ModelTransport.maximumResponseBytes / line.count
+        let tail = Data(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":\#(Self.chatUsage)}"#.utf8)
+        let wire = lines * line.count + tail.count
+        #expect(wire > ModelTransport.maximumResponseBytes)
+        let client = ModelClient(exchange: { _ in throw ModelExecutionError.invalidConfiguration },
+            exchangeLines: { _, _ in throw ModelExecutionError.outputLimit }, localGenerate: nil,
+            exchangeResponseEvents: { _, receive in
+                for _ in 0..<lines { try await receive(line) }
+                try await receive(tail)
+                return wire
+            })
+        await #expect(throws: ModelExecutionError.outputLimit) { try await client.generateStreaming(fixed) { _ in } }
+        let result = try await client.generateStreaming(current) { _ in }
+        #expect(result.text == String(repeating: "o", count: lines))
+        #expect(result.inputTokens == 127 && result.outputTokens == 19 && result.networkBytes > wire)
+        #expect(await ledger.entries.isEmpty)
+
+        let chunk = String(repeating: "v", count: ModelTransport.maximumResponseBytes / 4)
+        let visible = #"{"choices":[{"delta":{"content":"\#(chunk)"}}]}"#
+        let complete = #"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":\#(Self.chatUsage)}"#
+        let tooMuch = stream(Array(repeating: visible, count: 5) + [complete])
+        await #expect(throws: ModelExecutionError.outputLimit) {
+            try await tooMuch.generateStreaming(current) { _ in }
+        }
+        try await verify(ledger)
+    }
 }

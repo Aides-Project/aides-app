@@ -200,12 +200,14 @@ struct PlannerEnvelopeBoundaryTests {
         let end = await store.snapshot()
         let calls = end.context.calls.values.filter { $0.taskID == id }
         #expect(calls.allSatisfy { $0.modelID == model.id && $0.attemptID == claim.owner.attemptID && $0.dispatchedAt != nil })
+        // These synthetic provider envelopes always carry complete usage,
+        // including refusals, mixed output and truncation. None authorizes a read.
+        #expect(calls.allSatisfy { $0.receivedAt != nil && $0.inputTokens == 18 && $0.outputTokens == 4 })
         #expect(end.agentReceipts(id).isEmpty)
         if response.accepted {
             try #require(status == .completed)
             #expect(await provider.count == 3)
             #expect(calls.count == 3 && calls.filter { $0.purpose == .lookup }.count == 2)
-            #expect(calls.allSatisfy { $0.receivedAt != nil })
             #expect(provider.reads.withLock { $0 } == ["invoke", "return"])
             let trace = try #require(end.context.traces[id])
             let checked = trace.sources.filter { $0.location.id == binding && $0.location.position.hasPrefix("operation/browse/") }
