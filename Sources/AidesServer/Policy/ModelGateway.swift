@@ -95,6 +95,7 @@ struct ModelGateway: Sendable {
                 state.context.calls[id]?.dispatchedAt = .now
                 if policy.subagent == nil, policy.plan.sideQuestionID == nil, purpose == .reply || purpose == .lookup {
                     try state.confirmMainContinuation(policy.claim.run.id, since: revision)
+                    try state.captureDocumentFrame(id: id, plan: policy.plan, input: input)
                 }
             }
             #if DEBUG

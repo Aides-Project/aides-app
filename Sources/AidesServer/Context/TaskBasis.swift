@@ -340,6 +340,7 @@ extension ContextRequest {
             basis?.displayWidgetStamp = stamp
         }
         if ordinary {
+            documentSequence = 0
             basis?.ordinaryToolsVersion = TaskBasis.continuousTools
             let offer = state.agentToolOffer(for: deviceID)
             basis?.hostToolOffer = offer

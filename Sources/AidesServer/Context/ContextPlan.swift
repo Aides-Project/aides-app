@@ -76,6 +76,9 @@ struct ContextRequest: Codable, Sendable {
     // Private revocation edges, never evidence or permission to read a source.
     var echoOrigins: [UUID]?
     var echoDigest: String?
+    // Optional fields on existing private rows keep old readers compatible.
+    // Only newly admitted requests can start a document.
+    var documentSequence: Int?
 
     // Older hosts reject an unknown authorization version before scheduling
     // a restored task. A missing marker must never make it an ordinary reply.

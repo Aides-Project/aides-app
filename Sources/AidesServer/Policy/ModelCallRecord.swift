@@ -13,6 +13,7 @@ struct ModelCallRecord: Codable, Sendable {
     let modelID: UUID
     let reservedAt: Date
     var dispatchedAt: Date?
+    var documentFrame: DocumentFrame?
     var receivedAt: Date?
     var allowsCombinedQuestion: Bool?
     var inputTokens: Int?
