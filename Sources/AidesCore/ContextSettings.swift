@@ -10,7 +10,8 @@ public struct ContextNote: Codable, Identifiable, Sendable {
     public var topic: String
     public var value: String
     public var status: MemoryStatus
-    public var source: UUID?
+    /// Existing records can refer to a message. Settings create standalone notes.
+    public package(set) var source: UUID?
     public var automatic = false
     public var eligible = false
     public var version = 0
@@ -20,13 +21,12 @@ public struct ContextNote: Codable, Identifiable, Sendable {
     public var expires: Date?
     public var replaces: UUID?
 
-    public init(scope: ContextScope, type: NoteType = .fact, topic: String = "", value: String, source: UUID? = nil) {
+    public init(scope: ContextScope, type: NoteType = .fact, topic: String = "", value: String) {
         id = UUID()
         self.scope = scope
         self.type = type
         self.topic = topic
         self.value = value
-        self.source = source
         status = .confirmed
     }
 }
