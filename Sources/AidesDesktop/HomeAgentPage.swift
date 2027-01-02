@@ -22,13 +22,13 @@ struct HomeAgentPage: View {
     @ViewState private var readingBelowTop = false
     @ViewState private var contentHeight: CGFloat = 0
     @ViewState private var shortWindow = false
+    @ViewState private var compactActions = true
     @ViewState private var settled = LayoutState()
     private var checking: Bool { workspace.home.isRechecking }
 
     /// Only shape, never cached text, during an authorization refresh.
     private struct LayoutState: Equatable {
         var quiet = false
-        var hasItems = false
         var pending = 0
         var hasConversations = false
         var archived = false
@@ -42,27 +42,33 @@ struct HomeAgentPage: View {
     private var selected: Bool { reading.target != .init() }
 
     var body: some View {
-        Group {
-            if workspace.hasPendingTransition || !workspace.finishedInitialRestore && !workspace.isPreview && !workspace.isConnected {
-                ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
-            } else if workspace.connectionError != nil || !workspace.isConnected || workspace.home.loadFailed {
-                unverified
-            } else if let snapshot = workspace.home.snapshot {
-                if snapshot.settings.enabled {
-                    page(snapshot)
-                } else {
+        let live = activeSnapshot
+        let layout = live.map(pageLayout)
+        WorkspacePageLayout(pageTitle(live), id: "home-agent-header") {
+            if let layout { headerActions(layout) }
+        } content: {
+            Group {
+                if let live, let layout {
+                    page(live, shape: layout)
+                } else if restoring {
+                    ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
+                } else if workspace.connectionError != nil || !workspace.isConnected || workspace.home.loadFailed {
+                    unverified
+                } else if workspace.home.snapshot?.settings.enabled == false {
                     VStack(spacing: 12) {
                         Text(L10n.text("Home Agent is off."))
                         Button(L10n.text("Home Agent settings"), action: settings)
                             .buttonStyle(.desktopFlatProminent)
                     }
+                } else {
+                    ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
                 }
-            } else {
-                ProgressView(L10n.text("Checking the workspace…")).controlSize(.small)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { paper }
+        .onGeometryChange(for: Bool.self) { [em = type.uiSize] in $0.size.width < em * 50 } action: { compactActions = $0 }
         .onGeometryChange(for: Bool.self) { $0.size.height < 620 } action: { shortWindow = $0 }
         .privacySensitive()
         .sheet(isPresented: Binding(get: { reading.research.presented }, set: { visible in
@@ -137,18 +143,40 @@ struct HomeAgentPage: View {
         .accessibilityHidden(true)
     }
 
-    private func page(_ snapshot: HomeAgentSnapshot) -> some View {
+    private var restoring: Bool {
+        workspace.hasPendingTransition || !workspace.finishedInitialRestore && !workspace.isPreview && !workspace.isConnected
+    }
+
+    private var activeSnapshot: HomeAgentSnapshot? {
+        guard !restoring, workspace.connectionError == nil, workspace.isConnected, !workspace.home.loadFailed,
+              let snapshot = workspace.home.snapshot, snapshot.settings.enabled else { return nil }
+        return snapshot
+    }
+
+    private func pageTitle(_ snapshot: HomeAgentSnapshot?) -> String {
+        if snapshot != nil {
+            if reading.history { return L10n.text("Home conversations") }
+            if reading.managing { return L10n.text("Manage") }
+        }
+        return L10n.text("Inbox")
+    }
+
+    private func pageLayout(_ snapshot: HomeAgentSnapshot) -> LayoutState {
+        if checking { return settled }
         let conversation = reading.conversation(in: snapshot)
-        let nextPage = reading.history || reading.managing ? nil : conversation.flatMap { snapshot.nextTaskPage($0.id) }
         let admitted = Set(order ?? snapshot.items.map(\.id))
         let pending = snapshot.items.filter { !admitted.contains($0.id) }.count
-        let shape = checking ? settled : LayoutState(
+        return LayoutState(
             quiet: (snapshot.items.isEmpty || admitted.isEmpty) && snapshot.snoozed.isEmpty && !selected &&
                 !reading.history && !reading.managing && snapshot.settings.pausedUntil == nil,
-            hasItems: !snapshot.items.isEmpty, pending: pending, hasConversations: !snapshot.conversations.isEmpty,
+            pending: pending, hasConversations: !snapshot.conversations.isEmpty,
             archived: conversation?.archived == true, offersResearch: snapshot.research != nil)
+    }
+
+    private func page(_ snapshot: HomeAgentSnapshot, shape: LayoutState) -> some View {
+        let conversation = reading.conversation(in: snapshot)
+        let nextPage = reading.history || reading.managing ? nil : conversation.flatMap { snapshot.nextTaskPage($0.id) }
         return VStack(spacing: 0) {
-            header(shape).padding(.top, shortWindow ? 14 : 24)
             if shape.quiet {
                 Spacer()
             } else {
@@ -225,7 +253,7 @@ struct HomeAgentPage: View {
                     .frame(maxWidth: 736, alignment: .leading)
                     .padding(.horizontal, 28)
                 }
-                composer(snapshot, hasItems: snapshot.items.count > pending).padding(.top, 6)
+                composer(snapshot, hasItems: snapshot.items.count > shape.pending).padding(.top, 6)
             }
             if shape.quiet { Spacer() }
         }
@@ -244,36 +272,32 @@ struct HomeAgentPage: View {
         } message: { _ in Text(L10n.text("The original task and ordinary chats will stay in place.")) }
     }
 
-    private func header(_ shape: LayoutState) -> some View {
-        let showBack = reading.history || reading.managing || selected
-        return HStack(spacing: 10) {
-            if showBack {
-                Button { reading.overview() } label: { Label(L10n.text("Back to Home"), systemImage: "chevron.backward") }
-                    .desktopLink().accessibilityIdentifier("home-agent-back")
+    private func headerActions(_ shape: LayoutState) -> some View {
+        HStack(spacing: compactActions ? 4 : 10) {
+            if reading.history || reading.managing || selected {
+                headerLink(L10n.text("Back to Home"), icon: "chevron.backward") { reading.overview() }
+                    .accessibilityIdentifier("home-agent-back")
             } else if shape.pending > 0 {
-                Button(L10n.plural("home.showUpdates", count: shape.pending)) {
-                    guard !checking, let live = workspace.home.snapshot else { return }
+                headerLink(L10n.plural("home.showUpdates", count: shape.pending),
+                           icon: "arrow.up.circle", count: shape.pending) {
+                    guard !checking, let live = activeSnapshot else { return }
                     order = live.items.map(\.id)
                     reading.scroll.wrappedValue.scrollTo(edge: .top)
                 }
-                .desktopLink()
                 .disabled(checking)
                 .accessibilityIdentifier("home-agent-reveal-updates")
-            } else if shape.hasItems {
-                Text(L10n.text("Inbox")).desktopUIFont(.title3, weight: .semibold)
-                    .accessibilityAddTraits(.isHeader)
             }
-            Spacer(minLength: 4)
             if shape.offersResearch {
                 HomeResearchButton(workspace: workspace, draft: reading.research)
+                    .frame(maxWidth: compactActions ? type.controlHeight(32) : nil)
                     .disabled(checking || covered)
             }
             if !reading.history && !reading.savedDrafts.isEmpty {
-                Button(L10n.text("Drafts (\(reading.savedDrafts.count))")) {
+                headerLink(L10n.text("Drafts (\(reading.savedDrafts.count))"),
+                           icon: "doc.text", count: reading.savedDrafts.count) {
                     reading.managing = false
                     reading.history = true
                 }
-                .desktopLink()
                 .accessibilityIdentifier("home-agent-drafts")
             } else if !reading.history && shape.hasConversations {
                 Button {
@@ -286,13 +310,13 @@ struct HomeAgentPage: View {
                 .help(L10n.text("Home conversations"))
                 .accessibilityIdentifier("home-agent-history")
             }
-            Button(L10n.text("Manage")) {
-                reading.history = false
-                reading.managing = true
+            if !reading.managing {
+                headerLink(L10n.text("Manage"), icon: "slider.horizontal.3") {
+                    reading.history = false
+                    reading.managing = true
+                }
+                .accessibilityIdentifier("home-agent-manage")
             }
-            .desktopLink()
-            .disabled(reading.managing)
-            .accessibilityIdentifier("home-agent-manage")
             Button(action: settings) {
                 Label(L10n.text("Home Agent settings"), systemImage: "gearshape")
             }
@@ -300,8 +324,26 @@ struct HomeAgentPage: View {
             .help(L10n.text("Home Agent settings"))
             .accessibilityIdentifier("home-agent-settings")
         }
-        .frame(maxWidth: metrics.columnWidth)
-        .padding(.horizontal, 28)
+    }
+
+    private func headerLink(_ title: String, icon: String, count: Int? = nil,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if compactActions {
+                HStack(spacing: 3) {
+                    Image(systemName: icon)
+                    if let count {
+                        Text(count, format: .number).desktopUIFont(.callout).monospacedDigit()
+                    }
+                }
+                .frame(minWidth: type.controlHeight(32), minHeight: type.controlHeight(32))
+            } else {
+                Text(verbatim: title).lineLimit(1)
+            }
+        }
+        .desktopLink()
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     @ViewBuilder private func overview(_ snapshot: HomeAgentSnapshot) -> some View {
@@ -434,9 +476,6 @@ struct HomeAgentPage: View {
                     .desktopLink()
                     .accessibilityIdentifier("home-agent-restore-draft")
                 }
-            }
-            if !snapshot.conversations.isEmpty {
-                DesktopSectionHeader(L10n.text("Home conversations"))
             }
             Button(L10n.text("New Home conversation")) { reading.overview() }
                 .desktopLink()
