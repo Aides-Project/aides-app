@@ -176,9 +176,10 @@ struct HomeInferenceBenchmarkTests {
 
         let production = try await run(["mode": "reply", "question": "Review the blocked tasks.",
                                         "evidence": ["Task one", "Task two"]], profile: model)
-        #expect(production.requestedWindow == nil && production.attemptedWindows == [4_096])
-        #expect(production.dispatches == 1 && production.inputTokens == 500)
-        let excluded = try await run(["mode": "reply", "question": "Which one?"], profile: model)
+        #expect(production.requestedWindow == nil && production.attemptedWindows == [65_536])
+        #expect(production.dispatches == 1 && production.inputTokens == 17_000)
+        let tooLarge = String(repeating: "x", count: ModelRequest.maximumInputBytes + 1)
+        let excluded = try await run(["mode": "reply", "question": "Which one?", "evidence": [tooLarge]], profile: model)
         #expect(excluded.dispatches == 0 && excluded.error != nil)
 
         var small = model
@@ -191,7 +192,11 @@ struct HomeInferenceBenchmarkTests {
         let tooLong = try await run(["window": 32_768, "evidence": [first + first, "other"]], profile: model)
         #expect(tooLong.error != nil && tooLong.dispatches == 0)
         fields["history"] = Array(repeating: turn, count: 7)
-        await #expect(throws: StorageError.self) { try await run(fields, profile: model) }
+        let seven = try await run(fields, profile: model)
+        #expect(seven.dispatches == 1 && seven.retainedTurns == 7 && seven.omittedTurns == 0)
+        fields["history"] = Array(repeating: turn, count: ModelRequest.maximumMessages / 2)
+        let beyondTransport = try await run(fields, profile: model)
+        #expect(beyondTransport.dispatches == 0 && beyondTransport.error == "inputLimit")
         await #expect(throws: HomeInferenceError.insufficientEvidence) {
             try await inference.assess(model: model, evidence: records) {}
         }
@@ -208,11 +213,11 @@ struct HomeInferenceBenchmarkTests {
         #expect(requests.withLock { $0.last?.context.blocks.first?.text } == list)
         let over = try await run(["window": 65_536, "evidence": [list + list, "A second record"]], profile: large)
         #expect(over.error == "inputLimit" && over.dispatches == 0)
-        #expect(requests.withLock { $0.count } == submitted.count + production.dispatches + extended.dispatches)
+        #expect(requests.withLock { $0.count } == submitted.count + production.dispatches + seven.dispatches + extended.dispatches)
 
         let mixed = [
             ["question": "The tripod label is DP-17.", "answer": "Noted."],
-            ["question": "Review an unrelated manifest.", "answer": first],
+            ["question": "Review an unrelated manifest.", "answer": tooLarge],
             ["question": "Correction: tripod label DP-19.", "answer": "Updated."]
         ]
         var recall: [String: Any] = ["mode": "reply", "question": "Which label did I give the tripod?",
@@ -223,9 +228,21 @@ struct HomeInferenceBenchmarkTests {
         #expect(trimmed.retainedIndices == [2] && trimmed.retainedTurns == 1 && trimmed.omittedTurns == 2)
         #expect(trimmed.historyFits?.last?.positions == [2])
         #expect(requests.withLock { $0.last?.context.history.map(\.text) } == ["Correction: tripod label DP-19.", "Updated."])
-        #expect(trimmed.dispatches == 1 && trimmed.inputTokens == 500 && trimmed.reply == nil)
+        #expect(trimmed.dispatches == 1 && trimmed.inputTokens == 17_000 && trimmed.reply == nil)
         let diagnostic = String(decoding: try JSONEncoder().encode(trimmed), as: UTF8.self)
         #expect(!diagnostic.contains("tripod") && !diagnostic.contains("DP-17") && !diagnostic.contains("Last row"))
+        recall["history"] = [mixed[0], ["question": "Review an unrelated manifest.", "answer": first], mixed[2]]
+        for length in [16_384, 32_768] {
+            var configured = model
+            configured.contextLength = length
+            let full = try await run(recall, profile: configured)
+            #expect(full.retainedIndices == [0, 1, 2] && full.omittedTurns == 0)
+            #expect(full.attemptedWindows == [length] && full.dispatches == 1)
+            #expect(full.inputTokens == (length == 16_384 ? 9_000 : 17_000))
+            let request = try #require(requests.withLock { $0.last })
+            #expect(request.generationBudget == .localWindow(length))
+            #expect(request.context.history[3].text == first)
+        }
         recall["window"] = 32_768
         let intact = try await run(recall, profile: model)
         #expect(intact.retainedIndices == [0, 1, 2] && intact.omittedTurns == 0)

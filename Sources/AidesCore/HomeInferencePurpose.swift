@@ -5,6 +5,8 @@ package enum HomeInferencePurpose: Sendable {
     case observation
     case conversation
 
+    /// Observations use a fixed classifier budget. For a conversation with
+    /// a local-window budget this value only reserves room during fitting.
     package var outputLimit: Int {
         switch self {
         case .observation: 48

@@ -91,7 +91,7 @@ enum HomeInferenceBenchmark {
                 }
                 guard candidate == nil, requiredEvidence == nil,
                       let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      (language?.utf8.count ?? 0) <= 32, (history?.count ?? 0) <= HomeReplyHistory.limit,
+                      (language?.utf8.count ?? 0) <= 32,
                       evidence.count <= HomeInferencePurpose.conversation.evidenceLimit else { return false }
                 return (history ?? []).allSatisfy { !$0.question.isEmpty && !$0.answer.isEmpty }
             }

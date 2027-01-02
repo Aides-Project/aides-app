@@ -6,6 +6,7 @@ import Vapor
 /// Free-form text is model input only. Workspace evidence is available
 /// exclusively through a selected current item or a confirmed control.
 struct HomeReplyPlan: Sendable {
+    static let maximumQuestionLength = 4_096
     let action: HomeAgentAction
     let device: UUID
     let question: String
@@ -86,7 +87,7 @@ struct HomeReplyPlan: Sendable {
             source = try state.homeReviewedPage(offer.selected(edit), device: device, now: now,
                                                 previous: (old, list.scope))
         } else {
-            question = try AidesService.required(action.question ?? "", max: 4_096)
+            question = try AidesService.required(action.question ?? "", max: Self.maximumQuestionLength)
             if let itemID = action.itemID {
                 guard let item = snapshot.items.first(where: { $0.id == itemID && $0.version == action.version })
                 else { throw Abort(.conflict) }
@@ -95,7 +96,11 @@ struct HomeReplyPlan: Sendable {
                 source = HomeOverviewPage(.general)
             }
         }
-        modelHistoryIndices = source.focus == .general ? prior.map(HomeReplyHistory.indices) ?? [] : []
+        if source.focus == .general, let prior {
+            modelHistoryIndices = HomeReplyHistory.indices(prior, model: model)
+        } else {
+            modelHistoryIndices = []
+        }
         var used: [UUID] = []
         for row in source.rows {
             if let task = row.task?.reference.taskID ?? row.item?.taskID { used.append(task) }
@@ -107,11 +112,16 @@ struct HomeReplyPlan: Sendable {
         page = source
     }
 
-    func answer(interpretation: String?, capacityExceeded: Bool = false) -> String {
+    enum CapacityFailure { case input, output }
+
+    func answer(interpretation: String?, capacity: CapacityFailure? = nil) -> String {
         if supportsGeneration, let text = interpretation?.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty { return text }
         var lines = page.lines(chinese: chinese, forModel: false)
-        if capacityExceeded {
+        if capacity == .output {
+            lines.append(chinese ? "本地模型的回复达到长度上限，未能完整生成。请缩小问题范围或要求更简短的回复。" :
+                "The local model reached its output limit before finishing. Narrow the question or ask for a shorter reply.")
+        } else if capacity == .input {
             lines.append(chinese ? "本地模型无法容纳本次输入。请缩短问题或缩小所选范围。" :
                 "The input exceeds the local model’s capacity. Shorten the request or narrow your selection.")
         } else if lines.isEmpty {
@@ -130,6 +140,7 @@ struct HomeReplyPlan: Sendable {
               current.modelHistoryIndices == modelHistoryIndices, current.conversation == conversation,
               current.question == question,
               current.model?.id == model?.id, current.model?.model == model?.model,
+              current.model?.contextLength == model?.contextLength,
               current.page.focus == page.focus, current.page.scope == page.scope,
               current.page.restrictions == page.restrictions, current.page.totalMatches == page.totalMatches,
               current.page.preceding == page.preceding,
@@ -146,6 +157,8 @@ struct HomeReplyPlan: Sendable {
     /// race between the last generated token and the actual workspace commit.
     func generate(using inference: HomeInference, model: ModelProfile, store: StateStore<ServerState>) async throws -> HomeInference.Answer {
         guard supportsGeneration else { throw HomeInferenceError.insufficientEvidence }
+        guard model.id == self.model?.id, model.model == self.model?.model,
+              model.contextLength == self.model?.contextLength else { throw Abort(.conflict) }
         return try await store.observingWrites { writes in
             try await withThrowingTaskGroup(of: HomeInference.Answer.self) { group in
                 group.addTask {
@@ -213,16 +226,18 @@ struct HomeReplyPlan: Sendable {
                          restrictions: page.restrictions, explicitList: true)
         }
         record.lastWasDraft = nil
+        record.generatedTail = nil
         record.generalTail = nil
         record.generalIndices = nil
         if page.focus == .general, let generated {
             let count = generated.retained
-            guard generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer,
+            guard let model, generated.text.trimmingCharacters(in: .whitespacesAndNewlines) == answer,
                   (0...modelHistoryIndices.count).contains(count),
                   generated.omitted == modelHistoryIndices.count - count,
                   generated.retainedIndices.elementsEqual(modelHistoryIndices.indices.suffix(count))
             else { throw Abort(.conflict) }
-            record.generalTail = min(count + 1, HomeReplyHistory.limit)
+            record.generatedTail = .init(modelID: model.id, model: model.model, count: count + 1,
+                                         end: record.value.turns.count + 1)
             turn.omittedHistory = generated.omitted > 0 ? true : nil
         }
         record.value.turns.append(turn)
@@ -234,15 +249,14 @@ struct HomeReplyPlan: Sendable {
     }
 }
 
-extension AidesService {
-    func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
-        let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
+extension HomeReplyPlan {
+    func resolve(using inference: HomeInference, store: StateStore<ServerState>) async throws
+        -> (text: String, generated: HomeInference.Answer?) {
         var interpretation: HomeInference.Answer?
-        var capacityExceeded = false
-        if let model = plan.model, plan.supportsGeneration {
-            await homeCoordinator.interrupt()
+        var capacity: CapacityFailure?
+        if let model, supportsGeneration {
             do {
-                interpretation = try await plan.generate(using: homeInference, model: model, store: store)
+                interpretation = try await generate(using: inference, model: model, store: store)
             } catch MLXRuntimeError.modelInUse, MLXRuntimeError.queueFull {
                 // A preemption has no saved turn. Keep the question editable
                 // on its original device and require an explicit retry.
@@ -250,7 +264,9 @@ extension AidesService {
             } catch HomeInferenceError.timeout {
                 throw Abort(.gatewayTimeout)
             } catch MLXRuntimeError.contextExceeded, ModelExecutionError.inputLimit, HomeInferenceError.insufficientEvidence {
-                capacityExceeded = true
+                capacity = .input
+            } catch ModelExecutionError.outputLimit {
+                capacity = .output
             } catch is HomeInferenceError {
                 // The authoritative status is still available without weights.
             } catch is ModelExecutionError {
@@ -258,8 +274,16 @@ extension AidesService {
             } catch is MLXRuntimeError {}
         }
         try Task.checkCancellation()
-        let result = plan.answer(interpretation: interpretation?.text, capacityExceeded: capacityExceeded)
-        try await store.commitHomeReply(plan, text: result, generated: interpretation, now: now)
+        return (answer(interpretation: interpretation?.text, capacity: capacity), interpretation)
+    }
+}
+
+extension AidesService {
+    func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
+        let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
+        if plan.model != nil && plan.supportsGeneration { await homeCoordinator.interrupt() }
+        let result = try await plan.resolve(using: homeInference, store: store)
+        try await store.commitHomeReply(plan, text: result.text, generated: result.generated, now: now)
         return try await homeSnapshot(device, now: max(now, .now))
     }
 }

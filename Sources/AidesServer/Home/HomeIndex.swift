@@ -28,9 +28,16 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var value: HomeAgentConversation
         var sources: Set<String> = []
         var lastWasDraft: Bool?
-        // Number of consecutive, successfully generated general turns.
-        // Unknown legacy responses, status rows and local fallbacks cannot
-        // become active model history by reopening this conversation.
+        // Only the uninterrupted suffix actually seen by this local model.
+        // A count from an older host cannot prove a longer active history.
+        struct GeneratedTail: Codable, Equatable, Sendable {
+            let modelID: UUID
+            let model: String
+            let count: Int
+            let end: Int
+        }
+        var generatedTail: GeneratedTail?
+        // Legacy hosts recorded at most six, without model identity.
         var generalTail: Int?
         // Up to six actual turn positions when a fit skipped a middle pair.
         // Older hosts may use only the uninterrupted suffix above.

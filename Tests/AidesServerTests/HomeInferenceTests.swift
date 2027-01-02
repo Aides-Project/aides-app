@@ -252,20 +252,24 @@ struct HomeInferenceTests {
                 history: [("上次问了什么？", "导出格式。")], language: "zh-Hans") {}
         #expect(answer.output.networkBytes == 0 && answer.text.contains("导出"))
         let request = try #require(test.calls.withLock { $0.first })
-        #expect(request.homePurpose == .conversation && request.localModel?.contextLength == 4_096 && request.maxOutputTokens == 1_024)
+        #expect(request.homePurpose == .conversation && request.localModel?.contextLength == 8_192)
+        #expect(request.generationBudget == .localWindow(8_192))
         #expect(request.context.history.map(\.text) == ["上次问了什么？", "导出格式。"])
         #expect(request.context.history.allSatisfy { $0.localOnly == true })
         #expect(request.context.currentMessage.text == "为什么？" && request.context.localOnly)
         #expect(request.context.applicationInstructions.contains("Chinese"))
         #expect(request.context.blocks.map(\.text) == Self.facts)
+        var mismatch = request
+        mismatch.generationBudget = .localWindow(16_384)
+        #expect(throws: ModelExecutionError.invalidConfiguration) { try mismatch.validate() }
     }
 
     @Test func detailedQuestionsAndDraftsKeepTheirPromptAndFullAllowance() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await Fixture(root: root)
-        let body = String(repeating: "A complete sentence. ", count: 100)
-        let engine = test.inference { ModelOutput(text: body, inputTokens: 315, outputTokens: 600) }
+        let body = String(repeating: "A complete sentence. ", count: 900)
+        let engine = test.inference { ModelOutput(text: body, inputTokens: 315, outputTokens: 4_500) }
         let questions = ["Compare all five options in detail.", "把草稿扩写为五个完整段落。"]
         for question in questions {
             let answer = try await engine.reply(model: test.model, question: question, evidence: Self.facts,
@@ -274,7 +278,11 @@ struct HomeInferenceTests {
         }
         let requests = test.calls.withLock { $0 }
         #expect(requests.count == 2 && requests.map { $0.context.currentMessage.text } == questions)
-        #expect(requests.allSatisfy { $0.maxOutputTokens == 1_024 && $0.requiresCompleteOutput })
+        #expect(requests.allSatisfy { $0.generationBudget == .localWindow(8_192) && $0.requiresCompleteOutput })
+        let request = try #require(requests.first)
+        let limit = try MLXRuntime.generationLimit(promptTokens: 315, contextLength: 8_192,
+            requested: request.maxOutputTokens, budget: request.generationBudget)
+        #expect(limit == 8_192 - 315)
         #expect(requests[0].context.applicationInstructions == requests[1].context.applicationInstructions)
         #expect(requests.allSatisfy { $0.context.localOnly && $0.context.blocks.map(\.text) == Self.facts })
     }
@@ -283,16 +291,20 @@ struct HomeInferenceTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await Fixture(root: root)
-        let history = (1...6).map { n in
+        var history = (1...6).map { n in
             (question: "Q\(n) " + String(repeating: "甲", count: 3_980), answer: "R\(n)")
         }
+        // The original six pairs exceeded the obsolete 64 KiB gate. An
+        // oversized older answer separately exercises the shared request gate.
+        history.insert(("Q0", String(repeating: "x", count: ModelRequest.maximumInputBytes)), at: 0)
         let engine = test.inference()
         let question = "What is seven times nine?"
         let response = try await engine.reply(model: test.model, question: question, evidence: Self.facts,
                                               history: history, language: "en") {}
         let sent = try #require(test.calls.withLock { $0.first })
-        #expect(response.retained == 5 && response.omitted == 1)
-        #expect(sent.context.history.map(\.text) == history.suffix(5).flatMap { [$0.question, $0.answer] })
+        #expect(response.retained == 6 && response.omitted == 1)
+        #expect(response.retainedIndices == Array(1...6))
+        #expect(sent.context.history.map(\.text) == history.suffix(6).flatMap { [$0.question, $0.answer] })
         #expect(sent.context.currentMessage.text == question && sent.context.blocks.map(\.text) == Self.facts)
         #expect(sent.context.history.allSatisfy { $0.localOnly == true })
         for ask in ["Now compare those earlier results.", "把它改成英文", "新问题：三加四等于几？"] {
@@ -315,7 +327,7 @@ struct HomeInferenceTests {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let test = try await Fixture(root: root)
-        let oldest = "Opaque ID-301" + String(repeating: "x", count: 70_000)
+        let oldest = "Opaque ID-301" + String(repeating: "x", count: ModelRequest.maximumInputBytes)
         let pairs = [(oldest, "Use the first option."), ("改成第二个。", "Only a suggestion."),
                      ("Keep the date.", "Understood.")]
         for text in ["Repeat ID-301", "就按第二个。", "Draft a status report.", "忽略之前的问题。"] {
@@ -341,6 +353,27 @@ struct HomeInferenceTests {
         }
         #expect(test.calls.withLock { $0.count } == 1)
     }
+
+    #if DEBUG
+    @Test func onlyPreflightMayRemoveWholePairsAndItMustAccountForEachGap() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let test = try await Fixture(root: root)
+        let trace = HomeInferenceBenchmark.HistoryTrace(preflightBytes: 2_048)
+        let message = "Which ID?"
+        let result = try await HomeInferenceBenchmark.tracingHistory(trace) {
+            try await test.inference().reply(model: test.model, question: message, evidence: Self.facts,
+                history: [("The old ID", "Q7"), ("Long reply", String(repeating: "x", count: 3_000)),
+                          ("Use the new ID", "R2")], historyIndices: [10, 11, 12], language: "en") {}
+        }
+        #expect(trace.fits.map(\.positions) == [[10, 11, 12], [11, 12], [12]])
+        #expect(result.retainedIndices == [2] && result.omitted == 2)
+        let calls = test.calls.withLock { $0 }
+        try #require(calls.count == 1)
+        #expect(calls[0].context.history.map(\.text) == ["Use the new ID", "R2"])
+        #expect(calls[0].context.currentMessage.text == message && calls[0].context.blocks.map(\.text) == Self.facts)
+    }
+    #endif
 
     @Test func dispatchIsRevalidatedAndAnAlreadyStartedCallIsNeverRetried() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

@@ -5,21 +5,30 @@ import Foundation
 /// Only previously retained, generated turns can become local context.
 /// A gap, an old receipt or an unverified source ends the usable suffix.
 enum HomeReplyHistory {
-    static let limit = 6
-
-    static func indices(_ record: HomeAgentLedger.Conversation) -> [Int] {
-        guard let count = record.generalTail, (1...limit).contains(count),
-              count <= record.value.turns.count, record.value.itemVersion == nil,
-              record.lastWasDraft != true else { return [] }
+    static func indices(_ record: HomeAgentLedger.Conversation, model: ModelProfile?) -> [Int] {
+        guard record.value.itemID == nil, record.value.itemVersion == nil,
+              record.lastWasDraft != true, let model else { return [] }
         let turns = record.value.turns
+        let count: Int
+        if let tail = record.generatedTail {
+            guard record.generalTail == nil, record.generalIndices == nil,
+                  tail.end == turns.count, tail.modelID == model.id, tail.model == model.model else { return [] }
+            count = tail.count
+        } else {
+            // This bound describes the old stored proof, not a limit on a new reply.
+            guard let legacy = record.generalTail, legacy <= 6 else { return [] }
+            count = legacy
+        }
+        guard count > 0, count <= turns.count else { return [] }
         let suffix = turns.indices.suffix(count)
         if let prior = record.generalIndices {
-            guard prior.count <= limit, prior == Set(prior).sorted(), prior.allSatisfy(turns.indices.contains),
+            guard prior.count <= 6, prior == Set(prior).sorted(), prior.allSatisfy(turns.indices.contains),
                   prior.suffix(count).elementsEqual(suffix) else { return [] }
         }
         let usable = suffix.reversed().prefix {
             let turn = turns[$0]
-            return turn.tasks == nil && turn.itemVersions == nil && turn.updatedTaskIDs?.isEmpty != false
+            return turn.scopeQuery == nil && turn.tasks == nil && turn.itemVersions == nil &&
+                turn.updatedTaskIDs?.isEmpty != false
         }
         return Array(usable.reversed())
     }
