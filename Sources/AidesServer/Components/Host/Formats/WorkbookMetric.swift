@@ -58,6 +58,8 @@ enum WorkbookMetric {
             }
             let answer = try project(result.result, metric: metric)
             try await request.check()
+            try await WorkbookObservation.shared.observe(pin, connector: request.binding.id, store: request.store)
+            try await request.check()
             try pin.withParent { _ in }
             return answer
         }

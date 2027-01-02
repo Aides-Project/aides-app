@@ -39,7 +39,7 @@ struct WorkbookMetricTests {
         }
     }
 
-    @Test func oneTimeSelectionSealedToConnectorHostAndVersion() throws {
+    @Test func oneTimeSelectionSealedToConnectorHostAndVersion() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let registry = ComponentRegistry(workspace: root.appending(path: "workspace"))
@@ -75,7 +75,27 @@ struct WorkbookMetricTests {
         #expect(throws: ComponentAdapterError.denied) { try WorkbookMetric.selected(other, settings:.object(values), target:host) }
         #expect(throws: ComponentAdapterError.denied) { try WorkbookMetric.selected(binding, settings:.object(values), target:UUID()) }
         #expect(throws: ComponentAdapterError.denied) { try WorkbookMetric.selected(binding, settings:.object(values), target:nil) }
-        try Data("opaque".utf8).write(to: item, options:.atomic)
+        let workspace = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "test-host").path])
+        let service = try await AidesService(host: workspace)
+        let settings = CJ.object(values)
+        try await service.store.update { state in state.components.settings[binding.id] = settings }
+        let watch = WorkbookObservation()
+        try await watch.observe(pin, connector: binding.id, store: service.store)
+        try await watch.observe(pin, connector: binding.id, store: service.store)
+        try Data("other".utf8).write(to: root.appending(path: "different.xlsx"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await service.store.snapshot().context.widgetSignals.isEmpty)
+        try Data("opaque".utf8).write(to: item, options: .atomic)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await service.store.snapshot().context.widgetSignals.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let event = await service.store.snapshot()
+        #expect(Set(event.context.widgetSignals.keys) == [binding.id])
+        #expect(event.components.settings[binding.id] == settings)
+        await #expect(throws: (any Error).self) {
+            try await watch.observe(pin, connector: binding.id, store: service.store)
+        }
         #expect(throws: (any Error).self) { try grant.pin.withParent { _ in } }
         try edit(.object(["revokeFiles":.array([.string("source")])]))
         #expect(throws: ComponentAdapterError.denied) { try WorkbookMetric.selected(binding, settings:.object(values), target:host) }
