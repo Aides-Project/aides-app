@@ -81,6 +81,12 @@ class SubagentRelay(TestCase):
             relay.monitor(child, self.root, 10, True, api=True)
         self.assertEqual(output.getvalue(), "")
         request = json.loads(self.api_step(step))
+        current = {k: v for k, v in request.items() if k != "max_output_tokens"}
+        relay.require_api_request(json.dumps(current).encode())
+        for delta in [dict(stream=True), dict(reasoning={}), dict(max_output_tokens=None),
+                      dict(max_output_tokens=15), dict(max_output_tokens=131073)]:
+            with self.assertRaises(SystemExit):
+                relay.require_api_request(json.dumps(dict(current, **delta)).encode())
         for delta in [dict(model="gpt-example"), dict(store=True), dict(headers={}), dict(max_output_tokens=True),
                       dict(max_output_tokens=0), dict(stream=True), dict(reasoning={}), dict(input=[]),
                       dict(input=[dict(role="assistant", content="not a fixture")]),

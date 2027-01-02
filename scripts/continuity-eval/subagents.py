@@ -109,9 +109,10 @@ def require_api_request(data):
     # Reject a subscription-only bundle before advertising any API STEP.
     request = json.loads(data)
     if (not isinstance(request, dict)
-            or set(request) != {"model", "input", "instructions", "store", "max_output_tokens"}
+            or set(request) - {"max_output_tokens"} != {"model", "input", "instructions", "store"}
             or request["model"] != API_MODEL or request["store"] is not False
-            or type(request["max_output_tokens"]) is not int or not 1 <= request["max_output_tokens"] <= 131_072
+            or ("max_output_tokens" in request and (type(request["max_output_tokens"]) is not int
+                                                    or not 16 <= request["max_output_tokens"] <= 131_072))
             or not isinstance(request["input"], list) or len(request["input"]) != 1
             or not isinstance(request["instructions"], str) or not request["instructions"]):
         raise SystemExit("Expected an offline OpenAI Responses request body.")

@@ -635,7 +635,7 @@ struct AgentToolReplayTests {
 
     private static func nativeNames(_ frame: ComponentJSON) throws -> Set<String> {
         let items = try #require(frame["tools"]?.arrayValue)
-        #expect(frame["parallel_tool_calls"]?.boolValue == false)
+        #expect(frame["parallel_tool_calls"]?.boolValue == !items.isEmpty)
         var names = Set<String>()
         for item in items {
             let name = try #require(item["name"]?.stringValue)
@@ -690,14 +690,11 @@ struct AgentToolReplayTests {
         let invalid = [
             "[\(text),\(call)]",
             "[\(call),\(text)]",
-            "[\(call),\(call.replacing("one", with: "two"))]",
+            "[\(call),\(call)]",
             "[\(call),\(refusal)]",
             "[\(call.replacing("completed", with: "incomplete"))]",
             #"{"status":"incomplete","output":[\#(call)]}"#,
-            "[\(call.replacing("query", with: "term"))]",
             "[\(call.replacing("search_web", with: "terminal_start").replacing("query", with: "command"))]",
-            #"[{"type":"function_call","id":"fc_a","call_id":"call_a","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\"}"}]"#,
-            #"[{"type":"function_call","id":"fc_b","call_id":"call_b","status":"completed","name":"search_web","arguments":"{\"query\":\"a\",\"query\":\"b\"}"}]"#
         ]
         for (index, raw) in invalid.enumerated() {
             let story = Story(route: .api, ask: "Find the sample.", web: true, terminal: false,
@@ -710,6 +707,72 @@ struct AgentToolReplayTests {
                 #expect(result.actions.isEmpty && result.reviews.isEmpty, "case \(index)")
                 #expect(result.answer == nil && result.peerAnswer == nil, "case \(index)")
             }
+        }
+    }
+
+    @Test(arguments: [Event.approve, .deny])
+    func nativeBatchGivesEachActionItsOwnDecisionAndReceipt(_ decision: Event) async throws {
+        let first = #"{"type":"function_call","call_id":"search_a","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}"#
+        let second = #"{"type":"function_call","call_id":"open_b","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\",\"offset\":0}"}"#
+        let answer = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}]"#
+        let story = Story(route: .api, ask: "Find the sample and inspect the example page.",
+            web: false, terminal: false, scripts: ["[\(first),\(second)]", answer],
+            event: decision, responseScripts: true, requester: .peer)
+        try await check(story) { report, bodies in
+            try #require(report.stage == "complete" && bodies.count == 2)
+            #expect(report.received == 2 && report.calls == ["reply", "reply"])
+            let frame = try Self.wire(bodies[1])
+            if decision == .approve {
+                #expect(report.actions == ["search_web", "open_url"])
+                #expect(report.reviews.map(\.action) == report.actions && report.reviews.allSatisfy(\.allow))
+                try Self.verifyPair(frame, id: "search_a", name: "search_web",
+                    arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
+                try Self.verifyPair(frame, id: "open_b", name: "open_url",
+                    arguments: .object(["url": .string(Tools.url), "offset": .number(0)]), marker: "PAGE-A")
+            } else {
+                #expect(report.actions.isEmpty && report.reviews.map(\.action) == ["search_web"])
+                #expect(frame["tools"] == .array([]))
+                #expect(bodies[1].contains("not run") && !bodies[1].contains("open_b"))
+            }
+        }
+    }
+
+    @Test func malformedBatchOrDuplicateEffectDoesNotRunAPrefix() async throws {
+        let search = #"{"type":"function_call","call_id":"search_a","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}"#
+        let bad = search.replacing("search_a", with: "search_b").replacing("query", with: "term")
+        let start = #"{"type":"function_call","call_id":"launch_a","status":"completed","name":"terminal_start","arguments":"{\"command\":\"fixture\"}"}"#
+        let answer = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done."}]}]"#
+        for batch in ["[\(search),\(bad)]", "[\(start),\(start.replacing("launch_a", with: "launch_b"))]"] {
+            let story = Story(route: .api, ask: "Inspect the sample.", web: false, terminal: false,
+                scripts: [batch, answer], event: .approve, responseScripts: true, requester: .peer)
+            try await check(story) { report, bodies in
+                try #require(report.stage == "complete" && bodies.count == 2)
+                #expect(report.actions.isEmpty && report.reviews.isEmpty)
+                #expect(bodies[1].contains("Invalid batch") && !bodies[1].contains("search_a"))
+            }
+        }
+    }
+
+    @Test func consecutiveArgumentErrorsCanBeCorrectedWithoutDispatchOrReplay() async throws {
+        let call = #"{"type":"function_call","id":"fc_one","call_id":"call_one","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}"#
+        let bad = [
+            "[\(call.replacing("query", with: "term"))]",
+            #"[{"type":"function_call","id":"fc_a","call_id":"call_a","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\"}"}]"#,
+            #"[{"type":"function_call","id":"fc_b","call_id":"call_b","status":"completed","name":"search_web","arguments":"{\"query\":\"a\",\"query\":\"b\"}"}]"#
+        ]
+        let fixed = "[\(call.replacing("one", with: "corrected"))]"
+        let answer = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Found."}]}]"#
+        let story = Story(route: .api, ask: "Find the sample.", web: true, terminal: false,
+                          scripts: bad + [fixed, answer], responseScripts: true)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 5)
+            #expect(result.actions == ["search_web"] && result.reviews.isEmpty)
+            for body in bodies.dropFirst() {
+                #expect(body.contains("No operation performed."))
+                #expect(!body.contains("call_one") && !body.contains("call_a") && !body.contains("call_b"))
+            }
+            try Self.verifyPair(Self.wire(bodies[4]), id: "call_corrected", name: "search_web",
+                                arguments: .object(["query": .string("palette")]), marker: "SNIPPET-A")
         }
     }
 
@@ -730,7 +793,7 @@ struct AgentToolReplayTests {
                 let open = try #require(offered)
                 let offsets = open["parameters"]?["properties"]?["offset"]?["enum"]?.arrayValue
                 let allowed = offsets?.compactMap(\.intValue)
-                let expected = i == 1 ? [0, 15] : [0]
+                let expected = i > 0 ? [0, 15] : [0]
                 #expect(allowed == expected)
                 guard i > 0 else { continue }
                 let last = try #require(frame["input"]?.arrayValue?.last)
@@ -761,13 +824,19 @@ struct AgentToolReplayTests {
     @Test func nativeReplayCannotReuseCallOrChooseAnUnissuedCursor() async throws {
         let search = #"[{"type":"function_call","call_id":"call_first","status":"completed","name":"search_web","arguments":"{\"query\":\"palette\"}"}]"#
         let wrong = #"[{"type":"function_call","call_id":"call_next","status":"completed","name":"open_url","arguments":"{\"url\":\"https://example.org/synthetic\",\"offset\":15}"}]"#
-        for next in [search, wrong] {
-            let story = Story(route: .api, ask: "Find the palette.", web: true, terminal: false,
-                              scripts: [search, next], responseScripts: true)
-            try await check(story) { result, bodies in
-                #expect(bodies.count == 2 && result.committedStatus == "failed")
-                #expect(result.actions == ["search_web"])
-            }
+        let answer = #"[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Not verified."}]}]"#
+        let repeatID = Story(route: .api, ask: "Find the palette.", web: true, terminal: false,
+                             scripts: [search, search], responseScripts: true)
+        try await check(repeatID) { result, bodies in
+            #expect(bodies.count == 2 && result.committedStatus == "failed")
+            #expect(result.actions == ["search_web"])
+        }
+        let wrongOffset = Story(route: .api, ask: "Find the palette.", web: true, terminal: false,
+                                scripts: [search, wrong, answer], responseScripts: true)
+        try await check(wrongOffset) { result, bodies in
+            try #require(bodies.count == 3 && result.stage == "complete")
+            #expect(result.actions == ["search_web"] && result.reviews.isEmpty)
+            #expect(bodies[2].contains("Unissued page offset") && !bodies[2].contains("call_next"))
         }
     }
 
@@ -828,7 +897,8 @@ struct AgentToolReplayTests {
         }
     }
 
-    // The question can change only the user content of the first frame.
+    // Apart from the measured size and time, the question can change only
+    // the user content of the first frame.
     // None of these receivers sends network requests or starts a process.
     @Test(arguments: [Route.api, .subscription, .local])
     func grantDeterminesTheMenuAndTheModelCanAnswerDirectly(_ route: Route) async throws {
@@ -866,6 +936,22 @@ struct AgentToolReplayTests {
                     #expect(instructions.contains("search_web") && instructions.contains("open_url"))
                     #expect(instructions.contains("terminal_start") && instructions.contains("terminal_start_in"))
                 }
+                let instructions = try #require(metadata["instructions"]?.stringValue)
+                let last = try #require(instructions.split(separator: "\n").last)
+                let meter = try #require(last.wholeMatch(of:
+                    #/Task: 0 prior calls\. Pre-review snapshot\. Elapsed ([0-9]+\.[0-9])s\. (API|subscription|local inference) cost unknown, cache unknown\. Frame input ~([0-9]+)/([0-9]+) +tokens\./#))
+                let occupied = try #require(Int(meter.3))
+                let capacity = try #require(Int(meter.4))
+                #expect(occupied > 0 && occupied < capacity)
+                #expect(meter.2 == (route == .api ? "API" : route == .local ? "local inference" : "subscription"))
+                let padding = String(repeating: " ", count: max(0, meter.4.count - meter.3.count))
+                let occupiedText = "Frame input ~\(meter.3)/\(meter.4)\(padding) tokens."
+                try #require(last.hasSuffix(occupiedText))
+                // Strip only the validated elapsed time and occupied amount
+                // with its fixed-width padding. Compare everything else.
+                let fixed = last.replacingOccurrences(of: "Elapsed \(meter.1)s", with: "Elapsed")
+                    .replacingOccurrences(of: occupiedText, with: "Frame input /\(meter.4) tokens.")
+                metadata["instructions"] = .string(String(instructions.dropLast(last.count)) + fixed)
                 let directory = ComponentJSON.object(metadata)
                 if let baseline { #expect(directory == baseline) }
                 else { baseline = directory }
@@ -1034,6 +1120,22 @@ struct AgentToolReplayTests {
             } else {
                 #expect(bodies[expected.count].contains("terminal_stop"))
             }
+        }
+    }
+
+    @Test(arguments: [Route.api, .subscription, .local])
+    func eachIdenticalNetworkActionStillRequiresANewReview(_ route: Route) async throws {
+        let query = #"{"action":"search_web","query":"palette"}"#
+        let page = #"{"action":"open_url","url":"https://example.org/synthetic","offset":0}"#
+        let story = Story(route: route, ask: "Recheck the fixture and inspect the original.",
+            web: false, terminal: false, scripts: [query, query, query, page, "Done."],
+            event: .approve, requester: .peer)
+        try await check(story) { result, bodies in
+            try #require(result.stage == "complete" && bodies.count == 5)
+            #expect(result.actions == ["search_web", "search_web", "search_web", "open_url"])
+            #expect(result.reviews.map(\.action) == result.actions && result.reviews.allSatisfy(\.allow))
+            #expect(!bodies[1].contains("unchangedSinceStep") && bodies[2].contains("unchangedSinceStep"))
+            #expect(bodies[4].contains("PAGE-A: indigo."))
         }
     }
 

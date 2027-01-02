@@ -1,4 +1,5 @@
 import AidesCore
+import AidesExecution
 import CryptoKit
 import Foundation
 import Testing
@@ -71,6 +72,15 @@ struct LocalModelLibraryTests {
         #expect(profile.canRun)
         #expect(profile.contextLength == nil)
         #expect(await library.variant(for: fixture.variant)?.defaultContextLength == 8_192)
+        // A stale explicit setting must not bypass the live artifact's limit.
+        // Only inspect the synthetic location, without loading or running it.
+        for (selection, expected) in [(nil as Int?, 8_192), (4_096, 4_096), (32_768, 8_192)] {
+            var saved = profile
+            saved.contextLength = selection
+            let actual = try await library.withModel(saved) { location in location.contextLength }
+            #expect(actual == expected)
+            #expect(saved.contextLength == selection)
+        }
         try await fixture.store.update { state in
             state.app.settings.defaultModelID = profile.id
             var chat = Chat(title: "Finished with the fixture", role: .task)

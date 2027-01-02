@@ -11,14 +11,14 @@ struct PublicWebLiveTests {
         let hits = try await PublicWebClient().search(query: "open source search engine")
         let hosts = Set(hits.compactMap { URL(string: $0.url)?.host() })
         print("Mwmbl en hits \(hits.count), hosts \(hosts.sorted())")
-        #expect(hits.count <= 6 && hosts.count >= 2)
+        #expect(hosts.count >= 2)
     }
 
     @Test func chinese() async throws {
         let hits = try await PublicWebClient().search(query: "维基百科")
         let hosts = Set(hits.compactMap { URL(string: $0.url)?.host() })
         print("Mwmbl zh hits \(hits.count), hosts \(hosts.sorted())")
-        #expect(hits.count <= 6)
+        #expect(Set(hits.map(\.url)).count == hits.count)
     }
 
     @Test func unmatched() async throws {

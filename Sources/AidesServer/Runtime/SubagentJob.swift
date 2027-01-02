@@ -23,9 +23,11 @@ struct SubagentJob: Codable, Sendable {
     // source. The call and its literal evidence must survive independent checks.
     var resultCall: UUID?
     var previousCall: UUID?
+    // Decode older checkpoints without granting a previously reassigned
+    // worker a fixed instruction. New follow-ups clear fixedGoal directly.
     var priorChecks = Set<String>()
-    // Only the settled call identity survives a rejected worker report.
-    // Neither its text nor new instructions enter a correction.
+    // Only the latest settled rejection needs to be in the private inbox.
+    // Older calls remain in the usage ledger. Never retain rejected text.
     var invalidReportCall: UUID?
     var correctionRound: Int?
 
@@ -36,14 +38,6 @@ struct SubagentJob: Codable, Sendable {
     }
 
     var correctingReport: Bool { correctionRound == progress.round }
-
-    /// Ignore harmless formatting changes when detecting repeats. Reading a
-    /// new page changes the assignment and can justify the same question.
-    func checkKey(_ proposed: String) throws -> String {
-        let task = proposed.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-        return try TaskBasis.fingerprint([task] + locations.map { try TaskBasis.fingerprint($0) }.sorted())
-    }
 
     /// Project only blocks the final recipient can actually see. For instance,
     /// a titles-only answer must never delegate a full private row.
@@ -75,7 +69,7 @@ struct SubagentJob: Codable, Sendable {
         guard progress.local == (fixedGoal == .checkDocument), progress.continuing, case .document = material,
               progress.source == .document, progress.sourceOrdinal != nil,
               messageSource == nil, locations.isEmpty, priorChecks.isEmpty,
-              progress.round == 1 || (progress.round == 2 && correctingReport),
+              progress.round == 1 || correctingReport || canCorrect,
               goal.utf8.elementsEqual(fixedGoal.rawValue.utf8),
               SubagentMessage(parent.input.currentMessage.text).allows(goal: goal, source: nil),
               let assigned = try? references(in: parent) else { return false }
@@ -134,21 +128,15 @@ struct SubagentSession: Sendable {
     let runtime: TurnPreparation
     let model: ModelProfile
     let parent: ContextPlan
-    // Bounded legacy comparisons keep their original deadline. A continuing
-    // team has no elapsed-time budget across workers, follow-ups or recovery.
-    let legacyDeadline: ContinuousClock.Instant?
-    var continuing: Bool { legacyDeadline == nil }
-    var deadline: ContinuousClock.Instant {
-        // Only the individual provider handoff has a watchdog in v2.
-        legacyDeadline ?? runtime.clock.now() + .seconds(35)
-    }
+    // Continuing authority comes from the reviewed input, never a timer.
+    let continuing: Bool
     var comparison: HomeComparison?
 
-    init(runtime: TurnPreparation, model: ModelProfile, parent: ContextPlan, deadline: ContinuousClock.Instant?) {
+    init(runtime: TurnPreparation, model: ModelProfile, parent: ContextPlan, continuing: Bool = false) {
         self.runtime = runtime
         self.model = model
         self.parent = parent
-        legacyDeadline = deadline
+        self.continuing = continuing && !runtime.claim.isHomeResearch && parent.inlineComparison == nil
     }
 
     var claim: ClaimedReply { runtime.claim }
@@ -194,8 +182,7 @@ struct SubagentSession: Sendable {
                                                LocalImport.digest(Data(try policy.plan.input.reviewableText().utf8))])
         policy.subagent = .init(id: job?.progress.id, round: round, digest: digest)
         policy.subagentSource = job?.messageSource
-        let until = continuing ? deadline : min(deadline, runtime.clock.now() + .seconds(35))
-        policy.timeLookup(until: until, clock: runtime.clock, continuing: continuing)
+        policy.timeLookup(until: runtime.clock.now() + .seconds(35), clock: runtime.clock, continuing: continuing)
         return policy
     }
 }

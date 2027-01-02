@@ -35,9 +35,10 @@ enum SubagentAPI {
         guard request.httpMethod == "POST", request.url?.absoluteString == "https://api.openai.com/v1/responses",
               let bytes = request.httpBody, bytes.range(of: Data(synthetic.utf8)) == nil,
               let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(fields.keys) == ["model", "instructions", "input", "max_output_tokens", "store"],
+              Set(fields.keys).subtracting(["max_output_tokens"]) == ["model", "instructions", "input", "store"],
               fields["model"] as? String == model, fields["store"] as? Bool == false,
-              let limit = fields["max_output_tokens"] as? Int, (1...131_072).contains(limit),
+              fields["max_output_tokens"] == nil ||
+                  (16...131_072).contains(fields["max_output_tokens"] as? Int ?? 0),
               let rules = fields["instructions"] as? String, !rules.isEmpty,
               let inputs = fields["input"] as? [[String: Any]], inputs.count == 1, let input = inputs.first,
               Set(input.keys) == ["role", "content"], input["role"] as? String == "user" else {

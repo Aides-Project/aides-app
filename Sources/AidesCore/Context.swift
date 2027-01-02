@@ -7,6 +7,8 @@ public enum ContextKind: String, Codable, CaseIterable, Sendable {
 public enum ContextPurpose: String, Codable, Sendable {
     case reply, lookup, title, summary, extraction, review
 
+    // Reserve room while fitting input. For legacy or fixed-size requests
+    // this also remains the generation limit agreed at admission.
     package var outputLimit: Int {
         switch self {
         case .reply: 2048
@@ -21,6 +23,13 @@ public enum ContextPurpose: String, Codable, Sendable {
         let cap = local ? 65536 : 32768
         let window = max(512, min(contextLength ?? cap, local ? 262144 : cap))
         return window - min(window / 4, outputLimit) - min(512, window / 16)
+    }
+
+    /// Only for a confirmed usable subscription window, after account and
+    /// recipient checks. Do not infer an API key's window from a model name.
+    package func subscriptionInputLimit(confirmedWindow: Int) -> Int {
+        let window = min(131_072, max(0, confirmedWindow))
+        return max(0, window - outputLimit - 512)
     }
 
     package static func estimatedCost(_ text: String) -> Int {

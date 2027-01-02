@@ -20,8 +20,24 @@ struct ChatReadFrame: Sendable {
     private let prior: [ChatReadReceipt]
     private let digest: String
 
-    init(_ purpose: ContextPurpose, window: ChatReadAccess.Window, reading: ChatReading) throws {
-        let plan = try reading.plan(purpose, window: window)
+    /// The account binds the exact issued frame. Revalidation must reuse
+    /// these scalars, even after time passes and this call settles.
+    static func meter(_ purpose: ContextPurpose, window: ChatReadAccess.Window,
+                      state: ServerState) throws -> ContextPlan.Meter? {
+        let pin = window.request
+        guard pin.basisVersion == 13, pin.selection?.permitsChatBrowse == true,
+              pin.permitsContinuedPlanning else { return nil }
+        guard let run = state.runs.first(where: { $0.id == pin.taskID }) else { throw Failure.changed }
+        let usage = try state.executionTokenUsage(for: pin.taskID, modelID: window.model.id, purpose: purpose)
+        return ContextPlan.Meter(usage, model: window.model, purpose: purpose, previous: nil,
+            elapsed: Date.now.timeIntervalSince(run.createdAt), cost: .init(in: state, for: pin.taskID),
+            method: pin.basis?.method)
+    }
+
+    init(_ purpose: ContextPurpose, window: ChatReadAccess.Window, reading: ChatReading,
+         meter: ContextPlan.Meter? = nil) throws {
+        var plan = try reading.plan(purpose, window: window)
+        if let meter { plan = try plan.metered(meter) }
         self.plan = plan
         self.window = window
         self.prior = reading.receipts

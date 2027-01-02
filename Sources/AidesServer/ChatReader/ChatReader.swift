@@ -17,6 +17,7 @@ actor ChatReader {
     @TaskLocal static var beforeReadingSide: (@Sendable (UUID) async throws -> Void)?
     #endif
     private var reading = ChatReading()
+    private var meters: [ContextPurpose: ContextPlan.Meter] = [:]
     private var busy = false
 
     static func bind(gateway: OperationGateway, store: StateStore<ServerState>? = nil,
@@ -61,14 +62,17 @@ actor ChatReader {
         let snapshot = try await current()
         try checked(snapshot)
         if purpose == .lookup && !available() { throw Failure.exhausted }
-        let frame = try ChatReadFrame(purpose, window: window, reading: reading)
+        if meters[purpose] == nil {
+            meters[purpose] = try ChatReadFrame.meter(purpose, window: window, state: snapshot.state)
+        }
+        let frame = try ChatReadFrame(purpose, window: window, reading: reading, meter: meters[purpose])
         try frame.plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
         return frame
     }
 
     func validate(_ plan: ContextPlan, in snapshot: Snapshot) throws {
         guard !busy else { throw Failure.changed }
-        let frame = try ChatReadFrame(plan.purpose, window: window, reading: reading)
+        let frame = try ChatReadFrame(plan.purpose, window: window, reading: reading, meter: meters[plan.purpose])
         try frame.validate(plan, in: snapshot)
         try plan.dependencies.validate(window.request, state: snapshot.state, registry: gateway.registry)
     }
@@ -81,7 +85,7 @@ actor ChatReader {
         busy = true
         defer { busy = false }
         let snapshot = try await current()
-        let stamp = try ChatReadFrame(.lookup, window: window, reading: reading).account(call)
+        let stamp = try ChatReadFrame(.lookup, window: window, reading: reading, meter: meters[.lookup]).account(call)
         try checked(snapshot, adding: stamp)
         guard let issued = snapshot.state.context.calls[call.id], let start = issued.dispatchedAt,
               let end = issued.receivedAt, end >= start,
@@ -92,6 +96,7 @@ actor ChatReader {
         guard let receipt = updated.receipts.last else { throw Failure.exhausted }
         try Task.checkCancellation()
         reading = updated
+        meters.removeAll()
         return receipt
     }
 
@@ -128,7 +133,9 @@ actor ChatReader {
         let search: Bool
         if case .search = action { search = true } else { search = false }
         let gaps = Set(window.pairs.indices.filter { window.pairs[$0].gapBefore }.map { $0 + 1 })
-        var pages = reading.originals
+        // A new read of an opened pair goes through the gateway again.
+        // Answer selection may retain already validated, visible originals.
+        var pages = selecting ? reading.originals : [:]
         func fetch(_ n: Int) async throws -> ChatReading.Text {
             try Task.checkCancellation()
             let pair = window.pairs[n-1]

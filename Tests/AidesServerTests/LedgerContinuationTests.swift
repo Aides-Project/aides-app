@@ -45,10 +45,10 @@ struct LedgerContinuationTests {
         return (service, claim, model)
     }
 
-    private func cloudFixture(_ root: URL, limit: Int? = nil) async throws
+    func cloudFixture(_ root: URL, limit: Int? = nil, modelName: String = "gpt-test") async throws
         -> (AidesService, ClaimedReply, ModelProfile, ComponentRegistry, NewMessage) {
         let host = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.path])
-        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: "gpt-test", name: "Fixture")] })
+        let service = try await AidesService(host: host, cloudCatalog: { _, _ in [.init(id: modelName, name: "Fixture")] })
         let sender = try await service.pair(code: host.createInvite(), name: "Peer").deviceID
         let key = try await service.saveCloudKey(.init(apiKey: "fixture-key", replace: false),
                                                  method: .openAIKey, deviceID: sender)
@@ -88,6 +88,23 @@ struct LedgerContinuationTests {
         return (service, first, model, registry, input)
     }
 
+    @Test func restoredLegacyPinsNeverAcquireProviderDefaults() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (service, claim, model, registry, _) = try await cloudFixture(root)
+        let state = await service.store.snapshot()
+        let input = ModelContext(applicationInstructions: "Synthetic.", currentMessage: .init(role: .user, text: "Hi."))
+        for purpose in [ContextPurpose.lookup, .reply] {
+            let plan = ContextPlan(purpose: purpose, input: input, trace: .init())
+            let policy = DispatchPolicy(claim: claim, model: model, plan: plan, registry: registry)
+            #expect(try policy.generationBudget(for: purpose, in: state) == .providerDefault)
+            #expect(try policy.generationBudget(for: .review, in: state) == .fixed)
+            var legacy = state
+            legacy.context.requests[claim.run.id]?.documentSequence = nil
+            #expect(try policy.generationBudget(for: purpose, in: legacy) == .fixed)
+        }
+    }
+
     @Test func providerLimitStopsAtHandoffAndRetryKeepsUnknownUsage() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -98,7 +115,9 @@ struct LedgerContinuationTests {
             let frame = requests.withLock { $0 += 1; return $0 }
             let bytes = try #require(request.httpBody)
             let json = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-            let lookup = json["max_output_tokens"] as? Int == ContextPurpose.lookup.outputLimit
+            let rules = try #require(json["instructions"] as? String)
+            let lookup = rules.contains(#"{"action":"answer"}"#)
+            #expect(json["max_output_tokens"] == nil)
             #expect(lookup == (frame <= 2))
             #expect(!String(decoding: bytes, as: UTF8.self).contains("Unrequested original"))
             if frame == 1 { return HTTPPayload(statusCode: 429, body: Data()) }
@@ -195,8 +214,10 @@ struct LedgerContinuationTests {
         let client = ModelClient(exchange: { request in
             let bytes = try #require(request.httpBody)
             let json = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-            let lookup = json["max_output_tokens"] as? Int == ContextPurpose.lookup.outputLimit
+            let rules = try #require(json["instructions"] as? String)
+            let lookup = rules.contains(#"{"action":"answer"}"#)
             let purpose: ContextPurpose = lookup ? .lookup : .reply
+            #expect(json["max_output_tokens"] as? Int == purpose.outputLimit)
             let count = frames.withLock { $0.append(purpose); return $0.count }
             try #require(count <= 2)
             let snapshot = await service.store.snapshot()

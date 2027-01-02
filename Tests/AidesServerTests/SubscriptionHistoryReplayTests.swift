@@ -421,7 +421,8 @@ struct SubscriptionHistoryReplayTests {
             let base = try ChatContextPreparation.prepare(work: claim.run, model: model, snapshot: state)
             result["recallStatus"] = pin.basis?.recall?.excludesHistory == true ? "excludedHistory" : "recent"
             var session = try await TurnSession(pin, latest: fixedState(state), work: claim.run,
-                                                model: model, registry: registry, base: base)
+                                                model: model, registry: registry, base: base,
+                                                componentStore: service.store, componentHost: host)
             #if DEBUG
             if rangeTrial != nil {
                 result["frozen"] = ScopeComparison.scopeFacts(pin,question:row.ask)
@@ -606,7 +607,9 @@ struct SubscriptionHistoryReplayTests {
             var gateway = ModelGateway(host: host, store: service.store, chatGPT: service.chatGPT,
                                        localModels: service.localModels, client: client)
             let dispatched = Mutex<[(ModelContext, String?)]>([])
+            let issuedLookup = Mutex<[(UUID, String?)]>([])
             #if DEBUG
+            gateway.inspectSubscriptionLookup = { id, nonce in issuedLookup.withLock { $0.append((id, nonce)) } }
             gateway.inspectSubscriptionReply = { input, header in
                 dispatched.withLock { $0.append((input, header)) }
             }
@@ -627,13 +630,24 @@ struct SubscriptionHistoryReplayTests {
                   attempts.count == purposes.count, attempts.filter({ $0.purpose == .reply }).count == 1,
                   attempts.allSatisfy({ $0.receivedAt != nil && $0.attemptID == claim.owner.attemptID && $0.modelID == model.id })
             else { throw Invalid.payload }
+            let lookupRow = end.context.calls.first {
+                $0.value.taskID == claim.run.id && $0.value.purpose == .lookup && $0.value.dispatchedAt != nil
+            }
             if beforeLookup.needsLookup {
                 stage = "planningWire"
-                guard let call = attempts.first(where: { $0.purpose == .lookup }),
-                      call.inputTokens == 41, call.outputTokens == 12, let first = bodies.first else { throw Invalid.payload }
-                try SubscriptionBudgetTests.checkLookup(first.data, session: beforeLookup, model: model)
+                guard let lookupRow, lookupRow.value.inputTokens == 41, lookupRow.value.outputTokens == 12,
+                      let first = bodies.first else { throw Invalid.payload }
+                try SubscriptionBudgetTests.checkLookup(first.data, session: beforeLookup, model: model, in: state,
+                                                        lookup: lookupRow, issued: issuedLookup.withLock { $0 })
                 result["planningWireMatches"] = true
             }
+            // Include the verified dispatch meter in the independent price
+            // and header comparisons. No wire text supplies the estimate.
+            let answerRow = try #require(attempts.first { $0.purpose == .reply })
+            let fittedInput = try SubscriptionBudgetTests.fitted(plan, model: model, in: state, call: answerRow, after: lookupRow)
+            result["fittedCost"] = try ContextBudget.estimatedInput(fittedInput)
+            result["fittedBytes"] = try fittedInput.inputBytes()
+            result["withinBudget"] = reply.accommodates(fittedInput)
             guard let saved = end.context.traces[claim.run.id],
                   saved.omissions.filter({ $0 == PlanDependencies.olderChatNotice }).count ==
                       (plan.dependencies.decisionGroup.isEmpty ? 0 : 1) else { throw Invalid.route }
@@ -692,9 +706,9 @@ struct SubscriptionHistoryReplayTests {
                 $0.utf8.elementsEqual($1.utf8)
             }
             let currentMatches = blocks.last?.utf8.elementsEqual(question.utf8) == true
-            let guidance = instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8)
+            let guidance = instructions.utf8.elementsEqual(fittedInput.applicationInstructions.utf8)
             let executionGuidance = instructions.utf8.elementsEqual(execution.applicationInstructions.utf8)
-            let left = HeaderCheck(plan.input.applicationInstructions, issued: plan.presentationOffer?.header)
+            let left = HeaderCheck(fittedInput.applicationInstructions, issued: plan.presentationOffer?.header)
             let right = HeaderCheck(execution.applicationInstructions, issued: issued)
             let maskedMatch = left.sameApartFromIssuedHeader(right)
             let noncesDiffer = left.nonce != nil && right.nonce != nil && left.nonce != right.nonce
@@ -718,8 +732,8 @@ struct SubscriptionHistoryReplayTests {
             result["referenceCount"] = blocks.count - 1
             result["referencesMatch"] = references
             result["instructionMatches"] = guidance
-            result["instructionDeltaBytes"] = instructions.utf8.count - plan.input.applicationInstructions.utf8.count
-            result["instructionAppended"] = !guidance && instructions.hasPrefix(plan.input.applicationInstructions + "\n")
+            result["instructionDeltaBytes"] = instructions.utf8.count - fittedInput.applicationInstructions.utf8.count
+            result["instructionAppended"] = !guidance && instructions.hasPrefix(fittedInput.applicationInstructions + "\n")
             result["historyMatches"] = roles && words
             result["rolesMatch"] = roles
             result["textMatches"] = words
@@ -759,11 +773,12 @@ struct SubscriptionHistoryReplayTests {
             if text {
                 // Preserve length but do not persist nonce values in the optional report.
                 result["instructions"] = right.masked ?? instructions
+                if let line = answerRow.documentFrame?.meter { result["hostMeter"] = line }
                 result["input"] = items
             }
             let samePrice = (result["fittedCost"] as? Int) == sentCost
             result["priceMatches"] = samePrice
-            guard intact, samePrice, reply.accommodates(plan.input) else { throw Invalid.payload }
+            guard intact, samePrice, reply.accommodates(fittedInput) else { throw Invalid.payload }
             result["ok"] = true
         } catch is CancellationError { throw CancellationError() }
         catch ModelExecutionError.inputLimit { result["errorStage"] = stage
@@ -831,7 +846,14 @@ struct SubscriptionHistoryReplayTests {
                 try #require(result["ok"] as? Bool == true, "stage \(String(describing: result["errorStage"]))")
                 #expect(result["executionWireMatches"] as? Bool == true)
                 let header = try #require(result["instructions"] as? String)
-                if let reference { #expect(reference == header) } else { reference = header }
+                // Questions can differ in size and timing, not instruction
+                // scope. Strip exactly the independently verified host line.
+                let meter = result["hostMeter"] as? String
+                try #require((meter != nil) == (mode == 0))
+                let suffix = meter.map { "\n" + $0 } ?? ""
+                try #require(suffix.isEmpty || header.hasSuffix(suffix))
+                let rules = String(header.dropLast(suffix.count))
+                if let reference { #expect(reference == rules) } else { reference = rules }
                 #expect(result["sent"] as? [Int] == (mode == 0 ? Array(6..<18) : []))
                 if mode == 1 {
                     #expect(result["selectedReferenceOrder"] as? [Int] == Array(4..<10))

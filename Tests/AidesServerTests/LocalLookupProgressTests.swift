@@ -41,11 +41,13 @@ struct LocalLookupProgressTests {
         #expect(idle.deadline == initial)
     }
 
-    @Test func installedCeilingOnlyNarrowsTheMatchingUnconfiguredModel() {
+    @Test func installedCeilingOnlyNarrowsTheMatchingModel() {
         let local = ModelProfile(name: "Small", kind: .mlx, endpoint: "", model: "synthetic")
         let other = ModelProfile(name: "Other", kind: .mlx, endpoint: "", model: "synthetic")
         var explicit = local
         explicit.contextLength = 8_192
+        var larger = local
+        larger.contextLength = 98_304
         func size(_ profile: ModelProfile) -> Int { ContextBudget(model: profile, purpose: .lookup).limit }
         let initial = size(local)
         let narrowed = ContextPurpose.lookup.inputLimit(contextLength: 16_384, local: true)
@@ -53,6 +55,14 @@ struct LocalLookupProgressTests {
             #expect(size(local) == narrowed && narrowed < initial)
             #expect(size(other) == initial)
             #expect(size(explicit) < narrowed)
+            #expect(size(larger) == narrowed)
+        }
+        ContextBudget.$localCeiling.withValue(.init(id: local.id, variant: local.model, window: 131_072)) {
+            #expect(size(local) == initial)
+            #expect(size(larger) == ContextPurpose.lookup.inputLimit(contextLength: 98_304, local: true))
+        }
+        ContextBudget.$localCeiling.withValue(.init(id: local.id, variant: "different", window: 16_384)) {
+            #expect(size(larger) == ContextPurpose.lookup.inputLimit(contextLength: 98_304, local: true))
         }
         #expect(size(local) == initial && local.contextLength == nil)
     }

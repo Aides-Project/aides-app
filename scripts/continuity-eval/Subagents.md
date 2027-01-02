@@ -145,7 +145,7 @@ python3 -B "$F" run --api --bundle "$B" --sha256 "$H" --show-bodies --team --sha
   --grants both --question 'List the titles in Tasks and Notes. For each list use pages of two. Which titles are in both lists, and which are unique to each?'
 ~~~
 
-`--api` 调用生产的 `generateOpenAI` 编码流程，在 HTTP 发送前截取 `POST /v1/responses` 的请求正文。每个 `STEP/request.json` 原样保留 `model=gpt-6.3-astra`、`store=false`、`input`、`instructions` 和本次请求的 `max_output_tokens`。脚本不补推理级别或改写角色，不把订阅请求改造成 API 请求。原始字节以文件为准，`BODY` 的前缀和行尾换行属于终端显示。
+`--api` 调用生产的 `generateOpenAI` 编码流程，在 HTTP 发送前截取 `POST /v1/responses` 的请求正文。每个 `STEP/request.json` 原样保留 `model=gpt-6.3-astra`、`store=false`、`input`、`instructions` 和可选的 `max_output_tokens`。新普通聊天和持续分工未指定执行预算时，由服务商决定输出上限，脚本不补写数值。脚本不补推理级别或改写角色，不把订阅请求改造成 API 请求。原始字节以文件为准，`BODY` 的前缀和行尾换行属于终端显示。
 
 API 帧可按下节使用普通文本，也可将完整的 Responses JSON 正文从标准输入交回。每个帧仅择一种。原始回填限 2 MiB，与生产响应上限相同。不要附带 HTTP 头、SSE、日志、外层封装或密钥。
 

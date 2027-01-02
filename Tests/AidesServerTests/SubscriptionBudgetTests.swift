@@ -217,7 +217,7 @@ struct SubscriptionBudgetTests {
         }
     }
 
-    @Test func extraCapacityDoesNotIncreaseOptionalSelectionOrPlanning() throws {
+    @Test func confirmedWindowFitsPlanningAndReadReceiptsWithoutExtraDiscovery() throws {
         var plan = ModelProfile(name: "Shared model", kind: .chatGPT, endpoint: ChatGPTPlan.resource,
             model: "gpt-example", hasCredential: true, connectionID: UUID())
         let standard = ContextBudget(model: plan, purpose: .reply)
@@ -230,8 +230,10 @@ struct SubscriptionBudgetTests {
         #expect(ContextBudget(model: plan, purpose: .reply).limit == 46592)
         plan.contextLength = 131072
         let expanded = ContextBudget(model: plan, purpose: .reply)
-        #expect(ContextBudget(model: plan, purpose: .lookup).limit == lookup.limit)
-        #expect(ContextBudget(model: plan, purpose: .reply, projectProposal: true).limit == standard.limit)
+        let planning = ContextBudget(model: plan, purpose: .lookup)
+        #expect(lookup.limit == 31_744 && planning.limit == 130_048)
+        #expect(ContextBudget(model: plan, purpose: .reply, projectProposal: true).limit == expanded.limit)
+        #expect(ContextBudget(model: plan, purpose: .lookup, projectProposal: true).limit == expanded.limit)
         let input = ModelContext(applicationInstructions: "Answer directly.", currentMessage: .init(role: .user, text: "Summarize."))
         let item = ContextBlock(.reference, citation: "R1", label: "Source", text: String(repeating: "a", count: 70000))
         for budget in [standard, expanded] {
@@ -240,8 +242,18 @@ struct SubscriptionBudgetTests {
         }
         #expect(throws: ModelExecutionError.inputLimit) { try standard.fit(input, blocks: [item], scores: [:]) }
         #expect(try expanded.fit(input, blocks: [item], scores: [:]).blocks == [item])
+        let large = try planning.fit(input, blocks: [item], scores: [:])
+        #expect(large.blocks == [item] && planning.accommodates(large) && !lookup.accommodates(large))
+        #expect(try expanded.fit(input, blocks: [item], scores: ["R1": 1], readOrder: ["R1": 1]).blocks == [item])
+        let unknown = ContextBlock(.reference, citation: "R2", label: "Unrequested", text: item.text)
+        #expect(try expanded.fit(input, blocks: [item, unknown], scores: ["R1": 1, "R2": 2],
+                                 readOrder: ["R1": 1]).blocks == [item])
         plan.hasCredential = false
         #expect(ContextBudget(model: plan, purpose: .reply).limit == standard.limit)
+        #expect(ContextBudget(model: plan, purpose: .lookup).limit == lookup.limit)
+        let unbound = ModelProfile(name: plan.name, kind: .chatGPT, endpoint: plan.endpoint, model: plan.model,
+                                   hasCredential: true, connectionID: nil, contextLength: 131_072)
+        #expect(ContextBudget(model: unbound, purpose: .lookup).limit == lookup.limit)
     }
 
     @Test(arguments: [8192, 32768, 65536, 131072])
@@ -304,24 +316,75 @@ extension SubscriptionBudgetTests {
         return try HomeResearchReceiverTests.ProviderReply.text.events(answer: #"{"action":"answer"}"#).first
     }
 
+    // Rebuild the dispatched plan from the admission snapshot and the sole
+    // possible preceding lookup. Only the clock reading comes from the host
+    // receipt. The receiver cannot supply an arbitrary instruction suffix.
+    static func fitted(_ plan: ContextPlan, model: ModelProfile, in state: ServerState,
+                       call: ModelCallRecord, after lookup: (key: UUID, value: ModelCallRecord)? = nil) throws -> ModelContext {
+        guard let pin = state.context.requests[call.taskID], pin.attemptID == call.attemptID,
+              call.purpose == plan.purpose, call.modelID == model.id else { throw ModelExecutionError.unexpectedResponse }
+        guard pin.recordsDocument else { return plan.input }
+        let frame = try #require(call.documentFrame)
+        var before = state
+        if let lookup {
+            let row = lookup.value
+            try #require(row.taskID == call.taskID && row.attemptID == call.attemptID &&
+                         row.purpose == .lookup && call.purpose == .reply && row.receivedAt != nil)
+            before.context.calls[lookup.key] = row
+        }
+        let usage = try before.executionTokenUsage(for: call.taskID, modelID: model.id, purpose: plan.purpose)
+        var elapsed: Double = 0
+        if let line = frame.meter {
+            let prefix = try #require(line.range(of: " Elapsed "))
+            elapsed = try #require(Double(line[prefix.upperBound...].prefix { $0 != "s" }))
+            try #require(elapsed.isFinite && elapsed >= 0)
+        }
+        let rebuilt = try plan.metered(usage, model: model, previous: nil, elapsed: elapsed,
+            cost: .init(in: before, for: call.taskID), method: pin.basis?.method)
+        try #require(rebuilt.publicMeter(in: rebuilt.input) == frame.meter)
+        return rebuilt.input
+    }
+
     // This is a separate input budget. Verify its entire menu, current message
     // and lack of historical roles before checking the actual reply frame.
-    static func checkLookup(_ data: Data, session: TurnSession, model: ModelProfile) throws {
+    static func checkLookup(_ data: Data, session: TurnSession, model: ModelProfile, in state: ServerState,
+                            lookup: (key: UUID, value: ModelCallRecord), issued: [(UUID, String?)]) throws {
         var copy = session
         guard case let .request(plan) = try copy.prepareLookup(model: model),
               plan.input.history.isEmpty, plan.input.blocks.allSatisfy({ $0.kind == .progress }),
-              ContextBudget(model: model, purpose: .lookup).accommodates(plan.input),
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               body["stream"] as? Bool == true, body["store"] as? Bool == false,
               body["model"] as? String == model.model, body["tools"] == nil,
               body["previous_response_id"] == nil, body["context_management"] == nil,
               body["max_output_tokens"] == nil,
               let instructions = body["instructions"] as? String,
-              instructions.utf8.elementsEqual(plan.input.applicationInstructions.utf8),
               let input = body["input"] as? [[String: Any]], input.count == 1,
               input[0]["role"] as? String == "user",
               let parts = input[0]["content"] as? [[String: String]] else { throw ModelExecutionError.unexpectedResponse }
-        let expected = try plan.input.referenceBlocks() + [plan.input.currentUserText()]
+        let fitted = try Self.fitted(plan, model: model, in: state, call: lookup.value)
+        try #require(ContextBudget(model: model, purpose: .lookup).accommodates(fitted))
+        var rules = fitted.applicationInstructions
+        var delivered: String?
+        if let nonce = plan.dependencies.document?.nonce {
+            let marker = "{\"context\":{\"version\":\""
+            let pieces = instructions.components(separatedBy: marker)
+            try #require(pieces.count == 2)
+            let value = String(pieces[1].prefix { $0 != "\"" })
+            let id = try #require(UUID(uuidString: value + "0-0000-0000-000000000000"))
+            try #require(value == String(id.uuidString.prefix(12)) && value != nonce)
+            let actions = try #require(lookup.value.documentFrame?.runtime)
+            try #require(["read", "compress", "restore"].allSatisfy(actions.contains))
+            let original = marker + nonce + "\""
+            try #require(rules.components(separatedBy: original).count == 2)
+            rules = rules.replacingOccurrences(of: original, with: marker + value + "\"")
+            delivered = value
+        }
+        #if DEBUG
+        try #require(issued.count == 1 && issued.first?.0 == lookup.key)
+        try #require(issued[0].1 == delivered)
+        #endif
+        try #require(instructions.utf8.elementsEqual(rules.utf8))
+        let expected = try fitted.referenceBlocks() + [fitted.currentUserText()]
         guard parts.count == expected.count, zip(parts, expected).allSatisfy({ part, text in
             part["type"] == "input_text" && part["text"]?.utf8.elementsEqual(text.utf8) == true
         }) else { throw ModelExecutionError.unexpectedResponse }
@@ -381,8 +444,12 @@ extension SubscriptionBudgetTests {
             try await receive(event)
             return event.count
         })
-        let gateway = ModelGateway(host:host, store:service.store, chatGPT:service.chatGPT,
+        var gateway = ModelGateway(host:host, store:service.store, chatGPT:service.chatGPT,
                                    localModels:service.localModels, client:client)
+        let issued = Mutex<[(UUID, String?)]>([])
+        #if DEBUG
+        gateway.inspectSubscriptionLookup = { id, nonce in issued.withLock { $0.append((id, nonce)) } }
+        #endif
         let registry = ComponentRegistry(workspace:host.directory)
         let budget = ContextBudget(model:plan,purpose:.reply)
         let usable = advertised == 0 ? 32768 : advertised - (advertised-32768)/10
@@ -405,25 +472,40 @@ extension SubscriptionBudgetTests {
             let pin = try #require(snapshot.context.requests[claim.run.id])
             let base = try ChatContextPreparation.prepare(work:claim.run,model:plan,snapshot:snapshot)
             var turn = try await TurnSession(pin,latest:fixedState(snapshot),work:claim.run,
-                                             model:plan,registry:registry,base:base)
+                                             model:plan,registry:registry,base:base,
+                                             componentStore:service.store,componentHost:host)
             let beforeLookup = turn
-            let expectedLookup = i == 7
+            // Large turns open the document menu as soon as a complete
+            // dialogue no longer fits. The eighth turn has older history
+            // independent of window size. Message-only grants have neither.
+            let firstOverflow = advertised <= 32_768 ? 2 : advertised == 65_536 ? 5 : 7
+            let expectedLookup = (firstOverflow...7).contains(i)
+            if i < 7 { #expect(budget.accommodates(base) == (i < firstOverflow)) }
             #expect(turn.needsLookup == expectedLookup)
             let projected = try turn.plan(.reply,model:plan)
             let previous = await receiver.seen.count
+            let previousIssues = issued.withLock { $0.count }
             let status = await AgentRuntime(claim,gateway:gateway,notifications:ReplyNotifications(),
                                             registry:registry,useLoop:true).run()
             let final = await service.store.snapshot()
             let attempts = final.context.calls.values.filter { $0.taskID == claim.run.id && $0.dispatchedAt != nil }
             let sent = await receiver.seen.dropFirst(previous)
+            let issuedHere = issued.withLock { Array($0.dropFirst(previousIssues)) }
+            #if DEBUG
+            #expect(issuedHere.count == (expectedLookup ? 1 : 0))
+            #endif
             try #require(sent.count == (expectedLookup ? 2 : 1) && attempts.count == sent.count)
             let last = try #require(sent.last)
             try #require(last.lookup == nil)
             let call = try #require(attempts.first { $0.purpose == .reply })
             if expectedLookup {
                 let body = try #require(sent.first?.lookup)
-                try Self.checkLookup(body, session: beforeLookup, model: plan)
-                let lookup = try #require(attempts.first { $0.purpose == .lookup })
+                let entry = try #require(final.context.calls.first {
+                    $0.value.taskID == claim.run.id && $0.value.purpose == .lookup && $0.value.dispatchedAt != nil
+                })
+                try Self.checkLookup(body, session: beforeLookup, model: plan, in: snapshot,
+                                     lookup: entry, issued: issuedHere)
+                let lookup = entry.value
                 #expect(lookup.receivedAt != nil && lookup.inputTokens == 41 && lookup.outputTokens == 12)
                 #expect(lookup.attemptID == claim.owner.attemptID && lookup.modelID == plan.id)
             }
@@ -446,6 +528,7 @@ extension SubscriptionBudgetTests {
             }
             if i == 9 {
                 #expect(status == .failed)
+                #expect(call.receivedAt != nil && call.inputTokens == 117 && call.outputTokens == 31)
             } else {
                 #expect(status == .completed)
                 #expect(call.receivedAt != nil && call.inputTokens == 137 && call.outputTokens == 11)

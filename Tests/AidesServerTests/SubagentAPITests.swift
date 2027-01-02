@@ -8,14 +8,15 @@ import Testing
 @Suite(.serialized, .enabled(if: RealComponentFixture.enabled))
 struct SubagentAPITests {
     /// Only the mock transport sees these bytes. It receives exactly the
-    /// non-streaming OpenAI body, including the live purpose-specific cap.
-    private static func instructions(_ body: Data) throws -> String {
+    /// non-streaming OpenAI body. Dedicated grants retain their output cap.
+    private static func instructions(_ body: Data, fixed: Bool = true) throws -> String {
         let fields = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let instructions = try #require(fields["instructions"] as? String)
         let lookup = Flagship.Frame.isLookup(instructions) || instructions.contains("Read-only subagent")
             || instructions.contains("Subagent coordinator")
         let purpose: ContextPurpose = lookup ? .lookup : .reply
-        #expect(fields["max_output_tokens"] as? Int == purpose.outputLimit)
+        if fixed { #expect(fields["max_output_tokens"] as? Int == purpose.outputLimit) }
+        else { #expect(fields["max_output_tokens"] == nil) }
         #expect(fields["store"] as? Bool == false)
         #expect(fields["model"] as? String == "gpt-6.3-astra")
         #expect(fields["stream"] == nil && fields["reasoning"] == nil)
@@ -53,7 +54,7 @@ struct SubagentAPITests {
                     #expect(basis.permitsAreaTool(binding.id) == !isolated)
                 }
             }) { body, _ in
-            let rules = try Self.instructions(body)
+            let rules = try Self.instructions(body, fixed: isolated)
             #expect(!rules.contains("\"spawn\""))
             if Flagship.Frame.isLookup(rules) {
                 try #require(!isolated)

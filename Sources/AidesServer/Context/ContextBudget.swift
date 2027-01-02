@@ -21,9 +21,11 @@ struct ContextBudget {
     init(model: ModelProfile, purpose: ContextPurpose, projectProposal: Bool = false) {
         local = model.kind.isLocal
         var length = model.contextLength
-        if model.kind == .mlx, length == nil, let ceiling = Self.localCeiling,
+        if model.kind == .mlx, let ceiling = Self.localCeiling,
            ceiling.id == model.id, ceiling.variant == model.model {
-            length = min(65_536, ceiling.window)
+            // A saved setting can outlive the catalog that validated it.
+            // Explicit windows may exceed the default, not the installed limit.
+            length = min(length ?? LocalModelVariant.defaultContextLength(maximum: ceiling.window), ceiling.window)
         }
         let standard = purpose.inputLimit(contextLength: length, local: local)
         guard model.kind == .chatGPT, model.hasCredential, model.connectionID != nil,
@@ -33,12 +35,12 @@ struct ContextBudget {
             return
         }
         // The account catalog already accounts for its usable percentage.
-        // Reserve space for the reply and protocol exactly once. A project
-        // proposal uses the same output allowance without receiving more input.
-        let window = min(131_072, max(0, confirmed))
-        let usable = max(0, window - purpose.outputLimit - 512)
+        // Reserve the appropriate response and protocol space exactly once.
+        // Project proposals use the reply reserve even during planning.
+        let reserve: ContextPurpose = projectProposal ? .reply : purpose
+        let usable = reserve.subscriptionInputLimit(confirmedWindow: confirmed)
         optionalLimit = min(standard, usable)
-        limit = purpose == .reply && !projectProposal ? usable : optionalLimit
+        limit = purpose == .reply || purpose == .lookup ? usable : optionalLimit
     }
 
     private enum Bucket: Int, CaseIterable {
@@ -56,11 +58,16 @@ struct ContextBudget {
         ContextPurpose.estimatedCost(text)
     }
 
+    /// Shared with the model's per-frame estimate. This is not billed usage.
+    static func estimatedInput(_ input: ModelContext) throws -> Int {
+        try cost(input.reviewableText()) + input.history.count * 16 + input.images.count * 1024
+    }
+
     /// An optional display format must never compete with approved evidence.
     /// Test the actual fitted request without reselecting any sources.
     func accommodates(_ input: ModelContext) -> Bool {
-        guard let text = try? input.reviewableText() else { return false }
-        return Self.cost(text) + input.history.count * 16 + input.images.count * 1024 <= limit
+        guard let estimate = try? Self.estimatedInput(input) else { return false }
+        return estimate <= limit
     }
 
     func fit(_ input: ModelContext, blocks: [ContextBlock], scores: [String: Int],
@@ -133,6 +140,18 @@ struct ContextBudget {
         }
         if trimmed > 0, trimmed <= max(0, limit - fixedCost) - available {
             history = input.history
+        }
+        // Only a receipt-ranked original can spend additional capacity.
+        // Never grow automatic discovery just because the account is larger.
+        if limit > optionalLimit, !readOrder.isEmpty {
+            var extra = max(0, limit - fixedCost - available)
+            if history.count == input.history.count { extra -= trimmed }
+            remaining += extra
+            for (block, cost) in overflow where readOrder[block.citation] != nil &&
+                !keep.contains(block.citation) && cost <= remaining {
+                remaining -= cost
+                keep.insert(block.citation)
+            }
         }
         removal = optional.reversed().filter { keep.contains($0.citation) }.map(\.citation)
         let chosen = blocks.filter { scores[$0.citation] == nil || keep.contains($0.citation) }

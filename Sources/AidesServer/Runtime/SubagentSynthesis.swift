@@ -5,9 +5,12 @@ import Foundation
 extension TurnSession {
     func proposedJobs(_ text: String, documentMenuDelivered: Bool = false,
                       apiCheckEachDelivered: Bool = false) throws -> [SubagentProtocol.Assignment]? {
-        guard text.utf8.count <= 4096,
-              let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              root["spawn"] != nil || root["check"] != nil ||
+        guard request.continuingTeam || text.utf8.count <= 4096 else { return nil }
+        guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            if request.continuingTeam && !subagentMenu.isEmpty { throw LookupFailure.invalidResponse }
+            return nil
+        }
+        guard root["spawn"] != nil || root["check"] != nil ||
                 root["action"] as? String == SubagentProtocol.checkEachAction else { return nil }
         guard !subagentMenu.isEmpty else { throw SubagentProtocol.Invalid() }
         do {
@@ -165,7 +168,7 @@ extension TurnPreparation {
         let original = try turn.plan(.reply, model: model)
         let parent = DispatchPolicy(claim: claim, model: model, plan: original, registry: registry)
         let session = SubagentSession(runtime: self, model: model, parent: original,
-                                      deadline: turn.request.continuingTeam ? nil : clock.now() + .seconds(90))
+                                      continuing: turn.request.continuingTeam)
         do {
             try parent.validate(await gateway.store.snapshot())
             let results = try await session.run(jobs, turn: &turn, step: step)
