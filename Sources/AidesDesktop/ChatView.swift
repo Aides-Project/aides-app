@@ -86,7 +86,7 @@ struct ChatView: View {
     @Environment(\.desktopTypography) private var typography
 
     private let chatWidth: CGFloat = 736
-    private let headerHeight: CGFloat = 50
+    @ViewState private var headerHeight = WorkspacePageMetrics.headerHeight
 
     @ViewState private var textRequest: SelectionRequest?
     @ViewState private var chatMemory: MemoryOwner?
@@ -157,7 +157,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             if chat.messages.isEmpty && chat.archivedAt == nil {
-                if composition == nil { chatHeader }
+                chatHeader
                 Spacer()
                 composerArea
                 Spacer()
@@ -297,47 +297,49 @@ struct ChatView: View {
     }
 
     private var chatHeader: some View {
-        let target = ChatMenuTarget(chat, in: workspace)
-        return HStack(spacing: 12) {
-            Text(chatTitle(chat))
-                .desktopUIFont(.title3)
-                .lineLimit(1)
-                .allowsHitTesting(false)
-            Spacer(minLength: 4)
-            DesktopActionMenu(iconOnly: true) {
-                if chat.archivedAt == nil {
-                    if composition == nil, let session = ChatSession(workspace) {
-                        Button(L10n.text("Chat memory…")) {
-                            guard target.current(in: workspace), session == ChatSession(workspace) else { return }
-                            editor.save()
-                            chatMemory = MemoryOwner(id: .chat(chat.id), session: session, origin: .chat(chat.id))
-                        }
-                        Button(L10n.text("View context…")) {
-                            guard target.current(in: workspace), session == ChatSession(workspace) else { return }
-                            editor.save()
-                            contextFile = ChatContextFileTarget(owner: target)
-                        }
-                        .accessibilityIdentifier("chat-context-document")
-                    }
-                    Button(L10n.text("Archive chat")) {
-                        guard target.current(in: workspace) else { return }
-                        edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
-                    }.disabled(ChatSession(workspace) == nil)
-                }
-                Button(L10n.text("Reply preferences…")) {
-                    guard target.current(in: workspace) else { return }
-                    edit(.preference)
-                }.disabled(ChatSession(workspace) == nil)
-            } label: {
-                Label(L10n.text("Chat options"), systemImage: "ellipsis.circle")
+        let title = chatTitle(chat)
+        return WorkspacePageHeader(title.trimmed.isEmpty ? L10n.text("New Chat") : title, id: "chat-header") {
+            if composition == nil {
+                chatOptions
             }
-            .accessibilityIdentifier("chat-options")
-            .help(L10n.text("Chat options"))
-            .accessibilityLabel(L10n.text("Chat options"))
         }
-        .padding(.horizontal, 20)
-        .frame(height: headerHeight)
-        .accessibilityIdentifier("chat-header")
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            headerHeight = max(WorkspacePageMetrics.headerHeight, height)
+        }
+    }
+
+    private var chatOptions: some View {
+        let target = ChatMenuTarget(chat, in: workspace)
+        return DesktopActionMenu(iconOnly: true) {
+            if chat.archivedAt == nil {
+                if composition == nil, let session = ChatSession(workspace) {
+                    Button(L10n.text("Chat memory…")) {
+                        guard target.current(in: workspace), session == ChatSession(workspace) else { return }
+                        editor.save()
+                        chatMemory = MemoryOwner(id: .chat(chat.id), session: session, origin: .chat(chat.id))
+                    }
+                    Button(L10n.text("View context…")) {
+                        guard target.current(in: workspace), session == ChatSession(workspace) else { return }
+                        editor.save()
+                        contextFile = ChatContextFileTarget(owner: target)
+                    }
+                    .accessibilityIdentifier("chat-context-document")
+                }
+                Button(L10n.text("Archive chat")) {
+                    guard target.current(in: workspace) else { return }
+                    edit(.archive(chat: chat.id, area: chat.areaID, project: chat.projectID))
+                }.disabled(ChatSession(workspace) == nil)
+            }
+            Button(L10n.text("Reply preferences…")) {
+                guard target.current(in: workspace) else { return }
+                edit(.preference)
+            }.disabled(ChatSession(workspace) == nil)
+        } label: {
+            Label(L10n.text("Chat options"), systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("chat-options")
+        .help(L10n.text("Chat options"))
+        .accessibilityLabel(L10n.text("Chat options"))
     }
 
     private var timeline: some View {
