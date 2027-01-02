@@ -187,11 +187,14 @@ def scan(source):
     files = sorted(source.rglob("*.swift"))
     if not files:
         raise ValueError(f"{source}: no Swift sources")
-    swift = Path(subprocess.check_output(["xcrun", "--find", "swiftc"], text=True).strip())
+    # Invoking swiftc by its toolchain path bypasses xcrun's SDK selection.
+    xcrun = ["xcrun", "--sdk", "macosx"]
+    swift = Path(subprocess.check_output([*xcrun, "--find", "swiftc"], text=True).strip())
+    sdk = subprocess.check_output([*xcrun, "--show-sdk-path"], text=True).strip()
     host = str(swift.parent.parent / "lib/swift/host")
     with tempfile.TemporaryDirectory(prefix="aides-i18n-") as directory:
         program = Path(directory) / "scan"
-        subprocess.run([swift, "-I", host, "-L", host, "-Xlinker", "-rpath", "-Xlinker", host,
+        subprocess.run([swift, "-sdk", sdk, "-I", host, "-L", host, "-Xlinker", "-rpath", "-Xlinker", host,
                         "-module-cache-path", str(Path(directory) / "modules"),
                         Path(__file__).with_name("Scan.swift"), "-o", program], check=True)
         for start in range(0, len(files), 128):
