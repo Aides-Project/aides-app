@@ -276,7 +276,8 @@ struct ChatView: View {
             MemoryOriginSheet(workspace: workspace, owner: owner)
         }
         .sheet(item: $contextFile, onDismiss: editor.restore) { file in
-            ChatContextFileSheet(workspace: workspace, target: file, jump: chatJump)
+            ChatContextFileSheet(workspace: workspace, target: file,
+                                 current: contextFile?.id == file.id && chat.id == file.owner.chat)
                 .environment(\.desktopTypography, typography)
                 .environment(\.locale, L10n.locale)
                 .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)

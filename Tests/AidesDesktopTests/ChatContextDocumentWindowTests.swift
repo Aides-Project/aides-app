@@ -74,387 +74,300 @@ struct ChatContextDocumentWindowTests {
             try #require(peer.requests.isEmpty)
 
             let sheet = try await open(host, directory: directory)
-            try await verifyDocument(sheet, host: host, peer: peer, directory: directory, language: language)
+            let reader = try await verifyDocument(sheet, host: host, peer: peer, directory: directory, workspace: workspace)
             let extended = ["en", "zh-Hans", "ar"].contains(language.rawValue)
-            if extended {
-                try await locateFromSummary(sheet, host: host, directory: directory)
-            } else {
-                try await press("context-file-close", in: sheet, host: host)
+            if language.rawValue == "en" {
+                try await busyWorkspace(sheet, reader: reader, workspace: workspace, host: host, peer: peer)
             }
+            if extended {
+                try await revalidate(reader, sheet: sheet, host: host, workspace: workspace, peer: peer,
+                                     directory: directory)
+            }
+            try await press("context-file-close", in: sheet, host: host)
             try await host.settle { host.window.attachedSheet == nil && host.window.firstResponder === editor }
             try #require(editor.string == draft && editor.selectedRange() == selection)
             try #require(workspace.state.chats.first?.messages == room.messages)
+            try await host.settle { reader.string.isEmpty }
 
             if extended {
-                try await checkUnavailable(in: host, peer: peer, directory: directory)
-                try await checkRefreshAndExpiry(in: host, peer: peer, directory: directory, workspace: workspace)
-                try await checkEarlierReply(in: host, peer: peer, directory: directory, workspace: workspace)
+                try await checkReopening(in: host, peer: peer, directory: directory, workspace: workspace)
                 try #require(editor.string == draft && editor.selectedRange() == selection)
                 let active = try await open(host)
-                try await host.settle { contents(active).contains(peer.summary) }
+                try await host.settle { contents(active).contains(peer.last) }
                 let reset = workspace.workspaceResetRevision
                 peer.status = 401
-                try await press("context-file-refresh", in: active, host: host)
+                workspace.state.revision += 1
                 try await host.settle {
                     workspace.workspaceResetRevision > reset && workspace.deviceID == nil &&
                         !workspace.isConnected && host.window.attachedSheet == nil
                 }
-                try #require(peer.requests.last == peer.call(peer.current))
-                try #require(!contents(host.window).contains(peer.summary))
+                try #require(!contents(host.window).contains(peer.last))
             }
-            print("Context document • \(language.rawValue) • \(peer.requests.count) reads")
+            print("Current context • \(language.rawValue) • \(peer.requests.count) reads")
         }
         try #require(peer.unexpected.isEmpty, "Unexpected requests: \(peer.unexpected)")
     }
 
-    private func verifyDocument(_ sheet: NSWindow, host: ChatTimelineFixture,
-                                peer: DocumentWindowPeer, directory: URL, language: AppLanguage) async throws {
-        let markers = peer.markers
-        var expected = [[String: String]]()
-        func verify(_ page: [String: String], _ shown: [String], _ file: String? = nil,
-                    at location: Testing.SourceLocation = #_sourceLocation) async throws {
-            expected.append(page)
-            try await host.settle(sourceLocation: location) {
-                let text = contents(sheet)
-                return markers.allSatisfy { text.contains($0) == shown.contains($0) }
-            }
-            try #require(peer.requests == expected, sourceLocation: location)
-            try #require(control("context-file-close", in: sheet) != nil)
-            try #require(control("context-file-refresh", in: sheet) != nil)
-            if let file {
-                try await host.settle()
-                try capture(sheet, at: directory.appending(path: file + ".png"))
-            }
-        }
-        let current = [peer.summary, peer.question.text]
-        try await verify(peer.latest, current, "summary")
-        try #require(contents(sheet).contains(L10n.text("Model summary")))
-        try #require(contents(sheet).contains(L10n.text("Sent in this request")))
-        let stamp = peer.question.createdAt.addingTimeInterval(2).formatted(
-            .dateTime.year().month().day().hour().minute().second().locale(language.locale))
-        try #require(contents(sheet).contains(stamp), "Missing localized request time for \(language.rawValue)")
-        for pair in ["call", "page"] {
-            let before = try #require(control("context-file-previous-" + pair, in: sheet)?.accessibilityFrame?())
-            let after = try #require(control("context-file-next-" + pair, in: sheet)?.accessibilityFrame?())
-            try #require(!before.isEmpty && !after.isEmpty)
-            if language.locale.language.characterDirection == .rightToLeft {
-                try #require(before.minX > after.maxX)
-            } else {
-                try #require(before.maxX < after.minX)
-            }
-        }
-        try await press("context-file-originals-0", in: sheet, host: host)
-        try await verify(peer.page(0, originals: true), [peer.first.text], "original")
-        try #require(control("context-file-locate-0", in: sheet) != nil)
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await verify(peer.page(1, originals: true), [peer.second.text], "correction")
-        try await press("context-file-previous-page", in: sheet, host: host)
-        try await verify(peer.page(0, originals: true), [peer.first.text])
-        try await press("context-file-back", in: sheet, host: host)
-        try await verify(peer.page(0), current)
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await verify(peer.page(1), [peer.additional], "gap")
-        try #require(contents(sheet).contains(L10n.text("Available, not sent in this request")))
-        try #require(contents(sheet).contains(L10n.text("Cannot verify this section")))
-        try #require(!contents(sheet).contains(L10n.text("Sent in this request. The content can’t be verified.")))
-        try #require(control("context-file-locate-3", in: sheet) == nil)
-        try await press("context-file-previous-page", in: sheet, host: host)
-        try await verify(peer.page(0), current)
-        peer.holdNext = true
-        try await press("context-file-previous-call", in: sheet, host: host)
-        try await waitUntilCleared(sheet, host: host, peer: peer)
-        try peer.release()
-        try await verify(peer.call(peer.prior), [peer.runtime, peer.actions, peer.meter], "details")
-        let details = contents(sheet)
-        try #require(details.contains(L10n.text("Request stage and options")))
-        try #require(details.contains(L10n.text("Tools offered")))
-        try #require(details.contains(L10n.text("Window and usage")))
-        if ["fr", "ja", "ar"].contains(language.rawValue) {
-            let clip = try await scrollToBottom(sheet, host: host)
-            try await host.settle {
-                let visible = sheet.convertToScreen(clip.convert(clip.bounds, to: nil))
-                return nodes(sheet).contains { node in
-                    guard let frame = node.accessibilityFrame?(), !frame.isEmpty, visible.contains(frame) else { return false }
-                    return title(node) == peer.meter || (node.accessibilityValue?() as Any?) as? String == peer.meter
-                }
-            }
-            try capture(sheet, at: directory.appending(path: "details-bottom.png"))
-        }
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await verify(peer.priorPage(1), [peer.result], "tools")
-        let tools = contents(sheet)
-        try #require(tools.contains(L10n.text("Tool result")))
-        try #require(tools.contains(L10n.text("Temporary model summary")))
-        try #require(tools.contains(L10n.text("Sent in this request. The content can’t be verified.")))
-        try #require(control("context-file-originals-4", in: sheet) == nil)
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await verify(peer.priorPage(2), [peer.first.text], "retained")
-        try #require(!contents(sheet).contains(L10n.text("Model summary")))
-        try #require(control("context-file-originals-0", in: sheet) == nil)
-        try await press("context-file-next-call", in: sheet, host: host)
-        try await verify(peer.call(peer.current), current)
-    }
-
-    private func scrollToBottom(_ sheet: NSWindow, host: ChatTimelineFixture) async throws -> NSClipView {
-        let root = try #require(sheet.contentView)
-        func reader(_ view: NSView) -> NSScrollView? {
-            if let list = view as? NSScrollView, let document = list.documentView,
-               document.bounds.height > list.contentView.bounds.height { return list }
+    private func view(in sheet: NSWindow) -> NSTextView? {
+        func find(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.accessibilityIdentifier() == "context-file-text" { return text }
             for child in view.subviews {
-                if let list = reader(child) { return list }
+                if let text = find(child) { return text }
             }
             return nil
         }
-        try await host.settle { reader(root) != nil }
-        let list = try #require(reader(root))
-        let clip = list.contentView
-        let document = try #require(list.documentView)
-        let bottom = document.isFlipped ? document.bounds.height - clip.bounds.height : 0
-        let start = clip.bounds.minY
-        clip.scroll(to: NSPoint(x: 0, y: bottom))
-        list.reflectScrolledClipView(clip)
-        try await host.settle { abs(clip.bounds.minY - start) > 1 && abs(clip.bounds.minY - bottom) < 1 }
-        return clip
+        return sheet.contentView.flatMap(find)
     }
 
-    /// The isolated ChatTimelineFixture has no workspace jump binding.
-    /// Test the real link's position, keyboard activation and sheet dismissal,
-    /// not scrolling in a separate workspace destination.
-    private func locateFromSummary(_ sheet: NSWindow, host: ChatTimelineFixture, directory: URL) async throws {
-        let root = try #require(sheet.contentView)
-        let id = "context-file-locate-1"
-        let clip = try await scrollToBottom(sheet, host: host)
-        func visible() -> Bool {
-            guard let button = control(id, in: sheet), button.isAccessibilityEnabled?() == true,
-                  title(button) == L10n.text("Locate in chat"),
-                  let frame = button.accessibilityFrame?(), !frame.isEmpty else { return false }
-            return sheet.convertToScreen(clip.convert(clip.bounds, to: nil)).contains(frame)
-        }
-        try await host.settle { visible() }
-        try #require(control("context-file-locate-0", in: sheet) == nil)
-        try capture(sheet, at: directory.appending(path: "summary-bottom.png"))
+    private func verifyDocument(_ sheet: NSWindow, host: ChatTimelineFixture, peer: DocumentWindowPeer,
+                                directory: URL, workspace: Workspace) async throws -> NSTextView {
+        try await host.settle { view(in: sheet)?.string.contains(peer.second.text) == true }
+        let reader = try #require(view(in: sheet))
+        try #require(peer.requests == [peer.query(0)])
+        let user = L10n.text("You"), assistant = L10n.text("Assistant"), summary = L10n.text("Model summary")
+        let one = [user, peer.first.text, assistant, peer.second.text].joined(separator: "\n")
+        try #require(reader.string == one)
+        try #require(!reader.isEditable && reader.isSelectable)
+        try #require(sheet.makeFirstResponder(reader))
+        try capture(sheet, at: directory.appending(path: "pair.png"))
 
-        try #require(sheet.makeFirstResponder(nil))
+        // The transcript and run list do not supply the saved document. Only
+        // the current host version can replace or expand an existing entry.
+        let before = peer.requests.count
+        peer.set(.long)
+        peer.hold = 1
+        workspace.state.revision += 1
+        try await host.settle { peer.held != nil }
+        try cleared(sheet, reader: reader, peer: peer)
+        try peer.release()
+        try await host.settle { reader.string.contains(peer.last) }
+        let expected = [summary, peer.summary, user, peer.question.text, assistant, peer.code, user,
+                        peer.repeated, assistant, peer.repeated, user, peer.longText, assistant,
+                        peer.middle, user, peer.correction, assistant, peer.last].joined(separator: "\n")
+        try #require(reader.string.utf8.elementsEqual(expected.utf8))
+        try #require(contents(sheet).contains(expected))
+        try #require(peer.requests.dropFirst(before).elementsEqual((0...2).map(peer.query)))
+        let ids = nodes(sheet).compactMap { $0.accessibilityIdentifier?() }
+        try #require(!ids.contains { $0.hasPrefix("context-file-") && !["context-file-close", "context-file-text"].contains($0) })
+        let scroll = try #require(reader.enclosingScrollView)
+        try #require(scroll.contentView.bounds.minY < 1)
+        try #require(abs(reader.visibleRect.minY) < 1)
+        try #require(!scroll.hasHorizontalScroller)
+        try capture(sheet, at: directory.appending(path: "top.png"))
+
+        let past = peer.question.text + "\n" + assistant + "\n" + peer.code
+        let range = (expected as NSString).range(of: past)
+        try #require(range.location != NSNotFound)
+        try #require(sheet.makeFirstResponder(reader))
+        reader.setSelectedRange(range)
+        try copy(reader, matches: past)
         try await host.settle()
-        sheet.recalculateKeyViewLoop()
-        var reached = false
-        var stops = [String]()
-        for _ in 0..<16 {
-            sheet.selectNextKeyView(nil)
-            try await Task.sleep(for: .milliseconds(120))
-            root.layoutSubtreeIfNeeded()
-            guard let button = control(id, in: sheet), let frame = button.accessibilityFrame?() else {
-                stops.append("No AX link")
-                continue
-            }
-            if button.isAccessibilityFocused?() == true { reached = true; break }
-            guard let responder = sheet.firstResponder as? NSView else {
-                stops.append(sheet.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")
-                continue
-            }
-            let rect = responder.convert(responder.bounds, to: nil)
-            stops.append("\(type(of: responder)) @ \(rect.midX),\(rect.midY)")
-            if sheet.convertFromScreen(frame).contains(.init(x: rect.midX, y: rect.midY)) {
-                reached = true
-                break
-            }
+        try capture(sheet, at: directory.appending(path: "selected.png"))
+
+        // Revalidating the same document must not switch text layout engines
+        // or move either end of the visible cross-paragraph selection.
+        let edges = [range.location, NSMaxRange(range) - 1]
+        func rectangles() -> [NSRect] {
+            edges.map { reader.firstRect(forCharacterRange: .init(location: $0, length: 1), actualRange: nil) }
         }
-        if !reached {
-            var stack = [root], candidates = [String]()
-            while let view = stack.popLast() {
-                if view.canBecomeKeyView { candidates.append(String(describing: type(of: view))) }
-                stack += view.subviews
-            }
-            print("Context sheet key views: \(candidates), key: \(sheet.isKeyWindow), visible: \(sheet.isVisible)")
+        let beforeCheck = rectangles()
+        try #require(beforeCheck.allSatisfy { !$0.isEmpty })
+        peer.hold = 0
+        workspace.state.revision += 1
+        try await host.settle { peer.held != nil }
+        try cleared(sheet, reader: reader, peer: peer)
+        try peer.release()
+        try await host.settle { reader.selectedRange() == range }
+        try #require(rectangles() == beforeCheck)
+        try #require(sheet.firstResponder === reader)
+        try #require(scroll.contentView.bounds.minY < 1)
+        try #require(abs(reader.visibleRect.minY) < 1)
+        try copy(reader, matches: past)
+        try capture(sheet, at: directory.appending(path: "rechecked.png"))
+
+        let marker = (expected as NSString).range(of: peer.seam)
+        try #require(marker.location != NSNotFound)
+        reader.setSelectedRange(marker)
+        reader.scrollRangeToVisible(marker)
+        try await host.settle { scroll.contentView.bounds.minY > 10 }
+        try copy(reader, matches: peer.seam)
+        try capture(sheet, at: directory.appending(path: "middle.png"))
+
+        // Recheck the same text, then append without jumping or retaining any
+        // inaccessible text during the round trip.
+        for state in [DocumentWindowPeer.State.long, .append] {
+            let start = peer.requests.count
+            let origin = scroll.contentView.bounds.minY
+            if state == .append { peer.set(state) }
+            peer.hold = 0
+            workspace.state.revision += 1
+            try await host.settle { peer.held != nil }
+            try cleared(sheet, reader: reader, peer: peer)
+            try peer.release()
+            try await host.settle { reader.string.contains(peer.last) }
+            let cost = state == .long ? 1 : 3
+            try #require(peer.requests.count == start + cost)
+            try #require(reader.selectedRange() == marker)
+            try #require(abs(scroll.contentView.bounds.minY - origin) < 2)
+            try copy(reader, matches: peer.seam)
         }
-        try #require(reached, "Tab did not reach the message link. Focus stops: \(stops)")
-        try await host.settle { visible() }
-        let space = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
-            characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
-        sheet.sendEvent(space)
+        try #require(reader.string.hasSuffix(peer.appended))
+        let end = NSRange(location: reader.string.utf16.count - 1, length: 1)
+        reader.setSelectedRange(.init(location: end.location, length: 0))
+        reader.scrollRangeToVisible(end)
+        try await host.settle { scroll.contentView.bounds.maxY >= reader.bounds.height - 6 }
+        try #require(reader.visibleRect.maxY >= reader.bounds.height - 6)
+        try capture(sheet, at: directory.appending(path: "bottom.png"))
+        return reader
     }
 
-    private func waitUntilCleared(_ sheet: NSWindow, host: ChatTimelineFixture, peer: DocumentWindowPeer) async throws {
-        try await host.settle {
-            guard peer.held != nil, control("context-file-close", in: sheet) != nil else { return false }
-            let text = contents(sheet)
-            return !peer.markers.contains { text.contains($0) }
-        }
-        try #require(control("context-file-originals-0", in: sheet) == nil)
+    private func copy(_ reader: NSTextView, matches value: String) throws {
+        // Never alter the user's clipboard.
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try #require(reader.selectedRange().length == value.utf16.count)
+        let wrote = reader.writeSelection(to: board, types: reader.writablePasteboardTypes)
+        try #require(wrote)
+        let text = try #require(board.string(forType: .string))
+        try #require(text.utf8.elementsEqual(value.utf8))
     }
 
-    private func cleared(_ sheet: NSWindow, peer: DocumentWindowPeer) -> Bool {
+    private func cleared(_ sheet: NSWindow, reader: NSTextView, peer: DocumentWindowPeer) throws {
+        try #require(reader.string.isEmpty && reader.selectedRange().length == 0)
         let text = contents(sheet)
-        guard !peer.markers.contains(where: { text.contains($0) }) else { return false }
-        return !nodes(sheet).contains {
-            let id = $0.accessibilityIdentifier?() ?? ""
-            return id.hasPrefix("context-file-locate-") || id.hasPrefix("context-file-originals-")
-        }
+        try #require(!peer.markers.contains { text.contains($0) })
     }
 
-    private func checkRefreshAndExpiry(in host: ChatTimelineFixture, peer: DocumentWindowPeer,
-                                       directory: URL, workspace: Workspace) async throws {
+    private func busyWorkspace(_ sheet: NSWindow, reader: NSTextView, workspace: Workspace,
+                               host: ChatTimelineFixture, peer: DocumentWindowPeer) async throws {
         let start = peer.requests.count
-        let sheet = try await open(host)
-        let prior = peer.call(peer.prior), current = peer.call(peer.current)
-        let original = peer.page(0, originals: true)
-        var expected = [peer.latest]
-        func verify(_ marker: String, at location: Testing.SourceLocation = #_sourceLocation) async throws {
-            try await host.settle(sourceLocation: location) { contents(sheet).contains(marker) }
-            try #require(Array(peer.requests.dropFirst(start)) == expected, sourceLocation: location)
-        }
-        func changed(at location: Testing.SourceLocation = #_sourceLocation) async throws {
-            try await host.settle(sourceLocation: location) {
-                control("context-file-changed", in: sheet) != nil && cleared(sheet, peer: peer)
-            }
-            try #require(Array(peer.requests.dropFirst(start)) == expected, sourceLocation: location)
-        }
-        try await verify(peer.summary)
-        expected.append(prior)
-        try await press("context-file-previous-call", in: sheet, host: host)
-        try await verify(peer.meter)
-        expected.append(peer.priorPage(1))
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await verify(peer.result)
-
-        // A workspace change and a rejected page both restart the selected
-        // call at its first page. Neither may open the latest call instead.
+        let other = Chat(title: "Unrelated", role: .task)
+        workspace.state.chats.append(other)
+        peer.set(.busy)
+        let clock = ContinuousClock.now
         workspace.state.revision += 1
-        try await changed()
-        expected.append(prior)
-        try await press("context-file-refresh", in: sheet, host: host)
-        try await verify(peer.meter)
-        peer.status = 409
-        expected.append(peer.priorPage(1))
-        try await press("context-file-next-page", in: sheet, host: host)
-        try await changed()
-        peer.status = 200
-        expected.append(prior)
-        try await press("context-file-refresh", in: sheet, host: host)
-        try await verify(peer.meter)
-        expected.append(current)
-        try await press("context-file-next-call", in: sheet, host: host)
-        try await verify(peer.summary)
-
-        // Stay on a readable original past expiry without a tap, workspace
-        // update or request. Its text and its link must both leave the AX tree.
-        let revision = workspace.state.revision
-        peer.lifetime = 1_200
-        expected.append(original)
-        try await press("context-file-originals-0", in: sheet, host: host)
-        try await verify(peer.first.text)
-        try #require(control("context-file-locate-0", in: sheet)?.isAccessibilityEnabled?() == true)
-        try await changed()
-        try #require(revision == workspace.state.revision)
-        try capture(sheet, at: directory.appending(path: "expired-original.png"))
-        peer.lifetime = nil
-        expected.append(current)
-        try await press("context-file-refresh", in: sheet, host: host)
-        try await verify(peer.summary)
-        try #require(control("context-file-originals-0", in: sheet) != nil)
-
-        // Hold the *encoded* response beyond its lifetime. A client starting
-        // the countdown at receipt would expose the original for another 400 ms.
-        peer.holdNext = true
-        peer.lifetime = 400
-        expected.append(original)
-        try await press("context-file-originals-0", in: sheet, host: host)
-        try await waitUntilCleared(sheet, host: host, peer: peer)
-        try await Task.sleep(for: .milliseconds(500))
-        try #require(cleared(sheet, peer: peer))
-        try #require(control("context-file-changed", in: sheet) == nil)
-        try peer.release()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
-        while ContinuousClock.now < deadline {
-            try #require(cleared(sheet, peer: peer), "Late response exposed expired text or a message link.")
-            if control("context-file-changed", in: sheet) != nil { break }
-            try await Task.sleep(for: .milliseconds(5))
+        try await host.settle { peer.requests.count > start }
+        for index in 1...3 {
+            try await Task.sleep(for: .milliseconds(500))
+            workspace.state.chats[1].messages.append(.init("Other \(index)", role: .user))
+            workspace.state.revision += 1
         }
-        try await changed()
-        try capture(sheet, at: directory.appending(path: "expired-in-transit.png"))
-        peer.lifetime = nil
-        try await press("context-file-close", in: sheet, host: host)
-        try await host.settle { host.window.attachedSheet == nil }
+        try await host.settle { reader.string.contains("twelfth") }
+        let calls = Array(peer.requests.dropFirst(start))
+        let pages = calls.compactMap { $0["page"].flatMap(Int.init) }.filter { $0 > 0 }
+        try #require(pages == Array(1...11))
+        try #require(calls.filter { $0["page"] == nil }.count <= 2)
+        try #require(calls.contains { $0["page"] == "0" })
+        try #require(!reader.string.contains("Other"))
+        print("Busy workspace: \(clock.duration(to: .now)), pages \(pages), total reads \(calls.count)")
+        peer.set(.restored)
+        workspace.state.revision += 1
+        try await host.settle { reader.string.contains(peer.last) && !reader.string.contains("twelfth") }
     }
 
-    private func checkEarlierReply(in host: ChatTimelineFixture, peer: DocumentWindowPeer, directory: URL,
-                                   workspace: Workspace) async throws {
-        // Give the older exchange its own task. Its first call is unrelated
-        // to "previous call" on the current exchange, even in the same chat.
-        var earlier = RunSummary(title: "Harbor", chatID: peer.chat, modelID: peer.model.id,
-                                 now: peer.first.createdAt, id: peer.second.id, inputMessageID: peer.first.id)
-        earlier.status = .completed
-        workspace.state.tasks.append(earlier)
+    private func revalidate(_ reader: NSTextView, sheet: NSWindow, host: ChatTimelineFixture,
+                            workspace: Workspace, peer: DocumentWindowPeer, directory: URL) async throws {
+        // The old last page is already in transit. Rechecking its revision
+        // must discover the replacement and display it without a button.
+        peer.set(.restored)
+        peer.hold = 2
         workspace.state.revision += 1
-        let start = peer.requests.count
-        let sheet = try await open(host)
-        try await host.settle { contents(sheet).contains(peer.summary) }
-        try await press("context-file-previous-reply", in: sheet, host: host)
-        try await host.settle {
-            let text = contents(sheet)
-            return text.contains(peer.first.text) && !text.contains(peer.summary) && !text.contains(peer.question.text)
-        }
-        try #require(Array(peer.requests.dropFirst(start)) == [peer.latest, peer.earlierTask])
-        try capture(sheet, at: directory.appending(path: "earlier-reply.png"))
-
-        // A 200 response issued before a permission change must stay hidden.
-        peer.holdNext = true
-        try await press("context-file-refresh", in: sheet, host: host)
-        try await waitUntilCleared(sheet, host: host, peer: peer)
+        try await host.settle { peer.held != nil }
+        try cleared(sheet, reader: reader, peer: peer)
+        peer.set(.revised)
         workspace.state.revision += 1
-        try await host.settle { control("context-file-changed", in: sheet) != nil }
-        let lease = try #require(try workspace.authenticated().requests)
         try peer.release()
-        await lease.drain()
-        try await host.settle()
-        try #require(control("context-file-changed", in: sheet) != nil)
-        try #require(!contents(sheet).contains(peer.first.text))
+        try await host.settle { reader.string.contains(peer.revised) }
+        try #require(peer.superseded == 1)
+        try #require(!reader.string.contains(peer.summary) && !reader.string.contains(peer.first.text))
+        try #require(reader.selectedRange().length == 0)
+        try capture(sheet, at: directory.appending(path: "revised.png"))
+        peer.set(.restored)
+        workspace.state.revision += 1
+        try await host.settle { reader.string.contains(peer.first.text) && reader.string.contains(peer.last) }
+        try #require(!reader.string.contains(peer.revised) && !reader.string.contains(peer.summary))
+        try capture(sheet, at: directory.appending(path: "restored.png"))
+        reader.selectAll(nil)
 
-        // A denied retry must not silently open the more recent reply.
+        // Neither a later denial nor a stale 200 can bring text back.
+        peer.set(.restored)
+        peer.hold = 1
+        workspace.state.revision += 1
+        try await host.settle { peer.held != nil }
+        try cleared(sheet, reader: reader, peer: peer)
         peer.status = 403
-        try await press("context-file-refresh", in: sheet, host: host)
+        workspace.state.revision += 1
+        try cleared(sheet, reader: reader, peer: peer)
+        try peer.release()
         try await host.settle { control("context-file-denied", in: sheet) != nil }
-        let denied = contents(sheet)
-        try #require(!peer.markers.contains { denied.contains($0) })
-        try #require(Array(peer.requests.dropFirst(start)) ==
-                     [peer.latest, peer.earlierTask, peer.earlierRecord, peer.earlierRecord])
-        try capture(sheet, at: directory.appending(path: "earlier-denied.png"))
+        try cleared(sheet, reader: reader, peer: peer)
+        try capture(sheet, at: directory.appending(path: "denied.png"))
+
         peer.status = 200
-        try await press("context-file-next-reply", in: sheet, host: host)
-        try await host.settle { contents(sheet).contains(peer.summary) }
-        try #require(peer.requests.count == start + 5 && peer.requests.last == peer.latest)
-        try await press("context-file-close", in: sheet, host: host)
-        try await host.settle { host.window.attachedSheet == nil }
+        peer.set(.empty)
+        workspace.state.revision += 1
+        try await host.settle { control("context-file-empty", in: sheet) != nil }
+        try cleared(sheet, reader: reader, peer: peer)
+        try capture(sheet, at: directory.appending(path: "empty.png"))
+        for fault in DocumentWindowPeer.Fault.allCases {
+            peer.set(.restored)
+            peer.fault = fault
+            let start = peer.requests.count
+            workspace.state.revision += 1
+            try await host.settle { control("context-file-" + fault.notice, in: sheet) != nil && peer.requests.count > start }
+            try cleared(sheet, reader: reader, peer: peer)
+            if fault == .offline || fault == .oldHost {
+                try capture(sheet, at: directory.appending(path: fault.notice + ".png"))
+            }
+            peer.fault = nil
+            if fault == .oldHost { workspace.state.revision += 1 }
+            else { try await press("context-file-retry", in: sheet, host: host) }
+            try await host.settle { reader.string.contains(peer.last) }
+        }
     }
 
-    private func checkUnavailable(in host: ChatTimelineFixture, peer: DocumentWindowPeer, directory: URL) async throws {
-        let markers = peer.markers + ["opaque-fixture-error"]
-        for (status, label) in [(404, "unavailable"), (409, "changed"), (403, "denied"), (0, "disconnected")] {
-            let prior = peer.requests.count
-            peer.status = status == 404 ? 404 : 200
-            let sheet = try await open(host)
-            if status != 404 {
-                try await host.settle { contents(sheet).contains(peer.summary) }
-                peer.status = status
-                try await press("context-file-refresh", in: sheet, host: host)
-            }
-            try await host.settle {
-                guard control("context-file-" + label, in: sheet) != nil else { return false }
-                let text = contents(sheet)
-                return !markers.contains { text.contains($0) }
-            }
-            let expected = status == 404 ? [peer.latest] : [peer.latest, peer.call(peer.current)]
-            try #require(Array(peer.requests.dropFirst(prior)) == expected)
-            try #require(cleared(sheet, peer: peer))
-            try capture(sheet, at: directory.appending(path: label + ".png"))
-            let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
-                characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
-            sheet.sendEvent(escape)
-            try await host.settle { host.window.attachedSheet == nil }
-        }
-        peer.status = 200
+    private func checkReopening(in host: ChatTimelineFixture, peer: DocumentWindowPeer,
+                                directory: URL, workspace: Workspace) async throws {
+        let sheet = try await open(host)
+        try await host.settle { contents(sheet).contains(peer.last) }
+        let reader = try #require(view(in: sheet))
+        try #require(reader.string.contains(peer.first.text) && !reader.string.contains(peer.revised))
+        let original = reader.string
+        peer.set(.restored)
+        peer.hold = 1
+        workspace.state.revision += 1
+        try await host.settle { peer.held != nil }
+        workspace.state.chats[0].modelID = nil
+        workspace.state.revision += 1
+        try await host.settle { host.window.attachedSheet == nil && reader.string.isEmpty }
+        try peer.release()
+        peer.binding = nil
+        let start = peer.requests.count
+        let unbound = try await open(host)
+        try await host.settle { view(in: unbound)?.string.utf8.elementsEqual(original.utf8) == true }
+        try #require(peer.requests.dropFirst(start).elementsEqual((0...2).map(peer.query)))
+        try #require(peer.requests[start] == ["model":"none"])
+        try capture(unbound, at: directory.appending(path: "unbound.png"))
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: unbound.windowNumber, context: nil,
+            characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        unbound.sendEvent(escape)
+        try await host.settle { host.window.attachedSheet == nil }
+        let bound = peer.requests.count
+        peer.binding = peer.model.id
+        workspace.state.chats[0].modelID = peer.model.id
+        workspace.state.models.removeAll()
+        workspace.state.revision += 1
+        try await host.settle()
+        let retired = try await open(host)
+        try await host.settle { view(in: retired)?.string.utf8.elementsEqual(original.utf8) == true }
+        try #require(peer.requests.dropFirst(bound).elementsEqual((0...2).map(peer.query)))
+        try capture(retired, at: directory.appending(path: "retired.png"))
+        try await press("context-file-close", in: retired, host: host)
+        try await host.settle { host.window.attachedSheet == nil }
+        workspace.state.models = [peer.model]
+        workspace.state.revision += 1
+        try await host.settle()
     }
 
     private func open(_ host: ChatTimelineFixture, directory: URL? = nil) async throws -> NSWindow {
@@ -547,32 +460,57 @@ struct ChatContextDocumentWindowTests {
     }
 }
 
-/// One synthetic chat with two replies and three request identities. Serve
-/// only the page named in the URL, independently of the displayed selection.
+/// The host has more saved context than the latest visible question. Expose
+/// only the new GET, split a grapheme at the boundary and reject other reads.
 @MainActor private final class DocumentWindowPeer {
+    enum State { case pair, long, append, revised, restored, empty, busy }
+    enum Fault: CaseIterable {
+        case oldHost, revision, chat, workspace, model, order, role, offline, conflict
+        var notice: String {
+            switch self {
+            case .oldHost: "unavailable"
+            case .offline: "disconnected"
+            default: "changed"
+            }
+        }
+    }
     static let endpoint = "https://127.0.0.1:53427"
-    let device = UUID()
+    let device = UUID(), task = UUID(), chat = UUID()
     let cursor = SyncCursor(workspaceID: UUID(), generation: UUID(), position: 0)
-    let current = UUID(), prior = UUID(), revision = UUID(), oldRevision = UUID()
-    let task = UUID(), chat = UUID(), earlierCall = UUID(), earlierRevision = UUID()
     let model = ModelProfile(name: "Atlas", kind: .mlx, endpoint: "", model: "fixture", downloadAvailable: true)
-    let first = Message("Harbor review: 15:30, room A17.", role: .user, now: Date.now.addingTimeInterval(-180))
-    let second = Message("Move the review to 16:00 in room B25.", role: .assistant, now: Date.now.addingTimeInterval(-170))
-    let question = Message("What time is the final review?", role: .user,
-                           now: Date(timeIntervalSince1970: Date.now.timeIntervalSince1970.rounded(.down) - 60))
+    lazy var binding: UUID? = model.id
+    let first = Message("Harbor review: 15:30, room A17.", role: .user)
+    let second = Message("I’ll reserve room A17.", role: .assistant)
+    let question = Message("Can you keep the room code exactly as written?", role: .user)
     let summary = "Harbor review moved to 16:00. Use room B25."
-    let additional = "Doors open at 14:00."
-    let runtime = "lookup, read, compress, restore"
-    let actions = "browse, open"
-    let meter = "Task: 0 prior calls. Pre-review snapshot. Elapsed 0.1s. API cost unknown, cache unknown. Frame input ~932/31744   tokens."
-    let result = "Harbor schedule, version 12."
+    let revised = "Harbor review moved to the north hall at 17:00."
+    let code = "# Atlas 007\n\n    let hall = \"B25\"\n    print(hall)  // 50%"
+    let repeated = "Room B25"
+    let middle = "The schedule is ready."
+    let correction = "更正，北厅。 الموعد الساعة 17:00"
+    let last = "North hall, 17:00. Keep B25 free."
+    let appended = "Final list saved. See you there."
+    let seam = "Cafe\u{301} / B432 / صباح الخير"
+    private let left = String(repeating: "场地确认后，请将入场时间和会场名称保留在同一行。\n", count: 68)
+    private let right = String(repeating: "Arrivals via the north entrance only.\n", count: 63)
+    var longText: String { left + seam + "\n" + right }
     var status = 200
-    var lifetime: Int?
+    var fault: Fault?
+    private var state = State.pair
+    private var revision = UUID()
     var requests = [[String: String]]()
     var unexpected = [String]()
-    var holdNext = false
+    var delayed: Bool { state == .busy }
+    var superseded = 0
+    var hold: Int?
     var held: (@MainActor () -> Void)?
-    var markers: [String] { [summary, first.text, second.text, additional, question.text, runtime, actions, meter, result] }
+    var markers: [String] { [summary, first.text, second.text, revised, question.text, middle, last, appended,
+                             repeated, "opaque-fixture-error"] }
+
+    func set(_ value: State) {
+        state = value
+        revision = UUID()
+    }
 
     func release() throws {
         let resume = try #require(held)
@@ -586,79 +524,57 @@ struct ChatContextDocumentWindowTests {
         state.models = [model]
         var room = Chat(title: "Harbor", role: .task, id: chat)
         room.modelID = model.id
-        var answer = Message("16:00", role: .assistant, now: question.createdAt.addingTimeInterval(4), id: task)
+        var answer = Message("16:00", role: .assistant, id: task)
         answer.turnIdentity = .init(workspaceID: cursor.workspaceID, areaID: nil, projectID: nil, chatID: chat,
             originMessageID: question.id, taskID: task, attemptID: UUID())
         room.messages = [first, second, question, answer]
-        var run = RunSummary(title: "Harbor", chatID: chat, modelID: model.id,
-                             now: question.createdAt, id: task, inputMessageID: question.id)
-        run.status = .completed
-        state.tasks = [run]
+        // Intentionally omit the task list. No reply selection is required.
         state.chats = [room]
         return SyncBootstrap(state: state, cursor: cursor, progress: [])
     }
 
-    var latest: [String: String] { ["task": task.uuidString] }
-    var earlierTask: [String: String] { ["task": second.id.uuidString] }
-    var earlierRecord: [String: String] { ["task": second.id.uuidString, "call": earlierCall.uuidString] }
-    func call(_ id: UUID) -> [String: String] { ["task": task.uuidString, "call": id.uuidString] }
-    func priorPage(_ number: Int) -> [String: String] {
-        var query = call(prior)
-        query["revision"] = oldRevision.uuidString
-        query["page"] = String(number)
-        return query
-    }
-    func page(_ page: Int, originals: Bool = false) -> [String: String] {
-        var query = call(current)
-        query["revision"] = revision.uuidString
-        query["page"] = String(page)
-        if originals { query["originals"] = "0" }
+    func query(_ page: Int) -> [String: String] {
+        var query = ["model": binding?.uuidString ?? "none"]
+        if page > 0 {
+            query["page"] = String(page)
+            query["revision"] = revision.uuidString
+        }
         return query
     }
 
-    private func document(_ query: [String: String]) throws -> ChatContextDocument {
-        if query == earlierTask || query == earlierRecord {
-            return .init(workspaceID: cursor.workspaceID, chatID: chat, taskID: second.id, originID: first.id,
-                         modelID: model.id, callID: earlierCall, revision: earlierRevision,
-                         sentAt: first.createdAt.addingTimeInterval(1), ordinal: 1,
-                         sections: [.init(id: 0, kind: .input, state: .retained, role: .user,
-                                         messageID: first.id, date: first.createdAt, text: first.text)])
+    private func document(_ page: Int) throws -> ChatCurrentContext {
+        typealias Section = ChatCurrentContext.Section
+        let pair: [Section] = [.init(role: .user, text: first.text), .init(role: .assistant, text: second.text)]
+        var sections: [Section]
+        let count = state == .busy ? 12 : state == .empty || state == .pair ? 1 : 3
+        guard (0..<count).contains(page) else { throw ServerError.invalidResponse }
+        let change = page == 1 ? fault : nil
+        switch page {
+        case _ where state == .busy:
+            sections = [.init(role: .user, text: page == 11 ? "twelfth" : "Page \(page + 1)")]
+        case 0 where state == .empty: sections = []
+        case 0 where state == .pair: sections = pair
+        case 0:
+            sections = state == .restored ? pair : [.init(role: nil, text: state == .revised ? revised : summary)]
+            sections += [
+                .init(role: .user, text: question.text), .init(role: .assistant, text: code),
+                .init(role: .user, text: repeated), .init(role: .assistant, text: repeated),
+                .init(role: .user, text: left + "Cafe")
+            ]
+        case 1:
+            sections = [.init(role: change == .role ? .assistant : .user,
+                              text: "\u{301} / B432 / صباح الخير\n" + right, continued: true),
+                        .init(role: .assistant, text: middle)]
+        default:
+            sections = [.init(role: .user, text: correction), .init(role: .assistant, text: last)]
+            if state != .long {
+                sections += [.init(role: .user, text: "Is that final?"), .init(role: .assistant, text: appended)]
+            }
         }
-        let previous = query["call"] == prior.uuidString
-        let originals = query["originals"] != nil
-        let page = query["page"].flatMap(Int.init) ?? 0
-        let sections: [ChatContextDocument.Section]
-        if query == call(prior) {
-            sections = [.init(id: 0, kind: .instruction, state: .retained, text: runtime, detail: .runtime),
-                        .init(id: 1, kind: .instruction, state: .retained, text: actions, detail: .toolMenu),
-                        .init(id: 2, kind: .progress, state: .retained, text: meter, detail: .windowUsage)]
-        } else if query == priorPage(1) {
-            sections = [.init(id: 3, kind: .reference, state: .retained, text: result, detail: .toolResult),
-                        .init(id: 4, kind: .progress, state: .unavailable,
-                              detail: .temporarySummary, sentWhenUnavailable: true)]
-        } else if query == priorPage(2) {
-            sections = [.init(id: 5, kind: .history, state: .retained, role: .user, messageID: first.id,
-                              date: first.createdAt, text: first.text)]
-        } else if originals && (0...1).contains(page) && query == self.page(page, originals: true) {
-            let source = page == 0 ? first : second
-            sections = [.init(id: page, kind: .history, state: .original, role: source.role, messageID: source.id,
-                              date: source.createdAt, text: source.text)]
-        } else if query == latest || query == call(current) || query == self.page(0) {
-            sections = [.init(id: 0, kind: .history, state: .retained, text: summary,
-                              summarized: true, hasOriginals: true),
-                        .init(id: 1, kind: .input, state: .retained, role: .user, messageID: question.id,
-                              date: question.createdAt, text: question.text)]
-        } else if query == self.page(1) {
-            sections = [.init(id: 2, kind: .reference, state: .available, text: additional),
-                        .init(id: 3, kind: .memory, state: .unavailable)]
-        } else {
-            throw ServerError.invalidResponse
-        }
-        return .init(workspaceID: cursor.workspaceID, chatID: chat, taskID: task, originID: question.id,
-                     modelID: model.id, callID: previous ? prior : current, revision: previous ? oldRevision : revision,
-                     sentAt: question.createdAt.addingTimeInterval(previous ? 1 : 2), ordinal: previous ? 1 : 2,
-                     earlier: previous ? nil : prior, later: previous ? current : nil, originals: originals ? 0 : nil,
-                     page: page, pageCount: previous ? 3 : 2, sections: sections, validForMilliseconds: lifetime)
+        return .init(workspaceID: change == .workspace ? UUID() : cursor.workspaceID,
+                     chatID: change == .chat ? UUID() : chat, modelID: change == .model ? UUID() : binding,
+                     revision: change == .revision ? UUID() : revision, page: change == .order ? 2 : page,
+                     pageCount: count, sections: sections)
     }
 
     func receive(_ request: URLRequest, url: URL) throws -> (Int, Data)? {
@@ -675,17 +591,28 @@ struct ChatContextDocumentWindowTests {
             guard url.query == "display=citation" else { throw ServerError.invalidResponse }
             let trace = ChatCitationTrace(trace: .init(), anchors: [:])
             return (200, try AppJSON.encoder().encode(trace))
-        case "/api/v1/threads/\(chat)/context-document":
-            var query = [String: String]()
+        case "/api/v1/threads/\(chat)/current-context":
+            var keys = [String: String]()
             for item in URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [] {
-                guard query[item.name] == nil, let value = item.value else { throw ServerError.invalidResponse }
-                query[item.name] = value
+                guard keys[item.name] == nil, let value = item.value else { throw ServerError.invalidResponse }
+                keys[item.name] = value
             }
-            let result = try document(query)
-            requests.append(query)
-            if status == 0 { throw URLError(.notConnectedToInternet) }
-            if status != 200 { return (status, Data(#"{"reason":"opaque-fixture-error"}"#.utf8)) }
-            return (200, try AppJSON.encoder().encode(result))
+            let page = keys["page"].flatMap(Int.init) ?? 0
+            var checked = query(0)
+            checked["page"] = "0"
+            checked["revision"] = revision.uuidString
+            if keys["page"] == "0", let requested = keys["revision"], requested != checked["revision"],
+               keys.count == 3, keys["model"] == checked["model"] {
+                requests.append(keys)
+                superseded += 1
+                return (409, Data())
+            }
+            guard keys == query(page) || keys == checked else { throw ServerError.invalidResponse }
+            requests.append(keys)
+            if page == 1, fault == .offline { throw URLError(.notConnectedToInternet) }
+            let code = fault == .oldHost ? 404 : page == 1 && fault == .conflict ? 409 : status
+            if code != 200 { return (code, Data(#"{"reason":"opaque-fixture-error"}"#.utf8)) }
+            return (200, try AppJSON.encoder().encode(document(page)))
         default:
             throw ServerError.invalidAddress
         }
@@ -730,9 +657,14 @@ private final class DocumentWindowTransport: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
-        if peer.holdNext && url.lastPathComponent == "context-document" {
+        if peer.delayed, url.lastPathComponent == "current-context" {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                respond()
+            }
+        } else if let hold = peer.hold, url.lastPathComponent == "current-context", peer.requests.last == peer.query(hold) {
             guard peer.held == nil else { throw ServerError.invalidResponse }
-            peer.holdNext = false
+            peer.hold = nil
             peer.held = respond
         } else {
             respond()
