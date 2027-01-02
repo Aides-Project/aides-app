@@ -78,11 +78,17 @@ extension ServerState {
 
         let page = try ContextDocumentPages(view.sections, chat: chat, page: query.page,
                                             originals: query.originals)
+        // Never round up or allow a source that expired during reconstruction.
+        let lifetime = try view.expiresAt.map { expiry in
+            guard let millis = Int(exactly: (expiry.timeIntervalSinceNow * 1000).rounded(.down)),
+                  millis > 0 else { throw Abort(.conflict) }
+            return millis
+        }
         return ChatContextDocument(workspaceID: workspaceID, chatID: chatID, taskID: query.task,
             originID: pin.origin, modelID: record.modelID, callID: call, revision: view.revision,
             sentAt: sent, ordinal: index + 1, earlier: index == 0 ? nil : order[index - 1],
             later: index + 1 < order.count ? order[index + 1] : nil, originals: query.originals,
-            page: query.page, pageCount: page.count, sections: page.items)
+            page: query.page, pageCount: page.count, sections: page.items, validForMilliseconds: lifetime)
     }
 }
 
@@ -127,7 +133,8 @@ struct ContextDocumentPages {
         } else {
             for (index, section) in sections.enumerated() {
                 guard let text = section.text else {
-                    append(.init(id: index, kind: section.kind, state: .unavailable))
+                    append(.init(id: index, kind: section.kind, state: .unavailable,
+                                 detail: section.detail, sentWhenUnavailable: section.loaded ? true : nil))
                     continue
                 }
                 let location = section.sources.count == 1 && !section.summarized ? section.sources.first : nil
@@ -135,7 +142,7 @@ struct ContextDocumentPages {
                 append(.init(id: index, kind: section.kind, state: section.loaded ? .retained : .available,
                              role: message?.role ?? section.role, messageID: message?.id, date: message?.createdAt,
                              text: text, summarized: section.summarized,
-                             hasOriginals: section.summarized && !section.originals.isEmpty))
+                             hasOriginals: section.summarized && !section.originals.isEmpty, detail: section.detail))
             }
         }
         guard (0..<count).contains(page) else { throw Abort(.conflict) }
@@ -174,7 +181,8 @@ struct ContextDocumentPages {
                 items.append(.init(id: row.id, kind: row.kind, state: row.state, role: row.role,
                                    messageID: row.messageID, date: row.date, text: part,
                                    summarized: row.summarized, hasOriginals: row.hasOriginals,
-                                   continued: start != text.startIndex))
+                                   continued: start != text.startIndex, detail: row.detail,
+                                   sentWhenUnavailable: row.sentWhenUnavailable))
             }
             rows += 1
             used += remaining.distance(from: start, to: end)

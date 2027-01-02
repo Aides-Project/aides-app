@@ -49,6 +49,14 @@ struct TurnSession: Sendable {
     let base: ModelContext
     let local: Bool
     let history: ChatHistory
+    var workingDocument: WorkingDocument?
+    var windowMeter: ContextPlan.Meter?
+    private var documentNeedsRoom = false
+    var documentCursor = DocumentCursor()
+    var toolDocument = ToolContextDocument()
+    func isReviewableTool(_ source: SourceLocation) -> Bool { reviewCells[source] != nil }
+    func toolSpans(_ source: WorkspaceSource) -> [Range<Int>] { readingPages.toolSpans(source) }
+
     #if DEBUG
     // The synthetic export opts in on the final plan only. Never persisted.
     var debugSelection: [String: Set<UUID>]?
@@ -69,6 +77,21 @@ struct TurnSession: Sendable {
     var confirmedNoAssistants = false
     var correctTeamFormat = false
     var listCorrection: ListCorrection?
+    // Keep only public validation codes and positions, never rejected arguments.
+    var lookupNotice: String?
+    enum RejectedProposal: String, Error {
+        case malformed, invalidRequest, mixedPrerequisite
+
+        var notice: String {
+            let reason: String
+            switch self {
+            case .malformed: reason = "Use one JSON object with only the fields in the menu."
+            case .invalidRequest: reason = "Check current handles, arguments and permitted combinations."
+            case .mixedPrerequisite: reason = "A tool cannot depend on instructions requested in the same batch."
+            }
+            return "Lookup rejected [\(rawValue)]. Nothing ran. \(reason) Choose a new proposal or answer."
+        }
+    }
     private var reasoningOnly = false
     var omissions = [String]()
     private var loaded = Set<UUID>()
@@ -76,8 +99,8 @@ struct TurnSession: Sendable {
     private let componentHost: Host?
     private let delivery: ComponentDelivery
     private var componentHandles = [String: SourceLocation]()
-    private var componentPages = [(call: Int, row: PlanningStatus.Row)]()
-    private var restoredDirectoryKeys = Set<String>()
+    private var componentPages = [(call: Int, key: String, row: PlanningStatus.Row)]()
+    private var operationPages = [String: PlanningStatus.Row]()
     // Receipt order is stable for replay. A live revisit can still be the
     // newest page for input fitting without appending a second receipt.
     private(set) var latestReadKey: String?
@@ -195,7 +218,16 @@ struct TurnSession: Sendable {
         let current = request.steering
         try current.validateDevices(in: state)
         if current != prior {
+            lookupNotice = nil
+            declinedListLookup = false
+            listCorrection = nil
+            workingDocument = WorkingDocument.authorized(request)
+                ? WorkingDocument(request, state: state, history: history, device: request.deviceID) : nil
+            documentCursor = DocumentCursor()
+            toolDocument = ToolContextDocument()
             readingPages = TurnReadingPages()
+            componentPages.removeAll()
+            operationPages.removeAll()
             workspaceDirectory.removeAll()
             let excluded = try checked.filter { try withdraws($0) }
             let locations = Set(excluded.flatMap(\.points).map(\.location))
@@ -286,6 +318,12 @@ struct TurnSession: Sendable {
         self.registry = registry
         guard let history = access.history, request.taskID == work.id else { throw StorageError("Missing message.") }
         self.history = history
+        if componentStore != nil, WorkingDocument.authorized(request) {
+            let document = WorkingDocument(request, state: state, history: history, device: request.deviceID)
+            workingDocument = document
+            let budget = ContextBudget(model: model, purpose: .reply)
+            documentNeedsRoom = !document.pairs.isEmpty && !budget.accommodates(base)
+        }
         if history.previousUnavailable {
             omissions.append("The previous exchange was withheld. Select its sources again or restate the details.")
         }
@@ -365,9 +403,9 @@ struct TurnSession: Sendable {
         catalog.operations.contains { $0.binding.id == item.source.id && $0.binding.entry == DriveUse.agent }
     }
 
-    private var guidanceBudget: Int {
-        min(6144, max(1024, (request.contextLength ?? 65536) / 2))
-    }
+    // Scoped to one candidate projection. Never persisted or used as a read grant.
+    private var deferredGuidance = Set<SourceLocation>()
+    private var hadPlanningOffers = false
 
     var needsLookup: Bool {
         guard request.basis?.blocksDiscovery != true, !request.steering.noLookup else { return false }
@@ -384,6 +422,7 @@ struct TurnSession: Sendable {
         else { return false }
         if allowsDelegation, request.permitsSubagents, calls == 0 || request.continuingTeam, request.steering.sequence == 0 { return true }
         guard lookupEnabled else { return false }
+        if documentNeedsRoom || documentCursor.pending || workingDocument?.active.isEmpty == false { return true }
         if componentStore != nil, catalog.operations.contains(where: permitted) { return true }
         if local, supplements.contains(where: { !consulted.contains($0.value.0.use(.supplement($0.value.1))) }) { return true }
         guard canDiscover else { return false }
@@ -397,16 +436,18 @@ struct TurnSession: Sendable {
         return count.overflow ? nil : count.partialValue
     }
 
-    mutating func retainOffers(_ kept: [ContextBlock.Offer]) {
+    mutating func retainOffers(_ kept: [ContextBlock.Offer], droppingPreviews: Int = 0) {
         offers = kept
         advertised = Set(kept.map(\.handle))
-        offeredCells = offeredCells.filter { advertised.contains(planningStatus.editor[$0.key] ?? "") }
+        offeredCells = offeredCells.filter {
+            planningStatus.editor[$0.key]?.visible(handles: advertised, droppingPreviews: droppingPreviews) == true
+        }
     }
 
     // Keep a usable continuation alongside the page. These are limited to
     // the current directory/active reads, never every past locator.
     var continuationHandles: Set<String> {
-        var handles = Set(planningStatus.editor.values)
+        var handles = Set(planningStatus.editor.values.map(\.writeHandle))
         for offer in offers where offer.op == "read_history" || offer.op == "read_workspace" {
             handles.insert(offer.handle)
         }
@@ -456,9 +497,15 @@ struct TurnSession: Sendable {
         displayed.insert(op.directory)
         let ambiguous = !catalog.unambiguous(op)
         let status = ambiguous ? " (blocked: ambiguous account)" : op.explicit ? " (selected)" : ""
-        var name = op.title + " [" + op.effects + "] input {" + op.parameters + "}" + status
+        let title = op.title + " [" + op.effects + "]"
+        var name = title + " input {" + op.parameters + "}" + status
         if ReadConditions.list(op) {
             name += op.listMenuFields
+        }
+        // Keep a usable handle when even the field names would consume the
+        // planning window. The paged description uses the same projection.
+        if request.permitsContinuedPlanning, name.utf8.count > 1600 {
+            name = title + status + " · use describe_operation for parameters and fields"
         }
         directory.append(Entry(op.handle + actionSuffix, name, op.mutatingAction ? .invoke_operation : .read_operation,
             target: op.binding.id, available: !ambiguous))
@@ -494,13 +541,31 @@ struct TurnSession: Sendable {
     private var readBarrier: ReadBarrier {
         if request.basis?.blocksDiscovery == true || request.steering.noLookup { return .denied }
         if let id = selection?.skill, !loaded.contains(id) { return .missing }
-        if !loaded.isEmpty, catalog.operations.contains(where: ReadConditions.list) {
-            for skill in catalog.skills where loaded.contains(skill.binding.id) {
-                guard presented.contains(skill.use(.entry)),
-                      local || approvedCloudGuide(skill.binding.id) else { return .missing }
-            }
-        }
+        if !request.permitsContinuedPlanning, !missingGuides.isEmpty,
+           catalog.operations.contains(where: ReadConditions.list) { return .missing }
         return .ready
+    }
+
+    private var missingGuides: [TurnCatalog.Skill] {
+        guard !loaded.isEmpty else { return [] }
+        return catalog.skills.filter {
+            loaded.contains($0.binding.id) &&
+                (!presented.contains($0.use(.entry)) || (!local && !approvedCloudGuide($0.binding.id)))
+        }
+    }
+
+    // A method can constrain an operation in its own installation. It cannot
+    // choose a binding or change any other installation's authority.
+    private func applies(_ skill: TurnCatalog.Skill, to action: ComponentContextRead) -> Bool {
+        guard request.permitsContinuedPlanning else { return true }
+        guard skill.binding.component == action.binding.component else { return false }
+        let connectors = ((skill.entry.requires ?? []) + (skill.entry.optionalRequires ?? []))
+            .filter { $0.hasPrefix("connector:") }
+        return connectors.isEmpty || connectors.contains("connector:" + action.binding.entry)
+    }
+
+    private func hasGuidance(for action: ComponentContextRead, missing: [TurnCatalog.Skill]? = nil) -> Bool {
+        !ReadConditions.list(action) || !(missing ?? missingGuides).contains { applies($0, to: action) }
     }
 
     private struct Entry: Sendable {
@@ -524,6 +589,10 @@ struct TurnSession: Sendable {
     // claims of success and model text never become instructions.
     private mutating func prepareOffers() -> [String] {
         let barrier = readBarrier
+        let withheld = missingGuides
+        let blocked: Set<String> = withheld.isEmpty ? [] : Set(catalog.operations.compactMap { action -> String? in
+            hasGuidance(for: action, missing: withheld) ? nil : action.handle + actionSuffix
+        })
         #if DEBUG
         ListReadProbe.observe?(request.taskID, .menu(conditions, catalog.operations, ready: barrier == .ready))
         #endif
@@ -531,8 +600,10 @@ struct TurnSession: Sendable {
             switch barrier {
             case .denied, .missing: return false
             case .ready:
-                if let target = entry.target, entry.operation == .load_skill && loaded.contains(target) { return false }
+                if let target = entry.target, entry.operation == .load_skill && loaded.contains(target),
+                   !deferredGuidance.contains(where: { $0.id == target && $0.position.isEmpty }) { return false }
                 if let (skill,name) = supplements[entry.handle], presented.contains(skill.use(.supplement(name))) { return false }
+                if blocked.contains(entry.handle) { return false }
                 if !mailSources.isEmpty { return entry.target.map(mailSources.contains) == true }
                 if usedWorkspace {
                     switch entry.operation {
@@ -559,6 +630,7 @@ struct TurnSession: Sendable {
             }
         }
         advertised = Set(offered.map(\.handle))
+        hadPlanningOffers = !advertised.isEmpty
         offers = offered.map { .init($0.handle,$0.name,op:$0.operation.rawValue) }
         return available.filter { !$0.available }.map(\.name)
     }
@@ -568,12 +640,88 @@ struct TurnSession: Sendable {
         case denied, missingPrerequisite
     }
 
+    private var planningGuides: [ContextItem] {
+        guard !loaded.isEmpty, mailSources.isEmpty,
+              !usedWorkspace || request.basis?.defaultTools == true else { return [] }
+        return items.filter { item in
+            guard case let .skill(id, _, part) = provenance[item.source] else { return false }
+            if local { return true }
+            guard case .entry = part, item.required || request.basis?.permitsAreaSkill(id) == true,
+                  !item.localOnly else { return false }
+            return approvedCloudGuide(id)
+        }
+    }
+
+    // Fit whole entries in the actual lookup envelope. A discarded projection
+    // consumes no model calls and grants no handles. A re-opened guide takes
+    // priority over older optional methods when they cannot fit together.
+    private mutating func planWithGuidance(model: ModelProfile) throws -> ContextPlan {
+        let guides = planningGuides
+        guard !guides.isEmpty else { return try plan(.lookup, model: model) }
+        let budget = ContextBudget(model: model, purpose: .lookup)
+        let latest = latestReadKey.flatMap { key in checked.last { $0.fingerprint == key }?.target }
+        // An entry larger than the window cannot precede and thereby
+        // displace all other methods, even if it was explicitly selected.
+        let oversized = Set(guides.compactMap { item in
+            ContextPurpose.estimatedCost(item.text) > budget.limit ? item.source : nil
+        })
+        let order = guides.filter { !oversized.contains($0.source) }.sorted { left, right in
+            if (left.source == latest) != (right.source == latest) { return left.source == latest }
+            if left.required != right.required { return left.required }
+            return left.text.utf8.count < right.text.utf8.count
+        }
+        var low = 0, high = order.count
+        var best: (TurnSession, ContextPlan)?
+        while low <= high {
+            try Task.checkCancellation()
+            let count = high == order.count ? high : low + (high - low) / 2
+            var staged = self
+            staged.deferredGuidance = oversized.union(order.dropFirst(count).map(\.source))
+            do {
+                let proposal = try staged.plan(.lookup, model: model)
+                if count == 0 || ((!staged.hadPlanningOffers || !staged.offers.isEmpty) && budget.accommodates(proposal.input)) {
+                    staged.deferredGuidance.removeAll()
+                    best = (staged, proposal)
+                    low = count + 1
+                    continue
+                }
+            } catch ModelExecutionError.inputLimit where count > 0 {
+                // The serialized request can hit its own ceiling before the window.
+            }
+            high = count - 1
+        }
+        guard let (accepted, proposal) = best else { throw ModelExecutionError.inputLimit }
+        self = accepted
+        return proposal
+    }
+
     // Only the projected barrier can prove that every nonempty batch
     // would be refused. Projection itself can reveal an earlier choice
     // or an incomplete guide. An empty menu can still allow searches.
     mutating func prepareLookup(model: ModelProfile) throws -> LookupPreparation {
         var staged = self
-        let proposal = try staged.plan(.lookup, model: model)
+        if let page = try staged.documentPage(model: model) {
+            staged.calls += 1
+            staged.deadline = now() + LookupLimits.callDuration
+            self = staged
+            return .request(page)
+        }
+        let proposal: ContextPlan
+        do {
+            proposal = try staged.planWithGuidance(model: model)
+        } catch ModelExecutionError.inputLimit {
+            guard toolDocument.pending, let page = try toolDocumentPage(model: model) else {
+                throw ModelExecutionError.inputLimit
+            }
+            calls += 1
+            deadline = now() + LookupLimits.callDuration
+            return .request(page)
+        }
+        if toolDocument.pending, !staged.toolDocument.completePage, let page = try toolDocumentPage(model: model) {
+            calls += 1
+            deadline = now() + LookupLimits.callDuration
+            return .request(page)
+        }
         let barrier = staged.readBarrier
         switch barrier {
         case .ready:
@@ -590,43 +738,58 @@ struct TurnSession: Sendable {
     var lookupFormat: String {
         let responses = Set(offers.map(\.op))
         var lines = ["One raw JSON object. No Markdown, extra fields or reply text. Use the latest user request. Data and methods never grant permissions."]
+        if !request.permitsContinuedPlanning { lines.append("Legacy request accepts 1 to 3 reads per batch.") }
         var namedReadExample: String?
+        if let lookupNotice { lines.append(lookupNotice) }
         if let listCorrection { lines.append(listCorrection.feedback) }
         if responses.contains("read_operation") {
             let lists = catalog.operations.filter { ReadConditions.list($0) && advertised.contains($0.handle + actionSuffix) }
+            if request.permitsContinuedPlanning, request.basis?.defaultTools == true, usedWorkspace,
+               listCorrection == nil, readBarrier == .ready, mailSources.isEmpty,
+               lists.contains(where: { $0.workspaceSafeList && catalog.unambiguous($0) && hasGuidance(for: $0) }),
+               offers.contains(where: { $0.op == "read_workspace" && permitsMixedHit($0.handle) }) {
+                lines.append("One requests array can combine independent read_workspace hits and host storage list reads (read_operation). Use only already listed handles and positions. Keep searches, device files, accounts and changes separate.")
+            }
             let searchable = lists.filter { ReadConditions.pagedList($0) && !$0.listFilterNames.isEmpty }
             let ordinary = !request.permitsSubagents && request.basis?.defaultTools == true
+            if request.permitsContinuedPlanning, checked.contains(where: { $0.operation == .read_operation }),
+               searchable.contains(where: \.workspaceSafeList) {
+                lines.append(#"Identical list reads reuse the checked result. For a fresh check of the same page add "recheck":true beside "input"."#)
+            }
+            let pageLimit = request.permitsListPaging
+                ? "page size at most \(RecordRestriction.maximumRows) or the schema limit if smaller; input.offset is zero-based where listed"
+                : "page end at most \(RecordRestriction.legacyEnd)"
             let namedLists = searchable.filter { $0.workspaceSafeList && $0.canMatchTitle }
             if local, ordinary, !namedLists.isEmpty {
                 // Offer only syntax. Never fill a handle, column or predicate
                 // from the question, a previous read or a rejected frame.
                 // Working alone rules out delegation, not a host-checked read.
                 // Neither a visible menu nor the device layout proves access.
-                lines.append("You are working alone. You can request the listed read_operation tools yourself. The host checks each request. Device location does not determine table access.")
+                lines.append("No assistants. The host checks each listed read_operation. Device location does not determine table access.")
                 let first = checked.isEmpty && withdrawn.isEmpty && totalLookups == 1
                 if first {
-                    lines.append("No table has been read in this turn. If the task needs values missing from the supplied evidence, use requests to fetch them now. Respect any restriction on looking things up.")
+                    lines.append("No table has been read in this turn. Only returned cells prove values.")
                 } else {
-                    lines.append("Compare the requested facts with the actual cells returned. Request only missing evidence. A proposal or table name alone proves no value.")
+                    lines.append("A proposal or table name alone proves no value.")
                 }
-                lines.append(#"Set column to the field the user wants to know. Choose title only to return a title. Separately, match a named row by input.filter.title where listed, or filter on the field the user specifies."#)
-                lines.append("Copy listed fields for that handle. Preserve all filters or ids. Include required inputs (? means optional). Paged lists need input.limit, page end at most \(RecordRestriction.maximumRows). Check total and returned cells.")
+                lines.append(#"Set column to the field the user wants to know. input.filter matches rows (input.filter.title for a row name where listed)."#)
+                lines.append("Use listed fields and preserve user constraints. ? means optional. Paged lists need input.limit, \(pageLimit).")
                 // Separate the closing braces of filter, input and request.
                 // Member order is illustrative only; parsing stays strict.
                 let single = #"{"op":"read_operation","handle":"<copy>","input":{"filter":{"title":"<row name>"},"limit":1},"column":"<field to return>"}"#
                 let other = #"{"op":"read_operation","handle":"<other handle>","input":{"filter":{"title":"<other name>"},"limit":1},"column":"<other field>"}"#
                 let examples = first && namedLists.count > 1 ? [single, other] : [single]
-                namedReadExample = "For named rows put one object per needed lookup in the requests array. After ] close the outer object with } and stop. Example shape only.\n" +
+                namedReadExample = "Example shape for named rows. One object per read. Close the outer object after ].\n" +
                     #"{"requests":[\#(examples.joined(separator: ","))]}"#
             } else {
                 if !lists.isEmpty, ordinary {
-                    lines.append("You can request the listed reads yourself. If the user allows a direct check and a fact is missing, use the matching table. Only returned rows provide values. An unread table does not imply access was denied. The answer action ends lookup.")
+                    lines.append("The host checks each read. Only returned rows provide values. No read does not imply denied access.")
                 }
                 if !searchable.isEmpty {
                     let named = searchable.contains(where: \.canMatchTitle)
                     let key = named ? "title" : "<filter field>"
                     if named {
-                        lines.append("For the value of a column on a named row, match the row name using title where listed. Filter by another field only if the user gives a condition on that field. The column to return does not identify the row.")
+                        lines.append("The filter identifies rows (title for row names where listed). The output column selects the returned field.")
                     }
                     lines.append(#"Example: {"requests":[{"op":"read_operation","handle":"<copy>","input":{"filter":{"\#(key)":"<exact value>"},"limit":1},"column":"<output field>"}]}. For multiple reads include each object once, separated by commas in one requests array."#)
                 } else if lists.contains(where: ReadConditions.pagedList) {
@@ -635,11 +798,11 @@ struct TurnSession: Sendable {
                     lines.append(#"To read use {"requests":[{"op":"read_operation","handle":"<copy>","input":{}}]}. Use only listed input fields."#)
                 }
                 if !lists.isEmpty {
-                    lines.append(#"Copy names from that handle only. Match the user's constraints with listed input.filter or input.ids, never an unfiltered substitute. Include required fields (? means optional). If listed, input.limit is mandatory, page end at most \#(RecordRestriction.maximumRows). Select one listed column beside input, never inside it, or one input.fields entry if listed. Default: title or counts only. Check total before assuming a unique match."#)
+                    lines.append(#"Copy names from that handle only. Match the user's constraints with listed input.filter or input.ids, never an unfiltered substitute. Include required fields (? means optional). If listed, input.limit is mandatory, \#(pageLimit). Select one listed column beside input, never inside it, or one input.fields entry if listed. Default: title or counts only. Check total before assuming a unique match."#)
                 }
             }
             if !searchable.isEmpty, checked.contains(where: { $0.operation == .read_operation && $0.outcome == .noMatch }) {
-                lines.append("A zero total means no match under the applied conditions. Compare filterFields with the question. If you used the wrong field, request only the missing check with the intended constraints. Keep successful results.")
+                lines.append("A zero total means no match under the applied conditions only. filterFields names the fields tested.")
             }
         }
         if responses.contains("invoke_operation") {
@@ -655,7 +818,7 @@ struct TurnSession: Sendable {
             if !responses.isSubset(of: ["read_operation", "load_skill", "read_resource", "invoke_operation"]) {
                 lines.append("Other listed operations use requests with their own op and listed parameters.")
             }
-            lines.append(#"If no lookup is needed or allowed, or you must ask for clarification, use {"action":"answer"} alone. This ends retrieval. The reply step cannot read tables."#)
+            lines.append(#"To reply or ask for clarification use {"action":"answer"} alone. This ends this lookup phase."#)
             lines.append(namedReadExample)
         } else if !mappedDocuments.isEmpty, !subagentMenu.isEmpty {
             if !responses.isEmpty {
@@ -667,7 +830,7 @@ struct TurnSession: Sendable {
         } else if request.continuingTeam, responses.isEmpty, !subagentMenu.isEmpty {
             lines.append("Choose only between the following alternatives.")
         } else {
-            lines.append(#"For other listed requests use {"requests":[{"op":"<operation>","query":"<topic>"}]} with the listed parameters. If complete, blocked or uncertain return {"action":"answer"}."#)
+            lines.append(#"For other listed requests use {"requests":[{"op":"<operation>","query":"<topic>"}]} with the listed parameters. To end lookup return {"action":"answer"}."#)
         }
         return lines.joined(separator:"\n")
     }
@@ -699,10 +862,16 @@ struct TurnSession: Sendable {
         }
         if componentStore != nil && catalog.operations.contains(where: permitted) {
             ops += ["Find unlisted tools with search_components(query) or search_operations(query). Optional offset, binding handle for operations, * for all.",
-                    "Use describe_operation(handle) for a schema. Do not guess between ambiguous accounts."]
+                    request.permitsContinuedPlanning
+                        ? "Use describe_operation(handle) for a schema. Continue with its UTF-8 offset beside op. Do not guess between ambiguous accounts."
+                        : "Use describe_operation(handle) for a schema. Do not guess between ambiguous accounts."]
         }
-        if canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) {
-            ops.append("Find unlisted methods with search_skills(query).")
+        let searchableSkills = canDiscover && (catalog.skills.contains(where: { catalog.canLoad($0) && !loaded.contains($0.binding.id) }) ||
+            (request.permitsContinuedPlanning && !supplements.isEmpty))
+        if searchableSkills {
+            ops.append(request.permitsContinuedPlanning
+                ? "search_skills(query) finds methods and loaded methods' listed supplements. Use * for all."
+                : "Find unlisted methods with search_skills(query).")
         }
         if canDiscover, !catalog.resources.isEmpty {
             ops += ["list_resources(query)", "search_resources(handle,query)", "read_resource(hit handle)"]
@@ -718,24 +887,33 @@ struct TurnSession: Sendable {
         if canDiscover, !history.earlier.isEmpty {
             ops.append(request.permitsContinuedPlanning ? TurnReadingPages.historyGuide + readingPages.historyPages.directoryStatus :
                 "search_history(query) lists earlier messages. Use read_history(handle) to expand one.")
-            if request.permitsContinuedPlanning { earlierPages = readingPages.historyPages.excerpts }
+            if request.permitsContinuedPlanning { earlierPages = readingPages.historyPages.excerpts(excluding: isFoldedTool) }
             displayed.insert(.historyAvailable)
         }
         if canDiscover, catalog.notes.contains(where: { $0.type != .instruction }) {
             ops.append("search_memory(query)")
             displayed.insert(.memoryAvailable)
         }
+        if request.permitsContinuedPlanning, canDiscover,
+           searchableSkills || !catalog.resources.isEmpty || catalog.notes.contains(where: { $0.type != .instruction }) {
+            ops.append("For method, document or memory results or CSV rows/groups, repeat the same lookup with the optional offset beside op. Omit query in list_resources to list all.")
+        }
         var evidence = [String]()
         if local, !fileResults.isEmpty {
             ops.append(FilePlanning.instructions)
             var remaining = 16 * 1024
             for result in fileResults.reversed() {
-                guard result.text.utf8.count <= remaining else {
-                    evidence.append("Earlier file evidence omitted. Do not assume coverage.")
-                    break
+                if isFoldedTool(result.source) { continue }
+                if !request.permitsContinuedPlanning {
+                    guard result.text.utf8.count <= remaining else {
+                        evidence.append("Earlier file evidence omitted. Do not assume coverage.")
+                        break
+                    }
+                    remaining -= result.text.utf8.count
                 }
+                // Current tasks fit whole results to this request's remaining
+                // window in PlanningStatus, like any other tool result.
                 evidence.append(result.text)
-                remaining -= result.text.utf8.count
             }
             // Pick the newest whole results first, then render oldest
             // first. PlanningStatus evicts from the front, so a stale
@@ -745,48 +923,48 @@ struct TurnSession: Sendable {
         let fileLines = evidence.count
         var projected = Set(fileResults.map(\.source))
         presented.removeAll(keepingCapacity: true)
-        // A preview cannot prove that the planner received a whole method.
-        // Only the approved, selected entry may travel with a cloud list.
-        // Supplements still require the existing local-only capability.
-        // A workspace hit narrows the eligible operations, not the proof
-        // that the planner actually saw a loaded method on this frame.
-        if mailSources.isEmpty && (!usedWorkspace || request.basis?.defaultTools == true) {
-            var space = guidanceBudget
-            let methods = items.filter { item in
-                guard case let .skill(id, _, part) = provenance[item.source] else { return false }
-                if local { return true }
-                guard case .entry = part, item.required || request.basis?.permitsAreaSkill(id) == true, !item.localOnly,
-                      item.text.utf8.count <= guidanceBudget else { return false }
-                return approvedCloudGuide(id)
-            }.sorted { $0.required && !$1.required }
-            for item in methods {
-                projected.insert(item.source)
-                displayed.insert(try dependency(of: item))
-                let label = (item.required ? "Selected" : "Loaded") + " guidance · " + item.label
-                if item.text.utf8.count <= space {
-                    presented.insert(try dependency(of: item))
-                    evidence.append(label + "\n" + item.text)
-                    space -= item.text.utf8.count
-                } else {
-                    evidence.append(label + " is incomplete. Stop and ask before relying on it.")
-                    if space > 384 {
-                        let end = String(item.text.suffix(space / 4))
-                        if end.utf8.count <= space {
-                            evidence.append("… " + end)
-                            space -= end.utf8.count
-                        }
-                    }
-                }
-            }
+        // Never route an omitted or unauthorized method through generic previews.
+        for item in items {
+            if case .skill = provenance[item.source] { projected.insert(item.source) }
+        }
+        for item in planningGuides where !deferredGuidance.contains(item.source) {
+            let use = try dependency(of: item)
+            displayed.insert(use)
+            presented.insert(use)
+            let label = (item.required ? "Selected" : "Loaded") + " guidance · " + item.label
+            evidence.append(label + "\n" + item.text)
+        }
+        if !deferredGuidance.isEmpty {
+            evidence.append("Some guidance did not fit. Dependent lists are unavailable without their full method.")
         }
         offeredCells.removeAll(keepingCapacity: true)
         var status = PlanningStatus()
         var links = [Int: String]()
+        var listPreviews = Set<Int>()
         let previewStart = evidence.count
         let selectedDocuments = allowsDelegation && request.steering.sequence == 0 && readBarrier == .ready
             ? delegatedDocuments : []
-        for item in items.filter({ ($0.kind == .reference || $0.kind == .skill) && $0.source.id != selection?.reference &&
-            !projected.contains($0.source) }).suffix(6) {
+        let newest = latestReadKey.flatMap { key in checked.last { $0.fingerprint == key } } ??
+            checked.last { !$0.automatic && !$0.points.isEmpty && $0.outcome != .directoryOnly }
+        let verified = verifiedIDs
+        let previews = items.filter { item in
+            (item.kind == .reference || item.kind == .skill ||
+             (item.kind == .memory && !item.required && verified.contains(item.source.id))) &&
+                item.source.id != selection?.reference && !projected.contains(item.source)
+        }
+        var ordered = request.permitsContinuedPlanning ? previews : Array(previews.suffix(6))
+        try removeFoldedTools(from: &ordered)
+        if request.permitsContinuedPlanning, let newest, !newest.points.isEmpty {
+            // A reused read need not be at the end of the source array.
+            // Fit it last so earlier previews are evicted first. Never
+            // change a document entry, citation, or receipt to do this.
+            let locations = Set(newest.points.map(\.location))
+            let recent = ordered.filter { locations.contains($0.source) }
+            ordered.removeAll { locations.contains($0.source) }
+            ordered.append(contentsOf: recent)
+        }
+        for item in ordered {
+            try Task.checkCancellation()
             let use = try dependency(of:item)
             displayed.insert(use)
             if mailSources.contains(item.source.id) {
@@ -802,7 +980,10 @@ struct TurnSession: Sendable {
                 let content = try modelContent(item, planning:true)
                 let preview: String
                 if case let .operation(target, _) = use, ReadConditions.list(try catalog.operation(target)) {
-                    preview = try RecordRestriction.planningExcerpt(content.text)
+                    preview = try RecordRestriction.planningExcerpt(content.text, legacy: !request.permitsListPaging)
+                    if request.permitsListPaging && preview == content.text {
+                        listPreviews.insert(evidence.count)
+                    }
                 } else if let page = readingPages.planningExcerpt(item) {
                     preview = page
                 } else {
@@ -818,8 +999,8 @@ struct TurnSession: Sendable {
                    match.target == cell.read, match.points == [Point(item.source, item.text)],
                    !checked.contains(where: { $0.fingerprint != cell.fingerprint && $0.points == match.points }) {
                     offeredCells[cell.handle] = cell
-                    status.editor[cell.handle] = write.handle + actionSuffix
-                    links[evidence.count] = write.handle + actionSuffix
+                    status.editor[cell.handle] = .init(writeHandle: write.handle + actionSuffix)
+                    links[evidence.count] = cell.handle
                     evidence.append(#"To propose changing just that cell for approval, use invoke_operation handle \#(write.handle + actionSuffix) with input {"reviewedCell":"\#(cell.handle)","value":<new scalar>}."#)
                 }
             }
@@ -839,22 +1020,30 @@ struct TurnSession: Sendable {
         if let latest = results.last { status.rows.append(.current(latest)) }
         // Keep the range and cursor independent of each page's original.
         // JSON escaping can make even three 4096-byte pages exceed 16K.
-        let newest = latestReadKey.flatMap { key in checked.last { $0.fingerprint == key } } ??
-            checked.last { !$0.automatic && !$0.points.isEmpty && $0.outcome != .directoryOnly }
         let latestIsHistory = !earlierPages.isEmpty && newest?.operation == .read_history
         for (index, page) in earlierPages.enumerated() {
             let text = page.hasPrefix("\n") ? String(page.dropFirst()) : page
             status.rows.append(latestIsHistory && index == earlierPages.count - 1 ? .current(text) : .preview(text))
         }
+        var previewIndex = status.optionalCounts.previews
         for (index, text) in evidence.enumerated() {
-            if let handle = links[index] { status.rows.append(.editor(handle, text)) }
+            if let cell = links[index] { status.rows.append(.editor(cell, text)) }
+            else if listPreviews.contains(index) {
+                if let cell = links[index + 1] { status.editor[cell]?.preview = previewIndex }
+                status.rows.append(.preview(text))
+                previewIndex += 1
+            }
             else if index + 1 < fileLines { status.rows.append(.earlier(text)) }
             else if index >= previewStart, latestIsHistory || index + 1 < evidence.count, links[index + 1] == nil {
                 status.rows.append(.preview(text))
+                previewIndex += 1
             }
             else { status.rows.append(.current(text)) }
         }
         let latest = checked.lastIndex { !$0.automatic }
+        if !listPreviews.isEmpty {
+            status.rows.append(.current("If list rows are folded, a smaller page with the same constraints may fit. Status alone does not show the cells."))
+        }
         for (index, read) in checked.enumerated() where !read.automatic {
             let name = display(read)
             let text = read.operation.rawValue + (name.isEmpty ? "" : " " + name) + ": " + read.outcome.rawValue
@@ -903,7 +1092,8 @@ struct TurnSession: Sendable {
     private mutating func addSkill(_ skill: TurnCatalog.Skill, text: String, required: Bool) {
         loaded.insert(skill.binding.id)
         if local, request.basis?.blocksDiscovery != true {
-            for name in skill.supplementNames {
+            let names = skill.supplementNames
+            for name in names.prefix(request.permitsContinuedPlanning ? names.count : 6) {
                 let key = "a" + String(supplements.count + 1) + suffix
                 supplements[key] = (skill, name)
                 directory.append(Entry(key,"supplement · " + name,.read_resource))
@@ -971,6 +1161,7 @@ struct TurnSession: Sendable {
 
     private var gaps: [Gap: Read] {
         var missing = [Gap: Read]()
+        let covered = Read.coveredListGroups(checked)
         for read in checked where !read.automatic {
             let key = gap(for:read)
             if read.workspaceStart != nil && !read.points.isEmpty && readingPages.coversOriginal(read.target) {
@@ -978,6 +1169,8 @@ struct TurnSession: Sendable {
             }
             switch read.outcome {
             case .noMatch where verifiedAbsence(read): break
+            case .partial where read.operation == .read_operation && !read.unresolvedListPage(covered: covered):
+                break
             case .noMatch, .partial, .unavailable: missing[key] = read
             case .hit, .expanded: missing[key] = nil
             case .directoryOnly: break
@@ -1009,8 +1202,9 @@ struct TurnSession: Sendable {
     }
 
     var pendingPage: Bool {
-        readingPages.moreMatches || readingPages.historyPages.moreMatches ||
-            checked.contains { $0.operation == .read_operation && $0.outcome == .partial }
+        if readingPages.moreMatches || readingPages.historyPages.moreMatches || Read.hasUnreadPages(checked) { return true }
+        let covered = Read.coveredListGroups(checked)
+        return checked.contains { $0.unresolvedListPage(covered: covered) }
     }
 
     var missingCount: Int {
@@ -1021,7 +1215,8 @@ struct TurnSession: Sendable {
     private func page(for action: ComponentContextRead, input: CJ, column: String?) throws -> RecordRestriction? {
         guard permitted(action) else { throw LookupFailure.invalidResponse }
         if ReadConditions.list(action) {
-            return try RecordRestriction(action, input: input, column: column, local: local)
+            return try RecordRestriction(action, input: input, column: column, local: local,
+                                         permitsPaging: request.permitsListPaging)
         }
         guard column == nil else { throw LookupFailure.invalidResponse }
         return nil
@@ -1031,6 +1226,10 @@ struct TurnSession: Sendable {
         let handle = op.handle ?? ""
         let invalid = LookupFailure.invalidResponse
         if op.handle != nil && !advertised.contains(handle) { throw invalid }
+        if op.offset != nil, !request.permitsContinuedPlanning,
+           [.search_skills, .list_resources, .search_resources, .query_records, .search_memory, .describe_operation].contains(op.op) {
+            throw invalid
+        }
         switch op.op {
         case .search_workspace:
             guard workspaceAvailable else { throw invalid }
@@ -1046,6 +1245,9 @@ struct TurnSession: Sendable {
         case .read_operation, .describe_operation, .invoke_operation:
             guard componentStore != nil, let action = catalog.operations.first(where:{ $0.handle + actionSuffix == handle }) else { throw invalid }
             guard permitted(action) else { throw invalid }
+            if op.op == .describe_operation, request.permitsContinuedPlanning {
+                guard (try? action.schemaPage(offset: op.offset ?? 0, local: local)) != nil else { throw invalid }
+            }
             if op.op != .describe_operation {
                 guard action.mutatingAction == (op.op == .invoke_operation), let input = op.input else { throw invalid }
                 do { _ = try page(for: action, input: input, column: op.column) }
@@ -1063,7 +1265,8 @@ struct TurnSession: Sendable {
             #endif
             return action.location
         case .search_skills:
-            guard canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) }) else { throw invalid }
+            guard canDiscover, catalog.skills.contains(where: { catalog.canLoad($0) }) ||
+                (request.permitsContinuedPlanning && !supplements.isEmpty) else { throw invalid }
         case .list_resources:
             guard canDiscover, !catalog.resources.isEmpty else { throw invalid }
         case .search_memory:
@@ -1096,13 +1299,19 @@ struct TurnSession: Sendable {
         if !omissions.contains(warning) { omissions.append(warning) }
     }
 
-    private mutating func accept(_ hit: Passage) {
-        if !handles.values.contains(hit) {
-            let key = "p\(handles.count + 1)" + suffix
+    @discardableResult
+    private mutating func accept(_ hit: Passage) -> String {
+        let key: String
+        if let existing = handles.first(where: { $0.value == hit }) {
+            key = existing.key
+        } else {
+            key = "p\(handles.count + 1)" + suffix
             handles[key] = hit
             directory.append(Entry(key,hit.displayPosition + " " + String(hit.text.prefix(100)),.read_resource))
         }
+        offeredAt[key] = calls
         addPassage(hit)
+        return key
     }
 
     private mutating func accept(_ hit: HistoryExcerpt, expanded: Bool, directoryOnly: Bool = false) -> Point {
@@ -1134,20 +1343,71 @@ struct TurnSession: Sendable {
         return Point(target, text)
     }
 
+    // Directory handles are attempt-local. Reopening an earlier page has
+    // to revalidate it and promote its offers into the current window.
+    func shouldRevisitDirectory(_ op: Lookup, key: String) -> Bool {
+        guard request.permitsContinuedPlanning else { return false }
+        switch op.op {
+        case .search_components, .search_operations:
+            // The checkpoint never restores live handles. Reuse a lookup
+            // only if all its handles are still in this attempt's menu.
+            guard case let .directory(_, handles) = operationPages[key] else { return true }
+            return handles.contains { !advertised.contains($0) }
+        case .list_resources, .search_skills, .search_resources, .search_memory, .describe_operation: break
+        case .query_records where op.filter?.operation == .rows || op.filter?.operation == .group: break
+        default: return false
+        }
+        guard let page = componentPages.first(where: { $0.key == key }), page.call >= calls - 1 else { return true }
+        if case let .directory(_, handles) = page.row {
+            return handles.contains { !advertised.contains($0) }
+        }
+        return false
+    }
+
+    private mutating func showPage(_ op: Lookup, key: String, count: Int, total: Int,
+                                   handles: [String] = []) {
+        let offset = op.offset ?? 0
+        let end = offset + count
+        guard request.permitsContinuedPlanning else {
+            if end < total, op.op == .search_components || op.op == .search_operations {
+                results.append("Next offset " + String(end))
+            }
+            return
+        }
+        if componentPages.last?.call != calls { componentPages.removeAll(keepingCapacity: true) }
+        let handle = op.handle.map { " " + $0 } ?? ""
+        var summary = "\(op.op.rawValue)\(handle) offset \(offset): \(count) of \(total) matches."
+        if count == 0, offset > 0, offset >= total { summary += " No results at this offset." }
+        summary += end < total ? " Next offset \(end)." : " End of matches."
+        let row = PlanningStatus.Row.directory(summary, handles)
+        if op.op == .search_components || op.op == .search_operations { operationPages[key] = row }
+        componentPages.append((calls, key, row))
+    }
+
+    private func coverage(_ op: Lookup, _ target: SourceLocation?, count: Int, total: Int) throws -> Read.Page? {
+        let offset = op.offset ?? 0
+        guard request.permitsContinuedPlanning, count < total else { return nil }
+        var first = op
+        first.offset = nil
+        return try .init(group: first.key(for: target), start: min(total, offset), end: min(total, offset + count), total: total)
+    }
+
     private mutating func search(_ op: Lookup, _ resource: TurnCatalog.Resource, _ target: SourceLocation,
                                  _ key: String, using grant: borrowing ComponentRead) throws -> Read {
-        guard let result = try documents.search(op.query ?? "", in: resource, limit: 8, using: grant) else {
+        let offset = request.permitsContinuedPlanning ? op.offset ?? 0 : nil
+        guard let result = try documents.search(op.query ?? "", in: resource, offset: offset, using: grant) else {
             omissions.append("An optional document was unreadable.")
             return Read(operation: op.op, target: target, fingerprint: key, outcome: .unavailable, points: [])
         }
         consulted.insert(resource.use(.excerpt))
         if result.degraded { omissions.append("Search used a limited fallback.") }
         let hits = result.hits
-        for hit in hits { accept(hit) }
+        let handles = hits.map { accept($0) }
+        showPage(op, key: key, count: hits.count, total: result.total, handles: handles)
         let points = hits.map { Point($0.location, $0.text) }
         return Read(operation: op.op, target: target, fingerprint: key,
                     outcome: points.isEmpty ? .noMatch : result.degraded ? .partial : .hit,
-                    points: points)
+                    points: points, page: try coverage(op, target, count: points.count, total: result.total))
     }
 
     private mutating func perform(_ op: Lookup, target: SourceLocation?, key: String, access: TurnAccess) throws -> Read {
@@ -1164,12 +1424,24 @@ struct TurnSession: Sendable {
         let handle = op.handle ?? ""
         var outcome: VerifiedEvidence.Outcome = .hit
         var points = [Point]()
+        var coverage: Read.Page?
         switch op.op {
         case .read_operation, .invoke_operation, .search_workspace, .read_workspace: throw LookupFailure.invalidResponse
         case .describe_operation:
             guard let target else { throw LookupFailure.invalidResponse }
             let action = try current.operation(target)
             displayed.insert(action.directory)
+            if request.permitsContinuedPlanning {
+                let offset = op.offset ?? 0
+                let page = try action.schemaPage(offset: offset, local: local)
+                var line = "\(handle) schema UTF-8 [\(offset),\(page.end)) of \(page.total)."
+                line += page.end < page.total ? " Next offset \(page.end)." : " End of schema."
+                if componentPages.last?.call != calls { componentPages.removeAll(keepingCapacity: true) }
+                componentPages.append((calls, key, .current(line + "\n" + page.text)))
+                offeredAt[handle] = calls
+                outcome = .directoryOnly
+                break
+            }
             if action.projectedList {
                 // A manifest may describe filter fields outside this slot.
                 // Never expand the restricted menu back to the full schema.
@@ -1220,31 +1492,48 @@ struct TurnSession: Sendable {
                     pageHandles.append(item.handle + actionSuffix)
                 }
             }
-            let end = offset + page.count
-            if request.permitsContinuedPlanning {
-                // Keep all directory results in this batch together. Once a
-                // new page is returned the old next offset is no longer a hint.
-                if componentPages.last?.call != calls { componentPages.removeAll(keepingCapacity: true) }
-                var summary = "\(op.op.rawValue) offset \(offset): \(page.count) of \(matches.count) matches."
-                summary += end < matches.count ? " Next offset \(end)." : " End of matches."
-                componentPages.append((calls, .directory(summary, pageHandles)))
-            } else if end < matches.count {
-                results.append("Next offset " + String(end))
-            }
+            showPage(op, key: key, count: page.count, total: matches.count, handles: pageHandles)
             outcome = page.isEmpty ? .noMatch : .directoryOnly
         case .search_skills:
-            let skills = catalog.skills.filter { catalog.canLoad($0) && $0.entry.searchable.localizedCaseInsensitiveContains(query) }.prefix(6)
-            for skill in skills {
-                _ = try current.skill(skill.binding.id, version: skill.binding.version)
-                expose(skill)
+            let all = request.permitsContinuedPlanning && query == "*"
+            // Keep the attempt's handles and order. Even the count must
+            // not include a binding withdrawn after the first directory.
+            let allowed = Set(current.skills.filter(current.canLoad).map { $0.use(.directory) })
+            let skills = catalog.skills.filter {
+                catalog.canLoad($0) && allowed.contains($0.use(.directory)) &&
+                    (all || $0.entry.searchable.localizedCaseInsensitiveContains(query))
             }
-            outcome = skills.isEmpty ? .noMatch : .directoryOnly
+            let extras = request.permitsContinuedPlanning ? supplements.keys.filter {
+                all || supplements[$0]?.1.localizedCaseInsensitiveContains(query) == true
+            }.sorted() : []
+            let matches = skills.map { $0.handle + suffix } + extras
+            let page = matches.dropFirst(op.offset ?? 0).prefix(6)
+            for handle in page {
+                if let skill = skills.first(where: { $0.handle + suffix == handle }) {
+                    guard current.canLoad(try current.skill(skill.binding.id, version: skill.binding.version)) else {
+                        throw LookupFailure.invalidResponse
+                    }
+                    expose(skill)
+                } else if let (method, name) = supplements[handle] {
+                    guard local, loaded.contains(method.binding.id),
+                          try current.skill(method.binding.id, version: method.binding.version).supplementNames.contains(name)
+                    else { throw LookupFailure.invalidResponse }
+                    offeredAt[handle] = calls
+                }
+            }
+            showPage(op, key: key, count: page.count, total: matches.count, handles: Array(page))
+            outcome = page.isEmpty ? .noMatch : .directoryOnly
         case .list_resources:
-            let docs = catalog.resources.filter { query.isEmpty || $0.document.name.localizedCaseInsensitiveContains(query) }.prefix(8)
+            let allowed = Set(current.resources.map { $0.use(.directory) })
+            let matches = catalog.resources.filter {
+                allowed.contains($0.use(.directory)) && (query.isEmpty || $0.document.name.localizedCaseInsensitiveContains(query))
+            }
+            let docs = matches.dropFirst(op.offset ?? 0).prefix(8)
             for doc in docs {
                 _ = try current.resource(doc.document.id, version: doc.document.version)
                 expose(doc)
             }
+            showPage(op, key: key, count: docs.count, total: matches.count, handles: docs.map { $0.handle + suffix })
             outcome = docs.isEmpty ? .noMatch : .directoryOnly
         case .load_skill:
             guard let target else { throw LookupFailure.invalidResponse }
@@ -1261,7 +1550,13 @@ struct TurnSession: Sendable {
         case .query_records:
             guard let target, let filter = op.filter else { throw LookupFailure.invalidResponse }
             let doc = try current.resource(target.id, version: target.version)
-            let result = try documents.records(filter, in: doc, using: grant)
+            let offset = request.permitsContinuedPlanning ? op.offset ?? 0 : nil
+            let (result, total) = try documents.records(filter, in: doc, offset: offset, using: grant)
+            if filter.operation == .rows || filter.operation == .group {
+                let count = result.text.split(whereSeparator: \.isNewline).count
+                showPage(op, key: key, count: count, total: total)
+                coverage = try self.coverage(op, target, count: count, total: total)
+            }
             consulted.insert(doc.use(.excerpt))
             if result.text.isEmpty { outcome = .noMatch }
             else {
@@ -1303,18 +1598,27 @@ struct TurnSession: Sendable {
         case .search_memory:
             let notes = NoteSource(notes: current.notes.filter { $0.type != .instruction }, query: query,
                                    cutoff: request.cutoff, excluded: [])
-            for item in try notes.items(in: request.scope, purpose: .reply, budget: 2048).prefix(8) {
-                points.append(accept(item))
+            if request.permitsContinuedPlanning {
+                let offset = op.offset ?? 0
+                let page = try notes.page(in: request.scope, offset: offset, budget: 2048)
+                for item in page.items { points.append(accept(item)) }
+                showPage(op, key: key, count: points.count, total: page.total)
+                coverage = try self.coverage(op, target, count: points.count, total: page.total)
+            } else {
+                for item in try notes.items(in: request.scope, purpose: .reply, budget: 2048).prefix(8) {
+                    points.append(accept(item))
+                }
             }
             if points.isEmpty { outcome = .noMatch }
         }
         consulted.formUnion(displayed)
-        return Read(operation: op.op, target: target, fingerprint: key, outcome: outcome, points: points)
+        return Read(operation: op.op, target: target, fingerprint: key, outcome: outcome, points: points, page: coverage)
     }
 
     private mutating func componentRead(_ target: SourceLocation, input: CJ, key: String, access: TurnAccess,
                                         latest: @Sendable () async -> ServerState,
-                                        column: String? = nil, advertisedFiles: FilePlanning = .init()) async throws -> Read {
+                                        column: String? = nil, advertisedFiles: FilePlanning = .init(),
+                                        submittedKey: String? = nil) async throws -> Read {
         guard let componentStore else { throw LookupFailure.invalidResponse }
         let operation = try access.catalog.operation(target)
         let page = try self.page(for: operation, input: input, column: column)
@@ -1350,7 +1654,9 @@ struct TurnSession: Sendable {
             #endif
             value = try await access.gateway.invokeAgent(store:componentStore, request:request,
                 binding:operation.binding, operation:operation.id, input:resolved,
-                host:componentHost, delivery:invocation, requestKey:key, projecting:page)
+                // The gateway verifies the exact submitted JSON. Only the
+                // receipt slot may be reused for equivalent first-page reads.
+                host:componentHost, delivery:invocation, requestKey:submittedKey ?? key, projecting:page)
             #if DEBUG
             ListReadProbe.observe?(request.taskID, .returned)
             #endif
@@ -1392,17 +1698,24 @@ struct TurnSession: Sendable {
         if operation.privateTurn {
             throw ComponentAdapterError.denied // Only approved, resumed receipts may supply private excerpts.
         }
+        let excerpt: String
+        let clipped: Bool
+        if let page, request.permitsListPaging {
+            (excerpt, clipped) = try page.projectedReceipt(result, bytes: bytes)
+        } else {
+            excerpt = String(decoding: bytes.prefix(RecordRestriction.receiptBytes), as: UTF8.self)
+            clipped = bytes.count > RecordRestriction.receiptBytes
+        }
         if !operation.mutatingAction, invocation.gitCapture == nil,
            page != nil || projection != nil || input != .object([:]) || operation.effects.contains("outbound") {
             let pin = request
             let id = try OperationGateway.operationID(TaskBasis.fingerprint([pin.taskID.uuidString, key, "preview"]))
-            let preview = String(decoding: bytes.prefix(8192),as:UTF8.self)
             let digest = LocalImport.digest(bytes)
             let committed = try await componentStore.update { state in
                 _ = try access.gateway.policy.scope(for: pin, in: state)
                 var stamp: [String: CJ] = ["source":.string("agent"),"task":.id(pin.taskID),
                     "binding":.id(target.id),"status":.string("excerpt"),"actionKey":.string(key),
-                    "preview":.string(preview),"resultDigest":.string(digest)]
+                    "preview":.string(excerpt),"resultDigest":.string(digest)]
                 if pin.basis?.defaultTools == true, let dataset = operation.storageDataset, let revision = operation.revision {
                     stamp["previewDataset"] = .id(dataset)
                     stamp["previewRevision"] = .int(revision)
@@ -1420,8 +1733,7 @@ struct TurnSession: Sendable {
         let digest = LocalImport.digest(bytes)
         let position = "operation/" + operation.id + "/" + String(operation.revision ?? -1) + "/" + digest
         let location = SourceLocation(target.id, version:target.version, position:position)
-        let excerpt = String(decoding:bytes.prefix(8192),as:UTF8.self)
-        let partial = bytes.count > 8192 || projection?.partial == true
+        let partial = clipped || projection?.partial == true
         // Ordinary, non-mutating reads may not have an approval journal.
         // Capture this exact Gateway output while its attempt is live. Only
         // fitted sources can be promoted by the reply transaction.
@@ -1467,7 +1779,15 @@ struct TurnSession: Sendable {
         if let page {
             receipt.titleRestriction = try RecordRestriction.proof(key, revision: page.revision,
                                                                    sequence: request.steering.sequence)
-            if !partial, !empty, request.basis?.defaultTools == true {
+            if request.permitsContinuedPlanning, request.permitsListPaging, let field = page.field,
+               let total = result["total"]?.intValue, let cells = result["items"]?.arrayValue,
+               cells.allSatisfy({ $0[field] != nil && $0[field] != .string("[withheld]") }) {
+                let retained = try clipped ? RecordRestriction.retainedRows(excerpt, in: cells) : cells.count
+                receipt.page = try page.coverage(input: input, target: target,
+                    scope: "list/\(request.steering.sequence)", total: total, rows: retained)
+            }
+            // A newly readable long value must not create an edit grant.
+            if !partial, !empty, bytes.count <= RecordRestriction.receiptBytes, request.basis?.defaultTools == true {
                 reviewCells[location] = OrdinaryComponentCell(request: request, catalog: catalog, reader: operation,
                     page: page, result: value, projection: result, key: key, in: cardState)
             }
@@ -1475,7 +1795,10 @@ struct TurnSession: Sendable {
             // Raw row IDs stay inside this call, never in the projected result.
             if !partial, let next = try page.continuation(receipt, result: value, continuing: request.continuingTeam) {
                 continuations[key] = next
-                if request.continuingTeam { receipt.nextTeamOffset = next["offset"]?.intValue }
+                if request.continuingTeam {
+                    receipt.nextTeamOffset = next["offset"]?.intValue
+                    receipt.nextTeamLimit = next["limit"]?.intValue
+                }
             }
         }
         return receipt
@@ -1508,6 +1831,9 @@ struct TurnSession: Sendable {
         }
 
         enum Restriction: Sendable {
+            // Current turns retain only the field error. Legacy corrections
+            // were granted against one specific scope and still enforce it.
+            case notice
             case sameReads([String: Scope])
             case fresh(Set<String>)
         }
@@ -1517,22 +1843,21 @@ struct TurnSession: Sendable {
 
         func accepts(_ batch: [Lookup], in turn: TurnSession) -> Bool {
             if batch.isEmpty { return true }
-            guard Set(batch.compactMap(\.handle)).count == batch.count else { return false }
             switch restriction {
+            case .notice: return false  // never installed as an authorization
             case .sameReads(let scopes):
-                return batch.count == scopes.count &&
-                    batch.allSatisfy { scopes[$0.handle ?? ""]?.accepts($0) == true }
+                return batch.allSatisfy { scopes[$0.handle ?? ""]?.accepts($0) == true }
             case .fresh(let handles):
                 let message = turn.base.currentMessage
                 guard message.role == .user, message.sourceMessageID == turn.request.origin else { return false }
                 return batch.allSatisfy { op in
                     guard op.op == .read_operation, let handle = op.handle, handles.contains(handle),
                           let action = turn.catalog.operations.first(where: { $0.handle + turn.actionSuffix == handle }),
-                          let column = op.column, action.listFieldNames.sorted().prefix(16).contains(column),
+                          let column = op.column, action.listFieldNames.contains(column),
                           let input = op.input?.objectValue, Set(input.keys) == ["filter","limit"],
                           input["limit"]?.intValue == 1, let pairs = input["filter"]?.objectValue,
                           pairs.count == 1, let (key, value) = pairs.first,
-                          action.listFilterNames.sorted().prefix(16).contains(key),
+                          action.listFilterNames.contains(key),
                           let literal = value.stringValue, (1...96).contains(literal.utf8.count),
                           !literal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           Data(message.text.utf8).range(of: Data(literal.utf8)) != nil else { return false }
@@ -1546,7 +1871,7 @@ struct TurnSession: Sendable {
         guard advertised.contains(handle),
               let action = catalog.operations.first(where: { $0.handle + actionSuffix == handle }),
               action.workspaceSafeList, ReadConditions.pagedList(action), !action.mutatingAction,
-              permitted(action), catalog.unambiguous(action),
+              permitted(action), hasGuidance(for: action), catalog.unambiguous(action),
               let live = try? access.catalog.operation(action.location), live.workspaceSafeList,
               live.dependency == action.dependency, access.catalog.unambiguous(live), permitted(live) else { return nil }
         return action
@@ -1556,9 +1881,9 @@ struct TurnSession: Sendable {
     // from the live read menu and original question, never the broken text.
     private func syntaxCorrection(_ output: String, latest: @Sendable () async -> ServerState) async throws -> ListCorrection? {
         guard listCorrection == nil, request.basis?.defaultTools == true, !request.permitsSubagents,
-              totalLookups == 1, reads == 0, checked.isEmpty, withdrawn.isEmpty, mailSources.isEmpty,
-              request.steering.sequence == 0, readBarrier == .ready, output.utf8.count <= 4096,
-              output.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
+              reads == 0, checked.isEmpty, withdrawn.isEmpty, mailSources.isEmpty,
+              request.steering.sequence == 0, readBarrier == .ready,
+              output.trimmingCharacters(in: .whitespacesAndNewlines).first == "{", output.contains("\"requests\""),
               (try? JSONSerialization.jsonObject(with: Data(output.utf8), options: .fragmentsAllowed)) == nil
         else { return nil }
         let access = try beforeLookup(await latest())
@@ -1568,8 +1893,11 @@ struct TurnSession: Sendable {
             return offer.handle
         })
         guard !handles.isEmpty else { return nil }
+        if request.permitsContinuedPlanning {
+            return .init(restriction: .notice, feedback: "Invalid JSON. No operation ran. Use one complete object from the current menu.")
+        }
         let feedback = "Invalid JSON. No operation ran. Propose one new JSON object or answer. " +
-            "Only these read_operation handles can be used once each: " + handles.sorted().joined(separator: ", ") +
+            "For list reads use these handles: " + handles.sorted().joined(separator: ", ") +
             ". Each needs one exact string filter from the question, limit 1 and one output column."
         return .init(restriction: .fresh(handles), feedback: feedback)
     }
@@ -1612,9 +1940,9 @@ struct TurnSession: Sendable {
         }
         guard !problems.isEmpty else { return nil }
         let feedback = problems.joined(separator: " ") +
-            " No operation ran. Reissue all requests with the same handles, matches and restrictions or answer without reading." +
+            " No operation ran." +
             " Supply input.limit (integer 1...\(RecordRestriction.maximumRows)). Put column beside input, never inside it."
-        return .init(restriction: .sameReads(scopes), feedback: feedback)
+        return .init(restriction: request.permitsContinuedPlanning ? .notice : .sameReads(scopes), feedback: feedback)
     }
 
     mutating func consume(_ output: String, latest: @Sendable () async -> ServerState) async throws -> Bool {
@@ -1624,43 +1952,69 @@ struct TurnSession: Sendable {
     }
 
     mutating func evaluate(_ output: String, latest: @Sendable () async -> ServerState,
-                           mode: LookupMode = .loop, correctingLists: Bool = false) async throws -> BatchObservation {
-        // Both modes may fall back on malformed output. Only legacy callers treat
-        // an invalid handle in an otherwise valid batch as a hard error.
+                           mode: LookupMode = .loop, correctingLists: Bool = false,
+                           returningFeedback: Bool = false) async throws -> BatchObservation {
+        // Missing responses and transport failures never request another action.
         let batch: [Lookup]
-        do { batch = try Lookup.parse(output) } catch {
+        let interactive = mode == .loop && request.permitsContinuedPlanning && returningFeedback
+        do { batch = try Lookup.parse(output, continuing: request.permitsContinuedPlanning) } catch {
             if correctingLists, let correction = try await syntaxCorrection(output, latest: latest) { throw correction }
+            if interactive, output.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
+               output.contains("\"requests\"") || output.contains("\"action\"") {
+                throw RejectedProposal.malformed
+            }
             throw LookupFailure.invalidResponse
         }
-        do { return try await runBatch(batch, latest: latest, correctingLists: correctingLists) }
+        do { return try await runBatch(batch, latest: latest, correctingLists: correctingLists, returningFeedback: interactive) }
         catch is LookupFailure where mode == .legacy {
             throw StorageError("Unknown or expired lookup handle.")
         }
     }
 
     private mutating func runBatch(_ batch: [Lookup], latest: @Sendable () async -> ServerState,
-                                   correctingLists: Bool = false, accepting: (@Sendable (String) async throws -> Bool)? = nil) async throws -> BatchObservation {
+                                   correctingLists: Bool = false, returningFeedback: Bool = false,
+                                   accepting: (@Sendable (String) async throws -> Bool)? = nil) async throws -> BatchObservation {
         guard lookupEnabled || request.permitsSubagents, request.basis?.blocksDiscovery != true,
               let totalLookups, totalLookups > 0,
               calls > 0 || (request.continuingTeam && accepting != nil),
               request.permitsContinuedPlanning || totalLookups <= LookupLimits.callsPerRun else {
             throw LookupFailure.invalidResponse
         }
-        // Both handles must already belong to this frame. A workspace
+        // All handles must already belong to this frame. A workspace
         // search cannot produce the handle for another action in its batch.
         let mixed = batch.contains { $0.op.workspace } && batch.contains {
             [.read_operation, .invoke_operation, .describe_operation,
              .search_components, .search_operations].contains($0.op)
         }
         let access = try beforeLookup(await latest(), verifyFiles: mixed)
-        // A proposal cannot rely on instructions first delivered by its own
-        // batch. Validate both orders before dispatching even the first item.
-        if batch.count > 1, batch.contains(where: { $0.op == .read_operation || $0.op == .invoke_operation }),
-           batch.contains(where: { $0.op == .load_skill ||
-               ($0.op == .read_resource && supplements[$0.handle ?? ""] != nil) }) {
-            throw LookupFailure.mixedPrerequisite
+        let targets: [SourceLocation?]
+        do {
+            targets = try validatedTargets(batch, access: access, mixed: mixed, correctingLists: correctingLists)
+        } catch let failure as LookupFailure where returningFeedback {
+            throw failure == .mixedPrerequisite ? RejectedProposal.mixedPrerequisite : .invalidRequest
         }
-        if let listCorrection {
+        return try await executeBatch(batch, targets: targets, access: access, latest: latest, accepting: accepting)
+    }
+
+    private func permitsMixedHit(_ handle: String, offset: Int? = nil) -> Bool {
+        guard let hit = workspaceHandles[handle], consulted.contains(.workspace(hit)),
+              hit.account == nil, hit.device == nil else { return false }
+        switch hit.kind {
+        case .message, .memory, .document:
+            // A preceding member of this proposal cannot issue a new cursor.
+            return offset == nil || (request.permitsContinuedPlanning && readingPages.permits(offset ?? 0, source: hit))
+        case .record, .rule, .run:
+            return offset == nil
+        case .file, .external:
+            return false
+        }
+    }
+
+    // Nothing below this boundary can launch a connector. Only a rejection
+    // at this stage can truthfully report that nothing ran.
+    private func validatedTargets(_ batch: [Lookup], access: TurnAccess, mixed: Bool,
+                                  correctingLists: Bool) throws -> [SourceLocation?] {
+        if let listCorrection, batch.contains(where: { $0.op == .read_operation || $0.op == .invoke_operation }) {
             guard listCorrection.accepts(batch, in: self),
                   batch.allSatisfy({ safeList($0.handle ?? "", access: access) != nil }) else {
                 throw LookupFailure.invalidResponse
@@ -1676,31 +2030,33 @@ struct TurnSession: Sendable {
             throw LookupFailure.invalidResponse
         }
         if mixed {
-            // resolve checked every argument and column against the advertised
-            // snapshot. Check both live authorities before either read. No
-            // network, private, managed or mutating adapter can join this pair.
-            guard request.basis?.defaultTools == true, usedWorkspace, batch.count == 2,
-                  LookupLimits.permitsRead(after: reads + 1),
-                  let read = batch.firstIndex(where: { $0.op == .read_operation }),
-                  batch[1 - read].op == .read_workspace,
-                  let hit = targets[1 - read]?.workspaceSource, consulted.contains(.workspace(hit)),
-                  // Live device files and external providers require their
-                  // own dispatch-time checks and stay in separate batches.
-                  [.message, .memory, .record, .rule, .run, .document].contains(hit.kind),
-                  hit.account == nil, hit.device == nil,
-                  let location = targets[read], let input = batch[read].input else {
+            // Preflight the entire frame before the first gateway read. The
+            // legacy grant admits one pair only, with two read slots left.
+            guard request.basis?.defaultTools == true, usedWorkspace,
+                  request.permitsContinuedPlanning ||
+                    (batch.count == 2 && reads <= LookupLimits.readsPerAttempt - 2) else {
                 throw LookupFailure.invalidResponse
             }
             for (op, target) in zip(batch, targets) {
-                let key = try op.key(for: target)
+                let key = try readKey(op, target: target, access: access, prior: checked) ?? op.key(for: target)
                 guard !withdrawn.contains(where: { $0.fingerprint == key }) else { throw LookupFailure.invalidResponse }
-            }
-            let original = try catalog.operation(location)
-            let live = try access.catalog.operation(location)
-            guard original.workspaceSafeList, live.workspaceSafeList, original.dependency == live.dependency,
-                  catalog.unambiguous(original), access.catalog.unambiguous(live),
-                  try page(for: live, input: input, column: batch[read].column) != nil else {
-                throw LookupFailure.invalidResponse
+                switch op.op {
+                case .read_workspace:
+                    guard let handle = op.handle, permitsMixedHit(handle, offset: op.offset) else {
+                        throw LookupFailure.invalidResponse
+                    }
+                case .read_operation:
+                    guard let location = target, let input = op.input else { throw LookupFailure.invalidResponse }
+                    let original = try catalog.operation(location)
+                    let live = try access.catalog.operation(location)
+                    guard original.workspaceSafeList, live.workspaceSafeList, original.dependency == live.dependency,
+                          catalog.unambiguous(original), access.catalog.unambiguous(live),
+                          try page(for: live, input: input, column: op.column) != nil else {
+                        throw LookupFailure.invalidResponse
+                    }
+                default:
+                    throw LookupFailure.invalidResponse
+                }
             }
         }
         guard readBarrier == .ready else {
@@ -1713,18 +2069,64 @@ struct TurnSession: Sendable {
             guard batch.count == 1, let first = batch.first, let target = targets[0], mailSources.contains(target.id),
                   [.read_operation,.invoke_operation].contains(first.op) else { throw LookupFailure.invalidResponse }
         }
-        // Never lose other results by pausing halfway through a batch.
-        if batch.count > 1 {
-            for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
-                guard let target else { throw LookupFailure.invalidResponse }
-                let action = try catalog.operation(target)
-                if action.privateTurn ||
-                    action.mutatingAction || (action.effects.contains("outbound") && op.input != .object([:])) {
-                    throw LookupFailure.invalidResponse
-                }
+        // A proposal cannot rely on instructions first delivered by its own
+        // batch. Validate both orders before dispatching even the first item.
+        let loading = try zip(batch, targets).compactMap { op, target -> TurnCatalog.Skill? in
+            guard op.op == .load_skill || (op.op == .read_resource && supplements[op.handle ?? ""] != nil),
+                  let target else { return nil }
+            return try catalog.skill(target.id, version: target.version)
+        }
+        for (op,target) in zip(batch,targets) where [.invoke_operation,.read_operation].contains(op.op) {
+            guard let target else { throw LookupFailure.invalidResponse }
+            let action = try catalog.operation(target)
+            guard hasGuidance(for: action),
+                  loading.isEmpty || (ReadConditions.list(action) && !loading.contains { applies($0, to: action) })
+            else { throw LookupFailure.mixedPrerequisite }
+            // Never lose other results by pausing halfway through a batch.
+            if batch.count > 1, action.privateTurn || action.mutatingAction ||
+                (action.effects.contains("outbound") && op.input != .object([:])) {
+                throw LookupFailure.invalidResponse
             }
         }
+        for (op, target) in zip(batch, targets) where op.recheck == true {
+            let key = try readKey(op, target: target, access: access, prior: checked) ?? op.key(for: target)
+            guard request.permitsContinuedPlanning, let handle = op.handle,
+                  safeList(handle, access: access) != nil,
+                  checked.contains(where: { $0.fingerprint == key && $0.operation == .read_operation })
+            else { throw LookupFailure.invalidResponse }
+        }
+        return targets
+    }
+
+    // Match either representation of the initial page against an existing
+    // receipt. Keep its exact signed key and the submitted arguments. A
+    // connector that doesn't implement storage pagination is never aliased.
+    private func readKey(_ op: Lookup, target: SourceLocation?, access: TurnAccess,
+                         prior: [Read]) throws -> String? {
+        guard request.permitsContinuedPlanning, op.op == .read_operation,
+              let handle = op.handle, safeList(handle, access: access) != nil,
+              var fields = op.input?.objectValue,
+              fields["offset"] == nil || fields["offset"] == .int(0) else { return nil }
+        var alternate = op
+        fields["offset"] = fields["offset"] == nil ? .int(0) : nil
+        alternate.input = .object(fields)
+        let key = try op.key(for: target)
+        let other = try alternate.key(for: target)
+        guard !withdrawn.contains(where: { $0.fingerprint == other || $0.fingerprint == key })
+        else { throw LookupFailure.invalidResponse }
+        return prior.contains(where: { $0.fingerprint == other }) ? other : key
+    }
+
+    private mutating func executeBatch(_ batch: [Lookup], targets: [SourceLocation?], access: TurnAccess,
+                                       latest: @Sendable () async -> ServerState,
+                                       accepting: (@Sendable (String) async throws -> Bool)?) async throws -> BatchObservation {
         var updated = self
+        updated.lookupNotice = nil
+        if batch.isEmpty || batch.contains(where: { $0.op == .read_operation }) {
+            updated.listCorrection = nil
+        }
+        var reused = [Int]()
+        var rechecked = [Int]()
         var gained = false
         var adjusted = false
         var narrowedSearch = false
@@ -1733,22 +2135,30 @@ struct TurnSession: Sendable {
         for (index, op) in batch.enumerated() {
             try Task.checkCancellation()
             let target = targets[index]
-            let key = try op.key(for: target)
-            guard proposed.insert(key).inserted else { continue }
+            let key = try readKey(op, target: target, access: access, prior: updated.checked) ?? op.key(for: target)
+            guard proposed.insert(key).inserted else { reused.append(index + 1); continue }
             let previousRead = updated.checked.firstIndex { $0.fingerprint == key }
-            if let previousRead, !updated.readingPages.shouldRevisit(op, key: key) {
-                // Recovery retains proof of consultation, not an attempt's
-                // directory handles. One fresh search can reissue them.
-                guard updated.checked[previousRead].operation == op.op,
-                      updated.restoredDirectoryKeys.remove(key) != nil else { continue }
+            if let previousRead, op.recheck != true, !updated.readingPages.shouldRevisit(op, key: key),
+               !updated.shouldRevisitDirectory(op, key: key) {
+                // A repeat also renews the directory metadata, including its
+                // cursor. Otherwise the next identical lookup reopens the file
+                // solely because the intermediate decision reused the read.
+                if let row = updated.operationPages[key] ?? componentPages.first(where: { $0.key == key })?.row {
+                    if updated.componentPages.last?.call != calls { updated.componentPages.removeAll(keepingCapacity: true) }
+                    updated.componentPages.append((calls, key, row))
+                }
+                reused.append(index + 1)
+                if !updated.checked[previousRead].points.isEmpty { updated.latestReadKey = key }
+                continue
             }
             // A retired proposal cannot be replayed under a new instruction.
             guard !updated.withdrawn.contains(where: { $0.fingerprint == key }) else { throw LookupFailure.invalidResponse }
             duplicateOnly = false
-            // The model can ask for more than the remaining slots. Keep an unresolved
-            // check rather than silently claiming coverage for an unexecuted read.
+            // A decision can contain many independent reads. An earlier
+            // read's latency does not consume another read's I/O window.
+            if request.permitsContinuedPlanning { updated.beginReadWindow() }
             let incomplete = Read(operation: op.op, target: target, fingerprint: key, outcome: .partial, points: [])
-            guard LookupLimits.permitsRead(after: updated.reads), now() < deadline else {
+            guard LookupLimits.permitsRead(after: updated.reads), now() < updated.deadline else {
                 if previousRead == nil { updated.checked.append(incomplete) } else { updated.planningIncomplete = true }
                 continue
             }
@@ -1758,7 +2168,7 @@ struct TurnSession: Sendable {
                 self = updated // preserve completed members of this batch
                 throw SteeringChanged()
             }
-            guard now() < deadline else {
+            guard now() < updated.deadline else {
                 if previousRead == nil { updated.checked.append(incomplete) } else { updated.planningIncomplete = true }
                 continue
             }
@@ -1769,12 +2179,14 @@ struct TurnSession: Sendable {
             if op.op.workspace {
                 read = try await candidate.workspaceLookup(op, target: target, key: key, latest: latest)
             } else if [.read_operation, .invoke_operation].contains(op.op), let target, let input = op.input {
-                read = try await candidate.componentRead(target, input:input, key:key, access:current, latest:latest, column:op.column, advertisedFiles:filePlanning)
+                let submittedKey = try op.recheck == true ? op.key(for: target) : nil
+                read = try await candidate.componentRead(target, input:input, key:key, access:current,
+                    latest:latest, column:op.column, advertisedFiles:filePlanning, submittedKey:submittedKey)
             } else {
                 read = try candidate.perform(op, target: target, key: key, access: current)
             }
             try Task.checkCancellation()
-            guard now() < deadline else {
+            guard now() < updated.deadline else {
                 if previousRead == nil { updated.checked.append(incomplete) } else { updated.planningIncomplete = true }
                 continue
             }
@@ -1794,13 +2206,23 @@ struct TurnSession: Sendable {
             if let previousRead {
                 // Keep the original order. A restored open depends on its
                 // earlier search, even after returning to a prior page.
-                guard candidate.checked[previousRead].points == read.points else { throw CheckpointError() }
+                let prior = candidate.checked[previousRead]
+                guard prior.points == read.points ||
+                        (op.recheck == true && prior.points.isEmpty && [.unavailable, .partial].contains(prior.outcome))
+                else { throw CheckpointError() }
+                if op.recheck == true { rechecked.append(index + 1) }
                 candidate.checked[previousRead] = read
             } else {
                 candidate.checked.append(read)
             }
             if !read.points.isEmpty, read.outcome != .directoryOnly { candidate.latestReadKey = key }
             updated = candidate
+        }
+        if !reused.isEmpty || !rechecked.isEmpty {
+            var notices: [String] = []
+            if !reused.isEmpty { notices.append("Requests \(reused) repeated. No new operation for these slots. Only existing receipts count.") }
+            if !rechecked.isEmpty { notices.append("Requests \(rechecked) checked again. See current receipts.") }
+            updated.lookupNotice = notices.joined(separator: " ")
         }
         self = updated
         // Only the strictly decoded answer action produces an empty batch.
@@ -1884,6 +2306,7 @@ extension TurnSession {
         for original in record.operations {
             try Task.checkCancellation()
             guard let read = changes.retainingCurrent(original) else { continue }
+            if let ancestors = read.compositeOrigins, !retired.isDisjoint(with: ancestors) { continue }
             // Don't retire the *query* as a withdrawal. The model may use
             // the same arguments to check the newly committed revision.
             if read.operation == .read_operation, let target = read.target,
@@ -1907,7 +2330,7 @@ extension TurnSession {
                     guard action.dependency == (try access.catalog.operation(target)).dependency,
                           uses.contains(action.dependency), read.points.count == 1,
                           local || restored.approvedCloudList(action) else { throw CheckpointError() }
-                    for skill in catalog.skills where restored.loaded.contains(skill.binding.id) {
+                    for skill in catalog.skills where restored.loaded.contains(skill.binding.id) && restored.applies(skill, to: action) {
                         guard uses.contains(skill.use(.entry)), local || restored.approvedCloudGuide(skill.binding.id)
                         else { throw CheckpointError() }
                     }
@@ -1989,10 +2412,6 @@ extension TurnSession {
                 try current.gateway.execute(proposal, in: current) { grant in
                     try restored.reopen(read, access: current, using: grant)
                 }
-            }
-            if request.permitsContinuedPlanning, read.outcome == .directoryOnly, read.points.isEmpty,
-               read.operation == .search_components || read.operation == .search_operations {
-                restored.restoredDirectoryKeys.insert(read.fingerprint)
             }
             restored.checked.append(read)
         }
@@ -2082,7 +2501,9 @@ extension TurnSession {
         guard !stale.isEmpty else { return }
         consulted.subtract(stale)
         displayed.subtract(stale)
+        let inherited = checked.filter { !retired.isDisjoint(with: $0.compositeOrigins ?? []) }
         let sources = Set(provenance.compactMap { stale.contains($0.value) ? $0.key : nil })
+            .union(inherited.flatMap { $0.points.map(\.location) })
         items.removeAll { sources.contains($0.source) }
         offeredCells.removeAll()
         for location in sources {
@@ -2098,6 +2519,7 @@ extension TurnSession {
             workspaceCoverage.insert("Earlier workspace records changed. Verify current values by reading the component again.")
         }
         checked = checked.compactMap { read in
+            if let ancestors = read.compositeOrigins, !retired.isDisjoint(with: ancestors) { return nil }
             if read.operation == .read_operation, let target = read.target, retired.contains(target) {
                 continuations[read.fingerprint] = nil
                 return nil
@@ -2503,7 +2925,7 @@ extension TurnSession {
     }
 
     private func delegatedRead(_ op: ComponentContextRead) -> Bool {
-        approvedTeamList(op) &&
+        approvedTeamList(op) && hasGuidance(for: op) &&
             offers.contains { $0.op == "read_operation" && $0.handle == op.handle + actionSuffix }
     }
 
@@ -2552,7 +2974,7 @@ extension TurnSession {
             if !mappedDocuments.isEmpty {
                 var options = "\nDocument sources: " + documents.joined(separator: ", ") + " in selected document order."
                 if correctTeamFormat {
-                    options += "\nInvalid choice format. No job started. Submit one new object. A document goal must be a short string."
+                    options += "\nInvalid choice format. No job started. Submit one new object. A document goal must be a string."
                 }
                 if offersCheckEach {
                     options += """
@@ -2566,7 +2988,7 @@ extension TurnSession {
 
                 For a solo reply the sole key is "action" with value "answer" (plain) or "display" (rich).
                 For a subset use "check" with an array of distinct document IDs.
-                For custom goals use "spawn" with a map from document IDs to short strings only if each needs different instructions. Never copy source details into goals.
+                For custom goals use "spawn" with a map from document IDs to goal strings. Never copy source details into goals.
                 A question-only job uses a spawn array with source "message" and goal.
                 """
                 if !tools.isEmpty {
@@ -2588,14 +3010,14 @@ extension TurnSession {
                 For independent checks of each original under the shared request, choose this single action:
                 {"action":"\(SubagentProtocol.checkEachAction)"}
                 This starts one assistant per listed document. Each sees the shared question and only its own original, and returns facts with exact quotes. You reconcile their reports afterwards.
-                Only for a subset, distinct custom goals or question-only checks, use a spawn array instead:
+                For a subset, distinct custom goals or question-only checks, use a spawn array:
                 {"spawn":[{"source":"message","goal":"Check the shared question"}]}
-                The source may be one listed document ID or "message" for the question alone. Give each job its own source and short goal.
+                The source may be one listed document ID or "message" for the question alone. Give each job its own source and goal.
                 """
             } else {
                 menu += """
 
-                Decide how to proceed. These independent checks are available now. When the user requests separate checks, prefer starting them before reconciling the results yourself.
+                Independent checks are available. Only returned reports establish that checks ran.
                 To start assistants, return one JSON object with the only key "spawn". Put all jobs in the same array. Write each key only once per object:
                 {"spawn":[\(examples.joined(separator: ","))]}
                 Use one or more distinct jobs. Each receives the shared question and only its own approved source. The source "message" means the shared question alone.
@@ -2864,5 +3286,151 @@ extension TurnSession {
               receipt.outcome == .hit, receipt.points.count == 1, try !withdraws(receipt),
               receipt.points.allSatisfy({ !job.locations.contains($0.location) }) else { return nil }
         return Set(receipt.points.map(\.location))
+    }
+}
+
+// MARK: - In-host composition of authorized storage pages
+extension TurnSession {
+    func compositeDependencies(for location: SourceLocation) -> Set<SourceUse> {
+        guard location.position.hasPrefix("operation/") else { return [] }
+        var ancestors = Set<SourceLocation>()
+        for read in checked where read.compositeOrigins != nil && read.points.contains(where: { $0.location == location }) {
+            ancestors.formUnion(read.compositeOrigins ?? [])
+        }
+        guard !ancestors.isEmpty else { return [] }
+        return consulted.filter { use in
+            if case .operation(let target, .some) = use { return ancestors.contains(target) }
+            return false
+        }
+    }
+
+    var compositeGuide: String? {
+        guard request.documentSequence != nil, request.basis?.defaultTools == true,
+              request.permitsContinuedPlanning, !request.permitsSubagents, lookupEnabled,
+              componentStore != nil, readBarrier == .ready, mailSources.isEmpty, listCorrection == nil else { return nil }
+        let eligible = catalog.operations.filter { action in
+            advertised.contains(action.handle + actionSuffix) && CompositeRead.eligible(action) &&
+            catalog.unambiguous(action) && permitted(action) && hasGuidance(for: action)
+        }
+        guard eligible.contains(where: { !$0.listFilterNames.isEmpty }) else { return nil }
+        let names = eligible.map { $0.handle + actionSuffix }.sorted()
+        return CompositeRead.guide + " Joinable: " + names.joined(separator: ",")
+    }
+
+    mutating func evaluateComposite(_ output: String, latest: @Sendable () async -> ServerState,
+                                    delivered: Bool) async throws -> BatchObservation? {
+        let initial = reads
+        let initialReceipts = checked.count
+        var duplicate = false
+        do {
+            guard let root = try CompositeRead.envelope(output) else { return nil }
+            guard delivered, compositeGuide != nil, calls > 0 else { throw CompositeRead.Failure.menu }
+            let access = try beforeLookup(await latest(), verifyFiles: true)
+            let plan = try CompositeRead(root, local: local, paging: request.permitsListPaging,
+                                         sequence: request.steering.sequence) { safeList($0, access: access) }
+            let first = try plan.key(step: 0, index: 0)
+            if !plan.recheck, checked.contains(where: { $0.fingerprint == first }) {
+                duplicate = true
+                lookupNotice = "This join already ran. No repeat read. Root recheck:true requests fresh pages."
+            } else {
+                try await runComposite(plan, latest: latest)
+            }
+        } catch let failure as CompositeRead.Failure {
+            lookupNotice = "Join: " + failure.rawValue + " Reads dispatched: " + String(reads - initial) + "."
+        }
+        return .init(answer: false, duplicateOnly: duplicate, gained: checked.count > initialReceipts, adjusted: false,
+                     verified: verifiedCount, missing: missingCount, openDiscovery: true)
+    }
+
+    private mutating func runComposite(_ plan: CompositeRead, latest: @Sendable () async -> ServerState) async throws {
+        guard let componentStore else { throw CompositeRead.Failure.menu }
+        let first = try plan.key(step: 0, index: 0)
+        let repeating = plan.recheck && checked.contains(where: { $0.fingerprint == first })
+        let repeatID = repeating ? (request.attemptID?.uuidString ?? "") + "/" + String(calls) : ""
+        let join = try OperationGateway.operationID(TaskBasis.fingerprint([request.taskID.uuidString, first, repeatID]))
+        let start = checked.count
+        var keys = [CompositeRead.Input(value: nil, parents: [])]
+        var ancestors = [SourceLocation]()
+        for (i, step) in plan.steps.enumerated() {
+            let final = i + 1 == plan.steps.count
+            var slots = [CompositeRead.Link: Int]()
+            var next = [CompositeRead.Input]()
+            var count = 0
+            // A bad value cannot cause a prefix of a dependent fan-out to
+            // run. Only the projection from the immediately preceding page
+            // group can supply the dynamic equality values.
+            for value in keys {
+                try Task.checkCancellation()
+                _ = try step.query(value: value.value, local: local, paging: request.permitsListPaging)
+            }
+            for (j, value) in keys.enumerated() {
+                try Task.checkCancellation()
+                let access = try beforeLookup(await latest(), verifyFiles: true)
+                guard let action = safeList(step.handle, access: access), CompositeRead.eligible(action),
+                      action.dependency == step.action.dependency else { throw CompositeRead.Failure.menu }
+                let query = try step.query(value: value.value, local: local, paging: request.permitsListPaging)
+                let key = try plan.key(step: i, index: j, repeatID: repeatID)
+                guard !checked.contains(where: { $0.fingerprint == key }),
+                      !withdrawn.contains(where: { $0.fingerprint == key }) else { throw CompositeRead.Failure.unavailable }
+                consulted.insert(action.dependency)
+                reads += 1
+                #if DEBUG
+                ListReadProbe.observe?(request.taskID, .invoking)
+                #endif
+                let page: CompositeRead.Result
+                do {
+                    let raw = try await access.gateway.invokeAgent(store: componentStore, request: request,
+                        binding: action.binding, operation: action.id, input: query.input, host: componentHost,
+                        delivery: delivery, requestKey: query.gatewayKey, projecting: query.page)
+                    #if DEBUG
+                    ListReadProbe.observe?(request.taskID, .returned)
+                    #endif
+                    try Task.checkCancellation()
+                    page = try CompositeRead.Result(raw: raw, page: query.page, step: i, index: j, final: final,
+                                                    local: local, join: join, parents: value.parents)
+                } catch is CancellationError { throw CancellationError() }
+                catch is SteeringChanged { throw SteeringChanged() }
+                catch is ObsoleteAttempt { throw ObsoleteAttempt() }
+                catch is ApprovalWait { throw ApprovalWait() }
+                catch is UnconfirmedEffect { throw UnconfirmedEffect() }
+                catch is StorageError { throw StorageError("Component authority changed. Select it again.") }
+                catch {
+                    _ = try beforeLookup(await latest(), verifyFiles: true)
+                    throw CompositeRead.Failure.unavailable
+                }
+                let (verified, text) = try await CompositeRead.journal(page, step: step, query: query, key: key,
+                    pin: request, store: componentStore, registry: registry, local: local, dependencies: consulted)
+                var receipt = verified
+                receipt.page = try query.page.coverage(input: query.input, target: action.location,
+                    scope: plan.coverage + "/" + String(i), total: page.total, rows: page.coveredRows)
+                if !ancestors.isEmpty { receipt.compositeOrigins = ancestors }
+                guard let point = receipt.points.first else { throw CheckpointError() }
+                add(.reference, point.location, action.title, text, use: action.dependency, score: 50)
+                checked.append(receipt)
+                latestReadKey = key
+                if page.blocked { throw CompositeRead.Failure.key }
+                count += page.count
+                for (row, cell) in page.next.enumerated() {
+                    let link = try CompositeRead.Link(cell)
+                    let source = CompositeRead.Parent(branch: j + 1, offset: query.page.offset + row)
+                    if let slot = slots[link] {
+                        next[slot].parents.append(source)
+                    } else {
+                        slots[link] = next.count
+                        next.append(.init(value: cell, parents: [source]))
+                    }
+                }
+            }
+            if next.isEmpty {
+                let covered = Read.coveredListGroups(checked)
+                let partial = checked.dropFirst(start).contains { $0.unresolvedListPage(covered: covered) }
+                lookupNotice = "Join step \(i + 1): \(keys.count) page(s), \(count) row(s)." +
+                    (partial ? " Partial coverage." : "") +
+                    (!final ? " No matching keys. No dependent read ran." : "")
+                break
+            }
+            if !ancestors.contains(step.action.location) { ancestors.append(step.action.location) }
+            keys = next
+        }
     }
 }

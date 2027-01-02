@@ -27,10 +27,14 @@ struct DispatchPolicy: Sendable {
     #endif
     var lookupDeadline: ContinuousClock.Instant?
     private(set) var localLookupWatch: LocalLookupWatch?
+    // Remote calls have transport inactivity and resource timeouts. The
+    // shorter planning timer belongs to historical bounded lookups only.
+    private(set) var transportTimedLookup = false
 
     mutating func timeLookup(until deadline: ContinuousClock.Instant, clock: LookupClock, continuing: Bool) {
         self.clock = clock
         lookupDeadline = deadline
+        transportTimedLookup = continuing && !model.kind.isLocal && plan.purpose == .lookup
         localLookupWatch = continuing && model.kind == .mlx && plan.purpose == .lookup
             ? LocalLookupWatch(clock: clock) : nil
     }
@@ -44,34 +48,99 @@ struct DispatchPolicy: Sendable {
     // every authorization check. The planner cannot supply replacement text.
     var subagentSource: String?
 
-    func metered(in state: ServerState) throws -> Self {
-        guard let pin = state.context.requests[claim.owner.taskID],
-              pin.basis?.defaultTools == true || pin.continuingTeam,
-              plan.purpose == .lookup || agentToolStep != nil || pin.selection?.executionTokenLimit != nil else { return self }
-        let usage = try state.executionTokenUsage(for: pin.taskID, modelID: model.id, purpose: plan.purpose)
+    /// A sizing snapshot for ordinary lookup pages before an input exists.
+    /// Dedicated workflows take their own snapshot after their scope checks.
+    static func meter(claim: ClaimedReply, model: ModelProfile, purpose: ContextPurpose,
+                      in state: ServerState) throws -> ContextPlan.Meter? {
+        try checkedMeter(claim: claim, model: model, purpose: purpose, in: state, policy: nil, prepared: nil)
+    }
+
+    private static func checkedMeter(claim: ClaimedReply, model: ModelProfile, purpose: ContextPurpose,
+                                     in state: ServerState, policy: Self?,
+                                     prepared: ContextPlan.Meter?) throws -> ContextPlan.Meter? {
+        // Only the active execution contract may see its own task totals.
+        // Background requests, side questions and isolated deliveries keep
+        // their original payloads. A meter is never a new authority.
+        guard purpose == .lookup || purpose == .reply,
+              policy?.plan.sideQuestionID == nil, policy?.plan.dependencies.mail != true, !claim.isHomeResearch,
+              let pin = state.context.requests[claim.owner.taskID],
+              pin.modelID == model.id, pin.attemptID == claim.owner.attemptID,
+              pin.basis?.selectionPolicy == AppState.currentInputPolicy,
+              pin.needsNewApproval != true, pin.sensitiveReply == nil, pin.handoffDigest == nil,
+              state.context.mail[pin.taskID] == nil else { return nil }
+        let ordinary = pin.basisVersion == 1 && pin.basis?.defaultTools == true && pin.permitsDefaultTools
+        let tools = pin.basisVersion == 12 && policy?.agentToolStep != nil &&
+            pin.selection?.agentTools?.offer.version == AgentToolOffer.currentVersion
+        // Single-chat subscription reads and project edit proposals seal
+        // their own exact frames. Never append text after either seal.
+        let currentChat = model.kind == .chatGPT && pin.selection?.chatBrowse?.chats.map(\.chat) == [pin.scope.chatID]
+        let browse = pin.basisVersion == 13 && policy?.browseCheck != nil && pin.permitsContinuedPlanning && !currentChat
+        let project = policy != nil && pin.projectWork?.version == ProjectAuthority.rules && pin.permitsContinuedPlanning &&
+            policy?.plan.dependencies.projectTool == nil
+        let analysis = policy != nil && pin.basisVersion == 1 && pin.selection?.analysisDocuments != nil &&
+            pin.selection?.acceptsAnalysis(local: model.kind.isLocal) == true && pin.permitsContinuedPlanning &&
+            (policy?.documentJob != nil || purpose == .reply)
+        guard ordinary || pin.continuingTeam || tools || browse || project || analysis else { return nil }
+        let usage = try state.executionTokenUsage(for: pin.taskID, modelID: model.id, purpose: purpose)
         guard usage.fits else { throw ExecutionBudgetExceeded() }
         if usage.limit != nil { _ = try claim.reserveFinalAnswer(in: state, for: model) }
-        var result = self
         let previous: HostActionRecord? = claim.run.hostReview.flatMap { action in
             guard pin.basis?.defaultTools == true, action.attempt != claim.owner.attemptID,
                   action.status == .returned || action.status == .failed,
                   action.resultDigest != nil, action.running != true else { return nil }
             return action
         }
-        result.plan = try plan.metered(usage, model: model, previous: previous)
+        if let prepared, prepared.matches(claim, model: model, purpose: purpose, usage: usage, previous: previous) {
+            return prepared
+        }
+        return ContextPlan.Meter(usage, model: model, purpose: purpose, previous: previous,
+            elapsed: Date.now.timeIntervalSince(claim.run.createdAt), cost: .init(in: state, for: pin.taskID),
+            method: pin.basis?.method, owner: claim.owner)
+    }
+
+    func metered(in state: ServerState, prepared: ContextPlan.Meter? = nil) throws -> Self {
+        guard let meter = try Self.checkedMeter(claim: claim, model: model, purpose: plan.purpose,
+                                              in: state, policy: self, prepared: prepared) else { return self }
+        var result = self
+        result.plan = try plan.metered(meter)
         return result
     }
 
     func checkDeadline() throws {
+        try Task.checkCancellation()
+        guard !transportTimedLookup else { return }
         if let end = localLookupWatch?.deadline ?? lookupDeadline, clock.now() >= end { throw LookupTimedOut() }
     }
 
-    /// A project proposal must fit as one complete batch. Use the existing
-    /// answer limit only for this isolated step, never a wider context.
+    /// Legacy generation limits and the reserve for fitting locally.
     func outputLimit(for purpose: ContextPurpose) -> Int {
         if plan.sideQuestionID != nil { return min(purpose.outputLimit, 256) }
         if purpose == .lookup && plan.dependencies.projectTool != nil { return ContextPurpose.reply.outputLimit }
         return purpose.outputLimit
+    }
+
+    /// Only a fresh grant may change the generation contract. A review
+    /// model, side question or dedicated workflow keeps its own limit.
+    func generationBudget(for purpose: ContextPurpose, in state: ServerState) throws -> ModelRequest.GenerationBudget {
+        guard purpose == plan.purpose, purpose == .lookup || purpose == .reply,
+              plan.sideQuestionID == nil, let pin = state.context.requests[claim.run.id],
+              pin.attemptID == claim.owner.attemptID, pin.modelID == model.id, pin.permitsContinuedPlanning,
+              pin.recordsDocument || (pin.continuingTeam && pin.basis?.continuingWindow == true)
+        else { return .fixed }
+        if model.kind == .mlx {
+            return .localWindow(try pin.executionWindow(modelID: model.id, purpose: purpose, operationReview: false))
+        }
+        if model.kind == .chatGPT, pin.basis?.method == .chatGPTSubscription {
+            return .subscriptionEvents
+        }
+        // A model name or estimated input size does not establish a provider
+        // output maximum. Use the service default only where supported.
+        // Never remove the numeric guard on a user-budgeted cloud request.
+        if let method = pin.basis?.method, method.kind == model.kind, method.allowsDefaultOutputLimit,
+           pin.selection?.executionTokenLimit == nil {
+            return .providerDefault
+        }
+        return .fixed
     }
 
     var status: WorkStatus {
@@ -217,7 +286,7 @@ struct DispatchPolicy: Sendable {
             try checkPurpose(state)
             try validateServiceReceipt(state)
             if let pin = state.context.requests[claim.owner.taskID] {
-                try plan.dependencies.validate(pin, state: state, registry: registry, verifyFiles: verifyFiles)
+                try plan.dependencies.validate(pin, state: state, registry: registry, verifyFiles: verifyFiles, input: plan.input)
             }
         } catch is CancellationError { throw CancellationError() }
         catch is ObsoleteAttempt { throw ObsoleteAttempt() }

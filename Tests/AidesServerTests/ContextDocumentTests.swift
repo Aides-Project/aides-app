@@ -18,11 +18,12 @@ struct ContextDocumentTests {
         try #require(calls.count == 1)
         let view = try state.contextDocument(for: task, device: f.owner)
         #expect(view.callID == calls.first)
+        #expect(view.sections.first { $0.detail == .runtime }?.text == "reply")
         #expect(try state.contextDocument(for: task, device: f.owner, call: calls.first).revision == view.revision)
         let expected = ["Ferry ticket ABC9", "On the desk", "What was the number?"]
         for device in [f.owner, f.peer] {
             let sections = try state.contextDocument(for: task, device: device).sections
-            #expect(sections.filter(\.loaded).compactMap(\.text) == expected)
+            #expect(sections.filter { $0.loaded && $0.detail == nil }.compactMap(\.text) == expected)
         }
         let receipt = try AppJSON.encoder().encode(state.context.calls[view.callID])
         #expect(!String(decoding: receipt, as: UTF8.self).contains("ABC9"))
@@ -31,7 +32,7 @@ struct ContextDocumentTests {
         state.contextVisibility = [first.claim.origin: 0]
         let redacted = try state.contextDocument(for: task, device: f.owner)
         #expect(redacted.revision != view.revision)
-        #expect(redacted.sections.compactMap(\.text) == ["What was the number?"])
+        #expect(redacted.sections.filter { $0.detail == nil }.compactMap(\.text) == ["What was the number?"])
         state.contextVisibility = [next.claim.origin: 0]
         #expect(throws: (any Error).self) { try state.contextDocument(for: task, device: f.owner) }
     }

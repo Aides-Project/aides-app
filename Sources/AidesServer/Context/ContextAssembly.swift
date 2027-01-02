@@ -15,7 +15,17 @@ extension TurnSession {
             case directory(String, [String])
         }
         var rows = [Row]()
-        var editor = [String: String]()
+        struct Editor: Sendable {
+            let writeHandle: String
+            var preview: Int?
+
+            /// Two different cells may share an operation. Keeping that
+            /// operation does not retain permission to propose a folded cell.
+            func visible(handles: Set<String>, droppingPreviews: Int) -> Bool {
+                handles.contains(writeHandle) && (preview.map { $0 >= droppingPreviews } ?? true)
+            }
+        }
+        var editor = [String: Editor]()
         var missing = 0
 
         var optionalCounts: (previews: Int, earlier: Int) {
@@ -41,8 +51,10 @@ extension TurnSession {
                     if previewsToDrop > 0 { previewsToDrop -= 1 } else { lines.append(text) }
                 case let .earlier(text):
                     if remaining > 0 { remaining -= 1 } else { lines.append(text) }
-                case let .editor(handle, text):
-                    if handles.contains(handle) { lines.append(text) }
+                case let .editor(cell, text):
+                    if editor[cell]?.visible(handles: handles, droppingPreviews: previews) == true {
+                        lines.append(text)
+                    }
                 case let .directory(summary, page):
                     let shown = page.filter(handles.contains)
                     var line = summary
@@ -67,6 +79,7 @@ extension TurnSession {
         trace.omissions = omissions + workspaceCoverage.sorted()
         trace.approved = !local
         var candidates = lookup ? try planningItems() : items
+        if !lookup { try removeFoldedTools(from: &candidates) }
         trace.calls = calls + (lookup ? 0 : 1)
         var dependencies = PlanDependencies(local: local, scopeRevision: request.scope.revision,
             taskID: request.taskID, attemptID: request.attemptID, explicitReference: request.selection?.reference,
@@ -106,6 +119,10 @@ extension TurnSession {
                                     label: "Lookup status", text: status, required: true, localOnly: local))
         }
         var recent = base.history
+        if !lookup, let book = workingDocument {
+            let removed = book.replacedIDs(cursor: documentCursor)
+            recent.removeAll { $0.sourceMessageID.map(removed.contains) == true }
+        }
         let interval = request.selection?.reviewedInterval
         if interval != nil {
             guard !lookup, !local, !privateTurn else { throw StorageError("Review this conversation range again.") }
@@ -197,6 +214,7 @@ extension TurnSession {
                 dependencies.blocks[key] = consulted
             } else {
                 dependencies.blocks[key] = [try dependency(of: item)]
+                dependencies.blocks[key]?.formUnion(compositeDependencies(for: item.source))
             }
             if item.kind == .instruction, item.expires == nil { dependencies.standing.insert(key) }
             let content = try modelContent(item, planning:lookup)
@@ -316,6 +334,7 @@ extension TurnSession {
         #endif
         // Only fitted reply candidates have a claim on the local evidence budget.
         // Keep one checked excerpt per document when they fit, regardless of wording.
+        if !lookup { try appendFoldedTools(to: &blocks, scores: &optional, dependencies: &dependencies) }
         let chosen = try budget.fit(input, blocks: blocks, scores: Dictionary(uniqueKeysWithValues: optional),
                                     readOrder: readOrder,
                                     comparisonSources: local && !lookup ? dependencies.blocks : [:])
@@ -378,6 +397,10 @@ extension TurnSession {
             if let marked = try? fitted.appendingInstructions(fact), budget.accommodates(marked) {
                 fitted = marked
             }
+        }
+        if !privateTurn {
+            fitted = try fitWorkingDocument(fitted, lookup: lookup, budget: budget,
+                                            dependencies: &dependencies, trace: &trace)
         }
         try dependencies.fit(fitted, trace: &trace)
         var plan = ContextPlan(purpose: purpose, input: fitted, trace: trace, dependencies: dependencies)
@@ -446,10 +469,26 @@ extension TurnSession {
             if folded { guidance += "\nOnly part of the directory fits. Use only handles in this request." }
             return ModelContext(applicationInstructions: guidance, currentMessage: session.base.currentMessage)
         }
+        // Fit the actual public catalog alongside the document actions.
+        // Reclaim optional directory entries before dropping an entire capability.
+        let results = try toolDocumentHandles()
+        let document = workingDocument.flatMap { book in
+            !book.pairs.isEmpty || !results.isEmpty || documentCursor.message != nil
+                ? documentGuide(book, nonce: "00000000-000") : nil
+        }
+        func fits(_ proposal: ModelContext, session: TurnSession) -> Bool {
+            var candidate = proposal
+            for guide in [session.compositeGuide, document, results.isEmpty ? nil : ToolContextDocument.guide(count: results.count)] {
+                guard let guide else { continue }
+                guard let next = try? candidate.appendingInstructions(guide) else { return false }
+                candidate = next
+            }
+            return session.fitsPlanningWindow(candidate, budget: budget)
+        }
         let full = input(self, folded: false)
         guard request.permitsContinuedPlanning,
               let catalog = blocks.firstIndex(where: { $0.kind == .progress && $0.citation != DeviceTurn.citation }),
-              !budget.accommodates(full.including(blocks, localOnly: local, removalOrder: [])) else { return full }
+              !fits(full.including(blocks, localOnly: local, removalOrder: []), session: self) else { return full }
         let options = prioritizedOffers
         let (previews, earlier) = planningStatus.optionalCounts
         let original = blocks[catalog]
@@ -457,7 +496,7 @@ extension TurnSession {
         // rows first. Prefer the latest results to the tail of a large
         // directory, keeping room for a continuation or exact cell edit.
         let leading = min(options.count, max(1, continuationHandles.count))
-        func projection(_ count: Int) -> ModelContext {
+        func projection(_ count: Int) -> (ModelContext, TurnSession) {
             var staged = self
             let retained = min(previews, max(0, count - leading))
             let handles = count - retained
@@ -468,21 +507,21 @@ extension TurnSession {
                                              previews: previews - retained)
             blocks[catalog] = ContextBlock(.progress, citation: original.citation, label: original.label, text: body)
             if !staged.offers.isEmpty { blocks[catalog].offers = staged.offers }
-            return input(staged, folded: folded)
+            return (input(staged, folded: folded), staged)
         }
         var lower = 0, upper = options.count + earlier + previews
         while upper - lower > 1 {
             try Task.checkCancellation()
             let count = lower + (upper - lower) / 2
-            let projected = projection(count)
+            let (projected, staged) = projection(count)
             let probe = projected.including(blocks, localOnly: local, removalOrder: [])
-            if budget.accommodates(probe) { lower = count } else { upper = count }
+            if fits(probe, session: staged) { lower = count } else { upper = count }
         }
-        let reduced = projection(lower)
+        let (reduced, _) = projection(lower)
         if lower < leading + previews, previews > 0 {
             omissions.append("Earlier lookup previews did not fit.")
         }
-        retainOffers(blocks[catalog].offers ?? [])
+        retainOffers(blocks[catalog].offers ?? [], droppingPreviews: max(0, previews - max(0, lower - leading)))
         return reduced
     }
 }

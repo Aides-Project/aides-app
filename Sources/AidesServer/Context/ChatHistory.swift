@@ -40,6 +40,8 @@ struct ChatHistory {
     let recent: [Message]
     let earlier: [Message]
     let restrictedIDs: Set<UUID>
+    /// Checked only for this request. Never a local-memory or workspace grant.
+    let documentPairs: Set<UUID>
     let previousUnavailable: Bool
     let recentSinceGap: Int?
     let localPairs: [UUID: LocalPair]
@@ -207,7 +209,7 @@ struct ChatHistory {
     }
 
     init(_ state: ServerState, chat: Chat, before index: Int, work: Run, local: Bool,
-         validatingRecent: Set<UUID>? = nil) {
+         validatingRecent: Set<UUID>? = nil, viewingDevice: UUID? = nil) {
         let request = state.context.requests[work.id]
         if local, let request, request.scope.chatID == chat.id, request.taskID == work.id,
            request.permitsWorkspaceDiscovery, request.basis?.blocksDiscovery != true,
@@ -230,6 +232,8 @@ struct ChatHistory {
         let knownOrigins = Set(state.runs.map(\.inputMessageID)).union(state.legacy.blockedIDs)
         let taskIDs = Set(state.runs.map(\.id))
         var restricted = Set<UUID>()
+        var verifiedDocuments = Set<UUID>()
+        var scan = DocumentReplay.Scan()
         var pairs = [UUID: LocalPair]()
         let planningRequest = request.flatMap { pin in
             local && chat.archivedAt == nil && pin.scope.workspaceID == state.workspaceID &&
@@ -294,13 +298,23 @@ struct ChatHistory {
                     let pair = level == .ordinary ? check.flatMap {
                         LocalPair(task, user: user, answer: next, state: state, request: $0, slot: before)
                     } : nil
-                    guard state.canReplay(task, for: request, local: local, parents: pairs,
-                                          candidate: localRequest == nil ? nil : pair) else { continue }
+                    let ordinary = state.context.requests[task.id]?.documentReplyCall == nil &&
+                        state.canReplay(task, for: request, local: local, parents: pairs,
+                                        candidate: localRequest == nil ? nil : pair)
+                    if !ordinary {
+                        guard level == .ordinary,
+                              DocumentReplay.permits(task, user: user, answer: next, request: request,
+                                  chat: chat, device: viewingDevice ?? request.deviceID, local: local,
+                                  positions: positions, byUser: byUser, verified: verifiedDocuments, state: state,
+                                  recipient: work, scan: &scan)
+                        else { continue }
+                        verifiedDocuments.insert(task.id)
+                    }
                     if index - i <= 6, let pair, !pair.derived, state.context.traces[task.id]?.restricted == false {
                         if let last = tail.last, i == 0 || last.1.last?.id != messages[i - 1].id { tail.removeAll() }
                         tail.append((pair.revision, [user, next]))
                     }
-                    if let pair, localRequest != nil {
+                    if ordinary, let pair, localRequest != nil {
                         pairs[task.id] = pair
                         pairs[user.id] = pair
                     }
@@ -346,6 +360,7 @@ struct ChatHistory {
             cost += size
         }
         restrictedIDs = restricted
+        documentPairs = verifiedDocuments
         if queueGap {
             previousUnavailable = true
             lastGap = turns.count

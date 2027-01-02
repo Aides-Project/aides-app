@@ -14,11 +14,12 @@ struct ModelGateway: Sendable {
     @TaskLocal static var currentCallID: UUID?
     @TaskLocal static var observeStop: (@Sendable (UUID, String) -> Void)?
     @TaskLocal static var observeLocal: (@Sendable (UUID, ModelContext, Int, String?) -> Void)?
-    @TaskLocal static var observeAPI: (@Sendable (UUID, ModelContext, Int, String?) -> Void)?
+    @TaskLocal static var observeAPI: (@Sendable (UUID, ModelContext, Int?, String?) -> Void)?
     var completeBenchmarkReply = false
     // Only installed by the in-process synthetic receiver on its own gateway.
     // No environment switch, headers, credentials, or generated text.
     var inspectSubscriptionReply: (@Sendable (ModelContext, String?) -> Void)? = nil
+    var inspectSubscriptionLookup: (@Sendable (UUID, String?) -> Void)? = nil
     #endif
 
     func invoke(_ policy: DispatchPolicy, localDraft: LocalReplyDraft? = nil,
@@ -101,11 +102,14 @@ struct ModelGateway: Sendable {
             #if DEBUG
             if purpose == .reply && model.kind == .chatGPT {
                 inspectSubscriptionReply?(input, policy.plan.presentationOffer?.header)
+            } else if purpose == .lookup && model.kind == .chatGPT {
+                inspectSubscriptionLookup?(id, policy.plan.dependencies.document?.nonce)
             }
             #endif
         }
         let output: ModelOutput
         if model.kind == .mlx {
+            let budget = try policy.generationBudget(for: purpose, in: await store.snapshot())
             output = try await localModels.withModel(model) { location in
                 // A one-turn name draft is never a replaceable or partial reply.
                 // Use the validated trace, not a label or wording in user text.
@@ -126,6 +130,7 @@ struct ModelGateway: Sendable {
                     context: input, maxOutputTokens: policy.outputLimit(for: purpose), localModel: location,
                     requiresCompleteOutput: requireComplete, greedyLocalDecoding: structuredCheck,
                     prefersDirectLocalResponse: purpose == .reply && policy.plan.prefersDirectLocalResponse)
+                request.generationBudget = budget
                 if purpose == .reply, let offer = policy.plan.presentationOffer {
                     request.localCanvasHeader = offer.creationHeader
                     request.presentationFallbackHeader = offer.header
@@ -173,17 +178,21 @@ struct ModelGateway: Sendable {
             let request = try await request(for: policy, input: input, purpose: purpose)
             let streaming = purpose == .reply && policy.agentToolStep == nil
             @Sendable func sendPrepared() async throws -> ModelOutput {
-                if streaming { return try await guarded.generateStreaming(request, onText: onText) }
-                return try await guarded.generate(request)
+                var prepared = request
+                prepared.recordRejectedUsage = { receipt in
+                    try await self.account(CallResult(id: id, output: receipt), owner: policy.claim.owner)
+                }
+                if streaming { return try await guarded.generateStreaming(prepared, onText: onText) }
+                return try await guarded.generate(prepared)
             }
             #if DEBUG
             if model.kind == .openAI, let observer = Self.observeAPI {
                 // An in-process synthetic receiver sees only the public
                 // context and completion. Keep the actual dispatch guard.
                 output = try await Self.$currentCallID.withValue(id) {
-                    observer(id, request.context, request.maxOutputTokens, nil)
+                    observer(id, request.context, request.providerOutputLimit, nil)
                     let answer = try await sendPrepared()
-                    observer(id, request.context, request.maxOutputTokens, answer.text)
+                    observer(id, request.context, request.providerOutputLimit, answer.text)
                     return answer
                 }
             } else {
@@ -219,6 +228,7 @@ struct ModelGateway: Sendable {
         var request = ModelRequest(provider: method.executionProvider, endpoint: url, model: model.model, apiKey: key,
             context: input, maxOutputTokens: policy.outputLimit(for: purpose), cloudMethod: method,
             requiresCompleteOutput: purpose != .reply || policy.agentToolStep != nil || policy.browseCheck != nil || input.responseFunctions != nil)
+        request.generationBudget = try policy.generationBudget(for: purpose, in: current)
         let teamLookup = purpose == .lookup && (policy.subagent != nil ||
             current.context.requests[policy.claim.run.id]?.permitsSubagents == true)
         // A planner or worker channel consumes decisions, not display text.

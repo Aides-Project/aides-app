@@ -71,7 +71,7 @@ struct TurnPreparation: Sendable {
     }
 
     func prepare(_ model: ModelProfile, state: ServerState, continuation: inout Continuation?,
-                 feedback: [ContextBlock] = []) async throws -> ContextPlan {
+                 feedback: [AgentToolReceipt] = []) async throws -> ContextPlan {
         let active = continuation
         continuation = nil
         guard state.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
@@ -113,10 +113,14 @@ struct TurnPreparation: Sendable {
         let hasActions = state.agentReceipts(pin.taskID).contains { $0.1["status"] != .string("excerpt") }
         var turn: TurnSession
         if let active {
-            guard enabled, pin.ordinaryHostOffer != nil, pin.basis?.defaultTools == true,
+            guard enabled, pin.permitsLookupContinuation,
                   pin.taskID == active.turn.request.taskID, pin.attemptID == active.turn.request.attemptID,
-                  pin.steering == active.turn.request.steering, state.context.mail[pin.taskID] == nil
+                  state.context.mail[pin.taskID] == nil
             else { throw ObsoleteAttempt() }
+            guard pin.steering == active.turn.request.steering else {
+                continuation = active
+                throw SteeringChanged()
+            }
             turn = active.turn
             decision.listFeedback = active.listFeedback
         } else {
@@ -129,14 +133,21 @@ struct TurnPreparation: Sendable {
                           let consumed = checkpoint.accounted, consumed <= state.consumedLookups(for: pin.taskID),
                           checkpoint.device == pin.deviceID, pin.basis != nil else { throw CheckpointError() }
                     try await turn.restore(evidence, latest: latestState)
-                    // A finished read of a withdrawn source does not answer a
-                    // newly narrowed request. The dispatch ledger retains the budget.
-                    if !turn.needsReplacementRead || hasActions || pin.projectWork != nil || prior.degraded {
-                        decision = prior
-                        turn.planningIncomplete = prior.degraded
+                    // A prior answer decision covered only the corresponding
+                    // prefix of the request. Never reconstruct an unsent repair
+                    // from that prefix, or reopen an uncertain action.
+                    let amended = checkpoint.continuation.map { $0.goalSequence < pin.steering.sequence } == true &&
+                        pin.permitsLookupContinuation && !hasActions && !prior.degraded &&
+                        pin.hostActionAttempt == nil && state.context.mail[pin.taskID] == nil &&
+                        turn.mailSources.isEmpty && turn.serviceReceipt == nil
+                    if !amended {
+                        if !turn.needsReplacementRead || hasActions || pin.projectWork != nil || prior.degraded {
+                            decision = prior
+                            turn.planningIncomplete = prior.degraded
+                        }
+                        decision.teamFeedback = prior.teamFeedback
+                        decision.listFeedback = prior.listFeedback
                     }
-                    decision.teamFeedback = prior.teamFeedback
-                    decision.listFeedback = prior.listFeedback
                 }
                 if hasActions { try await turn.continueActions(latest: latestState) }
             } catch let error as StorageError { throw ApprovalExpired(error) }
@@ -159,8 +170,12 @@ struct TurnPreparation: Sendable {
                 }
             }
         }
-        var step = active?.step ?? 0
-        let settled = active.map { _ in lookupUsage(in: state) }
+        // A new attempt starts at step zero even when it restores an older
+        // checkpoint. Rebuilding the current attempt keeps its committed step
+        // and already dispatched calls. recordProgress rechecks both identities.
+        let sameAttempt = checkpoint?.attempt == claim.owner.attemptID
+        var step = active?.step ?? (sameAttempt ? checkpoint?.step ?? 0 : 0)
+        let settled = active != nil || sameAttempt ? lookupUsage(in: state) : nil
         var lookups = settled?.calls ?? edits?.calls ?? 0
         var inputTokens = settled?.inputTokens ?? edits?.tokens ?? 0
         var observation: String?
@@ -170,7 +185,33 @@ struct TurnPreparation: Sendable {
             let latest = await latestState()
             guard latest.context.requests[claim.run.id]?.pendingQuestion == nil else { throw ObsoleteAttempt() }
             let priorSteering = turn.request.steering
+            if active != nil, let live = latest.context.requests[pin.taskID], live.steering != priorSteering {
+                // A resumed planner may be nested inside a live host session.
+                // Close it before accepting new instructions. Carry back only
+                // its committed position, never the host's transient feedback.
+                guard live.permitsLookupContinuation, live.attemptID == pin.attemptID,
+                      latest.context.mail[pin.taskID] == nil, turn.mailSources.isEmpty,
+                      turn.serviceReceipt == nil else { throw ObsoleteAttempt() }
+                continuation = .init(turn: turn, step: step, clock: clock, listFeedback: nil)
+                throw SteeringChanged()
+            }
             let steering = try turn.syncSteering(in: latest)
+            if steering != priorSteering, turn.request.permitsLookupContinuation,
+               jobs.isEmpty, !hasActions, pin.projectWork == nil, !decision.degraded {
+                // An amended user request supersedes the previous choice, not
+                // its evidence, expenditure or any already-issued action.
+                decision = AgentLoop()
+                turn.lookupNotice = nil
+                turn.listCorrection = nil
+                turn.choseDirectAnswer = false
+            }
+            if decision.listFeedback == .pending, pin.permitsContinuedPlanning {
+                // Only a public failure code survives restart. Ask for a new
+                // decision against today's menu, never reconstruct the old read.
+                if turn.lookupNotice == nil { turn.lookupNotice = TurnSession.RejectedProposal.invalidRequest.notice }
+                decision.listFeedback = nil
+                turn.listCorrection = nil
+            }
             let repairingList = decision.listFeedback == .pending
             if repairingList && (turn.listCorrection == nil || steering != priorSteering || steering.noLookup) {
                 // A restarted or amended attempt cannot establish that a new
@@ -226,6 +267,7 @@ struct TurnPreparation: Sendable {
             }
             turn.recheckTarget(in: await latestState())
             var staged = turn
+            staged.windowMeter = try DispatchPolicy.meter(claim: claim, model: model, purpose: .lookup, in: latest)
             staged.correctTeamFormat = decision.teamFeedback == .pending
             // A failed local planning pass has proposed no operation. Preserve
             // already verified sources for a separately validated final reply.
@@ -237,7 +279,8 @@ struct TurnPreparation: Sendable {
                     turn = staged
                     break planning
                 }
-                plan = try proposal.incorporating(steering, model: model).includingFeedback(feedback, model: model)
+                plan = try proposal.incorporating(steering, model: model).includingFeedback(
+                    proposal.dependencies.document?.isolated == true || staged.toolDocument.reading ? [] : feedback, model: model)
             } catch ModelExecutionError.inputLimit where readOnly {
                 try Task.checkCancellation()
                 turn.planningIncomplete = true
@@ -249,7 +292,7 @@ struct TurnPreparation: Sendable {
             var reason: ProgressReason?
             var proposing = true
             do {
-                let result = try await lookup(policy, deadline: until)
+                let result = try await lookup(policy, deadline: until, prepared: staged.windowMeter)
                 proposing = false
                 try await gateway.account(result, owner: claim.owner)
                 inputTokens += result.output.inputTokens ?? 0
@@ -261,20 +304,32 @@ struct TurnPreparation: Sendable {
                 // The durable dispatch above still consumed a call slot.
                 turn = staged
                 try policy.checkDeadline()
-                if policy.localLookupWatch != nil { turn.beginReadWindow() }
+                if pin.permitsContinuedPlanning || policy.localLookupWatch != nil { turn.beginReadWindow() }
                 if !enabled {
                     if try await !turn.consume(result.output.text, latest: latestState) { decision.finish() }
                     continue
                 }
-                if decision.teamFeedback == .pending { decision.teamFeedback = .spent }
-                if repairingList { decision.listFeedback = .spent }
+                decision.teamFeedback = nil
+                turn.lookupNotice = nil
                 let menu = turn.subagentMenu
                 let localDocuments = model.kind == .mlx && !menu.isEmpty && !turn.mappedDocuments.isEmpty &&
                     plan.input.applicationInstructions.contains(menu)
                 let apiCheckEach = model.kind == .openAI && !menu.isEmpty && !turn.apiCheckDocuments.isEmpty &&
                     plan.input.applicationInstructions.contains(menu)
                 if localDocuments { turn.deliveredDocumentMenu = true }
-                if localDocuments, (try? SubagentProtocol.object(result.output.text)) == ["action": .string("display")] {
+                if let change = try await turn.manageDocument(result, plan: plan, claim: claim, store: gateway.store) {
+                    decision.listFeedback = nil
+                    turn.listCorrection = nil
+                    switch change {
+                    case .answer:
+                        decision.finish()
+                        phase = turn.missingCount > 0 ? .gap : .ready
+                    case .changed:
+                        phase = .searching
+                    }
+                } else if let facts = try await turn.compositeResult(result, plan: plan, latest: latestState) {
+                    phase = decision.observe(facts)
+                } else if localDocuments, (try? SubagentProtocol.object(result.output.text, byteLimit: nil)) == ["action": .string("display")] {
                     // A request for the optional reply syntax ends planning.
                     // The ordinary fitted-source eligibility checks still apply.
                     turn.choseDirectAnswer = true
@@ -287,8 +342,6 @@ struct TurnPreparation: Sendable {
                               checkEach: apiCheckEach || (localDocuments && turn.offersCheckEach)) {
                     // Failure precedes both interpreters. Discard the whole
                     // frame, including any ambiguously repeated assignment.
-                    guard decision.teamFeedback == nil, result.output.text.utf8.count <= 4096
-                    else { throw SubagentProtocol.Invalid() }
                     decision.teamFeedback = .pending
                     phase = .gap
                     reason = .invalidLookup
@@ -299,39 +352,59 @@ struct TurnPreparation: Sendable {
                     decision.finish()
                     phase = .searching
                 } else {
-                    let canCorrect = decision.listFeedback == nil && !pin.permitsSubagents
+                    let canCorrect = !pin.permitsSubagents && (pin.permitsContinuedPlanning || decision.listFeedback == nil)
                     #if DEBUG
                     let facts = try await ModelGateway.$currentCallID.withValue(result.id) {
-                        try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect)
+                        try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect,
+                                                returningFeedback: true)
                     }
                     #else
-                    let facts = try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect)
+                    let facts = try await turn.evaluate(result.output.text, latest: latestState, correctingLists: canCorrect,
+                                                        returningFeedback: true)
                     #endif
-                    turn.listCorrection = nil
+                    if repairingList, turn.listCorrection == nil {
+                        decision.listFeedback = pin.permitsContinuedPlanning ? nil : .spent
+                    }
                     if facts.answer {
                         turn.choseDirectAnswer = !menu.isEmpty &&
                             (localDocuments || plan.input.applicationInstructions.hasSuffix(menu)) &&
-                            (try? SubagentProtocol.object(result.output.text)) == ["action": .string("answer")]
+                            (try? SubagentProtocol.object(result.output.text, byteLimit: pin.continuingTeam ? nil : 4096)) == ["action": .string("answer")]
                         turn.chosePlainDocumentReply = localDocuments && turn.choseDirectAnswer
                     }
                     phase = decision.observe(facts)
                     if facts.missing > 0 { reason = .insufficientEvidence }
                 }
+            } catch let issue as TurnSession.RejectedProposal {
+                turn.lookupNotice = issue.notice
+                phase = .gap
+                reason = .invalidLookup
             } catch let problem as TurnSession.ListCorrection {
                 // The rejected frame is accounted. The next proposal, if
                 // affordable, has to pass full validation from scratch.
                 decision.listFeedback = .pending
-                turn.listCorrection = problem
+                if pin.permitsContinuedPlanning {
+                    turn.lookupNotice = problem.feedback
+                } else {
+                    turn.listCorrection = problem
+                }
                 phase = .gap
                 reason = .invalidLookup
             } catch is SubagentProtocol.Invalid {
-                // An invalid delegation must never induce a fallback read.
-                decision.finish()
-                turn.planningIncomplete = true
+                // Report pre-dispatch rejection only. A published batch may
+                // already have performed reads and must never be relaunched.
+                if pin.continuingTeam, !turn.subagentMenu.isEmpty,
+                   plan.input.applicationInstructions.contains(turn.subagentMenu),
+                   try await !gateway.store.hasPriorSubagents(claim),
+                   try await gateway.store.subagents(claim).isEmpty {
+                    decision.teamFeedback = .pending
+                } else {
+                    decision.finish()
+                    turn.planningIncomplete = true
+                }
                 phase = .gap
                 reason = .invalidLookup
             } catch is SteeringChanged {
-                if repairingList {
+                if repairingList && !pin.permitsLookupContinuation {
                     turn.planningIncomplete = true
                     break planning
                 }
@@ -365,6 +438,7 @@ struct TurnPreparation: Sendable {
                 saved.evidence = try turn.evidence()
                 saved.decision = decision
                 saved.accounted = consumed
+                if pin.permitsLookupContinuation { saved.plannedSequence = turn.request.steering.sequence }
                 if pin.continuingTeam && !jobs.isEmpty { saved.teamJobs = jobs }
                 saved.device = pin.deviceID
                 try await record(saved, turn: turn, phase: phase, reason: reason)
@@ -396,8 +470,8 @@ struct TurnPreparation: Sendable {
         final.verifiedReport = reportVerified && lookups == 0 && review == nil
         final.trace.inputTokens = inputTokens
         final.trace.calls = lookups + 1
-        if enabled, pin.ordinaryHostOffer != nil, pin.basis?.defaultTools == true,
-           turn.needsLookup, !turn.planningIncomplete, turn.mailSources.isEmpty, turn.serviceReceipt == nil {
+        if enabled, pin.permitsLookupContinuation, finalState.context.mail[pin.taskID] == nil,
+           turn.needsLookup, turn.mailSources.isEmpty, turn.serviceReceipt == nil {
             continuation = .init(turn: turn, step: step, clock: clock, listFeedback: decision.listFeedback)
         }
         return final
@@ -431,12 +505,12 @@ struct TurnPreparation: Sendable {
         }
     }
 
-    func lookup(_ proposal: DispatchPolicy, deadline: ContinuousClock.Instant) async throws -> CallResult {
+    func lookup(_ proposal: DispatchPolicy, deadline: ContinuousClock.Instant, prepared: ContextPlan.Meter? = nil) async throws -> CallResult {
         let snapshot = await gateway.store.snapshot()
         if proposal.subagent != nil, try claim.reserveFinalAnswer(in: snapshot, for: proposal.model) {
             throw ExecutionBudgetExceeded()
         }
-        let policy = proposal.subagent == nil ? try proposal.metered(in: snapshot) : proposal
+        let policy = proposal.subagent == nil ? try proposal.metered(in: snapshot, prepared: prepared) : proposal
         let gateway = self.gateway
         let clock = self.clock
         return try await withThrowingTaskGroup(of: CallResult.self) { group in
@@ -455,13 +529,15 @@ struct TurnPreparation: Sendable {
                 }
                 return result
             }
-            group.addTask {
-                if let watch = policy.localLookupWatch {
-                    try await watch.waitForInactivity()
-                } else {
-                    try await clock.sleep(deadline)
+            if !policy.transportTimedLookup {
+                group.addTask {
+                    if let watch = policy.localLookupWatch {
+                        try await watch.waitForInactivity()
+                    } else {
+                        try await clock.sleep(deadline)
+                    }
+                    throw LookupTimedOut()
                 }
-                throw LookupTimedOut()
             }
             guard let first = await group.nextResult() else { throw CancellationError() }
             group.cancelAll()

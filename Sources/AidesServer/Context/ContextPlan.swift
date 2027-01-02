@@ -79,6 +79,8 @@ struct ContextRequest: Codable, Sendable {
     // Optional fields on existing private rows keep old readers compatible.
     // Only newly admitted requests can start a document.
     var documentSequence: Int?
+    var documentReplyCall: UUID?
+    var documentChanges: [WorkingDocument.Change]?
 
     // Older hosts reject an unknown authorization version before scheduling
     // a restored task. A missing marker must never make it an ordinary reply.
@@ -122,55 +124,180 @@ struct ContextPlan: Sendable {
     var trace: ContextTrace
     private(set) var dependencies: PlanDependencies
     private(set) var ordinaryToolStep: Int?
+    private var meterLine: String?
+    private(set) var meterOmitted = false
 
-    /// This optional snapshot helps the selected model decide whether another
-    /// request is worth its cost. Authorization is checked atomically later.
-    /// Never remove an approved source or quote to make room for the meter.
-    func metered(_ usage: ExecutionTokenUsage, model: ModelProfile, previous: HostActionRecord?) throws -> Self {
-        guard usage.calls > 0 || usage.limit != nil else { return self }
-        let budget = ContextBudget(model: model, purpose: purpose)
-        let cost = ContextPurpose.estimatedCost(try input.reviewableText()) +
-            input.history.count * 16 + input.images.count * 1024
-        let allowance = usage.remaining.map {
-            " Before this call: \($0) tokens left after reservations. Each further call needs a free window (this one: \(usage.window))."
-        } ?? ""
-        let totals = "Task usage before this call: \(usage.calls) sent, \(usage.inputTokens) input + \(usage.outputTokens) output tokens reported, \(usage.pendingCalls) costs unknown." + allowance
-        let prior = previous.map { receipt in
-            let exit = receipt.exitCode.map { " Exit code: \($0)." } ?? ""
-            return " Earlier attempt, last approved host action: \(receipt.action.rawValue), \(receipt.status.rawValue).\(exit) Its output and session are unavailable. Do not infer success or replay prior effects."
-        } ?? ""
-        let direction = prior + " Respect the user's budget. Continue only for useful new evidence, otherwise answer or explain gaps."
-        let marker = " Approximate input space left in this frame: "
-        let overhead = ContextPurpose.estimatedCost(totals + marker + "000000000 tokens." + direction)
-        let available = max(0, budget.limit - cost - overhead)
-        let text = totals + marker + "\(available) tokens." + direction
-        let candidate: ModelContext
-        if let full = try? input.appendingInstructions(text), budget.accommodates(full) {
-            candidate = full
-        } else if previous != nil {
-            // Optional usage hints may give way to evidence. A resumed
-            // attempt must never look like a fresh, not-yet-executed task.
-            let receipt = try input.appendingInstructions(prior)
-            guard budget.accommodates(receipt) else { throw ModelExecutionError.inputLimit }
-            candidate = receipt
-        } else { return self }
+    /// Accept only the ledger's checked numeric fields and fixed labels.
+    /// Neither a provider string nor model/user content can supply this line.
+    struct MeterCost: Sendable {
+        fileprivate let details: String
+        init?(in state: ServerState, for task: UUID) {
+            guard let cost = state.taskCost(for: task) else { return nil }
+            details = cost
+        }
+    }
+
+    /// A document captures only a host-created meter that was still in the
+    /// handed-off instructions. Never extract one from arbitrary prompt text.
+    func publicMeter(in input: ModelContext) -> String? {
+        guard let meterLine,
+              input.applicationInstructions.utf8.elementsEqual(self.input.applicationInstructions.utf8),
+              input.applicationInstructions.utf8.suffix(meterLine.utf8.count + 1)
+                .elementsEqual(("\n" + meterLine).utf8) else { return nil }
+        return meterLine
+    }
+
+    /// Fit optional content with the same snapshot used to issue the frame.
+    /// This value never authorizes dispatch or changes a task reservation.
+    struct Meter: Sendable {
+        private let totals: String
+        private let compact: String
+        private let details: String
+        private let warning: String?
+        private let owner: AttemptToken?
+        private let modelID: UUID
+        private let purpose: ContextPurpose
+        private let usage: ExecutionTokenUsage
+        private let limit: Int
+
+        init(_ usage: ExecutionTokenUsage, model: ModelProfile, purpose: ContextPurpose,
+             previous: HostActionRecord?, elapsed: TimeInterval, cost: MeterCost?,
+             method: CloudConnectionMethod? = nil, owner: AttemptToken? = nil, project: Bool = false) {
+            self.owner = owner
+            self.modelID = model.id
+            self.purpose = purpose
+            self.usage = usage
+            let budget = ContextBudget(model: model, purpose: project ? .reply : purpose, projectProposal: project)
+            limit = budget.limit
+            let time = elapsed.isFinite && elapsed >= 0
+                ? String(format: "%.1fs", locale: Locale(identifier: "en_US_POSIX"), elapsed) : "unknown"
+            let subscription = model.kind == .chatGPT || method == .qwenTokenPlan || method == .miniMaxMPlan
+            let source = model.kind.isLocal ? "local inference" : (subscription ? "subscription" : "API")
+            let charges = cost?.details ?? "cost unknown, cache unknown"
+            let allowance = usage.remaining.map {
+                " \($0) tokens left after reservations. This call reserves \(usage.window)."
+            } ?? ""
+            totals = usage.sent == 0 ? "Task: 0 prior calls." :
+                "Task usage before this call: \(usage.sent) sent, \(usage.inputTokens) input + \(usage.outputTokens) output tokens reported, \(usage.pendingSent) pending."
+            compact = usage.sent == 0 ? totals :
+                "Task: \(usage.sent) sent, \(usage.inputTokens) in/\(usage.outputTokens) out, \(usage.pendingSent) pending."
+            // A cloud operation may itself require a local reviewer. The
+            // reviewed bytes stay fixed while that separate call settles.
+            details = "\(allowance) Pre-review snapshot. Elapsed \(time). \(source) \(charges). Frame input ~"
+            warning = Self.warning(for: previous)
+        }
+
+        private static func warning(for previous: HostActionRecord?) -> String? {
+            previous.map { receipt in
+                let exit = receipt.exitCode.map { " Exit code: \($0)." } ?? ""
+                return "Earlier attempt, last approved host action: \(receipt.action.rawValue), \(receipt.status.rawValue).\(exit) Its output and session are unavailable. Do not infer success or replay prior effects."
+            }
+        }
+
+        func matches(_ claim: ClaimedReply, model: ModelProfile, purpose: ContextPurpose,
+                     usage: ExecutionTokenUsage, previous: HostActionRecord?) -> Bool {
+            owner == claim.owner && modelID == model.id && self.purpose == purpose && self.usage == usage &&
+                limit == ContextBudget(model: model, purpose: purpose).limit && warning == Self.warning(for: previous)
+        }
+
+        fileprivate func base(_ input: ModelContext) throws -> ModelContext {
+            guard let warning else { return input }
+            let base = try input.appendingInstructions(warning)
+            guard try ContextBudget.estimatedInput(base) <= limit else { throw ModelExecutionError.inputLimit }
+            return base
+        }
+
+        // Count this line and the native tool envelope. Equal numeric widths
+        // keep the host estimate stable when replacing the probe with usage.
+        private func line(_ prefix: String, used: Int) -> String {
+            let padding = String(repeating: " ", count: String(limit).count - String(used).count)
+            return "\(prefix)\(details)\(used)/\(limit)\(padding) tokens."
+        }
+
+        /// For capacity checks only. Never send the sizing probe to a model.
+        func minimumInput(_ input: ModelContext) throws -> ModelContext {
+            try base(input).appendingInstructions(line(compact, used: limit))
+        }
+
+        fileprivate func snapshot(_ base: ModelContext) throws -> (input: ModelContext, line: String)? {
+            for prefix in totals == compact ? [totals] : [totals, compact] {
+                guard let probe = try? base.appendingInstructions(line(prefix, used: limit)) else { continue }
+                let used = try ContextBudget.estimatedInput(probe)
+                guard used <= limit else { continue }
+                let text = line(prefix, used: used)
+                return (try base.appendingInstructions(text), text)
+            }
+            return nil
+        }
+    }
+
+    func metered(_ usage: ExecutionTokenUsage, model: ModelProfile, previous: HostActionRecord?,
+                 elapsed: TimeInterval, cost: MeterCost?, method: CloudConnectionMethod? = nil) throws -> Self {
+        try metered(Meter(usage, model: model, purpose: purpose, previous: previous, elapsed: elapsed,
+                          cost: cost, method: method, project: dependencies.projectTool != nil))
+    }
+
+    func metered(_ meter: Meter) throws -> Self {
         var result = self
-        result.input = candidate
-        result.trace.estimatedBytes = try candidate.reviewableText().utf8.count
-        return result
+        var fallback: Self?
+        while true {
+            do {
+                let base = try meter.base(result.input)
+                if let candidate = try meter.snapshot(base) {
+                    result.input = candidate.input
+                    result.meterLine = candidate.line
+                    result.trace.estimatedBytes = try candidate.input.inputBytes()
+                    return result
+                }
+                // Keep the fullest usable frame, including the mandatory
+                // action warning. Don't drop content if no line can fit.
+                if fallback == nil {
+                    var original = result
+                    original.input = base
+                    original.trace.estimatedBytes = try base.inputBytes()
+                    original.meterOmitted = true
+                    fallback = original
+                }
+            } catch ModelExecutionError.inputLimit {
+                // The approved action warning still has to fit.
+            }
+            do {
+                if try result.trimOptional() { continue }
+            } catch ModelExecutionError.inputLimit {
+                // An atomic decision group cannot be split for a meter.
+            }
+            guard let fallback else { throw ModelExecutionError.inputLimit }
+            return fallback
+        }
     }
 
     /// Only host receipts already visible to this same recipient and attempt
     /// can return to planning. Keep the catalog and original question intact.
-    func includingFeedback(_ receipts: [ContextBlock], model: ModelProfile) throws -> Self {
+    func includingFeedback(_ receipts: [AgentToolReceipt], model: ModelProfile) throws -> Self {
         guard !receipts.isEmpty else { return self }
         guard purpose == .lookup else { throw ObsoleteAttempt() }
         let budget = ContextBudget(model: model, purpose: purpose)
         var result = self
-        // Prefer the latest complete receipts. Never send partial JSON.
+        // Prefer whole, consecutive results. If even the last one cannot
+        // fit, project host state from the typed receipt, never from output.
+        var recent = [ContextBlock]()
         for start in receipts.indices.reversed() {
-            let candidate = input.including(input.blocks + receipts[start...], localOnly: input.localOnly, removalOrder: [])
-            guard budget.accommodates(candidate) else { break }
+            recent.append(try receipts[start].block(start + 1))
+            let candidate = input.including(input.blocks + recent.reversed(), localOnly: input.localOnly, removalOrder: [])
+            guard budget.accommodates(candidate) else {
+                guard recent.count == 1 else { break }
+                let status = try receipts[start].lookupStatus(start + 1)
+                while true {
+                    let base = result.input
+                    let compact = base.including(base.blocks + [status], localOnly: base.localOnly, removalOrder: [])
+                    if budget.accommodates(compact) {
+                        result.input = compact
+                        break
+                    }
+                    guard try result.trimOptional() else { throw ModelExecutionError.inputLimit }
+                }
+                break
+            }
             result.input = candidate
         }
         result.trace.estimatedBytes = try result.input.reviewableText().utf8.count

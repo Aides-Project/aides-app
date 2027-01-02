@@ -120,7 +120,7 @@ struct ChatContextDocumentPageTests {
         let input = [hidden, summary]
         let main = try ContextDocumentPages(input, chat: thread, page: 0, originals: nil)
         #expect(main.items == [
-            Row(id: 0, kind: .history, state: .unavailable),
+            Row(id: 0, kind: .history, state: .unavailable, sentWhenUnavailable: true),
             Row(id: 1, kind: .history, state: .retained, role: .assistant, text: "Morning arrival",
                 summarized: true, hasOriginals: true)
         ])

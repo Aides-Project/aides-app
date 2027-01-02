@@ -1,0 +1,238 @@
+#if DEBUG
+import AidesCore
+import AidesExecution
+import Foundation
+import Synchronization
+import Testing
+@testable import AidesServer
+
+struct WorkingDocumentTests {
+    private func run(_ f: OperationFixture, service: AidesService, text: String,
+                     script: [String], dynamic: (@Sendable (Int, ModelContext) -> String)? = nil) async throws -> (UUID, [ModelContext]) {
+        let message = NewMessage(text: text, modelID: f.model.id, approveCloud: false,
+            cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+            toolkitResourceID: nil, toolkitMailAccountID: nil)
+        _ = try await service.message(in: f.chat.id, input: message, deviceID: f.peer)
+        let claim = try #require(try await service.store.claimQueuedReply())
+        let gateway = ModelGateway(host: service.host, store: service.store, chatGPT: service.chatGPT,
+                                   localModels: service.localModels, client: ModelClient())
+        let runtime = AgentRuntime(claim, gateway: gateway, notifications: ReplyNotifications(),
+            registry: ComponentRegistry(workspace: service.host.directory), useLoop: true)
+        let sent = Mutex<[ModelContext]>([])
+        let status = await ModelClient.$stubReceiver.withValue({ request in
+            let index = sent.withLock { frames in frames.append(request.context); return frames.count - 1 }
+            let token = request.context.applicationInstructions.components(separatedBy: #""version":""#).last!.prefix(12)
+            let step = dynamic?(index, request.context) ?? (script.indices.contains(index) ? script[index] : #"{"action":"answer"}"#)
+            let output = step.replacingOccurrences(of: "$V", with: String(token))
+            return ModelOutput(text: output, inputTokens: 30, outputTokens: 10)
+        }) { await runtime.run() }
+        let frames = sent.withLock { $0 }
+        try #require(status == .completed)
+        if dynamic == nil { try #require(frames.count == script.count) }
+        return (claim.run.id, frames)
+    }
+
+    private let read = #"{"context":{"version":"$V","read":"t8","offset":0}}"#
+    private let compress = #"{"context":{"version":"$V","compress":"t8","summary":"Pier 17"}}"#
+    private let answer = #"{"action":"answer"}"#
+
+    private func seed(_ f: OperationFixture) async throws -> UUID {
+        let chat = ContinuityConversation(fixture: f)
+        for i in 1...7 {
+            try await chat.reply("Independent record \(i)", answer: String(repeating: "Timber in store. ", count: 298))
+        }
+        let last = try await chat.reply("Where is the new meeting point?", answer: "By the old lighthouse near Pier 17.")
+        return last.claim.origin
+    }
+
+    @Test func compressOwnVersionRestoreAfterReloadAndProveEveryReader() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let original = try await seed(f)
+        let (task, frames) = try await run(f, service: f.service, text: "Organize the ferry note.",
+                                           script: [read, compress, answer, "Recorded."])
+        #expect(frames[0].applicationInstructions.contains("t1…t8"))
+        #expect(frames[1].blocks.map(\.citation) == ["original-t8", DeviceTurn.citation] && frames[1].history.isEmpty && frames[1].preference == nil)
+        #expect(frames[1].blocks.first?.text.contains("old lighthouse") == true)
+        for input in frames.suffix(2) {
+            #expect(input.blocks.contains { $0.text == "Pier 17" })
+            #expect(try !input.reviewableText().contains("old lighthouse"))
+        }
+        let service = try await AidesService(host: f.service.host)
+        let before = await service.store.snapshot()
+        let owner = try #require(before.context.requests[task])
+        let edit = try #require(owner.documentChanges?.first)
+        #expect(edit.source.user == original)
+        for device in [f.owner, f.peer] {
+            let view = try before.contextDocument(for: task, device: device)
+            let summary = try #require(view.sections.first { $0.summarized && $0.loaded })
+            #expect(summary.text == "Pier 17")
+            #expect(summary.originals.map(\.id) == [edit.source.user, edit.source.reply])
+        }
+        var hidden = before
+        hidden.contextVisibility = [original: 0]
+        let redacted = try hidden.contextDocument(for: task, device: f.owner)
+        #expect(!redacted.sections.contains { $0.summarized || $0.text?.contains("Pier 17") == true })
+        let (later, restore) = try await run(f, service: service, text: "Open the original.",
+            script: [#"{"context":{"version":"$V","restore":"t8"}}"#, answer, "Original restored."])
+        #expect(restore[0].blocks.contains { $0.text == "Pier 17" })
+        #expect(restore[1].blocks.contains { $0.text.contains("old lighthouse") })
+        #expect(try restore[2].reviewableText().contains("old lighthouse"))
+        let after = await service.store.snapshot()
+        #expect(after.context.requests[later]?.documentChanges?.count == 1)
+        #expect(after.context.requests[later]?.documentChanges?.first?.summary == nil)
+        #expect(try after.contextDocument(for: task, device: f.peer).sections.contains { $0.summarized && $0.loaded })
+    }
+
+    @Test(arguments: [false, true])
+    func openedOriginalSurvivesAnswerAndResume(resume: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        _ = try await run(f, service: f.service, text: "Organize the note.",
+                          script: [read, compress, answer, "Recorded."])
+        let service = try await AidesService(host: f.service.host)
+        let actions = [read] + (resume ? [#"{"context":{"version":"$V","resume":true}}"#] : [])
+        let (task, frames) = try await run(f, service: service, text: "Find the landmark again.",
+                                          script: actions + [answer, "The old lighthouse."])
+        for frame in frames.dropFirst() {
+            #expect(try frame.reviewableText().contains("old lighthouse"))
+        }
+        let state = await service.store.snapshot()
+        #expect(state.context.requests[task]?.documentChanges == nil)
+        for device in [f.peer, f.owner] {
+            let view = try state.contextDocument(for: task, device: device)
+            #expect(view.sections.contains { $0.loaded && !$0.summarized && $0.text?.contains("old lighthouse") == true })
+            #expect(view.sections.contains { $0.loaded && $0.summarized && $0.text == "Pier 17" })
+        }
+    }
+
+    @Test func correctionAfterAStoredSummaryCanBeRecheckedAfterRestart() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let original = try await seed(f)
+        let (writer, _) = try await run(f, service: f.service, text: "Organize the note.",
+                                        script: [read, compress, answer, "Recorded."])
+        let correction = "Correction: we are gathering at Pier 29 instead of 17."
+        let (amended, _) = try await run(f, service: f.service, text: correction,
+                                         script: [answer, "Meeting at Pier 29."])
+        let reopened = try await AidesService(host: f.service.host)
+        let (task, frames) = try await run(f, service: reopened, text: "Where should we gather?",
+                                          script: [answer, "Pier 29."])
+        let sent = try #require(frames.last)
+        #expect(sent.history.contains { $0.text == correction })
+        #expect(sent.history.contains { $0.sourceMessageID == amended && $0.text == "Meeting at Pier 29." })
+        let state = await reopened.store.snapshot()
+        let author = try #require(state.context.requests[writer]?.origin)
+        for device in [f.peer, f.owner] {
+            let view = try state.contextDocument(for: task, device: device)
+            #expect(view.sections.contains { $0.loaded && $0.text == correction })
+            #expect(view.sections.contains { $0.loaded && $0.text == "Meeting at Pier 29." })
+            for denied in [original, author] {
+                var hidden = state
+                hidden.contextVisibility = [denied: 0]
+                let later = try hidden.contextDocument(for: task, device: device)
+                #expect(!later.sections.contains { $0.summarized || $0.text == "Meeting at Pier 29." })
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func singleExchangeLargerThanWindowNeedsContinuousPageEvidence(carry: Bool) async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let text = String(repeating: "Tide records and movement. 水位。", count: 2310)
+        let long = "First: 12. " + text + "Middle: 16. " + text + "Last: 10."
+        let chat = ContinuityConversation(fixture: f)
+        try await chat.reply("Record from the harbour", answer: long)
+        let (task, frames) = try await run(f, service: f.service, text: "Inspect the long exchange.", script: []) { index, frame in
+            if index == 0 { return #"{"context":{"version":"$V","read":"t1","offset":0}}"# }
+            guard let page = frame.blocks.first(where: { $0.citation == "original-t1" }) else {
+                return frame.applicationInstructions.contains(#""version":""#) ? #"{"action":"answer"}"# : "Finished."
+            }
+            if index > 9 || frame.applicationInstructions.contains("No change. A whole exchange") {
+                return #"{"action":"answer"}"#
+            }
+            let pieces = page.label.components(separatedBy: "next offset ")
+            if pieces.count == 2 {
+                let part = carry ? #","summary":"Earlier tide records""# : ""
+                return #"{"context":{"version":"$V","read":"t1","offset":\#(pieces[1])\#(part)}}"#
+            }
+            return #"{"context":{"version":"$V","compress":"t1","summary":"All tide records"}}"#
+        }
+        let pages = frames.compactMap { frame in frame.blocks.first { $0.citation == "original-t1" } }
+        try #require(pages.count >= 2)
+        #expect(pages.first?.label.contains("next offset ") == true)
+        let state = await f.service.store.snapshot()
+        if carry {
+            let complete = pages.map(\.text).joined().contains(long)
+            #expect(complete)
+            #expect(state.context.requests[task]?.documentChanges?.first?.summary == "All tide records")
+            #expect(frames.last?.blocks.contains { $0.text == "All tide records" } == true)
+        } else {
+            #expect(frames.contains { $0.applicationInstructions.contains("No change. A whole exchange") })
+            #expect(state.context.requests[task]?.documentChanges == nil)
+        }
+    }
+
+    @Test func fullPageReservesRoomForTheCurrentCorrectionAndAuthenticatesTheExcerpt() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        let chat = ContinuityConversation(fixture: f)
+        let long = String(repeating: "Tide at the pier. 水位。", count: 7700)
+        let prior = try await chat.reply("Harbour log", answer: long)
+        let claim = try await chat.submit("Read my log.", peer: true)
+        let store = f.service.store
+        let snapshot = await store.snapshot()
+        let pin = try #require(snapshot.context.requests[claim.run.id])
+        let base = try ChatContextPreparation.prepare(work: claim.run, model: f.model, snapshot: snapshot)
+        var turn = try await TurnSession(pin, latest: fixedState(snapshot), work: claim.run, model: f.model,
+            registry: chat.registry, base: base, componentStore: store, componentHost: f.service.host)
+        let source = prior.claim.run.id
+        turn.windowMeter = try DispatchPolicy.meter(claim: claim, model: f.model, purpose: .lookup, in: snapshot)
+        turn.documentCursor.reading = (source, 0)
+        let first = try turn.documentPage(model: f.model)
+        let before = try #require(first?.input.blocks.first)
+        try #require(before.label.contains("next offset"))
+        let correction = "Address the winter entry instead. " + String(repeating: "Keep units in metres. ", count: 40) + "Use UTC."
+        try await f.sendFollowUp(to: claim, mode: .steer, correction)
+        let live = await store.snapshot()
+        let updates = try turn.syncSteering(in: live)
+        let current = try #require(live.context.requests[claim.run.id])
+        let receipt = try DispatchPolicy.meter(claim: claim, model: f.model, purpose: .lookup, in: live)
+        let meter = try #require(receipt)
+        turn.windowMeter = meter
+        turn.documentCursor.reading = (source, 0)
+        let raw = try turn.documentPage(model: f.model)
+        let plan = try #require(raw).incorporating(updates, model: f.model).metered(meter)
+        let page = try #require(plan.input.blocks.first)
+        #expect(page.text.utf8.count < before.text.utf8.count)
+        #expect(page.label.contains("next offset " + String(page.text.utf8.count)))
+        #expect(plan.input.userUpdates == [correction])
+        #expect(plan.publicMeter(in: plan.input) != nil)
+        #expect(ContextBudget(model: f.model, purpose: .lookup).accommodates(plan.input))
+        try plan.dependencies.validate(current, state: live, registry: chat.registry, input: plan.input)
+        let swapped = ContextBlock(.progress, citation: page.citation, label: page.label, text: "Different content")
+        for replacement in [[swapped], [page, page], []] {
+            let changed = plan.input.including(replacement, localOnly: true, removalOrder: [])
+            #expect(throws: StorageError.self) {
+                try plan.dependencies.validate(current, state: live, registry: chat.registry, input: changed)
+            }
+        }
+    }
+
+    @Test func staleMixedAndUnseenSourceAreNotEdits() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        let (task, frames) = try await run(f, service: f.service, text: "Check an earlier entry.",
+            script: [compress, read.replacingOccurrences(of: "$V", with: "stale"),
+                #"{"context":{"version":"$V","read":"t8"},"action":"answer"}"#,
+                read, compress.replacingOccurrences(of: "t8", with: "t1"),
+                #"{"context":{"version":"$V","resume":true}}"#, answer, "No changes."])
+        #expect(frames[5].applicationInstructions.contains("Check current handles"))
+        let after = await f.service.store.snapshot()
+        #expect(after.context.requests[task]?.documentChanges == nil)
+    }
+}
+#endif

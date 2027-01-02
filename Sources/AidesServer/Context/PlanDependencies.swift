@@ -66,6 +66,10 @@ struct PlanDependencies: Sendable {
     var local = true
     var projectTool: ProjectToolOffer.Dispatch?
     var deviceOperation = false
+    var document: WorkingDocument.Delivery?
+    var composition: String?
+    var toolOriginalLocations = [String: SourceLocation]()
+    var toolDocumentSources = [String: [WorkingDocument.Fragment]]()
     var mail = false
     var serviceReceipt: UUID?
     var canvasRevision: CanvasRevisionGrant?
@@ -140,6 +144,12 @@ struct PlanDependencies: Sendable {
     /// and its replay restriction when a budget or template drops it.
     mutating func fit(_ input: ModelContext, trace: inout ContextTrace) throws {
         let keys = Set(input.blocks.map(\.citation))
+        if var sent = document {
+            sent.fragments = sent.fragments.filter { keys.contains($0.key) }
+            document = sent
+        }
+        toolOriginalLocations = toolOriginalLocations.filter { keys.contains($0.key) }
+        toolDocumentSources = toolDocumentSources.filter { keys.contains($0.key) }
         let messages = Set(input.history.compactMap(\.sourceMessageID))
         blocks = blocks.filter { keys.contains($0.key) }
         history = history.filter { messages.contains($0.key) }
@@ -228,7 +238,7 @@ struct PlanDependencies: Sendable {
     /// Validate from each actual dependency to the latest authorized object.
     /// No PDF/CSV parsing, file hash checks or dependent catalog traversal for a greeting.
     func validate(_ request: ContextRequest, state: ServerState, registry: ComponentRegistry,
-                  verifyFiles: Bool = true) throws {
+                  verifyFiles: Bool = true, input: ModelContext? = nil) throws {
         guard let scopeRevision else {
             // Auxiliary calls have their own policy and cannot inherit workspace evidence.
             if uses.contains(where: { if case .workspace = $0 { return true }; return false }) {
@@ -257,6 +267,35 @@ struct PlanDependencies: Sendable {
         if mail {
             guard state.context.mail[request.taskID]?.active(request.taskID,in:state) == true else {
                 throw StorageError("Private access expired. Select the source again.")
+            }
+        }
+        if document != nil || !toolDocumentSources.isEmpty {
+            let live = try state.liveDocument(request)
+            func current(_ part: WorkingDocument.Fragment) -> String? {
+                guard part.change == nil || live.active[part.source.reply]?.call == part.change else { return nil }
+                return live.text(part)
+            }
+            let changed = StorageError("The conversation context changed. Review the available sources.")
+            guard document == nil || live.revision == document?.revision,
+                  toolDocumentSources.values.allSatisfy({ $0.allSatisfy { current($0) != nil } })
+            else { throw changed }
+            if let document, !document.fragments.isEmpty {
+                // A valid locator alone does not authenticate a substituted
+                // block. Rebind every retained byte range at dispatch.
+                let blocks = Dictionary(grouping: input?.blocks ?? [], by: \.citation)
+                for (key, part) in document.fragments {
+                    guard let expected = current(part) else { throw changed }
+                    if input != nil {
+                        guard let matches = blocks[key], matches.count == 1, let block = matches.first,
+                              block.kind == .progress, block.offers == nil,
+                              block.text.utf8.elementsEqual(expected.utf8) else { throw changed }
+                    }
+                }
+                if let prefix = document.prefix, input != nil {
+                    guard let prior = blocks["reading-prefix"], prior.count == 1, let block = prior.first,
+                          block.kind == .progress, block.offers == nil, DocumentFrame.digest(block.text) == prefix.digest
+                    else { throw changed }
+                }
             }
         }
         let needed = uses

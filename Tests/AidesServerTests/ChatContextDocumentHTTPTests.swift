@@ -85,7 +85,7 @@ struct ChatContextDocumentHTTPTests {
             let frames = Mutex<[ModelContext]>([])
             let result = await ModelClient.$stubReceiver.withValue({ request in
                 frames.withLock { $0.append(request.context) }
-                let planning = request.maxOutputTokens == ContextPurpose.lookup.outputLimit
+                let planning = request.context.applicationInstructions.contains(#"{"action":"answer"}"#)
                 return ModelOutput(text: planning ? #"{"action":"answer"}"# : answer, inputTokens: 20, outputTokens: 3)
             }) { await runtime.run() }
             try #require(result == .completed)
@@ -144,6 +144,15 @@ struct ChatContextDocumentHTTPTests {
                 #expect(left.page == 0 && left.pageCount == 1 && left.later == nil && left.originals == nil)
                 #expect(left.sections == right.sections && left.revision != right.revision)
                 let kept = left.sections.filter { $0.state == .retained }
+                let runtime = try #require(kept.first { $0.detail == .runtime })
+                #expect(runtime.text?.split(separator: ",").first == "reply")
+                let meter = turn.input.applicationInstructions.split(separator: "\n").last
+                let usage = kept.filter { $0.detail == .windowUsage }.compactMap(\.text)
+                if let meter, meter.contains("Frame input ~") {
+                    #expect(usage == [String(meter)])
+                } else {
+                    #expect(usage.isEmpty)
+                }
                 let user = try #require(kept.first { $0.kind == .input })
                 #expect(user.role == .user && user.messageID == turn.origin && user.text == turn.input.currentMessage.text)
                 let history = kept.filter { $0.kind == .history }
