@@ -5241,7 +5241,6 @@
     "This authorization expired or changed. Reload the account and try again.": "この認可は期限切れになったか、変更されました。アカウントを再読み込みしてやり直してください。",
     "This binding was turned off.": "この関連付けはオフになっていました。",
     "This canvas can’t run. The draft may need a fix, or access may be unavailable. Select Retry.": "キャンバスを実行できません。下書きに修正が必要か、一時的にアクセスできない可能性があります。「再試行」を選んでください。",
-    "This cell is no longer available. Check the workbook and access, then reload.": "このセルは現在利用できません。ブックとアクセス権を確認して再読み込みしてください。",
     "This chat becomes read-only on all workspace devices. You can include a short report.": "このチャットはワークスペースのすべてのデバイスで読み取り専用になります。簡易レポートを添付できます。",
     "This chat has no saved context.": "このチャットには保存済みのコンテキストがありません。",
     "This chat, turns [[1]]–[[2]]": "このチャットの第[[1]]〜[[2]]ターン",

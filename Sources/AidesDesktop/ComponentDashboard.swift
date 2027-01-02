@@ -816,18 +816,10 @@ struct ComponentPanel: View {
         return inViewport && phase == .active && workspace.isConnected &&
             workspace.connectionError == nil && !workspace.hasPendingTransition && workspace.files.board.host != nil
     }
-    @ViewState private var metricLease: UUID?
     private func clearMetric() {
-        metricLease = nil
         data = [:]
         offers = [:]
         form.result = nil
-    }
-
-    private func expireMetric(_ lease: UUID) {
-        guard !Task.isCancelled, metricLease == lease else { return }
-        clearMetric()
-        message = L10n.text("This cell is no longer available. Check the workbook and access, then reload.")
     }
 
     private func route(_ target: String) -> ComponentNavigationRoute {
@@ -1429,12 +1421,6 @@ struct ComponentPanel: View {
             if isMetric && !canRead { work?.cancel(); clearMetric() }
             if isArtWidget && !canRead { work?.cancel(); data = [:] }
             if isRSS && !canRead { work?.cancel(); rss = nil; contentPreview = nil; waiting = nil }
-        }
-        .task(id: metricLease) {
-            // A stalled network cannot leave a previously granted number on screen.
-            guard let lease = metricLease else { return }
-            do { try await Task.sleep(for:.seconds(5)) } catch { return }
-            expireMetric(lease)
         }
         .task(id: !isWidget && canRead) {
             if !isWidget && canRead { await refresh() }
@@ -2118,10 +2104,7 @@ struct ComponentPanel: View {
                     throw ServerError.invalidResponse
                 }
             }
-            if isMetric {
-                guard canRead else { return }
-                if !batch.data.isEmpty { metricLease = UUID() }
-            }
+            if isMetric && !canRead { return }
             if let git = gitPage(loaded,data:batch.data) {
                 form.fields = git.refreshed(from:gitPage(loaded,data:data),page:loaded,fields:form.fields)
             }

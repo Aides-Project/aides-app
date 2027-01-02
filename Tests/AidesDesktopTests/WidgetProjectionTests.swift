@@ -46,6 +46,7 @@ private final class WidgetEventPeer: URLProtocol, @unchecked Sendable {
 }
 
 @MainActor
+@Suite(.serialized)
 struct WidgetProjectionTests {
     private typealias JSON = ComponentJSON
 
@@ -87,6 +88,7 @@ struct WidgetProjectionTests {
 
     @MainActor private final class Host {
         let area = UUID(), id = UUID().uuidString, workspace = UUID(), generation = UUID()
+        var workbook = false
         var title: String?
         var failed = false, revoked = false
         var actions = [String]()
@@ -107,14 +109,52 @@ struct WidgetProjectionTests {
             var sources: [String: ComponentPublication.Source] = [
                 "other": .init(access: "other", content: other, calendar: false, shareable: true)
             ]
-            if !revoked { sources[id] = .init(access: "access", content: String(content), calendar: true, shareable: true) }
+            if !revoked { sources[id] = .init(access: "access", content: String(content), calendar: !workbook, shareable: !workbook) }
             return .init(revision: revoked ? 2 : 1, widgetRevision: 1, sources: sources)
         }
         var cursor: SyncCursor { .init(workspaceID: workspace, generation: generation, position: position) }
+        private func workbookResponse(_ action: String, _ fields: ComponentClient.Payload) throws -> JSON {
+            switch action {
+            case "catalog":
+                let definition = try JSONDecoder().decode(JSON.self, from: Data(#"""
+                {"resources":[{"id":"selected","type":"directory"}],"operations":[{
+                  "id":"metric","availability":["widget"],"effects":["read"],"resources":["selected"],
+                  "execution":{"adapter":"host","capability":"format","version":1,"action":"inspect","profile":{"id":"xlsx"}},
+                  "input":{"properties":{"params":{"properties":{"metric":{"type":"boolean","enum":[true]}}}}}
+                }]}
+                """#.utf8))
+                let package = JSON.object(["id": .string("book"), "connectors": .object(["summary": definition])])
+                let source = JSON.object(["area": .string(area.uuidString), "id": .string("numbers"), "entry": .string("summary"),
+                    "installation": .string("book"), "kind": .string("connector"), "enabled": .bool(true), "version": .number(3)])
+                let widget = JSON.object(["id": .string(id), "area": .string(area.uuidString), "entry": .string("metric"),
+                    "kind": .string("widget"), "installation": .string("book"), "version": .number(1),
+                    "connector": .string("numbers"), "connectorVersion": .number(3), "enabled": .bool(true)])
+                return .object(["revision": .number(1), "widgetRevision": .number(1),
+                    "workspaceID": .string(workspace.uuidString), "installations": .array([package]),
+                    "bindings": .array([widget, source])])
+            case "page":
+                if failed { throw ServerError.response(status: 403, message: "Workbook changed") }
+                return try JSONDecoder().decode(JSON.self, from: Data(#"""
+                {"page":{"title":"Workbook","size":"medium",
+                "dataSources":[{"id":"metric","operation":"metric","input":{"params":{"metric":true}}}],
+                "layout":[{"type":"stat","title":"Total","source":"metric","fields":["value"]}]}}
+                """#.utf8))
+            case "invoke":
+                try #require(fields["readOnly"] == .bool(true) && fields["operation"] == .string("metric"))
+                try #require(fields["input"] == .object(["params": .object(["metric": .bool(true)])]))
+                let value = JSON.object(["value": .string("482"), "status": .string("literal")])
+                return .object(["status": .string("ok"), "data": value.updating("result", value)])
+            default:
+                Issue.record("Unexpected worksheet request")
+                throw ServerError.invalidResponse
+            }
+        }
+
         func respond(_ fields: ComponentClient.Payload) async throws -> JSON {
             let action = fields["action"]?.stringValue ?? ""
             actions.append(action)
             record(action)
+            if workbook { return try workbookResponse(action, fields) }
             switch action {
             case "catalog":
                 let binding: JSON = .object(["id": .string(id), "area": .string(area.uuidString),
@@ -196,12 +236,22 @@ struct WidgetProjectionTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_WIDGET_OUTPUT"] != nil))
     func snapshotAndUpdatesFlowFromPairedSubscriptionToThreeSizes() async throws {
+        try await run(workbook: false)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["AIDES_WIDGET_OUTPUT"] != nil))
+    func pinnedCellRemainsUntilTheFileChanges() async throws {
+        try await run(workbook: true)
+    }
+
+    private func run(workbook: Bool) async throws {
         _ = NSApplication.shared
         var windows: CFTypeRef?
         if AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows) != .success {
             NSApp.finishLaunching()
         }
         let host = Host()
+        host.workbook = workbook
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WidgetEventPeer.self]
         let session = URLSession(configuration: config)
@@ -215,6 +265,7 @@ struct WidgetProjectionTests {
         try await ServerClient.$testSession.withValue(session) {
             try workspace.activateTestPeer(.init(state: AppState(), cursor: host.cursor, progress: [],
                                                  components: host.notice(0)), device: UUID())
+            if workbook { workspace.files.board.host = UUID() }
             host.state = {
                 "session=\(workspace.connectionRevision) interrupted=\(workspace.connectionError != nil) pub=\(workspace.componentPublication?.revision ?? -1)"
             }
@@ -296,6 +347,21 @@ struct WidgetProjectionTests {
             host.record("end")
             #expect(host.actions == before)
             print("idle=\(seconds)s delta=\(host.actions.count - before.count)")
+        }
+        if host.workbook {
+            try await wait("Workbook") { count("482") == 3 }
+            let widget = try #require(client.bindings.first)
+            #expect(client.usesCellMetric(widget))
+            let requests = host.actions
+            try await Task.sleep(for: .milliseconds(6_100))
+            try capture("cell-idle")
+            #expect(count("482") == 3 && host.actions == requests)
+            host.failed = true
+            try await emit(host.notice(1))
+            try await wait("Workbook changed") { count("482") == 0 && host.pages > 3 }
+            try capture("cell-invalidated")
+            #expect(host.reads == 3 && !host.actions.contains("revision"))
+            return
         }
         try await wait("Empty") { count("No events") == 3 }
         try capture("empty")

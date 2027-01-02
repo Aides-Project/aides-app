@@ -49,6 +49,9 @@ public actor StateStore<State: Codable & Sendable> {
     private let url: URL
     private var state: State
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
+    // Local event sources belong to the store, not an open request. Their
+    // retention checks see committed state only and must not perform I/O.
+    private var retainedObservations: [UUID: @Sendable (State) -> Bool] = [:]
     private(set) var measuredWrites: StoreWriteTraffic?
 
     func beginMeasuringWrites() { measuredWrites = StoreWriteTraffic() }
@@ -212,7 +215,18 @@ public actor StateStore<State: Codable & Sendable> {
 
     var observerCount: Int { observers.count }
 
+    /// Replace a subscription only if the authority that opened it still
+    /// exists. This neither mutates the workspace nor creates a write event.
+    package func retainObservation(_ key: UUID, while valid: @escaping @Sendable (State) -> Bool) -> Bool {
+        guard valid(state) else { return false }
+        retainedObservations[key] = valid
+        return true
+    }
+
     private func notifyObservers() {
+        for (key, valid) in retainedObservations where !valid(state) {
+            retainedObservations[key] = nil
+        }
         for sink in observers.values { sink.yield(()) }
     }
 

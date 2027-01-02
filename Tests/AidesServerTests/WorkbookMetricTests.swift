@@ -78,12 +78,21 @@ struct WorkbookMetricTests {
         let workspace = try AidesServer.Host(environment: ["AIDES_DATA_DIR": root.appending(path: "test-host").path])
         let service = try await AidesService(host: workspace)
         let settings = CJ.object(values)
-        try await service.store.update { state in state.components.settings[binding.id] = settings }
-        let watch = WorkbookObservation()
-        try await watch.observe(pin, connector: binding.id, store: service.store)
-        try await watch.observe(pin, connector: binding.id, store: service.store)
+        let card = ComponentBinding(area: binding.area, component: binding.component, kind: .widget, entry: "cell")
+        try await service.store.update { state in
+            var board = DeviceBoard()
+            board.host = host
+            state.devices = board
+            state.bindings = [binding, card]
+            state.components.settings[card.id] = .object(["connector": .id(binding.id)])
+            state.components.settings[binding.id] = settings
+        }
+        try await WorkbookObservation.observe(pin, connector: binding, store: service.store)
+        try await WorkbookObservation.observe(pin, connector: binding, store: service.store)
         try Data("other".utf8).write(to: root.appending(path: "different.xlsx"))
-        try await Task.sleep(for: .milliseconds(100))
+        // Longer than both retired fixed timeouts. A healthy subscription
+        // must still be watching for the first real edit.
+        try await Task.sleep(for: .seconds(11))
         #expect(await service.store.snapshot().context.widgetSignals.isEmpty)
         try Data("opaque".utf8).write(to: item, options: .atomic)
         let deadline = ContinuousClock.now + .seconds(3)
@@ -94,9 +103,31 @@ struct WorkbookMetricTests {
         #expect(Set(event.context.widgetSignals.keys) == [binding.id])
         #expect(event.components.settings[binding.id] == settings)
         await #expect(throws: (any Error).self) {
-            try await watch.observe(pin, connector: binding.id, store: service.store)
+            try await WorkbookObservation.observe(pin, connector: binding, store: service.store)
         }
         #expect(throws: (any Error).self) { try grant.pin.withParent { _ in } }
+
+        // Hiding the final instance must also detach the event source, even
+        // when an unrelated commit later exposes the original grant again.
+        let replacement = try ComponentFilePin.choose(item, directory: false)
+        let renewed = ComponentFileGrant(pin: replacement, actions: ["metric"], resource: "book",
+            installation: binding.component, area: binding.area, entry: binding.entry, binding: nil, metric: metric)
+        let next = UUID()
+        try JSONEncoder().encode(renewed).write(to: registry.data.appending(path: next.uuidString + ".file-grant"))
+        try edit(.object(["fileTokens": .object(["source": .id(next)])]))
+        let newSettings = CJ.object(values)
+        try await service.store.update { $0.components.settings[binding.id] = newSettings }
+        try await WorkbookObservation.observe(replacement, connector: binding, store: service.store)
+        try await service.store.update { state in
+            state.components.widgetLayout = [card.id: .object(["hidden": .bool(true)])]
+        }
+        await #expect(throws: ComponentAdapterError.denied) {
+            try await WorkbookObservation.observe(replacement, connector: binding, store: service.store)
+        }
+        try await service.store.update { $0.components.widgetLayout = nil }
+        try Data("unobserved".utf8).write(to: item)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await service.store.snapshot().context.widgetSignals == event.context.widgetSignals)
         try edit(.object(["revokeFiles":.array([.string("source")])]))
         #expect(throws: ComponentAdapterError.denied) { try WorkbookMetric.selected(binding, settings:.object(values), target:host) }
     }

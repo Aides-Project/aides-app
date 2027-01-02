@@ -4,28 +4,47 @@ import Foundation
 
 /// A displayed cell is approved for one exact file version. Observe that inode,
 /// never follow a replacement, and never read a cell from an event callback.
-actor WorkbookObservation {
-    static let shared = WorkbookObservation()
-
-    private struct Key: Hashable {
-        let store: ObjectIdentifier
-        let connector: UUID
-    }
-    private struct Lease {
-        let id: UUID
+enum WorkbookObservation {
+    /// Both sources are active before publication. Their cancel handlers are
+    /// the sole owners of the descriptors and close them exactly once.
+    private final class Lease: @unchecked Sendable {
         let file: DispatchSourceFileSystemObject
         let folder: DispatchSourceFileSystemObject
-        func cancel() {
+
+        init(file: DispatchSourceFileSystemObject, folder: DispatchSourceFileSystemObject) {
+            self.file = file
+            self.folder = folder
+        }
+
+        deinit {
             file.cancel()
             folder.cancel()
         }
     }
-    private var leases = [Key: Lease]()
 
-    func observe(_ pin: ComponentFilePin, connector: UUID, store: StateStore<ServerState>) throws {
-        let key = Key(store: ObjectIdentifier(store), connector: connector)
-        let id = UUID()
-        guard let name = pin.name else { throw ComponentAdapterError.denied }
+    static func observe(_ pin: ComponentFilePin, connector: ComponentBinding,
+                        store: StateStore<ServerState>) async throws {
+        let key = connector.id
+        let initial = await store.snapshot()
+        guard let settings = initial.components.settings[key],
+              let host = initial.devices?.host,
+              try WorkbookMetric.selected(connector, settings: settings, target: host).pin == pin,
+              let name = pin.name else { throw ComponentAdapterError.denied }
+        let prior = initial.context.widgetSignals[key]
+        // This predicate is used on real commits. Inspect only the existing
+        // grant and visibility, never the file, worksheet or a new catalog.
+        @Sendable func current(_ state: ServerState) -> Bool {
+            guard state.context.widgetSignals[key] == prior, state.devices?.host == host,
+                  state.components.settings[key] == settings,
+                  let live = state.bindings?.first(where: { $0.id == key }), live.enabled,
+                  live.generation == connector.generation, live.version == connector.version else { return false }
+            return state.bindings?.contains { page in
+                page.kind == .widget && page.enabled && page.projects.isEmpty &&
+                    state.components.settings[page.id]?["connector"] == .id(key) &&
+                    state.components.widgetLayout?[page.id]?["hidden"] != .bool(true)
+            } == true
+        }
+        guard current(initial) else { throw ComponentAdapterError.denied }
         let lease = try pin.withParent { parent -> Lease in
             let fd = openat(parent, name, O_EVTONLY | O_CLOEXEC | O_NOFOLLOW)
             guard fd >= 0 else { throw ComponentAdapterError.denied }
@@ -40,39 +59,25 @@ actor WorkbookObservation {
                 source.setCancelHandler { close(descriptor) }
                 source.setEventHandler { [weak store] in
                     guard let store else { return }
-                    Task { await self.changed(key, id: id, pin: pin, store: store) }
+                    Task {
+                        guard (try? pin.withParent { _ in true }) == nil else { return }
+                        try? await store.update { state in
+                            guard current(state) else { throw ComponentAdapterError.denied }
+                            state.context.widgetSignals[key] = UUID()
+                        }
+                    }
                 }
                 source.activate()
                 return source
             }
-            return Lease(id: id, file: watch(fd, [.write, .extend, .attrib, .link, .rename, .delete, .revoke]),
+            return Lease(file: watch(fd, [.write, .extend, .attrib, .link, .rename, .delete, .revoke]),
                          folder: watch(directory, [.rename, .delete, .revoke, .attrib]))
         }
-        // Install first, then verify again to close the read-to-watch race.
-        do { try pin.withParent { _ in } }
-        catch { lease.cancel(); throw error }
-        leases.updateValue(lease, forKey: key)?.cancel()
-        // The desktop's five-second fail-closed lease remains independent.
-        // Bound descriptor lifetime even when a client vanishes mid-delivery.
-        Task {
-            try? await Task.sleep(for: .seconds(10))
-            retire(key, id: id)
-        }
-    }
-
-    private func retire(_ key: Key, id: UUID) {
-        if leases[key]?.id == id { leases.removeValue(forKey: key)?.cancel() }
-    }
-
-    private func changed(_ key: Key, id: UUID, pin: ComponentFilePin, store: StateStore<ServerState>) async {
-        guard leases[key]?.id == id, (try? pin.withParent { _ in true }) == nil else { return }
-        retire(key, id: id)
-        try? await store.update { state in
-            guard let settings = state.components.settings[key.connector],
-                  try HostFileSelection.grants(settings)["source"]?.pin == pin else {
-                throw ComponentAdapterError.denied
-            }
-            state.context.widgetSignals[key.connector] = id
-        }
+        // Close the read-to-watch race. The store owns at most one lease per
+        // binding, including when three different sizes display the same cell.
+        guard await store.retainObservation(key, while: { state in
+            withExtendedLifetime(lease) { current(state) }
+        }) else { throw ComponentAdapterError.denied }
+        try pin.withParent { _ in }
     }
 }

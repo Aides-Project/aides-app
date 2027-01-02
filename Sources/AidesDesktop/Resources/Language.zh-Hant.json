@@ -5241,7 +5241,6 @@
     "This authorization expired or changed. Reload the account and try again.": "授權已過期或變更。請重新載入帳號後再試。",
     "This binding was turned off.": "此綁定原先已關閉。",
     "This canvas can’t run. The draft may need a fix, or access may be unavailable. Select Retry.": "畫布無法執行，可能需要修正草稿，也可能暫時無法存取。請按一下「重試」。",
-    "This cell is no longer available. Check the workbook and access, then reload.": "此儲存格已不可用。請檢查活頁簿和授權，再重新載入。",
     "This chat becomes read-only on all workspace devices. You can include a short report.": "封存後，工作區所有裝置上的這段對話都將變為唯讀。可附上一份簡短報告。",
     "This chat has no saved context.": "此聊天尚無已儲存的上下文。",
     "This chat, turns [[1]]–[[2]]": "本聊天第 [[1]] 至 [[2]] 輪",
