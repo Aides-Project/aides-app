@@ -6053,6 +6053,7 @@
     "agenda.reloadSource": "再読み込み、[[1]]",
     "agentActionReview.requestedFrom": "リクエスト元",
     "agentActionReview.website": "Webサイト",
+    "aide.greeting": "こんにちは、あなたのパーソナルエージェントの[[1]]です！",
     "analytics.access.required": "選択したリソースのレポートまたは明細の読み取りと表示を許可してください。",
     "analytics.allTraffic": "すべてのトラフィック",
     "analytics.amountChange": "変化：[[1]]",

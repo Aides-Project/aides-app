@@ -265,6 +265,7 @@ struct AidesService: Sendable {
             guard let index = state.app.chats.firstIndex(where: { $0.id == id }) else {
                 throw Abort(.notFound)
             }
+            guard !state.app.chats[index].isAide else { throw Abort(.conflict) }
             guard state.app.chats[index].archivedAt == nil else { return }
             guard !state.runs.contains(where: { $0.chatID == id && !$0.status.isTerminal }) else {
                 throw Abort(.conflict, reason: "Finish or cancel the chat’s reply before archiving.")

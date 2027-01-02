@@ -152,6 +152,19 @@ public struct Chat: Codable, Identifiable, Sendable {
     public let id: UUID
     public private(set) var title: String
     public private(set) var awaitsAutomaticTitle: Bool?
+    // Only the host setup action issues this identity. Ordinary task chats
+    // (including old Secretary rooms) never derive it from a display title.
+    package private(set) var aideGreetingID: UUID?
+    package var isAide: Bool { aideGreetingID != nil }
+
+    package static func aide(name: String, modelID: UUID, greeting: String) -> Chat {
+        var chat = Chat(title: name, role: .task)
+        let opening = Message(greeting, role: .assistant)
+        chat.aideGreetingID = opening.id
+        chat.modelID = modelID
+        chat.messages = [opening]
+        return chat
+    }
     public var role: ChatRole
     public let projectID: UUID?
     public var areaID: UUID?
@@ -177,7 +190,7 @@ public struct Chat: Codable, Identifiable, Sendable {
     package mutating func disableAutomaticTitle() { awaitsAutomaticTitle = nil }
 
     public mutating func applyAutomaticTitle(_ title: String, firstMessageID: UUID) {
-        guard awaitsAutomaticTitle == true, archivedAt == nil,
+        guard !isAide, awaitsAutomaticTitle == true, archivedAt == nil,
               messages.first(where: { $0.role == .user })?.id == firstMessageID else { return }
         self.title = title
         awaitsAutomaticTitle = nil
@@ -341,6 +354,8 @@ public struct AppState: Codable, Sendable {
     package var supportsExtendedAreaAppearance = false
     /// Advertised only by the serving process, never inferred from a draft.
     package var supportsLocalSolo = false
+    package var supportsAide = false
+    package var aideChat: Chat? { chats.first(where: \.isAide) }
     /// Only v3 advertises default tool discovery. Older queued inputs
     /// carry a different ceiling even when their visible text is identical.
     package static let currentInputPolicy = 4
@@ -366,7 +381,7 @@ public struct AppState: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case revision, chats = "threads", projects, storedAreas = "areas", tasks, models, chatGPTAccount
         case cloudConnections, devices, settings, metrics, schedules, supportsExtendedAreaAppearance
-        case supportsChatFollowUps, chatFollowUps, supportsLocalSolo, inputPolicyVersion
+        case supportsChatFollowUps, chatFollowUps, supportsLocalSolo, inputPolicyVersion, supportsAide
     }
 
     public init() {}
@@ -378,6 +393,7 @@ public struct AppState: Codable, Sendable {
         projects = try box.decode([Project].self, forKey: .projects)
         supportsExtendedAreaAppearance = try box.decodeIfPresent(Bool.self, forKey: .supportsExtendedAreaAppearance) ?? false
         inputPolicyVersion = try box.decodeIfPresent(Int.self, forKey: .inputPolicyVersion)
+        supportsAide = try box.decodeIfPresent(Bool.self, forKey: .supportsAide) ?? false
         supportsLocalSolo = try box.decodeIfPresent(Bool.self, forKey: .supportsLocalSolo) ?? false
         supportsChatFollowUps = try box.decodeIfPresent(Bool.self, forKey: .supportsChatFollowUps) ?? false
         chatFollowUps = try box.decodeIfPresent([ChatFollowUp].self, forKey: .chatFollowUps) ?? []
@@ -410,6 +426,7 @@ public struct AppState: Codable, Sendable {
         guard includingClient else { return }
         if supportsExtendedAreaAppearance { try box.encode(true, forKey: .supportsExtendedAreaAppearance) }
         try box.encodeIfPresent(inputPolicyVersion, forKey: .inputPolicyVersion)
+        if supportsAide { try box.encode(true, forKey: .supportsAide) }
         if supportsLocalSolo { try box.encode(true, forKey: .supportsLocalSolo) }
         if supportsChatFollowUps {
             try box.encode(true, forKey: .supportsChatFollowUps)

@@ -138,6 +138,10 @@ func configureRoutes(_ app: Application, service: AidesService) {
         }
         return try json(result)
     }
+    api.post("aide") { request in
+        let session = try await service.authenticatedSession(request)
+        return try await json(service.createAide(decode(AideSetup.self, request), for: session))
+    }
     registerChatRoutes(api.grouped("chats"), service: service)
     // Older desktop clients still use the original endpoint names.
     registerChatRoutes(api.grouped("threads"), service: service)

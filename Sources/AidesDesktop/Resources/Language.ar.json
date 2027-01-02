@@ -6058,6 +6058,7 @@
     "agenda.reloadSource": "إعادة تحميل، [[1]]",
     "agentActionReview.requestedFrom": "مصدر الطلب",
     "agentActionReview.website": "الموقع الإلكتروني",
+    "aide.greeting": "مرحبًا، أنا [[1]]، وكيلك الشخصي!",
     "analytics.access.required": "اسمح بالوصول إلى التقرير أو التفاصيل وبالعرض للمورد المحدد.",
     "analytics.allTraffic": "كل الزيارات",
     "analytics.amountChange": "التغيّر [[1]]",

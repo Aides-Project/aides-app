@@ -131,6 +131,7 @@ struct ServerState: Codable, Sendable {
         var chat = app
         chat.supportsExtendedAreaAppearance = true
         chat.supportsLocalSolo = true
+        chat.supportsAide = true
         chat.inputPolicyVersion = AppState.currentInputPolicy
         chat.areas = app.areas
         chat.projects = app.projects.map { project in

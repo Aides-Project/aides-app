@@ -6054,6 +6054,7 @@
     "agenda.reloadSource": "Volver a cargar, [[1]]",
     "agentActionReview.requestedFrom": "Solicitado desde",
     "agentActionReview.website": "Sitio web",
+    "aide.greeting": "¡Hola! Soy [[1]], tu agente personal.",
     "analytics.access.required": "Permite el acceso al informe o a los detalles y la visualización del recurso seleccionado.",
     "analytics.allTraffic": "Todo el tráfico",
     "analytics.amountChange": "Variación: [[1]]",

@@ -8,6 +8,7 @@ EQ11|GET sync/bootstrap,sync/changes,tasks/:id/progress|route|-|Workspace|sync c
 EQ02|GET reply-preview|route|-|Chat|legacy stream|member|none|server|transient preview|recheck after wait|ChatProjectionTests
 EQ02|POST areas,areas/:id,areas/order/move|route|-|Area settings|area and expected state|member|explicit|server|workspace|stale edit requires reread|WorkspaceSessionTests
 EQ02|POST projects,projects/:id/area|route|-|Project settings|project and owner area|member|explicit|server|workspace|reject foreign area|ContextScopeTests
+EQ02|POST aide|route|-|Home|workspace|member|explicit|server|workspace|unique chat and reviewed receiver|AideSetupTests
 EQ02|POST chats,threads,chats/:id/archive,threads/:id/archive|route|-|Chat sidebar|area and project|member|explicit|server|workspace|legacy aliases enforce same scope|ContextScopeTests
 EQ02|POST chats/:id/model,threads/:id/model|route|-|Chat model picker|model and route revision|member|explicit|server|workspace|reject stale model|ChatModelRouteTests
 EQ02|POST chats/:id/messages,threads/:id/messages,chats/:id/attachment-messages,threads/:id/attachment-messages|route|-|Composer|chat and turn grant|member|policy|pinned target|message and permitted attachments|reject absent cloud consent|ChatContextPreparationTests

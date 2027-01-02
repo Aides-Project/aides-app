@@ -6053,6 +6053,7 @@
     "agenda.reloadSource": "重新加载，[[1]]",
     "agentActionReview.requestedFrom": "发起设备",
     "agentActionReview.website": "目标网站",
+    "aide.greeting": "你好，我是[[1]]，你的私人助理！",
     "analytics.access.required": "请为选中的资源允许读取报表或明细，并授予展示权限。",
     "analytics.allTraffic": "全部流量",
     "analytics.amountChange": "变化 [[1]]",
