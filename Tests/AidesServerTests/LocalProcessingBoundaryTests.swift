@@ -125,11 +125,13 @@ struct LocalProcessingBoundaryTests {
         }
     }
 
-    @Test(.enabled(if: RealComponentFixture.enabled), arguments: ["只在本机算。", "Send this to OpenAI."])
-    func aCompletedLocalTurnIsNotACloudSource(_ instruction: String) async throws {
+    @Test(.enabled(if: RealComponentFixture.enabled), arguments: ["只在本机算。", "Send this to OpenAI."], [false, true])
+    func savedLocalTurnRespectsClassificationAndNewCloudApproval(_ instruction: String, _ sensitive: Bool) async throws {
         try await RealComponentFixture.isolated(syntheticSubscription: true) { f in
             let service = f.service
-            let draft = NewMessage(text: instruction + " 试算代号 Violet828。", modelID: f.model.id,
+            let question = instruction + " 试算代号 Violet828。" + (sensitive ? " 身份证号 ABCD" : "")
+            try #require(HistoryClassification.level(question) == (sensitive ? .sensitive : .ordinary))
+            let draft = NewMessage(text: question, modelID: f.model.id,
                 approveCloud: false, cloudPreferenceRevision: nil, computerObservation: nil,
                 attachments: nil, toolkitResourceID: nil, toolkitMailAccountID: nil)
             _ = try await service.message(in: f.chat.id, input: draft, deviceID: f.owner)
@@ -167,15 +169,21 @@ struct LocalProcessingBoundaryTests {
             let range = try #require(ReviewedInterval(chat: chat, messages: chat.messages[...], route: route))
             var rangeRequest = OptionsRequest(chat)
             rangeRequest.reviewInterval = range
-            do {
-                _ = try state.reviewInterval(rangeRequest, device: f.peer)
-                Issue.record("A local-only turn was signed as a cloud interval")
-            } catch let denial as Abort {
-                #expect(denial.status == .conflict && denial.reason == "Review this conversation range again.")
+            if sensitive {
+                do {
+                    _ = try state.reviewInterval(rangeRequest, device: f.peer)
+                    Issue.record("A sensitive turn was signed as a cloud interval")
+                } catch let denial as Abort {
+                    #expect(denial.status == .conflict && denial.reason == "Review this conversation range again.")
+                }
+            } else {
+                let reviewed = try state.reviewInterval(rangeRequest, device: f.peer)
+                #expect(reviewed.map(\.id) == [work.origin, work.run.id])
+                #expect(reviewed.allSatisfy { !$0.localOnly && !$0.signature.isEmpty })
             }
             let options = OptionsRequest(chat)
             let search = OperationGateway(registry: f.registry)
-            func next(_ source: WorkspaceSource?) -> NewMessage {
+            func next(_ source: WorkspaceSource?, approve: Bool) -> NewMessage {
                 var pick = TurnSelection(revision: state.contextRevision ?? 0)
                 pick.modelID = route.modelID
                 pick.connectionID = connection
@@ -183,7 +191,7 @@ struct LocalProcessingBoundaryTests {
                 pick.preferenceRevision = state.app.settings.preferenceRevision
                 if let source { pick.workspaceSources = [source] }
                 return NewMessage(text: "Tell me about different kinds of paper.", modelID: model.id,
-                    approveCloud: true, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
+                    approveCloud: approve, cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil,
                     toolkitResourceID: nil, toolkitMailAccountID: nil, selection: source == nil ? nil : pick,
                     expectedRoute: route, requestID: UUID())
             }
@@ -191,19 +199,24 @@ struct LocalProcessingBoundaryTests {
                 let q = WorkspaceSearchRequest(workspace: workspace, draft: options, query: key, kind: .message)
                 let page = try await search.searchWorkspace(q, caller: .page(device: f.peer, draft: options), in: state)
                 let source = try #require(page.hits.first(where: { $0.source.id == id })?.source)
-                try #require(source.localOnly && !source.signature.isEmpty)
-                let selected = next(source)
+                try #require(source.localOnly == sensitive && !source.signature.isEmpty)
+                // A signed locator does not authorize a new cloud turn. Even
+                // explicit approval cannot send either half of a sensitive pair.
+                let selected = next(source, approve: sensitive)
                 do {
                     _ = try await service.message(in: chat.id, input: selected, deviceID: f.peer)
-                    Issue.record("A signed local-only source was accepted for cloud use")
+                    Issue.record("A restricted or unapproved source was accepted for cloud use")
                 } catch let denial as Abort {
                     #expect(denial.status == .forbidden)
-                    #expect(denial.reason == "Review the selected workspace sources and model.")
+                    let reason = sensitive ? "Review the selected workspace sources and model."
+                        : "Authorize sending this message to the selected cloud provider."
+                    #expect(denial.reason == reason)
                 }
             }
             let after = await service.store.snapshot()
             try #require(after.runs.count == state.runs.count && after.context.calls.count == state.context.calls.count)
-            _ = try await service.message(in: chat.id, input: next(nil), deviceID: f.peer)
+            #expect(received.withLock { $0.isEmpty })
+            _ = try await service.message(in: chat.id, input: next(nil, approve: true), deviceID: f.peer)
             let cloud = try #require(try await service.store.claimQueuedReply())
             let result = await AgentRuntime(cloud, gateway: gateway, notifications: ReplyNotifications(),
                 registry: f.registry, useLoop: true).run()
@@ -212,7 +225,9 @@ struct LocalProcessingBoundaryTests {
             for frame in frames {
                 let text = String(decoding: frame, as: UTF8.self)
                 #expect(text.contains("different kinds of paper"))
-                #expect(!text.contains("Violet828") && !text.contains("Amber929"))
+                #expect(text.contains("Violet828") == !sensitive)
+                #expect(text.contains("Amber929") == !sensitive)
+                #expect(!text.contains("ABCD"))
             }
         }
     }

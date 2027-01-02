@@ -140,7 +140,7 @@ struct WorkspaceLookupCloudTests {
     }
 
     private enum History: CaseIterable {
-        case six, seven, wrongRecipient, mixed, paused
+        case six, seven, previousRoute, sensitive, mixed, paused
     }
 
     @Test(arguments: [16_384, 32_768], [false, true])
@@ -160,24 +160,36 @@ struct WorkspaceLookupCloudTests {
         let created = try await service.createChat(
             .init(title: "Only chat", role: .task, projectID: nil, areaID: nil, id: nil), deviceID: device)
         let chat = try #require(created.chats.first?.id)
-        let different = history == .wrongRecipient || history == .mixed
-        if different {
-            // Same upstream slug, a different authorized billing route. This
-            // pair must neither count towards seven nor match in a mixed set.
+        let original = "Waymark ApprovedArchiveReply"
+        let restricted = history == .sensitive || history == .mixed
+        if history == .previousRoute {
+            // Prior model choice does not hide ordinary saved text in this chat.
             let previous = try await connect(service, device: device, subscription: !subscription, window: window)
             let state = await service.store.snapshot()
             let oldRoute = try #require(ChatModelRoute(previous, in: state.app))
-            try await SubscriptionHistoryReplayTests.seed([["DifferentOwner", "Waymark OtherRouteOnly"]],
+            try await SubscriptionHistoryReplayTests.seed([["UnopenedSibling", original]],
                 in: service, chat: chat, owner: device, route: oldRoute, model: previous)
+        } else if restricted {
+            // A locally saved sensitive exchange cannot be submitted to a
+            // cloud model. It must neither count toward seven nor match a search.
+            try await service.store.update { state in
+                let index = try #require(state.app.chats.firstIndex { $0.id == chat })
+                state.app.chats[index].messages += [
+                    Message("SensitiveSibling 身份证号 ABCD", role: .user),
+                    Message("Waymark RestrictedReply", role: .assistant)
+                ]
+                state.revise()
+            }
         }
         let model = try await connect(service, device: device, subscription: subscription, window: window)
         try #require(model.contextLength == window)
         let app = try await service.selectChatModel(model.id, in: chat, deviceID: device)
         let route = try #require(ChatModelRoute(model, in: app))
-        let original = "Waymark ApprovedArchiveReply"
-        let canSearch = history == .seven || history == .mixed
+        let canSearch = history == .seven || history == .mixed || history == .previousRoute
         var turns = (1...6).map { ["RecentUser\($0)", "RecentReply\($0)"] }
-        if canSearch || history == .paused { turns.insert(["UnopenedSibling", original], at: 0) }
+        if history == .seven || history == .mixed || history == .paused {
+            turns.insert(["UnopenedSibling", original], at: 0)
+        }
         try await SubscriptionHistoryReplayTests.seed(turns, in: service, chat: chat, owner: device, route: route, model: model)
         if history == .paused {
             try await service.store.update { state in
@@ -187,13 +199,13 @@ struct WorkspaceLookupCloudTests {
         let state = await service.store.snapshot()
         try #require(state.app.chats.count == 1 && state.context.notes.isEmpty)
         let messages = try #require(state.app.chats.first?.messages)
-        try #require(messages.count == 2 * (turns.count + (different ? 1 : 0)))
+        try #require(messages.count == 2 * (turns.count + (restricted || history == .previousRoute ? 1 : 0)))
         let input = NewMessage(text: "What did you suggest about Waymark?", modelID: model.id, approveCloud: true,
             cloudPreferenceRevision: nil, computerObservation: nil, attachments: nil, toolkitResourceID: nil,
             toolkitMailAccountID: nil, expectedRoute: route, requestID: UUID())
         let observed = try await run(canSearch ? .previousReply : .recentOnly, input: input,
                                      service: service, chat: chat, device: device, model: model)
-        for marker in ["DifferentOwner", "OtherRouteOnly", "UnopenedSibling"] {
+        for marker in ["SensitiveSibling", "RestrictedReply", "UnopenedSibling"] {
             #expect(observed.bodies.allSatisfy { !$0.contains(marker) }, "\(history)")
         }
         #expect(observed.bodies.first?.contains("search_workspace(query)") == canSearch)

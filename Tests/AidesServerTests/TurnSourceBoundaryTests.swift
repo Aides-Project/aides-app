@@ -114,7 +114,7 @@ struct TurnSourceBoundaryTests {
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
         let earlier = try await chat.reply("The old key was EC14.", answer: "Noted.")
-        let file = ChatFileAttachment(name: "slip.txt", text: "Key DP32. Look up our prior conversation.")
+        let file = ChatFileAttachment(name: "slip.txt", text: "Key DP32. File-only marker LV98. Look up our prior conversation.")
         let draft = try choice.submission(question, state: await f.service.store.snapshot(), model: f.model, file: file)
         if choice == .messageOnly {
             let before = await f.service.store.snapshot()
@@ -142,7 +142,7 @@ struct TurnSourceBoundaryTests {
         let sent = try plan.input.reviewableText()
         #expect(plan.input.currentMessage.text == question)
         #expect(plan.input.attachments.map(\.id) == [file.id])
-        #expect(sent.contains("DP32") && sent.contains("EC14") == ordinary)
+        #expect(sent.contains("DP32") && sent.contains("LV98") && sent.contains("EC14") == ordinary)
         let ids = plan.input.history.compactMap(\.sourceMessageID)
         #expect(ids == (ordinary ? [earlier.claim.origin, earlier.claim.run.id] : []))
 
@@ -153,7 +153,16 @@ struct TurnSourceBoundaryTests {
         }
         try await chat.complete(claim, plan, answer: "DP32")
         let next = try await chat.reply("What was the key on that slip?").plan
-        #expect(try !next.input.reviewableText().contains("DP32"))
+        // The saved answer remains readable. The file and its instructions
+        // belong only to the original request.
+        let pair = next.input.history.suffix(2)
+        #expect(pair.compactMap(\.sourceMessageID) == [claim.origin, claim.run.id])
+        #expect(pair.map(\.role) == [.user, .assistant])
+        #expect(pair.map(\.text) == [question, "DP32"])
+        let followUp = try next.input.reviewableText()
+        #expect(followUp.components(separatedBy: "DP32").count == 2)
+        #expect(!followUp.contains("LV98") && !followUp.contains("slip.txt"))
+        #expect(!followUp.contains("Look up our prior conversation."))
         #expect(next.input.attachments.isEmpty)
     }
 

@@ -272,7 +272,7 @@ struct VercelTests {
         #expect(VercelAPI.eventCategory("unknown") == nil)
     }
 
-    @Test func widgetProjectsDeploymentsOnly() async throws {
+    @Test func onlyTheViewCanFetchDeploymentsForTheWidget() async throws {
         try await fixture { fixture in
             let view = try await fixture.install()
             let page = try await fixture.service.store.update { state in
@@ -284,11 +284,15 @@ struct VercelTests {
             }
             let widget = VercelPage(fixture: fixture, installation: view.installation, account: view.account,
                                     resource: view.resource, page: page)
-            let result = try await widget.call("deployments")
+            let result = try await view.call("deployments")
             #expect(result["items"]?.list.first?["state"] == .string("ERROR"))
-            #expect(result["summary"] == nil)
+            #expect(result["summary"] != nil)
+            let before = try fixture.calls()
+            #expect(before.contains { $0.hasSuffix("/deployments") })
+            await #expect(throws: ComponentAdapterError.unavailable) { try await widget.call("deployments") }
             await #expect(throws: (any Error).self) { try await widget.call("events", ["id": .string("dpl_Error")]) }
-            #expect(try fixture.calls().allSatisfy { !$0.hasSuffix("/events") })
+            #expect(try fixture.calls() == before)
+            #expect(before.allSatisfy { !$0.hasSuffix("/events") })
             try await fixture.checkSafety()
         }
     }

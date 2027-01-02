@@ -174,7 +174,15 @@ struct SubagentDispatchTests {
         let state = await f.gateway.store.snapshot()
         #expect(state.subagentCalls(f.pin.taskID) == 1)
         #expect(state.consumedLookups(for: f.pin.taskID) == 1)
-        #expect(state.context.calls.values.contains { $0.subagent?.id == child && $0.receivedAt == nil })
+        // The provider refused the answer but reported usage in its final event.
+        let calls = state.context.calls.values.filter { $0.subagent?.id == child }
+        try #require(calls.count == 1)
+        let receipt = calls[0]
+        #expect(receipt.dispatchedAt != nil && receipt.receivedAt != nil)
+        #expect(receipt.inputTokens == 41 && receipt.outputTokens == 12)
+        #expect((receipt.networkBytes ?? 0) > 0)
+        let messages = state.app.chats.flatMap(\.messages)
+        #expect(!messages.contains { $0.text.contains("late text") || $0.text.contains("QK39") })
     }
 
     @Test(arguments: [true, false])

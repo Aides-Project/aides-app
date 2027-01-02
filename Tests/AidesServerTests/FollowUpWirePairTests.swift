@@ -39,6 +39,9 @@ struct FollowUpWirePairTests {
         }
         if !inFlight { try await submit() }
 
+        let offersPresentation = ChatProjection.available
+        let attemptsUntilTrimmed = offersPresentation ? 3 : 2
+        let expectedAttempts = overflow ? attemptsUntilTrimmed : 1
         let calls = Mutex<[String]>([])
         let transport = ModelClient(exchange: { _ in throw ModelExecutionError.unavailable },
             exchangeLines: { _, _ in throw ModelExecutionError.unavailable },
@@ -51,33 +54,40 @@ struct FollowUpWirePairTests {
                     #expect(!body.contains(side) && !body.contains("EU25") && !body.contains("SZ62"))
                     result = #"{"action":"answer"}"#
                 } else if input.currentMessage.text == next {
-                    let retry = calls.withLock { steps in
-                        let retry = steps.last == "queue"
+                    let attempt = calls.withLock { steps in
                         steps.append("queue")
-                        return retry
+                        return steps.filter { $0 == "queue" }.count
                     }
+                    // Drop the optional presentation first when enabled, then
+                    // remove both sides of the exchange in the next refit.
+                    try #require(attempt <= expectedAttempts)
+                    let trimmed = attempt == attemptsUntilTrimmed
+                    #expect(request.allowsPresentationFallback == (offersPresentation && attempt == 1))
+                    #expect(input.localOnly)
                     let history = try input.renderedHistory()
                     let current = try input.currentTextWithReferences()
                     #expect(input.currentMessage.role == .user && input.userUpdates.isEmpty)
                     #expect(current.contains(next))
                     for marker in ["EA41", "SV81", "EU25", "SZ62", question, side, "WQ47"] {
                         #expect(!input.applicationInstructions.contains(marker) && !current.contains(marker))
-                        if retry { #expect(!body.contains(marker)) }
+                        if trimmed { #expect(!body.contains(marker)) }
                     }
                     #if canImport(MLX)
                     let messages = try MLXRuntime.chatMessages(for: input)
-                    let roles = retry ? ["system", "user"] : ["system", "user", "assistant", "user"]
+                    let roles = trimmed ? ["system", "user"] : ["system", "user", "assistant", "user"]
                     #expect(messages.map(\.role.rawValue) == roles)
                     let contents = [input.applicationInstructions] + history.map(\.text) + [current]
                     #expect(messages.map(\.content) == contents)
                     #endif
-                    if retry {
+                    if trimmed {
                         #expect(overflow && history.isEmpty)
                         result = "NONE"
                     } else {
                         try #require(history.count == 2)
                         #expect(history.compactMap(\.sourceMessageID) == [parent.origin, parent.run.id])
-                        #expect(history.allSatisfy { $0.localOnly == true })
+                        // Saved chat messages carry source IDs. The fitted request
+                        // above enforces local processing for the entire turn.
+                        #expect(history.allSatisfy { $0.localOnly == nil })
                         #expect(history[0].role == .user && history[1].role == .assistant)
                         let user = try ModelContext.priorUserText(original, updates: [steer])
                         #expect(history[0].text == user && history[1].text == final)
@@ -123,6 +133,7 @@ struct FollowUpWirePairTests {
         #expect(receipts.first { $0.text == next }?.queuedTaskID == successor.run.id)
         try #require(await run(successor) == .completed)
         let steps = inFlight ? ["main", "main"] : ["main"]
-        #expect(calls.withLock { $0 } == steps + (overflow ? ["queue", "queue"] : ["queue"]))
+        let queued = Array(repeating: "queue", count: expectedAttempts)
+        #expect(calls.withLock { $0 } == steps + queued)
     }
 }

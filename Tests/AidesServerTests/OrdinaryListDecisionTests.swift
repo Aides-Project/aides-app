@@ -29,8 +29,9 @@ struct OrdinaryListDecisionTests {
             #expect(!frame.contains("Harbor-old") && !frame.contains("Studio-old"))
             let rules = turn.lookupFormat
             #expect(plan.input.applicationInstructions.contains(rules))
-            #expect(rules.contains("The host checks each request."))
-            #expect(rules.contains("The reply step cannot read tables."))
+            #expect(rules.contains("The host checks each listed read_operation."))
+            #expect(rules.contains("Device location does not determine table access."))
+            #expect(rules.contains("No table has been read in this turn. Only returned cells prove values."))
             if let firstMenu { #expect(firstMenu == rules) } else { firstMenu = rules }
             #expect(turn.checked.isEmpty && !turn.declinedListLookup)
             #expect((await latest()).agentReceipts(claim.run.id).isEmpty)

@@ -5,10 +5,11 @@ import Testing
 @testable import AidesServer
 
 struct EcoSyncGrantTests {
-    private enum Stop: Error { case recheck }
+    private enum Stop: Error { case recheck, unexpectedCredentialRead, unexpectedResult }
+    private enum Outcome { case denied, widgetOffline, leaseCheck }
 
     /// Start at the adapter boundary with a synthetic server-side principal.
-    /// Stop at the first lease check, before credentials, network or cache I/O.
+    /// Granted widgets must stop before the lease check that other callers reach.
     @Test func refreshAndConsumptionAreIndependent() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -59,31 +60,33 @@ struct EcoSyncGrantTests {
                 capability: caller == "automation" ? "sync" : "service", caller: caller, profile: route.profile,
                 binding: binding, device: UUID(), id: UUID(), target: nil, directory: nil, host: host, store: store,
                 selector: resource, localModel: nil, conditional: nil, check: { throw Stop.recheck },
-                credential: { throw ComponentAdapterError.denied })
+                credential: { throw Stop.unexpectedCredentialRead })
             let endpoint = try ServiceEndpoint(official: base)
-            func admitted(_ grant: DataPurposeGrant?) async throws -> Bool {
+            func outcome(_ grant: DataPurposeGrant?) async throws -> Outcome {
                 var invocation = request
                 invocation.purposeGrant = grant
                 let session = ServiceSession(invocation, route: route, transport: .init(), account: account, endpoint: endpoint)
                 do {
                     _ = try await adapter.execute(session)
-                    Issue.record("Skipped the lease check")
-                    return false
-                } catch Stop.recheck { return true }
-                catch ComponentAdapterError.denied { return false }
+                    throw Stop.unexpectedResult
+                } catch Stop.recheck { return .leaseCheck }
+                catch ComponentAdapterError.denied { return .denied }
+                catch ComponentAdapterError.unavailable where caller == "widget" { return .widgetOffline }
             }
             func grant(_ purposes: Set<DataPurpose>, expires: Date = .distantFuture) -> DataPurposeGrant {
                 DataPurposeGrant(source: "fixture", expiresAt: expires, platform: route.uses,
                                  user: all, resource: purposes, selection: all, sensitivity: all)
             }
-            #expect(try await !admitted(nil))
-            #expect(try await !admitted(grant(all, expires: .distantPast)))
+            #expect(try await outcome(nil) == .denied)
+            #expect(try await outcome(grant(all, expires: .distantPast)) == .denied)
+            let granted: Outcome = caller == "widget" ? .widgetOffline : .leaseCheck
             for mask in 0..<(1 << DataPurpose.allCases.count) {
                 let purposes = Set(DataPurpose.allCases.enumerated().compactMap {
                     mask & (1 << $0.offset) == 0 ? nil : $0.element
                 })
-                let allowed = try await admitted(grant(purposes))
-                #expect(allowed == required.isSubset(of: purposes), "\(route.profile).\(operation) \(caller) \(purposes)")
+                let actual = try await outcome(grant(purposes))
+                let expected: Outcome = required.isSubset(of: purposes) ? granted : .denied
+                #expect(actual == expected, "\(route.profile).\(operation) \(caller) \(purposes)")
             }
         }
     }
