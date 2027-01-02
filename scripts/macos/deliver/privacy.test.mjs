@@ -5,12 +5,12 @@ import { test } from 'node:test'
 
 const scripts = resolve(import.meta.dirname, '..')
 
-test('0.9.3 cannot reuse the last stable build number', () => {
-  const result = spawnSync('bash', [resolve(scripts, 'package.sh'), '0.9.3', '27'], {
+test('0.9.4 cannot reuse the last stable build number', () => {
+  const result = spawnSync('bash', [resolve(scripts, 'package.sh'), '0.9.4', '28'], {
     env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }, encoding: 'utf8'
   })
   assert.equal(result.status, 64)
-  assert.match(result.stderr, /requires a build newer than 0\.9\.2/)
+  assert.match(result.stderr, /requires a build newer than 0\.9\.3/)
 })
 
 test('macOS desktop privacy resources, entitlements and restricted services', {

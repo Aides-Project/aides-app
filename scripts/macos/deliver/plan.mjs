@@ -7,8 +7,8 @@ import { checkNotes, read } from './downloads.mjs'
 // A valid but stale GitHub latest must not reset the first production build.
 // Check again in the delivery job, after packaging and notarization.
 export function checkPredecessor(v,old) {
-  if (v==='0.9.3') requireValid(!old.bridge && old.version==='0.9.2' && old.build===27,
-    'Expected the signed 0.9.2 (27) GitHub predecessor')
+  if (v==='0.9.4') requireValid(!old.bridge && old.version==='0.9.3' && old.build===28,
+    'Expected the signed 0.9.3 (28) GitHub predecessor')
 }
 
 export async function nextBuild(tag,run,old,request=fetch,key) {
@@ -41,7 +41,7 @@ if (import.meta.main) {
   await client.validateTag(env.GITHUB_REF_NAME,env.GITHUB_SHA)
   const githubOnly=env.AIDES_RELEASE_CHANNEL==='github'
   const old=await client.latest(githubOnly)
-  if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.9.3','Expected a GitHub 0.9.3 tag')
+  if (githubOnly) requireValid(version(env.GITHUB_REF_NAME)==='0.9.4','Expected a GitHub 0.9.4 tag')
   const build=await nextBuild(env.GITHUB_REF_NAME,Number(env.GITHUB_RUN_NUMBER),old)
   if (!githubOnly) await checkNotes('https://aides.dev/changelog/'+version(env.GITHUB_REF_NAME))
   appendFileSync(env.GITHUB_OUTPUT,'build='+build+'\n')

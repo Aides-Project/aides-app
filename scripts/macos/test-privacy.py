@@ -203,7 +203,7 @@ sys.exit(72)
             for changes, status in (({}, 72), ({**weather, **profile}, 72), (weather, 1), (profile, 1),
                                     ({"AIDES_WEATHERKIT_PROFILE": "local"}, 1)):
                 result = subprocess.run(["bash", scripts / "release.sh", "Aides-Project/aides-app",
-                                         "0.9.3", "28", root], env={**env, **changes}, capture_output=True)
+                                         "0.9.4", "29", root], env={**env, **changes}, capture_output=True)
                 self.assertEqual(result.returncode, status)
                 self.assertNotIn(b"synthetic", result.stdout + result.stderr)
                 self.assertFalse(list(root.glob("aides-sign.*")))

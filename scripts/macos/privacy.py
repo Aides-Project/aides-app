@@ -150,8 +150,8 @@ def validate_info(info):
             "Expected only macOS and when-in-use location descriptions")
     purpose = info.get("NSAppleMusicUsageDescription")
     require(isinstance(purpose, str) and purpose.strip(), "Expected an Apple Music usage description")
-    if info.get("CFBundleShortVersionString") == "0.9.3":
-        require(int(info["CFBundleVersion"]) >= 28, "Aides 0.9.3 requires build 28 or later")
+    if info.get("CFBundleShortVersionString") == "0.9.4":
+        require(int(info["CFBundleVersion"]) >= 29, "Aides 0.9.4 requires build 29 or later")
 
 
 def reviewed_strings(root):
