@@ -88,7 +88,7 @@ struct HomeConnectionLookupTests {
         let refreshed = try #require(restored.items.first { $0.connectionID == connection })
         #expect(refreshed.version == main.version && refreshed.sourceNames == main.sourceNames)
         let facts = state.homeAutomationFacts(now: now)
-        #expect(!facts.flatMap(\.evidence).joined().contains("Archive"))
+        #expect(!facts.flatMap(\.sourceNames).contains("Archive 51"))
     }
 
     @Test func completeLabelStillNeedsCurrentPermissionAndAVisibleVersion() async throws {

@@ -86,8 +86,7 @@ struct HomeDependencyTests {
         #expect(candidates.count == 1 && item.kind == .dependency)
         #expect(item.chatID == chat.id && item.taskID == origin.run.id && item.areaID == area.id)
         #expect(item.receiptID == nil && item.sourceNames == ["每日提醒"])
-        #expect(item.evidence.count >= 2 && !item.evidence.joined().contains("每日提醒"))
-        #expect(!item.evidence.joined().contains(origin.run.id.uuidString))
+        #expect(item.relatedTasks == [record.targetTaskID])
         #expect(completed.homeDependencyFacts(for: UUID(), now: now).isEmpty)
         let peer = completed.homeDependencyFacts(for: f.manager.id, now: now)
         #expect(peer == (record.proposal.source.localOnly ? [] : candidates))
@@ -95,30 +94,28 @@ struct HomeDependencyTests {
         #expect(!projection.items.contains { $0.kind == .dependency })
         #expect(completed.runs.count == 2 && completed.context.calls.isEmpty)
 
-        // Freeze real host evidence and simulate a classifier returning after
-        // changes. No model can recreate a removed grant or message.
+        // An old classification is not a grant. Check its original dependencies
+        // again on every read, even after the Inbox has been removed.
         let local = ModelProfile(name: "Offline", kind: .mlx, endpoint: "", model: "synthetic", downloadAvailable: true)
         var live = completed
         live.app.models.append(local)
         live.homeAgent?.settings.modelID = local.id
         let candidate = try #require(live.homeCandidates(for: f.creator.id, now: now).first { $0.kind == .dependency })
-        let work = HomeObservation(device: f.creator.id, item: candidate, model: local)
-        let ready = HomeAssessment(reason: .ready, references: ["E1", "E2", "E3"], inputTokens: 224, outputTokens: 10, window: 1024)
         let before = live
         var stale = HomeAgentAction(workspaceID: try #require(live.workspaceID), action: .read)
         stale.itemID = candidate.id
         stale.version = candidate.version
         #expect(throws: (any Error).self) { try live.applyHomeAction(stale, device: f.creator.id, now: now) }
         var insufficient = before
-        let partial = HomeAssessment(reason: .ready, references: ["E1", "E2"], inputTokens: 224, outputTokens: 8, window: 1024)
-        try work.commit(partial, in: &insufficient, now: now)
+        insufficient.homeAgent?.entries[candidate.version]?.assessedBy = local.id
         #expect(insufficient.app.revision == before.app.revision)
         #expect(throws: (any Error).self) { try insufficient.applyHomeAction(stale, device: f.creator.id, now: now) }
-        try work.commit(ready, in: &live, now: now)
+        live.homeAgent?.entries[candidate.version]?.assessedBy = local.id
+        live.homeAgent?.entries[candidate.version]?.suggested = true
+        let prior = live
         let accepted = try live.homeSnapshot(for: f.creator.id, now: now)
         #expect(accepted.items.contains { $0.kind == .dependency && $0.suggested && !$0.eligible })
         #expect(live.runs.count == before.runs.count && live.components.receipts == before.components.receipts)
-        #expect(!work.valid(in: live, now: now))
         try live.applyHomeAction(stale, device: f.creator.id, now: now)
         for chatID in [record.sourceChatID, record.targetChatID] {
             var bounced = before
@@ -128,7 +125,7 @@ struct HomeDependencyTests {
                 bounced.reconcileHome(now: now, force: true)
             }
             #expect(bounced.homeCandidates(for: f.creator.id, now: now).contains { $0.version == candidate.version })
-            #expect(throws: CancellationError.self) { try work.commit(ready, in: &bounced, now: now) }
+            #expect(throws: (any Error).self) { try bounced.applyHomeAction(stale, device: f.creator.id, now: now) }
             var paused = live
             paused.disabledMemory = [.chat(chatID)]
             paused.reconcileHome(now: now, force: true)
@@ -146,7 +143,7 @@ struct HomeDependencyTests {
         live.homeAgent?.settings.suggestions = false
         #expect(throws: (any Error).self) { try live.applyHomeAction(stale, device: f.creator.id, now: now) }
         for race in 0..<5 {
-            var changed = before
+            var changed = prior
             switch race {
             case 0: changed.workspaceID = UUID()
             case 1: changed.context.forgotten[record.sourceMessageID] = true
@@ -154,8 +151,8 @@ struct HomeDependencyTests {
             case 3: changed.app.devices.removeAll { $0.id == f.manager.id }
             default: changed.homeAgent?.settings.suggestions = false
             }
-            #expect(throws: CancellationError.self) { try work.commit(ready, in: &changed, now: now) }
-            #expect(changed.homeAgent?.entries[candidate.version]?.assessedBy == nil)
+            #expect(throws: (any Error).self) { try changed.applyHomeAction(stale, device: f.creator.id, now: now) }
+            #expect(changed.homeAgent?.entries[candidate.version]?.read != true)
         }
         var restored = try #require(try StateStore<ServerState>.readExisting(directory: service.host.directory))
         restored.maintainHomeDependencies(now: now)

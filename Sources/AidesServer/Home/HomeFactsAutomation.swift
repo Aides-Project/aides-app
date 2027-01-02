@@ -110,15 +110,10 @@ extension ServerState {
         for (connection, sources) in grouped {
             guard let link = accounts.links[connection] else { continue }
             let ordered = sources.sorted { $0.id < $1.id }
-            let areas = Set(ordered.map(\.binding.area)).count
-            let evidence = areas > 1 ? [
-                "One connection requires reauthorization.",
-                "\(ordered.count) configured automations depend on this connection across \(areas) areas."
-            ] : []
             let pins = [link.generation.uuidString] + ordered.map(\.pin)
             guard let version = try? TaskBasis.fingerprint(pins) else { continue }
             let item = HomeCandidate(id: "connection/\(connection)", version: version, kind: .connection,
-                                     connectionID: connection, count: ordered.count, evidence: evidence,
+                                     connectionID: connection, count: ordered.count,
                                      sourceNames: Array(ordered.lazy.compactMap(\.name).prefix(6)))
             result.append(item)
         }

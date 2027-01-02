@@ -281,7 +281,6 @@ extension HomeReplyPlan {
 extension AidesService {
     func homeReply(_ action: HomeAgentAction, device: UUID, now: Date) async throws -> HomeAgentSnapshot {
         let plan = try await HomeReplyPlan(action, in: store.snapshot(), device: device, now: now)
-        if plan.model != nil && plan.supportsGeneration { await homeCoordinator.interrupt() }
         let result = try await plan.resolve(using: homeInference, store: store)
         try await store.commitHomeReply(plan, text: result.text, generated: result.generated, now: now)
         return try await homeSnapshot(device, now: max(now, .now))

@@ -139,7 +139,7 @@ struct HomeLinksTests {
         #expect(item.id == pending.id && item.kind == .meeting && item.version != pending.version)
         #expect(item.previousEventDate == f.selected.startsAt && item.eventDate == f.selected.startsAt.addingTimeInterval(-7200))
         #expect(item == f.projected(in: state, for: f.peer))
-        #expect(item.evidence.isEmpty)
+        #expect(state.context.calls.count == original.context.calls.count)
         #expect(try TaskBasis.fingerprint(state.app.chats) == TaskBasis.fingerprint(original.app.chats))
         #expect(state.components.rules.isEmpty && state.runs.count == original.runs.count)
         let persisted = String(decoding: try AppJSON.encoder().encode(state.homeEventLinks), as: UTF8.self)

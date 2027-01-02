@@ -138,8 +138,8 @@ struct HomeAdviceEvidenceTests {
         live.app.models.append(local)
         live.homeAgent?.settings.modelID = local.id
         let row = try #require(live.homeCandidates(for: device, now: now).first { $0.kind == .dependency })
-        let ready = HomeAssessment(reason: .ready, references: ["E1", "E2", "E3"], inputTokens: 224, outputTokens: 10, window: 1024)
-        try HomeObservation(device: device, item: row, model: local).commit(ready, in: &live, now: now)
+        live.homeAgent?.entries[row.version]?.assessedBy = local.id
+        live.homeAgent?.entries[row.version]?.suggested = true
         let visible = try live.homeSnapshot(for: device, now: now)
         let source = try #require(visible.items.first { $0.kind == .dependency })
         let plan = try ask("Show task status.", in: live, by: device, item: source, now: now)

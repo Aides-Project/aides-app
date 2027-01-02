@@ -2,7 +2,7 @@ import AidesCore
 import Foundation
 
 /// Reconstructed from live records for exactly one authorized device. Raw
-/// keys and inference evidence never enter the delivery ledger or public API.
+/// keys never enter the delivery ledger or public API.
 struct HomeCandidate: Equatable, Sendable {
     var id: String
     var version: String
@@ -19,7 +19,6 @@ struct HomeCandidate: Equatable, Sendable {
     var eventDate: Date?
     var previousEventDate: Date?
     var lastReadDeadline: Date?
-    var evidence: [String] = []
     var sourceNames: [String] = []
     var blockedCount = 0
     var interrupted = false

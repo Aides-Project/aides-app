@@ -42,7 +42,7 @@ struct HomeFactsTests {
         let fact = try #require(facts.first)
         #expect(facts.count == 1 && fact.kind == .waiting && !fact.interrupted)
         #expect(fact.taskID == claim.run.id && fact.chatID == chat.id && fact.areaID == nil)
-        #expect(fact.evidence.isEmpty && fact.expiresAt == nil && fact.receiptID == nil)
+        #expect(fact.expiresAt == nil && fact.receiptID == nil)
         #expect(!String(describing: fact).contains("Urgent"))
         #expect(state.homeFacts(for: UUID(), now: .now).isEmpty)
         let run = try #require(state.runs.first)
@@ -110,7 +110,7 @@ struct HomeFactsTests {
             #expect(pin.basis?.isolated == false)
             #expect(state.agentReceipts(waiting.id).isEmpty && state.context.calls.isEmpty)
             let fact = try #require(state.homeTask(waiting, for: f.owner, now: .now))
-            #expect(fact.kind == .waiting && fact.taskID == waiting.id && fact.evidence.isEmpty)
+            #expect(fact.kind == .waiting && fact.taskID == waiting.id)
             #expect(state.homeFacts(for: f.peer, now: .now).map(\.taskID) == [waiting.id])
             return
         case .signedSource:
@@ -224,10 +224,9 @@ struct HomeFactsTests {
         let items = state.homeFacts(for: f.owner.id, now: .now)
         let item = try #require(items.first)
         #expect(items.count == 1 && item.kind == .connection && item.connectionID == connection.id)
-        #expect(item.count == 3 && (2...4).contains(item.evidence.count))
+        #expect(item.count == 3)
         #expect(Set(item.sourceNames) == ["Weekly planning", "每日报告"])
         #expect(!String(describing: item).contains("synthetic-private"))
-        #expect(!item.evidence.joined().contains("Weekly planning"))
         var renamed = state
         let id = try #require(renamed.components.rules.first { $0.value["name"] == .string("每日报告") }?.key)
         var fields = try #require(renamed.components.rules[id]?.objectValue)
@@ -235,11 +234,11 @@ struct HomeFactsTests {
         renamed.components.rules[id] = .object(fields)
         let newItem = try #require(renamed.homeFacts(for: f.owner.id, now: .now).first)
         #expect(newItem.id == item.id && newItem.version != item.version)
-        #expect(newItem.evidence == item.evidence && newItem.sourceNames.contains("Monthly review"))
+        #expect(newItem.count == item.count && newItem.sourceNames.contains("Monthly review"))
         #expect(items == state.homeFacts(for: f.remote.id, now: .now))
         state.components.pausedAreas = [f.second.id]
         let narrowed = try #require(state.homeFacts(for: f.owner.id, now: .now).first)
-        #expect(narrowed.count == 2 && narrowed.evidence.isEmpty)
+        #expect(narrowed.count == 2 && !narrowed.sourceNames.contains("每日报告"))
         #expect(narrowed.id == item.id && narrowed.version != item.version)
         state.accounts.links[connection.id]?.paused = true
         #expect(state.homeFacts(for: f.owner.id, now: .now).isEmpty)
@@ -270,7 +269,7 @@ struct HomeFactsTests {
         try uncertain.finishAutomation(id, event: event, result: nil)
         let attention = try #require(uncertain.homeFacts(for: f.owner.id, now: .now).first)
         #expect(attention.kind == .automation && attention.areaID == f.area.id)
-        #expect(attention.evidence.isEmpty && attention.expiresAt == nil)
+        #expect(attention.expiresAt == nil)
         uncertain.components.pausedAreas = [f.area.id]
         #expect(uncertain.homeFacts(for: f.owner.id, now: .now).isEmpty)
         try state.finishAutomation(id, event: event, result: nil)

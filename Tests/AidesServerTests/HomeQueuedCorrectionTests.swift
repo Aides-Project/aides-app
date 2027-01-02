@@ -80,7 +80,7 @@ struct HomeQueuedCorrectionTests {
         let visible = try state.homeSnapshot(for: f.owner, now: now)
         let item = try #require(visible.items.first)
         #expect(item.blockedCount == 1 && !item.suggested && !item.eligible)
-        #expect(HomeObservation.next(in: state, model: model, now: now, excluding: []) == nil)
+        #expect(state.homeAgent?.entries[item.version]?.assessedBy == nil)
         #expect(item.queuedMessageID == (scenario == "peer" ? nil : reply.id))
         #expect(try state.homeSnapshot(for: f.peer, now: now).items.first?.queuedMessageID == nil)
         let wire = String(decoding: try JSONEncoder().encode(visible), as: UTF8.self)

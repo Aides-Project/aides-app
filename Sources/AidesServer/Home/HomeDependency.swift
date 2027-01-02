@@ -85,14 +85,9 @@ extension ServerState {
         guard now < end, let version = try? TaskBasis.fingerprint([digest, receipt.uuidString, rule.pin]) else {
             return nil
         }
-        let evidence = [
-            "The original chat requested a pause and was waiting for the owning Area to confirm it.",
-            "The linked task now has an approved operation receipt. The same automation is still paused at the recorded version.",
-            "No later turn exists in the original chat. The user can return there to review the result and continue their plan."
-        ]
         return HomeCandidate(id: "handoff/\(record.id)", version: version, kind: .dependency,
                              chatID: chat.id, taskID: origin.id, areaID: record.sourceAreaID, projectID: chat.projectID,
-                             expiresAt: end, evidence: evidence, sourceNames: [name], relatedTasks: [record.targetTaskID])
+                             expiresAt: end, sourceNames: [name], relatedTasks: [record.targetTaskID])
     }
 
     private func homeDependencyRun(_ id: UUID) -> Run? {

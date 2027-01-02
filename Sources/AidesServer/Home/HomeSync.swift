@@ -49,13 +49,6 @@ extension StateStore where State == ServerState {
         }
     }
 
-    func commitHomeObservation(_ work: HomeObservation, result: HomeAssessment) throws {
-        try updateHomeLedger { state in
-            try Task.checkCancellation()
-            try work.commit(result, in: &state, now: .now)
-        }
-    }
-
     func commitHomeTick(now: Date) throws {
         try updateHomeLedger { state in
             guard let due = state.homeAgent?.nextCheck, due <= now else { return }

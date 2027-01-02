@@ -14,13 +14,17 @@ struct HomeAgentLedger: Codable, Equatable, Sendable {
         var delivery: Delivery?
         var assessedBy: UUID?
         var suggested = false
-        var firstTimeout: HomeObservation.Capacity?
-        var capacityFailure: HomeObservation.Capacity?
-        var hold: HomeTaskHold?
-
-        func needsAssessment(_ model: ModelProfile) -> Bool {
-            !read && !dismissed && assessedBy != model.id && capacityFailure?.matches(model) != true
+        // Preserve legacy classifier metadata on disk without scheduling any work.
+        struct LegacyCapacity: Codable, Equatable, Sendable {
+            let profile: UUID
+            let variant: String
+            let revision: String?
+            let comparison: Bool
+            let tokens: Int
         }
+        var firstTimeout: LegacyCapacity?
+        var capacityFailure: LegacyCapacity?
+        var hold: HomeTaskHold?
     }
 
     struct Conversation: Codable, Equatable, Sendable {
