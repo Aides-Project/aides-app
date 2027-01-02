@@ -154,24 +154,29 @@ private final class LeaseServer {
             #expect(connection.request.httpMethod == "POST")
             let data = try connection.body()
             let fields = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            let question = fields["explicitInput"] != nil
-            let payload = question ? try desktopMessagePayload(data, action: "action") : data
-            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: payload)
-            try #require(question == (action.action == .ask))
+            try #require(fields["explicitInput"] == nil)
+            let action = try AppJSON.decoder().decode(HomeAgentAction.self, from: data)
+            try #require(action.workspaceID == workspace && action.question == nil)
             if action.action == .delivered || action.action == .failed {
                 try homeNotice(action, connection)
                 return
             }
             let current = try #require(home)
-            try #require(action.workspaceID == workspace && action.action == .ask)
-            try #require(action.itemID == current.items.first?.id && action.version == current.items.first?.version)
             var response = HomeAgentSnapshot(workspaceID: workspace, revision: current.revision + 1)
             response.items = current.items
-            var conversation = HomeAgentConversation(id: try #require(action.conversationID))
-            conversation.itemID = action.itemID
-            conversation.itemVersion = action.version
-            conversation.turns = [.init(question: try #require(action.question), answer: "Synthetic local answer")]
-            response.conversations = [conversation]
+            response.conversations = current.conversations
+            switch action.action {
+            case .open:
+                let item = try #require(current.items.first)
+                try #require(action.itemID == item.id && action.version == item.version && !item.isRead)
+                response.items[0].isRead = true
+            case .archive:
+                let index = try #require(current.conversations.firstIndex { $0.id == action.conversationID })
+                response.conversations[index].archived = true
+            default:
+                Issue.record("Unexpected Home action on the paired lease")
+                throw ServerError.invalidResponse
+            }
             home = response
             try connection.respond(response)
         case "/api/v1/components/manage":
@@ -318,6 +323,14 @@ struct WorkspaceDeviceLeaseTests {
         return try #require(media.listingIcons(scale: 1).first)
     }
 
+    private func savedConversation(for item: HomeAgentItem) -> HomeAgentConversation {
+        var conversation = HomeAgentConversation()
+        conversation.itemID = item.id
+        conversation.itemVersion = item.version
+        conversation.turns = [.init(question: "Why now?", answer: "Synthetic local answer")]
+        return conversation
+    }
+
     @Test func homeAgentUsesThePairedLeaseBeforeAnyViewOpensAndDropsRevokedSources() async throws {
         let peer = LeaseServer()
         let config = URLSessionConfiguration.ephemeral
@@ -333,8 +346,10 @@ struct WorkspaceDeviceLeaseTests {
             transport.invalidateAndCancel()
         }
         let item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+        let conversation = savedConversation(for: item)
         peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 5)
         peer.home?.items = [item]
+        peer.home?.conversations = [conversation]
         try await ServerClient.$testSession.withValue(transport) {
             try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
             try await waitFor { workspace.home.snapshot?.items == [item] && peer.changes != nil && peer.delayed != nil }
@@ -343,13 +358,19 @@ struct WorkspaceDeviceLeaseTests {
             ask.conversationID = UUID()
             ask.question = "Why now?"
             ask.language = "en"
-            let result = try await workspace.home.perform(ask)
-            #expect(result.conversations.first?.turns.first?.answer == "Synthetic local answer")
+            // The retired Inbox cannot submit a free-form question. Opening
+            // the source still uses this lease and preserves its saved history.
+            await #expect(throws: CancellationError.self) { try await workspace.home.perform(ask) }
+            let result = try await workspace.home.perform(.init(workspaceID: peer.workspace, action: .open, item: item))
+            #expect(result.revision == 6 && result.items.first?.isRead == true)
+            #expect(result.conversations == [conversation])
             #expect(workspace.state.chats.isEmpty && workspace.state.tasks.isEmpty)
             #expect(workspace.state.revision == 5)
             // An unrelated active window receives the next baseline while
             // Home itself remains closed. No old conversation should survive.
             peer.home = HomeAgentSnapshot(workspaceID: peer.workspace, revision: 7)
+            // Even a stale history row must disappear when its source is revoked.
+            peer.home?.conversations = [conversation]
             try peer.reset(to: peer.baseline(7))
             try await waitFor { workspace.home.snapshot?.revision == 7 && peer.changes != nil }
             #expect(workspace.home.snapshot?.items.isEmpty == true)
@@ -493,24 +514,28 @@ struct WorkspaceDeviceLeaseTests {
         }
         try await ServerClient.$testSession.withValue(session) {
             var item = HomeAgentItem(id: "source", version: "v1", kind: .waiting)
+            var conversation = savedConversation(for: item)
             for (workspace, peer) in zip(clients, peers) {
                 peer.home = HomeAgentSnapshot(workspaceID: id, revision: 5)
                 peer.home?.items = [item]
+                if peer === peers[0] { peer.home?.conversations = [conversation] }
                 LeaseTransport.peers[peer.device] = peer
                 workspace.testingAppleRegistry = peer.registry
                 try workspace.activateTestPeer(peer.baseline(5), device: peer.device)
             }
             try await waitFor { ready(5) }
-            var ask = HomeAgentAction(workspaceID: id, action: .ask, item: item)
-            ask.conversationID = UUID()
-            ask.question = "Why now?"
-            _ = try await clients[0].home.perform(ask)
+            #expect(clients[0].home.snapshot?.conversations == [conversation])
+            #expect(clients[1].home.snapshot?.conversations.isEmpty == true)
+            var archive = HomeAgentAction(workspaceID: id, action: .archive)
+            archive.conversationID = conversation.id
+            _ = try await clients[0].home.perform(archive)
+            conversation.archived = true
             peers[1].home = HomeAgentSnapshot(workspaceID: id, revision: 6)
             peers[1].home?.items = [item]
             for peer in peers { try peer.advance(to: 6) }
             try await waitFor { ready(6) }
             #expect(peers.map(\.homeReads) == [1, 2])
-            #expect(clients[0].home.snapshot?.conversations.count == 1)
+            #expect(clients[0].home.snapshot?.conversations == [conversation])
             #expect(clients[1].home.snapshot?.conversations.isEmpty == true)
 
             item.isRead = true
@@ -525,6 +550,8 @@ struct WorkspaceDeviceLeaseTests {
             #expect(peers.map(\.homeReads) == [2, 3])
             #expect(peers.map(\.bootstrapReads) == [0, 0])
             #expect(clients.allSatisfy { $0.home.snapshot?.items.first?.isRead == true })
+            #expect(clients[0].home.snapshot?.conversations == [conversation])
+            #expect(clients[1].home.snapshot?.conversations.isEmpty == true)
 
             // A real business invalidation must still reconnect both clients.
             for peer in peers {
