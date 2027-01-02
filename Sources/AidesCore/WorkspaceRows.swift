@@ -4,9 +4,19 @@ import SQLite3
 /// Rows share the snapshot's SQLite transaction. They are never part of the client snapshot.
 public protocol WorkspaceRows {
     mutating func restoreRows(_ rows: [String: Data]) throws
+    /// Some older formats bind private rows to data retired from the
+    /// snapshot. Reconcile those rows before the normal atomic upgrade.
+    mutating func restoreRows(_ rows: [String: Data], snapshot: Data) throws -> Bool
     func workspaceRows() throws -> [String: Data]
     func workspaceSnapshot() throws -> Data
     var needsRowMigration: Bool { get }
+}
+
+public extension WorkspaceRows {
+    mutating func restoreRows(_ rows: [String: Data], snapshot: Data) throws -> Bool {
+        try restoreRows(rows)
+        return false
+    }
 }
 
 public extension WorkspaceRows where Self: Encodable {
@@ -39,7 +49,7 @@ extension StateStore {
         let snapshot = try AppJSON.decoder().decode(State.self, from: upgraded ?? payload)
         guard var extended = snapshot as? any WorkspaceRows else { return (snapshot, upgraded != nil) }
         let split = extended.needsRowMigration
-        try extended.restoreRows(rows)
+        let converted = try extended.restoreRows(rows, snapshot: upgraded ?? payload)
         guard var restored = extended as? State else { throw StorageError("Invalid workspace context") }
         if var scoped = restored as? any WorkspaceDirectoryState,
            let filename = sqlite3_db_filename(db, "main"), filename.pointee != 0 {
@@ -48,7 +58,7 @@ extension StateStore {
             guard let checked = scoped as? State else { throw StorageError("Invalid workspace directory") }
             restored = checked
         }
-        return (restored, upgraded != nil || split)
+        return (restored, upgraded != nil || split || converted)
     }
 
     private static func readRows(on db: OpaquePointer, readOnly: Bool) throws -> [String: Data] {

@@ -21,6 +21,18 @@ public struct ChatModelRoute: Codable, Equatable, Sendable {
         credentialRevision = connection?.credentialRevision
     }
 
+    /// Rebuild the historical request for an amendment's content check.
+    /// This does not assert that the route is currently available.
+    package init(recordedModelID: UUID, kind: ProviderKind, model: String, connectionID: UUID?,
+                 method: CloudConnectionMethod?, credentialRevision: Int?) {
+        modelID = recordedModelID
+        self.kind = kind
+        self.model = model
+        self.connectionID = connectionID
+        self.method = method
+        self.credentialRevision = credentialRevision
+    }
+
     public func available(in state: AppState) -> Bool {
         guard let profile = state.models.first(where: { $0.id == modelID }) else { return false }
         return Self(profile, in: state) == self
