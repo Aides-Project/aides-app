@@ -180,6 +180,84 @@ struct ChatContextDocumentHTTPTests {
         }
     }
 
+    @Test func linkedNotesAreEditableButCannotBeCreatedOrRelinked() async throws {
+        try await WorkspaceSessionTests.isolated { app, service in
+            let s = try await Session(app, service)
+            let first = try await s.send("Atlas blue notebook", answer: "Noted.", from: s.author, in: s.chat)
+            let scope = ContextScope.chat(s.chat)
+            let old = ContextNote(scope: scope, value: "Original", source: first.origin)
+            try await service.store.update { state in
+                try state.loadLegacyLinkedNote(old)
+                state.revise()
+            }
+            let before = await service.store.snapshot()
+            let document = try await s.document(s.author)
+
+            func send(_ change: MemoryChange, _ status: HTTPStatus) async throws {
+                let previous = await service.store.snapshot()
+                let edit = MemoryEdit(previous.memorySettings.revision, change)
+                let response = try await WorkspaceSessionTests.send(app, .POST, "/api/v1/context/memory",
+                    token: s.peer.token, body: AppJSON.encoder().encode(edit))
+                try #require(response.status == status)
+                if status != .ok {
+                    let after = await service.store.snapshot()
+                    #expect(after.app.revision == previous.app.revision)
+                    #expect(after.contextRevision == previous.contextRevision)
+                    #expect(after.context.forgotten == previous.context.forgotten)
+                    #expect(after.memorySettings.notes.map(\.id) == previous.memorySettings.notes.map(\.id))
+                    for item in previous.memorySettings.notes {
+                        let same = try #require(after.context.notes[item.id])
+                        #expect(same.version == item.version && same.revision == item.revision)
+                        #expect(same.source == item.source && same.value == item.value)
+                        #expect(same.status == item.status && same.eligible == item.eligible)
+                    }
+                }
+            }
+
+            for source in [first.origin, first.task, UUID()] {
+                for value in ["Atlas blue notebook", "blue"] {
+                    try await send(.save(ContextNote(scope: scope, value: value, source: source)), .forbidden)
+                }
+            }
+            var legacy = try #require(before.context.notes[old.id])
+            var copy = legacy
+            copy.id = UUID()
+            try await send(.save(copy), .forbidden)
+            copy.version = 0
+            try await send(.save(copy), .forbidden)
+            for link in [nil, first.task] {
+                var changed = legacy
+                changed.source = link
+                try await send(.save(changed), .forbidden)
+            }
+
+            let fresh = ContextNote(scope: scope, value: "Independent")
+            try await send(.save(fresh), .ok)
+            let saved = await service.store.snapshot()
+            var independent = try #require(saved.context.notes[fresh.id])
+            independent.source = first.origin
+            try await send(.save(independent), .forbidden)
+            independent.source = nil
+            independent.value = "Revised"
+            try await send(.save(independent), .ok)
+            legacy.value = "Updated"
+            legacy.eligible = true
+            try await send(.save(legacy), .ok)
+            let changed = await service.store.snapshot()
+            let linked = try #require(changed.context.notes[old.id])
+            #expect(linked.source == first.origin && linked.version == 2 && !linked.eligible)
+            #expect(linked.value == "Updated")
+            try await send(.forget(old.id), .ok)
+            try await send(.save(legacy), .forbidden)
+            let after = await service.store.snapshot()
+            #expect(after.context.notes[old.id] == nil)
+            #expect(after.context.notes[fresh.id]?.value == "Revised")
+            #expect(after.app.metrics.requests == before.app.metrics.requests)
+            #expect(Set(after.context.calls.keys) == Set(before.context.calls.keys))
+            #expect(try await s.document(s.peer) == document)
+        }
+    }
+
     @Test func currentDocumentIncludesTheLatestCompletedPairForBothReaders() async throws {
         try await WorkspaceSessionTests.isolated { app, service in
             let s = try await Session(app, service)

@@ -1,6 +1,6 @@
 """Paired memory lifecycle against a debug server in an empty temporary home.
 
-The default exercises the current manual save path. --legacy-suggestions
+The default exercises standalone settings and rejects new links. --legacy-suggestions
 also runs the historical natural-language candidate and selection scenarios
 for builds that create those suggestions.
 """
@@ -68,6 +68,12 @@ def run(server, legacy=False):
 
     text = "请记住，" + "装订材料。" * 88 + "例外 K45"
     origin, key, _ = ask(a, text)
+    for source in (origin, key):
+        for value in (text, "例外 K45"):
+            before = snapshot(a)
+            edit(b, "save", dict(note, id=uid(), scope={"chat":{"_0":chat}}, type="fact",
+                                 source=source, value=value), status=403)
+            require(snapshot(a) == before, "Refused source changed memory state")
     if legacy:
         proposed = fixtures["find"](snapshot(b)["notes"], id=key)
         require(proposed and proposed["status"] == "candidate" and proposed["value"] == text,
@@ -75,12 +81,18 @@ def run(server, legacy=False):
         edit(b, "save", dict(proposed, status="confirmed", value="书脊例外 K45"))
     else:
         key = uid()
-        edit(b, "save", dict(note, id=key, type="fact", source=origin, value=text))
+        edit(b, "save", dict(note, id=key, type="fact", value="Binding preference K45"))
+        before = snapshot(a)
+        direct = fixtures["find"](before["notes"], id=key)
+        edit(a, "save", dict(direct, source=origin), status=403)
+        require(snapshot(b) == before, "An independent memory acquired a source")
+        edit(b, "save", dict(direct, value="Updated binding preference K45"))
     server.stop()
     server.start()
     confirmed = fixtures["find"](snapshot(a)["notes"], id=key)
-    require(confirmed and confirmed["source"] == origin and not confirmed["eligible"] and
-            confirmed["value"] == ("书脊例外 K45" if legacy else text), "Saved note changed after restart")
+    require(confirmed and confirmed.get("source") == (origin if legacy else None)
+            and not confirmed["eligible"]
+            and confirmed["value"] == ("书脊例外 K45" if legacy else "Updated binding preference K45"), "Saved note changed after restart")
     edit(a, "forget", key)
     plain, _, _ = ask(b, "Blue token Q73.")
     before = snapshot(a)
@@ -100,19 +112,19 @@ def run(server, legacy=False):
         require(doc["pageCount"] == 1 and doc["chatID"] == chat and doc["modelID"] == model, "Wrong binding")
         body = [row["text"] for row in doc["sections"] if row.get("role") == "user"]
         require(text in body and "Blue token Q73." in body, "Saved conversation changed")
-    print("PASS save, forget, rejected legacy edits and paired chat context after restart")
+    print("PASS settings, rejected user/reply links and selection saves, forget and chat context after restart")
 
     chat = uid()
     a.post("/chats", {"id":chat, "title":"Board test", "role":"task", "projectID":project})
     board = "请记住，纸板编号是 QY73。"
-    origin, key, trace = ask(a, board)
     if legacy:
+        _, key, trace = ask(a, board)
         entry = fixtures["find"](snapshot(b)["notes"], id=key)
         require(entry is not None, "Missing direct candidate after " + str(trace["calls"]) + " calls")
         edit(b,"save",dict(entry,status="confirmed"))
     else:
         key = uid()
-        edit(b, "save", dict(note, id=key, type="fact", source=origin, value=board))
+        edit(b, "save", dict(note, id=key, type="fact", value="Board stock QY73."))
     server.stop()
     server.start()
     workspace = a.request("GET", "/sync/bootstrap")["cursor"]["workspaceID"]
@@ -206,21 +218,17 @@ def run(server, legacy=False):
     require(not any(exclusions),"Memory used despite a veto or quotation")
     print("PASS selected fact after restart and immediate direct question after correction")
 
-    # Saving through the message menu creates a new fact. It must also close
-    # the pending automatic decision for that exact source, across devices.
+    # A pending decision can only be reviewed under its own existing ID.
     original = "Remember the stencil color is indigo."
     user, key, _ = ask(a, original)
     proposal = fixtures["find"](snapshot(b)["notes"], id=key)
     require(proposal and proposal["status"] == "candidate", "Missing suggestion")
-    saved = dict(note, id=uid(), type="fact", topic="Stencil color", value=original, source=user)
+    saved = dict(proposal, scope=note["scope"], topic="Stencil color", status="confirmed")
     edit(b, "save", saved)
     server.stop()
     server.start()
     same = [row["id"] for row in snapshot(a)["notes"] if row.get("source") == user]
-    retired = same == [saved["id"]]
-    print("Entries for one directly saved source after restart", len(same), flush=True)
-    if retired:
-        edit(a, "save", dict(proposal, status="confirmed"), status=409)
+    require(same == [key], "Review duplicated a source-linked record")
 
     chat = uid()
     b.post("/chats", {"id":chat, "title":"Temporary preference", "role":"task", "projectID":project})
@@ -332,7 +340,6 @@ def run(server, legacy=False):
               "calls", trace["calls"], "expected", bool(expected), flush=True)
     require(not failed, "Check current-message scope: " + str(failed))
     require(revoked, "A suggestion survived the removal of the originating device")
-    require(retired, "Automatic duplicate survived a direct save")
     require(linked, "Correction lost the original relationship")
     print("PASS one candidate per source and preserved replacement relationship")
 

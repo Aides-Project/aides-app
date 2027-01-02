@@ -13,7 +13,7 @@ struct MemoryLifecycleTests {
         let user = original.claim.origin
         let note = ContextNote(scope: .chat(f.chat.id), value: "A separately saved fact.", source: user)
         try await f.service.store.update { state in
-            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            try state.loadLegacyLinkedNote(note)
         }
         let pending = try await chat.submit("按第二个。", peer: true)
         let plan = try await chat.plan(pending)
@@ -163,7 +163,8 @@ struct MemoryLifecycleTests {
         let note = ContextNote(scope: .chat(f.chat.id), type: .fact, topic: "Harbor",
                                value: "Harbor samples are printed on linen.", source: sourced ? seed.claim.origin : nil)
         try await f.service.store.update { state in
-            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            if sourced { try state.loadLegacyLinkedNote(note) }
+            else { try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner) }
         }
         let menu = try await chat.reply("Harbor samples", answer: "A. S28. B. C93.")
         #expect(!menu.plan.trace.sources.contains { $0.kind == .memory })

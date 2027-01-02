@@ -107,7 +107,7 @@ struct PreviousAnswerBoundaryTests {
         #expect(throws: (any Error).self) { try policy.validate(blocked) }
         let note = ContextNote(scope: .chat(id), value: "Manually saved.", source: range.ids[1])
         try await reopened.store.update { live in
-            try live.editMemory(.init(live.memorySettings.revision, .save(note)), device: owner)
+            try live.loadLegacyLinkedNote(note)
             try live.editMemory(.init(live.memorySettings.revision, .forget(note.id)), device: owner)
         }
         let forgotten = await reopened.store.snapshot()

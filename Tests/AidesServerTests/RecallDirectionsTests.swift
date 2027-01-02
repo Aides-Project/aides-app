@@ -108,7 +108,7 @@ struct RecallDirectionsTests {
         "Remember our colour is red.", "Remember our colour is red. Do not save it.",
         "记住这次的代号是山竹。", "不要保存这句话。", "Save this as a project memory."
     ])
-    func onlyExplicitEditsCreateAndForgetFacts(_ text: String) async throws {
+    func chatTextCannotCreateLinkedFactsAndExistingOnesCanBeForgotten(_ text: String) async throws {
         let f = try await OperationFixture()
         defer { f.cleanup() }
         let chat = ContinuityConversation(fixture: f)
@@ -118,8 +118,14 @@ struct RecallDirectionsTests {
         #expect(state.context.notes.isEmpty && state.context.summaries.isEmpty)
         #expect(state.context.traces[result.claim.run.id]?.calls == 1)
         let fact = ContextNote(scope: .chat(f.chat.id), value: "Selected colour WK97.", source: result.claim.origin)
+        await #expect(throws: (any Error).self) {
+            try await f.service.store.update { state in
+                try state.editMemory(.init(state.memorySettings.revision, .save(fact)), device: f.peer)
+            }
+        }
         try await f.service.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .save(fact)), device: f.peer)
+            try state.loadLegacyLinkedNote(fact)
+            state.revise()
         }
         let saved = await f.service.store.snapshot()
         let record = try #require(saved.context.notes[fact.id])

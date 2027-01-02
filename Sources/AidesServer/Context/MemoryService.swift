@@ -38,6 +38,11 @@ extension ServerState {
     }
 
     mutating func editMemory(_ edit: MemoryEdit, device: UUID) throws {
+        // A message link is legacy provenance. A settings edit can retain
+        // the exact stored link, never create, detach or reassign one.
+        if case .save(let note) = edit.change, note.source != context.notes[note.id]?.source {
+            throw Abort(.forbidden)
+        }
         try editContext(edit.revision, device: device)
         switch edit.change {
         case .refinement(let id):
@@ -78,7 +83,7 @@ extension ServerState {
             if let prior, prior.status == .candidate,
                (prior.expires ?? .distantFuture) <= .now ||
                (prior.automatic && !reviewableSuggestions(for: prior.source).contains(prior.id)) {
-                throw Abort(.conflict, reason: "Open the original message to review and save this memory again.")
+                throw Abort(.conflict, reason: "This memory changed or was removed. Review your draft before saving.")
             }
             guard (prior?.version ?? 0) == proposal.version, proposal.status != .superseded,
                   prior?.status != .superseded else { throw Abort(.conflict) }
@@ -108,11 +113,11 @@ extension ServerState {
                       message.role == .user || (message.role == .assistant && record.scope == .chat(chat.id)
                           && context.traces[source]?.restricted != true)
                 else { throw Abort(.forbidden) }
-                // Sharing an explicit fact does not grant replay or export permission to its chat.
+                // Editing a legacy note grants no export rights to the source chat.
                 record.eligible = false
             }
             if let prior {
-                guard prior.source == record.source, prior.type == record.type else { throw Abort(.forbidden) }
+                guard prior.type == record.type else { throw Abort(.forbidden) }
             }
             record.automatic = false
             record.generation = UUID()
@@ -126,9 +131,8 @@ extension ServerState {
                 supersede(&record)
             }
             if let source = record.source {
-                // The message menu creates a separate fact ID. Close this
-                // original's pending review, not other user-authored notes,
-                // even when another chat contains exactly the same words.
+                // An edit to an existing linked record invalidates other
+                // pending suggestions and summaries of that same source.
                 for (id, note) in context.notes where note.source == source && note.automatic && note.status == .candidate {
                     context.notes[id] = nil
                 }

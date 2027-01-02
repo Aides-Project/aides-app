@@ -43,7 +43,7 @@ struct RevokedTitleTests {
     private static func forgetNote(from message: UUID, chat: UUID, device: UUID, in state: inout ServerState) throws {
         let original = try #require(state.app.chats.first { $0.id == chat }?.messages.first { $0.id == message })
         let note = ContextNote(scope: .chat(chat), value: original.text, source: message)
-        try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: device)
+        try state.loadLegacyLinkedNote(note)
         try #require(state.context.notes[note.id]?.source == message)
         try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: device)
         #expect(state.context.notes[note.id] == nil)

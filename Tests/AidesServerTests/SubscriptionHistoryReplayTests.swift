@@ -537,7 +537,7 @@ struct SubscriptionHistoryReplayTests {
                         let i = try #require(offsets[item.id])
                         var candidate = state
                         let fact = ContextNote(scope: .chat(id), value: "A separate saved note.", source: item.id)
-                        try candidate.editMemory(.init(candidate.contextRevision ?? 0, .save(fact)), device: owner)
+                        try candidate.loadLegacyLinkedNote(fact)
                         if denies(candidate) { refusedSave.append(i) }
                         try candidate.editMemory(.init(candidate.contextRevision ?? 0, .forget(fact.id)), device: owner)
                         try #require(candidate.context.notes[fact.id] == nil && candidate.context.forgotten[item.id] == true)

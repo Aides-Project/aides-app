@@ -93,7 +93,7 @@ extension HomeAncestorPauseTests {
         let origin = completed.claim.origin
         let task = completed.claim.run.id
         let note = ContextNote(scope: .chat(f.chat.id), value: "Report outline", source: task)
-        if change != .revoke { try await edit(f.service, .save(note), by: f.peer) }
+        if change != .revoke { try await f.service.store.update { try $0.loadLegacyLinkedNote(note) } }
 
         // The control shares the exact same path, but has a different
         // initiating device and original message. Both Home threads belong

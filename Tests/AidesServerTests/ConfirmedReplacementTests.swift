@@ -34,9 +34,12 @@ struct ConfirmedReplacementTests {
             try await f.service.store.update { state in
                 let original = try #require(state.app.chats.flatMap(\.messages).first { $0.id == source })
                 #expect(!state.context.notes.values.contains { $0.source == source })
-                var item = ContextNote(scope:.project(f.project.id),type:.decision,topic:"Archive wax",
-                                       value:original.text,source:source)
+                var item = ContextNote(scope: .project(f.project.id), type: .decision,
+                                       value: original.text, source: source)
                 item.id = id
+                try state.loadLegacyLinkedNote(item)
+                item = try #require(state.context.notes[id])
+                item.topic = "Archive wax"
                 try state.editMemory(.init(state.memorySettings.revision, .save(item)), device:device)
             }
         }

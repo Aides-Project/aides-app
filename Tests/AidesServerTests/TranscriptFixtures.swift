@@ -17,3 +17,18 @@ extension ServerState {
         revise()
     }
 }
+
+extension ServerState {
+    /// Seed an existing source-linked row from an earlier app. This is
+    /// fixture data only, never a call to the current memory write API.
+    mutating func loadLegacyLinkedNote(_ saved: ContextNote) throws {
+        let source = try #require(saved.source)
+        try #require(context.notes[saved.id] == nil && saved.status == .confirmed)
+        try #require(app.chats.contains { $0.messages.contains { $0.id == source } })
+        var row = saved
+        row.eligible = false
+        row.version = 1
+        row.revision = app.revision
+        context.notes[row.id] = row
+    }
+}

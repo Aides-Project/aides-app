@@ -124,7 +124,7 @@ struct AttachmentHistoryBoundaryTests {
         if trial == .forgotten {
             try await f.service.store.update { state in
                 let note = ContextNote(scope: .chat(f.chat.id), value: "笛套 KJ82，ZZ91。", source: id)
-                try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+                try state.loadLegacyLinkedNote(note)
                 try state.editMemory(.init(state.contextRevision ?? 0, .forget(note.id)), device: f.owner)
             }
         }
@@ -228,7 +228,7 @@ extension AttachmentHistoryBoundaryTests {
         let source = answer ? original.claim.run.id : original.claim.origin
         let note = ContextNote(scope: .chat(f.chat.id), type: .fact, value: "Saved separately JY73.", source: source)
         try await f.service.store.update { state in
-            try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.owner)
+            try state.loadLegacyLinkedNote(note)
             state.context.summaries[original.claim.run.id] = .init(chatID: f.chat.id, user: original.claim.origin,
                 reply: original.claim.run.id, excerpt: "Derived GL27.", revision: state.app.revision)
             try state.editMemory(.init(state.memorySettings.revision, .forget(note.id)), device: f.peer)

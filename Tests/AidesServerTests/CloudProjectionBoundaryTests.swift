@@ -124,8 +124,10 @@ struct CloudProjectionBoundaryTests {
             try #require(state.context.notes[decision.claim.run.id] == nil)
             var note = ContextNote(scope:.chat(f.chat.id),type:.decision,
                                    value:"Our mosaic trim is LOCAL-ONLY-Carnelian.",source:decision.claim.origin)
+            try state.loadLegacyLinkedNote(note)
+            note = try #require(state.context.notes[note.id])
             note.eligible = true
-            try state.editMemory(.init(state.contextRevision ?? 0, .save(note)), device: f.owner)
+            try state.editMemory(.init(state.memorySettings.revision, .save(note)), device: f.owner)
             #expect(state.context.notes[note.id]?.eligible == false)
             // Model a staged legacy summary that outlives this local turn.
             state.context.summaries[change.claim.run.id] = .init(chatID: f.chat.id, user: change.claim.origin,
