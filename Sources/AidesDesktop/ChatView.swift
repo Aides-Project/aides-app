@@ -91,6 +91,7 @@ struct ChatView: View {
     @ViewState private var textRequest: SelectionRequest?
     @ViewState private var remember: ChatMemoryReview?
     @ViewState private var chatMemory: MemoryOwner?
+    @ViewState private var contextFile: ChatContextFileTarget?
     @ViewState private var attachmentOwner = WorkspacePresentation()
     @ViewState private var showsFilesMenu = false
     @ViewState private var devicePanel = false
@@ -274,6 +275,12 @@ struct ChatView: View {
         .sheet(item: $chatMemory, onDismiss: editor.restore) { owner in
             MemoryOriginSheet(workspace: workspace, owner: owner)
         }
+        .sheet(item: $contextFile, onDismiss: editor.restore) { file in
+            ChatContextFileSheet(workspace: workspace, target: file, jump: chatJump)
+                .environment(\.desktopTypography, typography)
+                .environment(\.locale, L10n.locale)
+                .environment(\.layoutDirection, DesktopLocalization.shared.language.layoutDirection)
+        }
         .sheet(item: $referenceRequest, onDismiss: editor.restore) { request in
             ChatReferenceSheet(workspace: workspace, chat: chat, model: selectedModel,
                                request: request, draft: draft, attached: !draftAttachments.isEmpty,
@@ -305,6 +312,12 @@ struct ChatView: View {
                             editor.save()
                             chatMemory = MemoryOwner(id: .chat(chat.id), session: session, origin: .chat(chat.id))
                         }
+                        Button(L10n.text("View context…")) {
+                            guard target.current(in: workspace), session == ChatSession(workspace) else { return }
+                            editor.save()
+                            contextFile = ChatContextFileTarget(owner: target)
+                        }
+                        .accessibilityIdentifier("chat-context-document")
                     }
                     Button(L10n.text("Archive chat")) {
                         guard target.current(in: workspace) else { return }
