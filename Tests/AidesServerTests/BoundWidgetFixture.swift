@@ -14,13 +14,14 @@ func placeFirstBoundWidget(_ widget: ComponentBinding, on service: AidesService,
     let grid = try #require(catalog["widgetGrid"])
     let rows = try #require(grid["items"]?.arrayValue)
     try #require(rows.allSatisfy { $0["hidden"] == .bool(true) })
-    let selected = try #require(rows.first { $0["id"] == .id(widget.id) })
+    let selected = try #require(rows.first { $0["binding"] == .id(widget.id) })
     try #require(selected["version"] == .int(widget.version) && selected["placeholder"] == .bool(false))
     let items = try rows.map { row -> CJ in
         var fields = try #require(row.objectValue)
+        fields["name"] = nil
         fields["order"] = nil
         fields["placeholder"] = nil
-        if row["id"] == .id(widget.id) {
+        if row["binding"] == .id(widget.id) {
             fields["hidden"] = .bool(false)
             fields["row"] = .int(0)
             fields["column"] = .int(0)
@@ -28,7 +29,7 @@ func placeFirstBoundWidget(_ widget: ComponentBinding, on service: AidesService,
         return .object(fields)
     }
     let request = CJ.object([
-        "action": .string("widgetLayout"), "requestID": .id(UUID()), "layoutVersion": .int(2),
+        "action": .string("widgetLayout"), "requestID": .id(UUID()), "layoutVersion": .int(3),
         "workspaceID": try #require(catalog["workspaceID"]), "area": .id(widget.area),
         "revision": try #require(catalog["revision"]), "widgetRevision": try #require(catalog["widgetRevision"]),
         "areaRevision": try #require(grid["areaRevision"]), "columns": .int(4), "items": .array(items)
@@ -39,6 +40,6 @@ func placeFirstBoundWidget(_ widget: ComponentBinding, on service: AidesService,
     #expect(updated["widgetGrid"]?["areaRevision"] == receipt["areaRevision"])
     let placed = try #require(updated["widgetGrid"]?["items"]?.arrayValue)
     #expect(placed.count == rows.count)
-    #expect(placed.filter { $0["hidden"] == .bool(false) }.map { $0["id"] } == [.id(widget.id)])
+    #expect(placed.filter { $0["hidden"] == .bool(false) }.map { $0["binding"] } == [.id(widget.id)])
 }
 #endif

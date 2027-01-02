@@ -54,32 +54,22 @@ struct WidgetLayoutRetentionTests {
         return rule.id
     }
 
-    private func payload(_ state: ServerState, area: UUID, legacy: Bool, row: Int) throws -> CJ {
+    private func payload(_ state: ServerState, area: UUID, row: Int) throws -> CJ {
         let members = try state.widgetLayoutMembers(area: area)
         let rows = members.enumerated().map { column, member -> CJ in
-            var fields: [String:CJ] = ["id": .id(member.id), "version": .int(member.version),
-                "name": .string("Test"), "size": .string("small"), "hidden": .bool(false)]
-            if !legacy {
-                fields["generation"] = .id(member.generation)
-                fields["row"] = .int(row)
-                fields["column"] = .int(column)
-            }
-            return .object(fields)
+            .object(["id": .string(member.id), "binding": .id(member.binding), "version": .int(member.version),
+                     "generation": .id(member.generation), "size": .string(member.size.rawValue), "hidden": .bool(false),
+                     "row": .int(row), "column": .int(column * 2)])
         }
-        var fields: [String:CJ] = ["action": .string("widgetLayout"), "area": .id(area), "items": .array(rows),
-            "revision": .int(state.contextRevision ?? 0), "widgetRevision": .int(state.components.widgetRevision ?? 0)]
-        if !legacy {
-            fields["layoutVersion"] = .int(2)
-            fields["columns"] = .int(4)
-            fields["requestID"] = .id(UUID())
-            fields["workspaceID"] = .id(try #require(state.workspaceID))
-            fields["areaRevision"] = .int(state.components.widgetAreaRevisions?[area] ?? 0)
-        }
-        return .object(fields)
+        return .object(["action": .string("widgetLayout"), "area": .id(area), "items": .array(rows),
+            "revision": .int(state.contextRevision ?? 0), "widgetRevision": .int(state.components.widgetRevision ?? 0),
+            "layoutVersion": .int(3), "columns": .int(6), "requestID": .id(UUID()),
+            "workspaceID": .id(try #require(state.workspaceID)),
+            "areaRevision": .int(state.components.widgetAreaRevisions?[area] ?? 0)])
     }
 
     @Test(arguments: [true, false])
-    func otherAreaExpiryCannotMutateLayoutCommit(legacy: Bool) async throws {
+    func otherAreaExpiryCannotMutateLayoutCommit(restart: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let f = try await Fixture(root)
@@ -92,7 +82,7 @@ struct WidgetLayoutRetentionTests {
             try await f.service.store.update { [setup] in $0 = setup }
             let initial = await f.service.store.snapshot()
             try #require(initial.hasExpiredAutomationData(now: .now))
-            let action = try payload(initial, area: f.first.id, legacy: legacy, row: 0)
+            let action = try payload(initial, area: f.first.id, row: 0)
             let receipt = try await f.gateway.manage(action, device: f.peer.id, service: f.service)
             let saved = await f.service.store.snapshot()
             #expect(saved.contextRevision == initial.contextRevision)
@@ -103,13 +93,11 @@ struct WidgetLayoutRetentionTests {
             #expect(rule.pending.count == 1 && rule.result != nil)
             #expect(rule.visibleResult(in: saved, to: f.local.id) == nil)
             #expect(saved.automationProjection(saved.components.rules[id] ?? .null, device: f.peer.id)?["result"] == nil)
-            if !legacy {
-                #expect(receipt["requestID"] == action["requestID"])
-                #expect(receipt["areaRevision"] == saved.widgetGridCatalog(area: f.first.id)?["areaRevision"])
-            }
+            #expect(receipt["requestID"] == action["requestID"])
+            #expect(receipt["areaRevision"] == saved.widgetGridCatalog(area: f.first.id)?["areaRevision"])
 
             // Keep the original context revision, like an already queued edit.
-            var next = try #require(payload(saved, area: f.first.id, legacy: false, row: 1).objectValue)
+            var next = try #require(payload(saved, area: f.first.id, row: 1).objectValue)
             next["revision"] = action["revision"]
             _ = try await f.gateway.manage(.object(next), device: f.peer.id, service: f.service)
             let latest = await f.service.store.snapshot()
@@ -117,7 +105,7 @@ struct WidgetLayoutRetentionTests {
             #expect(try latest.widgetLayoutMembers(area: f.first.id).map { $0.position?.row } == [1, 1, 1])
 
             let cleaned: ServerState
-            if legacy {
+            if restart {
                 let reopened = try await AidesService(host: f.host)
                 cleaned = await reopened.store.snapshot()
             } else {
@@ -147,7 +135,7 @@ struct WidgetLayoutRetentionTests {
         var orphan = ComponentDataset(area: f.other.id, name: "Orphan", definition: .object([:]))
         orphan.favoriteBinding = UUID()
         state.components.datasets[orphan.id] = orphan
-        let request = try payload(state, area: f.first.id, legacy: false, row: 0)
+        let request = try payload(state, area: f.first.id, row: 0)
         try state.saveWidgetLayout(request, device: f.local.id)
         #expect(state.contextRevision == f.state.contextRevision)
         #expect(state.components.datasets[orphan.id]?.favoriteBinding == orphan.favoriteBinding)

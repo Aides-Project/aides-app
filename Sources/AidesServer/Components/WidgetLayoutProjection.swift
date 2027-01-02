@@ -5,7 +5,8 @@ import Vapor
 /// Neither a binding nor an execution grant. Rebuild this set from current
 /// host state in the write transaction, even if the client sent every row.
 struct WidgetLayoutMember {
-    let id: UUID
+    let binding: UUID
+    var id: String { WidgetGridItem.instanceID(bindingID: binding.uuidString, size: size) }
     let version: Int
     let generation: UUID
     let placeholder: Bool
@@ -17,7 +18,7 @@ struct WidgetLayoutMember {
 
     var projection: CJ {
         var row: [String:CJ] = [
-            "id": .id(id), "version": .int(version), "generation": .id(generation),
+            "id": .string(id), "binding": .id(binding), "version": .int(version), "generation": .id(generation),
             "placeholder": .bool(placeholder), "size": .string(size.rawValue),
             "hidden": .bool(hidden), "name": .string(name)
         ]
@@ -41,7 +42,7 @@ extension ServerState {
     func widgetGridCatalog(area: UUID) -> CJ? {
         guard let members = try? widgetLayoutMembers(area: area) else { return nil }
         var fields: [String:CJ] = [
-            "version": .int(2), "areaRevision": .int(components.widgetAreaRevisions?[area] ?? 0),
+            "version": .int(3), "areaRevision": .int(components.widgetAreaRevisions?[area] ?? 0),
             "items": .array(members.map(\.projection))
         ]
         if let columns = components.widgetColumns?[area], WidgetGrid.columnRange.contains(columns) {
@@ -79,25 +80,40 @@ extension ServerState {
                       (try? checkPageDependencies(widget, definition: definition)) != nil else { continue }
                 placeholder = false
             }
-            guard members.count < WidgetGrid.maxItems else { throw Abort(.conflict) }
-            let layout = components.widgetLayout?[widget.id]
-            let size = WidgetGridSize.resolved(layout?["size"]?.stringValue, settings?["size"]?.stringValue,
-                                               definition["size"]?.stringValue)
-            let position: WidgetGridPosition?
-            if layout?["layoutVersion"] == .int(2),
-               let columns = components.widgetColumns?[area], WidgetGrid.columnRange.contains(columns),
-               let row = layout?["row"]?.intValue, let column = layout?["column"]?.intValue,
-               row >= 0, row <= WidgetGrid.maxRows - size.rows,
-               column >= 0, column <= columns - size.columns {
-                position = .init(row: row, column: column)
+            let record = components.widgetLayout?[widget.id]
+            let placements: [CJ?]
+            if record?["layoutVersion"] == .int(3) {
+                guard let variants = record?["instances"]?.objectValue, !variants.isEmpty,
+                      variants.allSatisfy({ key, value in
+                          WidgetGridSize(rawValue: key) != nil && value["size"] == .string(key) &&
+                          value["layoutVersion"] == .int(3) && value["hidden"]?.boolValue != nil
+                      }), record?["hidden"] == .bool(variants.values.allSatisfy { $0["hidden"] == .bool(true) })
+                else { throw Abort(.conflict) }
+                placements = variants.values.map { $0 }
             } else {
-                position = nil
+                // Legacy size, anchor, name and visibility belong to exactly one instance.
+                placements = [record]
             }
-            members.append(.init(id: widget.id, version: widget.version, generation: generation, placeholder: placeholder,
-                                 size: size, order: layout?["order"]?.intValue ?? settings?["order"]?.intValue,
-                                 position: position, name: WidgetLayoutMember.alias(layout?["name"]) ?? "",
-                                 hidden: layout?["hidden"] == .bool(true)))
+            for layout in placements {
+                guard members.count < WidgetGrid.maxItems else { throw Abort(.conflict) }
+                let size = WidgetGridSize.resolved(layout?["size"]?.stringValue, settings?["size"]?.stringValue,
+                                                   definition["size"]?.stringValue)
+                let position: WidgetGridPosition?
+                if [2, 3].contains(layout?["layoutVersion"]?.intValue ?? 0),
+                   let columns = components.widgetColumns?[area], WidgetGrid.columnRange.contains(columns),
+                   let row = layout?["row"]?.intValue, let column = layout?["column"]?.intValue,
+                   row >= 0, row <= WidgetGrid.maxRows - size.rows,
+                   column >= 0, column <= columns - size.columns {
+                    position = .init(row: row, column: column)
+                } else {
+                    position = nil
+                }
+                members.append(.init(binding: widget.id, version: widget.version, generation: generation, placeholder: placeholder,
+                                     size: size, order: layout?["order"]?.intValue ?? settings?["order"]?.intValue,
+                                     position: position, name: WidgetLayoutMember.alias(layout?["name"]) ?? "",
+                                     hidden: layout?["hidden"] == .bool(true)))
+            }
         }
-        return members.sorted { ($0.order ?? .max, $0.id.uuidString) < ($1.order ?? .max, $1.id.uuidString) }
+        return members.sorted { ($0.order ?? .max, $0.id) < ($1.order ?? .max, $1.id) }
     }
 }

@@ -46,10 +46,15 @@ struct ActivationWidgetTests {
             return try await w.f.service.invokePage(.object(fields), device: device,
                                                     delivery: ComponentDelivery(testRunnerURL: runner))
         }
+        let member = try #require(ready.widgetLayoutMembers(area: w.area).first { $0.binding == card.id })
+        let workspaceID = try #require(ready.workspaceID)
         func edit(_ revision: Int, hidden: Bool) -> [String: CJ] {
-            ["area": .id(w.area), "widgetRevision": .int(revision), "items": .array([.object([
-                "id": .id(card.id), "version": .int(card.version), "hidden": .bool(hidden),
-                "size": .string("large"), "name": .string("近期日程")
+            ["area": .id(w.area), "widgetRevision": .int(revision), "areaRevision": .int(revision),
+             "layoutVersion": .int(3), "requestID": .id(UUID()), "columns": .int(4), "workspaceID": .id(workspaceID),
+             "items": .array([.object([
+                "id": .string(member.id), "binding": .id(card.id), "version": .int(card.version),
+                "hidden": .bool(hidden), "generation": .id(member.generation), "row": .int(0), "column": .int(0),
+                "size": .string(member.size.rawValue)
             ])])]
         }
         for device in [w.f.peer, w.f.owner] {
@@ -71,7 +76,7 @@ struct ActivationWidgetTests {
         await #expect(throws: ComponentAdapterError.denied) { try await read(w.f.owner) }
         let final = await w.f.service.store.snapshot()
         #expect(final.components.widgetRevision == revision + 2)
-        #expect(final.components.widgetLayout?[card.id]?["name"] == .string("近期日程"))
+        #expect(final.components.widgetLayout?[card.id]?["name"] == .string(""))
         #expect(final.contextRevision == ready.contextRevision)
         #expect(final.components.settings == ready.components.settings)
         #expect(try CJ.encoding(final.bindings) == CJ.encoding(ready.bindings))

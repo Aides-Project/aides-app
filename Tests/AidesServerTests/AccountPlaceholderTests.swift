@@ -56,7 +56,11 @@ struct AccountPlaceholderTests {
         #expect(throws:(any Error).self) {
             try state.saveWidgetLayout(update(f.area.id,version:card.version),device:f.remote.id)
         }
-        try state.saveWidgetLayout(update(f.area.id,version:current.version),device:f.remote.id)
+        #expect(throws: (any Error).self) {
+            try state.saveWidgetLayout(update(f.area.id,version:current.version),device:f.remote.id)
+        }
+        state.components.widgetLayout = [card.id: .object(["name": .string("Course alerts"), "size": .string("medium")])]
+        state.components.advanceWidgetRevision(to: 1, in: f.area.id)
         #expect(state.components.settings == fields)
         #expect(state.components.widgetLayout?[card.id]?["name"] == .string("Course alerts"))
         #expect(throws:(any Error).self) { try state.activeBinding(card.id) }
@@ -64,7 +68,7 @@ struct AccountPlaceholderTests {
         #expect(catalog["unavailablePages"]?.list == [.id(card.id)])
         let grid = try #require(catalog["widgetGrid"])
         let projection = try #require(grid["items"]?.list.first)
-        #expect(projection["id"] == .id(current.id) && projection["placeholder"] == .bool(true))
+        #expect(projection["binding"] == .id(current.id) && projection["placeholder"] == .bool(true))
         #expect(projection["connection"] == nil && projection["connector"] == nil)
         #expect(grid["areaRevision"] == .int(1))
         let workspace = try #require(state.workspaceID)
@@ -72,10 +76,10 @@ struct AccountPlaceholderTests {
         func placement(_ revision: Int, hidden: Bool) -> CJ {
             .object(["action": .string("widgetLayout"), "area": .id(f.area.id), "workspaceID": .id(workspace),
                      "revision": .int(5), "widgetRevision": .int(revision), "areaRevision": .int(revision),
-                     "requestID": .id(UUID()), "layoutVersion": .int(2), "columns": .int(4),
-                     "items": .array([.object(["id": .id(current.id), "version": .int(current.version),
+                     "requestID": .id(UUID()), "layoutVersion": .int(3), "columns": .int(4),
+                     "items": .array([.object(["id": .string(current.id.uuidString + ":medium"), "binding": .id(current.id), "version": .int(current.version),
                                                "generation": .id(generation), "size": .string("medium"),
-                                               "name": .string("Course alerts"), "hidden": .bool(hidden),
+                                               "hidden": .bool(hidden),
                                                "row": .int(2), "column": .int(1)])])])
         }
         try state.saveWidgetLayout(placement(1, hidden: false), device: f.remote.id)

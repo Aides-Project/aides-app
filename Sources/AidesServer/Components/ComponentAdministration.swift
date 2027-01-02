@@ -231,7 +231,11 @@ extension ServerState {
                let translation = page["translations"]?[title]?.stringValue {
                 fields["presentationTitleZH"] = .string(translation)
             }
-            if binding.kind == .widget { fields["widgetLayout"] = components.widgetLayout?[binding.id] }
+            if binding.kind == .widget, var presentation = components.widgetLayout?[binding.id]?.objectValue {
+                // A legacy binding row describes a single presentation only.
+                presentation["instances"] = nil
+                fields["widgetLayout"] = .object(presentation)
+            }
             fields["installation"] = .string(binding.component)
             fields["configuredEnabled"] = .bool(binding.enabled)
             if !ids.contains(binding.id) { fields["enabled"] = .bool(false) }
@@ -431,10 +435,17 @@ extension ServerState {
         b.projects = projects.compactMap(\.uuid)
         guard b.projects.count == projects.count else { throw Abort(.badRequest) }
         var fields = (raw.objectValue ?? [:]).filter { ["name","operations","connection","resources","dataset","configuration","connector","size","order","expires"].contains($0.key) }
-        if kind == .widget, let size = fields["size"], size.stringValue.flatMap(WidgetGridSize.init(rawValue:)) == nil {
-            // A legacy invalid preference must not block disabling the entry.
-            guard raw["id"] != nil, components.settings[b.id]?["size"] == size else { throw Abort(.badRequest) }
-            fields["size"] = nil
+        if kind == .widget {
+            // Layout is independent from the grant. Preserve legacy preferences
+            // when a binding is edited, even if a new client omits both fields.
+            if fields["name"] == .string(""), components.settings[b.id]?["name"] == nil {
+                fields["name"] = nil
+            }
+            for key in ["size", "order", "name"] {
+                let stored = components.settings[b.id]?[key]
+                if let supplied = fields[key], supplied != stored { throw Abort(.badRequest) }
+                fields[key] = stored
+            }
         }
         if let expiry = raw["expires"] {
             guard let seconds = expiry.intValue, seconds < 253_402_300_800,

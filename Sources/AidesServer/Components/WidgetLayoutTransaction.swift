@@ -24,7 +24,7 @@ struct WidgetLayoutTransaction {
         } else {
             try input.fields("action area requestID workspaceID revision widgetRevision layoutVersion areaRevision columns items",
                              "widgetLayout")
-            guard input["action"] == .string("widgetLayout"), input["layoutVersion"] == .int(2),
+            guard input["action"] == .string("widgetLayout"), input["layoutVersion"] == .int(3),
                   let items = input["items"]?.arrayValue, !items.isEmpty, items.count <= WidgetGrid.maxItems
             else { throw Abort(.badRequest) }
             fingerprint = try TaskBasis.fingerprint(input)
@@ -54,40 +54,56 @@ struct WidgetLayoutTransaction {
         // Rebuild the complete editable set, including unavailable-account
         // placeholders. The client cannot release space by omitting a row.
         let members = try state.widgetLayoutMembers(area: area)
-        guard rows.count == members.count else { throw Abort(.conflict) }
         var remaining = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        let sources = Dictionary(grouping: members, by: \.binding)
         var items = [WidgetGridItem]()
         var aliases = [String:String]()
+        var transitions = 0
         for row in rows {
-            try row.fields("id version generation size name hidden row column", "widgetLayout.items")
-            let key = try row.identifier("id")
-            guard let member = remaining.removeValue(forKey: key),
-                  member.version == row["version"]?.intValue,
-                  member.generation == row["generation"]?.uuid else { throw Abort(.conflict) }
+            try row.fields("id binding version generation size hidden row column", "widgetLayout.items")
+            let binding = try row.identifier("binding")
+            guard let source = sources[binding]?.first, source.version == row["version"]?.intValue,
+                  source.generation == row["generation"]?.uuid else { throw Abort(.conflict) }
             guard let raw = row["size"]?.stringValue, let size = WidgetGridSize(rawValue: raw),
-                  let hidden = row["hidden"]?.boolValue,
-                  let name = WidgetLayoutMember.alias(row["name"]) else { throw Abort(.badRequest) }
-            guard !member.placeholder || hidden || !member.hidden else { throw Abort(.forbidden) }
+                  let hidden = row["hidden"]?.boolValue else { throw Abort(.badRequest) }
+            let key = WidgetGridItem.instanceID(bindingID: binding.uuidString, size: size)
+            guard row["id"] == .string(key) else { throw Abort(.conflict) }
+            let previous = remaining.removeValue(forKey: key)
+            guard previous != nil || !hidden else { throw Abort(.conflict) }
+            let wasHidden = previous?.hidden ?? true
+            guard !source.placeholder || hidden || !wasHidden else { throw Abort(.forbidden) }
+            // A single action moves, places or removes. It cannot swap footprints.
+            if wasHidden != hidden { transitions += 1 }
+            guard transitions <= 1 else { throw Abort(.conflict) }
             var position: WidgetGridPosition?
             if row["row"] != nil || row["column"] != nil {
                 guard let r = row["row"]?.intValue, let c = row["column"]?.intValue else { throw Abort(.badRequest) }
                 position = .init(row: r, column: c)
             }
-            items.append(.init(id: key.uuidString, size: size, order: member.order ?? .max,
+            items.append(.init(id: key, size: size, order: previous?.order ?? .max,
                                position: position, hidden: hidden))
-            aliases[key.uuidString] = name
+            aliases[key] = previous?.name ?? ""
         }
         guard remaining.isEmpty else { throw Abort(.conflict) }
         guard let grid = try? WidgetGrid(validating: items, columns: columns) else { throw Abort(.badRequest) }
 
         var layout = state.components.widgetLayout ?? [:]
         let ordered = grid.visible + grid.items.filter(\.hidden)
+        var variants = [UUID:[String:CJ]]()
         for (order, item) in ordered.enumerated() {
-            guard let key = UUID(uuidString: item.id), let name = aliases[item.id] else { throw Abort(.conflict) }
-            var fields: [String:CJ] = ["layoutVersion": .int(2), "size": .string(item.size.rawValue),
+            guard let key = UUID(uuidString: item.bindingID), let name = aliases[item.id] else { throw Abort(.conflict) }
+            var fields: [String:CJ] = ["layoutVersion": .int(3), "size": .string(item.size.rawValue),
                                        "order": .int(order), "name": .string(name), "hidden": .bool(item.hidden)]
             fields["row"] = item.position.map { .int($0.row) }
             fields["column"] = item.position.map { .int($0.column) }
+            // Existing binding-level readers see the first visible presentation,
+            // or a hidden one only when the last size has been removed.
+            if variants[key] == nil { layout[key] = .object(fields) }
+            variants[key, default: [:]][item.size.rawValue] = .object(fields)
+        }
+        for (key, placements) in variants {
+            guard var fields = layout[key]?.objectValue else { throw Abort(.conflict) }
+            fields["instances"] = .object(placements)
             layout[key] = .object(fields)
         }
         let next = global + 1

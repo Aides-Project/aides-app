@@ -90,17 +90,20 @@ struct WidgetBindingRouteTests {
             let catalog = try await call(f, device, "catalog", ["area": .id(area)])
             #expect(catalog["widgetRevision"] == .int(1))
             #expect(catalog["widgetGrid"]?["areaRevision"] == .int(1))
-            let row = try #require(catalog["widgetGrid"]?["items"]?.list.first { $0["id"] == .id(widget.id) })
+            let row = try #require(catalog["widgetGrid"]?["items"]?.list.first { $0["binding"] == .id(widget.id) })
             #expect(row["hidden"] == .bool(true))
             await #expect(throws: (any Error).self) { try await call(f, device, "page", page) }
             await #expect(throws: ComponentAdapterError.denied) { try await read(device) }
         }
-        // An older paired client can still place the instance explicitly.
+        // Reject a legacy overwrite, then explicitly place the fixed-size instance.
         let item = CJ.object(["id": .id(widget.id), "version": .int(widget.version),
                               "size": .string("medium"), "name": .string("Recent"), "hidden": .bool(false)])
-        _ = try await call(f, f.owner, "widgetLayout", [
-            "area": .id(area), "widgetRevision": .int(1), "items": .array([item])
-        ])
+        await #expect(throws: (any Error).self) {
+            try await call(f, f.owner, "widgetLayout", [
+                "area": .id(area), "widgetRevision": .int(1), "items": .array([item])
+            ])
+        }
+        try await placeFirstBoundWidget(widget, on: f.service, as: f.owner)
         for device in [f.owner, f.peer] {
             #expect(try await call(f, device, "page", page)["page"]?["title"] == .string("Recent"))
             #expect(try await read(device)["status"] == .string("ok"))
@@ -111,7 +114,7 @@ struct WidgetBindingRouteTests {
         let placed = await f.service.store.snapshot()
         #expect(placed.components.widgetRevision == 2)
         #expect(placed.components.widgetLayout?[widget.id]?["hidden"] == .bool(false))
-        #expect(placed.components.widgetLayout?[widget.id]?["name"] == .string("Recent"))
+        #expect(placed.components.widgetLayout?[widget.id]?["name"] == .string(""))
     }
 
     @Test func editingALegacyWidgetWithoutLayoutDoesNotHideIt() async throws {
@@ -123,7 +126,7 @@ struct WidgetBindingRouteTests {
         let binding = CJ.object([
             "id": .id(original.id), "version": .int(original.version), "kind": .string("widget"),
             "area": .id(original.area), "installation": .string(original.component), "entry": .string(original.entry),
-            "connector": .id(connector.id), "name": .string("Renamed")
+            "connector": .id(connector.id)
         ])
         let edit = CJ.object(["action": .string("bind"), "revision": .int(0), "binding": binding])
         try await f.service.store.update { $0.contextRevision = 0 }
@@ -149,7 +152,13 @@ struct WidgetBindingRouteTests {
         let widget = try #require(before.bindings?.first { $0.kind == .widget })
         fields["id"] = .id(widget.id)
         fields["version"] = .int(widget.version)
-        fields["name"] = .string("Edited")
+        for (key, value) in ["name": CJ.string("Edited"), "size": .string("large"), "order": .int(4)] {
+            var changed = fields
+            changed[key] = value
+            await #expect(throws: (any Error).self) {
+                try await call(f, f.owner, "bind", ["binding": .object(changed)])
+            }
+        }
         // Omitting projects also resolves to the whole Area on the wire.
         let replacements: [CJ?] = projectScoped ? [.array([]), nil] : [projectList]
         for replacement in replacements {

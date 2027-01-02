@@ -248,11 +248,7 @@ struct ComponentActivationMatrixTests {
         if binding.kind == .widget {
             #expect(saved.components.widgetLayout?[binding.id]?["hidden"] == .bool(true))
             await #expect(throws: (any Error).self) { try await w.call("page", page) }
-            let current = await w.f.service.store.snapshot()
-            let item: CJ = .object(["id": .id(binding.id), "version": .int(binding.version),
-                                    "size": .string("medium"), "name": .string(""), "hidden": .bool(false)])
-            try await w.call("widgetLayout", ["area": .id(w.area), "items": .array([item]),
-                                              "widgetRevision": .int(current.components.widgetRevision ?? 0)])
+            try await placeFirstBoundWidget(binding, on: w.f.service, as: w.f.peer)
             let visible = await w.f.service.store.snapshot()
             #expect(visible.components.settings == saved.components.settings)
         }

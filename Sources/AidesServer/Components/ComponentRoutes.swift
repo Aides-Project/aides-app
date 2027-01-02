@@ -266,9 +266,11 @@ extension OperationGateway {
                                     state: ServerState, scope: OperationScope) async throws -> CJ {
         guard registry.workspace == service.host.directory else { throw Abort(.conflict) }
         let lookup = p["action"] == .string("widgetLayoutReceipt")
-        let tx = lookup || p["layoutVersion"] != nil
-            ? try WidgetLayoutTransaction(p, device: device, state: state) : nil
-        if let result = try tx?.receipt(in: state) { return result }
+        guard lookup || p["layoutVersion"] == .int(3) else {
+            throw Abort(.conflict, reason: "Update Aides to edit this dashboard without losing widget positions.")
+        }
+        let tx = try WidgetLayoutTransaction(p, device: device, state: state)
+        if let result = try tx.receipt(in: state) { return result }
         guard !lookup else { throw Abort(.notFound) }
 
         let deadline = ContinuousClock.now + .seconds(30)
@@ -280,7 +282,7 @@ extension OperationGateway {
                 let grant = ComponentAdministration(workspace: registry.workspace, identity: scope.workspace,
                                                     device: device, expiry: deadline)
                 try grant.check(registry, in: current)
-                if let tx, current.components.widgetLayoutReceipts?[tx.id] != nil { throw Abort(.conflict) }
+                if current.components.widgetLayoutReceipts?[tx.id] != nil { throw Abort(.conflict) }
                 _ = try current.saveWidgetLayout(p, device: device)
             }
         } catch {
@@ -288,14 +290,13 @@ extension OperationGateway {
             // an empty update (or emit a second notification) on replay.
             let latest = await service.store.snapshot()
             guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
-            if tx != nil, let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest) {
+            if let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest) {
                 return result
             }
             throw error
         }
         let latest = await service.store.snapshot()
         guard try policy.page(device, in: latest) == scope else { throw Abort(.forbidden) }
-        guard tx != nil else { return .object([:]) }
         guard let result = try WidgetLayoutTransaction(p, device: device, state: latest).receipt(in: latest)
         else { throw Abort(.conflict) }
         return result

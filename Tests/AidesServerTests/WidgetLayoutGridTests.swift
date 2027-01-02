@@ -15,7 +15,7 @@ struct WidgetLayoutGridTests {
         let state: ServerState
         let cards: [UUID]
 
-        init(_ root: URL) async throws {
+        init(_ root: URL, count: Int = 3) async throws {
             host = try Host(environment: ["AIDES_DATA_DIR": root.appending(path: "workspace").path])
             service = try await AidesService(host: host)
             let registry = ComponentRegistry(workspace: host.directory)
@@ -45,11 +45,17 @@ struct WidgetLayoutGridTests {
                     "installation": .string(key), "area": .id(area), "kind": .string("connector"),
                     "entry": .string("source"), "operations": .array([.string("recent")])
                 ]), registry: registry, device: local.id)
-                for i in 0..<3 {
-                    var fields: [String:CJ] = ["installation": .string(key), "area": .id(area),
+                for i in 0..<(area == first.id ? count : 3) {
+                    let fields: [String:CJ] = ["installation": .string(key), "area": .id(area),
                         "kind": .string("widget"), "entry": .string("card"), "connector": .id(connector)]
-                    if i == 1 { fields["order"] = .int(5); fields["size"] = .string("small") }
                     let id = try setup.saveBinding(.object(fields), registry: registry, device: local.id)
+                    if i == 1 {
+                        // A pre-grid setting already present on disk.
+                        var legacy = setup.components.settings[id]?.objectValue ?? [:]
+                        legacy["order"] = .int(5)
+                        legacy["size"] = .string("small")
+                        setup.components.settings[id] = .object(legacy)
+                    }
                     if area == first.id { ids.append(id) }
                 }
             }
@@ -67,7 +73,7 @@ struct WidgetLayoutGridTests {
         let first = try #require(state.widgetGridCatalog(area: f.first.id))
         #expect(first["columns"] == nil)
         #expect(first["items"]?.list.count == 3)
-        #expect(first["items"]?.list.first?["id"] == .id(f.cards[1]))
+        #expect(first["items"]?.list.first?["binding"] == .id(f.cards[1]))
         #expect(first["items"]?.list.first?["size"] == .string("small"))
         #expect(first["items"]?.list.last?["size"] == .string("medium"))
         #expect(state.components.widgetLayout == nil)
@@ -102,18 +108,15 @@ extension WidgetLayoutGridTests {
             var new = row.objectValue ?? [:]
             new["order"] = nil
             new["placeholder"] = nil
-            new["name"] = .string("小组件 \(offset)")
-            new["size"] = .string(offset == 1 ? "large" : "small")
-            new["hidden"] = .bool(hidden)
-            if !hidden {
-                new["row"] = .int(2)
-                new["column"] = .int([3, 1, 0][offset])
-            }
+            new["name"] = nil
+            new["hidden"] = .bool(hidden && offset == 0)
+            new["row"] = .int(2 + offset)
+            new["column"] = .int([3, 1, 0][offset])
             return .object(new)
         }
         return .object([
             "action": .string("widgetLayout"), "area": .id(area), "workspaceID": .id(try #require(state.workspaceID)),
-            "layoutVersion": .int(2), "revision": .int(state.contextRevision ?? 0),
+            "layoutVersion": .int(3), "revision": .int(state.contextRevision ?? 0),
             "widgetRevision": .int(state.components.widgetRevision ?? 0), "columns": .int(4),
             "requestID": .id(UUID()), "areaRevision": try #require(grid["areaRevision"]), "items": .array(items)
         ])
@@ -149,11 +152,11 @@ extension WidgetLayoutGridTests {
         #expect(catalog["widgetRevision"] == .int(2))
         let projected = try #require(catalog["widgetGrid"])
         #expect(projected["areaRevision"] == .int(1) && projected["columns"] == .int(4))
-        #expect(projected["items"]?.list.compactMap { $0["column"]?.intValue } == [0, 1, 3])
-        #expect(projected["items"]?.list.first?["name"] == .string("小组件 2"))
+        #expect(projected["items"]?.list.compactMap { $0["column"]?.intValue } == [3, 1, 0])
+        #expect(projected["items"]?.list.first?["name"] == .string(""))
         let latest = await f.service.store.snapshot()
         let hidden = try #require(latest.widgetGridCatalog(area: f.other.id)?["items"]?.arrayValue)
-        #expect(hidden.count == 3 && hidden.allSatisfy { $0["hidden"] == .bool(true) && $0["row"] == nil })
+        #expect(hidden.count == 3 && hidden.filter { $0["hidden"] == .bool(true) }.count == 1)
         for payload in [a, stale, lookup] {
             await #expect(throws: (any Error).self) {
                 try await f.gateway.manage(payload, device: f.peer.id, service: f.service)
@@ -218,12 +221,13 @@ extension WidgetLayoutGridTests {
             replacing("columns", .int(1)), replacing("columns", .int(17)), replacing("columns", .number(3.5)),
             replacing("columns", .int(.max)), replacing("areaRevision", nil), replacing("widgetRevision", .int(2)),
             replacing("workspaceID", .id(UUID())), replacing("area", .id(f.other.id)), replacing("requestID", nil),
-            replacing("layoutVersion", .int(3)), replacing("permission", .bool(true)),
+            replacing("layoutVersion", .int(2)), replacing("permission", .bool(true)),
             change("generation", .id(UUID())), change("version", .int(77)), change("id", .id(UUID())),
+            change("name", .string("Rename")), change("binding", .id(UUID())), change("size", .string("large")),
             change("enabled", .bool(true)), change("size", .string("wide")), change("width", .int(2)),
             change("name", .string("alias\n")), change("name", .string(String(repeating: "A", count: 81))),
             change("row", .number(1.5)), change("row", .int(.max)), change("row", .int(WidgetGrid.maxRows)),
-            change("row", .int(-1)), change("column", .int(1)), change("column", .int(4)), change("column", nil)
+            change("row", .int(-1)), change("column", .int(-1)), change("column", .int(4)), change("column", nil)
         ] {
             #expect(throws: (any Error).self) { try state.saveWidgetLayout(bad, device: f.peer.id) }
         }
@@ -255,5 +259,82 @@ extension WidgetLayoutGridTests {
             #expect(throws: (any Error).self) { try copy.saveWidgetLayout(payload, device: f.local.id) }
             #expect(copy.components.widgetLayout == nil)
         }
+    }
+}
+
+extension WidgetLayoutGridTests {
+    @Test func sparseLayoutDoesNotTripleTheBindingCount() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await Fixture(root, count: 342)
+        let members = try f.state.widgetLayoutMembers(area: f.first.id)
+        #expect(members.count == 342)
+        #expect(Set(members.map(\.binding)).count == 342)
+        #expect(f.state.components.widgetLayout == nil)
+    }
+
+    @Test func pairedFixedSizesShareOneSourceAndPreserveLegacyPlacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let f = try await Fixture(root, count: 1)
+        let area = f.first.id, key = f.cards[0]
+        try await f.service.store.update { state in
+            state.components.widgetColumns = [area: 6]
+            state.components.widgetLayout = [key: .object([
+                "layoutVersion": .int(2), "size": .string("small"), "row": .int(3), "column": .int(0),
+                "hidden": .bool(false), "name": .string("Legacy")
+            ])]
+        }
+        typealias Placement = (size: String, row: Int, column: Int, hidden: Bool)
+        func change(_ service: AidesService, _ device: UUID, _ placements: [Placement]) async throws {
+            let state = await service.store.snapshot()
+            guard let grid = state.widgetGridCatalog(area: area), let source = grid["items"]?.list.first else {
+                throw WidgetGrid.Failure.invalidIdentity
+            }
+            let items = placements.map { item in
+                CJ.object([
+                    "id": .string(key.uuidString + ":" + item.size), "binding": .id(key),
+                    "size": .string(item.size), "row": .int(item.row), "column": .int(item.column),
+                    "version": source["version"] ?? .null, "generation": source["generation"] ?? .null,
+                    "hidden": .bool(item.hidden)
+                ])
+            }
+            let payload: CJ = .object([
+                "action": .string("widgetLayout"), "area": .id(area), "workspaceID": .id(try #require(state.workspaceID)),
+                "layoutVersion": .int(3), "revision": .int(state.contextRevision ?? 0), "columns": .int(6),
+                "widgetRevision": .int(state.components.widgetRevision ?? 0),
+                "requestID": .id(UUID()), "areaRevision": try #require(grid["areaRevision"]), "items": .array(items)
+            ])
+            _ = try await f.gateway.manage(payload, device: device, service: service)
+        }
+        let small: Placement = ("small", 3, 0, false), medium: Placement = ("medium", 0, 0, false)
+        let large: Placement = ("large", 0, 2, false)
+        try await change(f.service, f.local.id, [small, medium])
+        let removeSmall: Placement = ("small", 3, 0, true)
+        await #expect(throws: (any Error).self) { try await change(f.service, f.peer.id, [removeSmall, medium, large]) }
+        try await change(f.service, f.peer.id, [small, medium, large])
+        let reopened = try await AidesService(host: f.host)
+        let current = await reopened.store.snapshot()
+        let members = try current.widgetLayoutMembers(area: area)
+        #expect(members.count == 3 && members.allSatisfy { $0.binding == key && !$0.hidden })
+        #expect(members.first { $0.size == .small }?.position == .init(row: 3, column: 0))
+        #expect(members.first { $0.size == .small }?.name == "Legacy")
+        #expect(members.filter { $0.size != .small }.allSatisfy { $0.name.isEmpty })
+        #expect(current.bindings?.count == f.state.bindings?.count)
+        await #expect(throws: (any Error).self) { try await change(reopened, f.local.id, [small, medium]) }
+        try await change(reopened, f.local.id, [small, medium, ("large", 1, 2, false)])
+        try await change(reopened, f.peer.id, [removeSmall, medium, large])
+        let after = await reopened.store.snapshot()
+        #expect(after.components.widgetLayout?[key]?["hidden"] == .bool(false))
+        let hideMedium: Placement = ("medium", 0, 0, true)
+        try await change(reopened, f.local.id, [removeSmall, hideMedium, large])
+        try await change(reopened, f.peer.id, [removeSmall, hideMedium, ("large", 0, 2, true)])
+        let hidden = await reopened.store.snapshot()
+        #expect(hidden.components.widgetLayout?[key]?["hidden"] == .bool(true))
+        #expect(try hidden.widgetLayoutMembers(area: area).allSatisfy(\.hidden))
+        try await change(reopened, f.local.id, [small, hideMedium, ("large", 0, 2, true)])
+        let restored = await reopened.store.snapshot()
+        #expect(restored.components.widgetLayout?[key]?["hidden"] == .bool(false))
+        #expect(try restored.widgetLayoutMembers(area: area).filter { !$0.hidden }.map(\.size) == [.small])
     }
 }

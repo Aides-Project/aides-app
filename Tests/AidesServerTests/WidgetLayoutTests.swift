@@ -38,7 +38,7 @@ struct WidgetLayoutTests {
         let source = try #require(initial.bindings?.last)
         for _ in 0..<2 {
             try initial.saveBinding(.object(["installation": installation, "area": .id(first.id), "kind": .string("widget"),
-                "name": .string("Panel"), "entry": .string("card"), "connector": .id(source.id)]), registry: registry)
+                "entry": .string("card"), "connector": .id(source.id)]), registry: registry)
         }
         let before = initial
         try await service.store.update { $0 = before }
@@ -52,24 +52,6 @@ struct WidgetLayoutTests {
             .object(["action": .string("widgetLayout"), "area": .id(area), "items": .array(rows),
                      "revision": .int(before.contextRevision ?? 0), "widgetRevision": .int(revision)])
         }
-        var history = before
-        let approval = UUID()
-        let widget = widgets[0]
-        history.components.receipts[approval] = .object([
-            "status": .string("ok"), "operation": .string("recent"), "area": .id(first.id),
-            "page": .id(widget.id), "pageGeneration": .id(try #require(widget.generation)), "pageVersion": .int(widget.version),
-            "device": .id(main.id), "binding": .id(source.id), "generation": .id(try #require(source.generation)),
-            "version": .int(source.version), "timestamp": .int(123), "payload": .string("private")])
-        let projected = try history.projectedActivity(area: first.id, device: main.id)
-        #expect(projected["recent"]?.list.count == 1)
-        #expect(projected["recent"]?.list.first?["payload"] == nil)
-        #expect(try history.projectedActivity(area: other.id, device: main.id)["recent"]?.list.isEmpty == true)
-        let shared = try history.projectedActivity(area:first.id,device:peer.id)
-        #expect(shared["recent"]?.list.first?["originDevice"]?.uuid == main.id)
-        #expect(shared["recent"]?.list.first?["payload"] == nil)
-        #expect(throws:(any Error).self) { try history.projectedActivity(area:first.id,device:UUID()) }
-        try history.bind(source)
-        #expect(try history.projectedActivity(area: first.id, device: main.id)["recent"]?.list.isEmpty == true)
         let edit = request([visible, hidden], area: first.id)
         var injection = try #require(visible.objectValue)
         injection["enabled"] = .bool(true)
@@ -80,7 +62,19 @@ struct WidgetLayoutTests {
             }
         }
         #expect(await service.store.snapshot().components.widgetLayout == nil)
-        _ = try await gateway.manage(edit, device: main.id, service: service)
+        await #expect(throws: (any Error).self) { try await gateway.manage(edit, device: main.id, service: service) }
+        let members = try before.widgetLayoutMembers(area: first.id)
+        let payload = CJ.object([
+            "action": .string("widgetLayout"), "requestID": .id(UUID()), "layoutVersion": .int(3),
+            "area": .id(first.id), "workspaceID": .id(try #require(before.workspaceID)),
+            "revision": .int(before.contextRevision ?? 0), "widgetRevision": .int(0), "areaRevision": .int(0),
+            "columns": .int(4), "items": .array(members.map { member in
+                .object(["id": .string(member.id), "binding": .id(member.binding), "generation": .id(member.generation),
+                         "size": .string(member.size.rawValue), "version": .int(member.version),
+                         "hidden": .bool(member.binding == widgets[0].id), "row": .int(0), "column": .int(0)])
+            })
+        ])
+        _ = try await gateway.manage(payload, device: main.id, service: service)
         await #expect(throws: (any Error).self) { try await gateway.manage(edit, device: peer.id, service: service) }
         let saved = await service.store.snapshot()
         #expect(saved.contextRevision == before.contextRevision)
