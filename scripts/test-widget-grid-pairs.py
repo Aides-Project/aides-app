@@ -77,17 +77,9 @@ def seed(server, archive, a, b):
     lifecycle["activate"](a, b, dict(scope, area=other))
     catalog = lifecycle["activate"](b, a, dict(scope, area=area))
     assert binding(catalog, "widget")["widgetLayout"]["hidden"]
-    # Two additional authorized instances of the same definition. Leave
-    # the three hidden via the legacy writer, then upgrade on first placement.
-    for name in ("Second", "Third"):
-        edit(b, "bind", binding=dict(area=area, installation=scope["installation"], name=name,
-                                     kind="widget", entry="agenda", connector=binding(catalog, "connector")["id"]))
-    catalog = call(a, "catalog", area=area)
-    rows = [dict(id=item["id"], version=item["version"], name="", size="medium", hidden=True)
-            for item in catalog["widgetGrid"]["items"]]
-    assert len(rows) == 3
-    edit(a, "widgetLayout", area=area, widgetRevision=catalog["widgetRevision"], items=rows)
-    return area, other, [item["id"] for item in rows]
+    source = binding(catalog, "widget")["id"]
+    assert len(catalog["widgetGrid"]["items"]) == 1
+    return area, other, [source + ":" + size for size in FOOTPRINT]
 
 
 def inspect(peer, **fields):
@@ -105,7 +97,7 @@ def move(peer, key, row, column):
 
 
 def projection(grid):
-    """Compare rows by binding identity. Independently validate occupied cells."""
+    """Compare rows by fixed-size identity. Independently validate occupied cells."""
     cells, items = set(), {}
     for item in grid["items"]:
         key = item["id"]
@@ -143,7 +135,7 @@ def check(peers, area, revision, stage, preview=None):
     snapshots = [call(p, "catalog", area=area) for p in peers]
     catalog = snapshots[0]
     stored = catalog["widgetGrid"]
-    assert stored["version"] == 2 and catalog["widgetRevision"] == revision
+    assert stored["version"] == 3 and catalog["widgetRevision"] == revision
     assert all(s["widgetGrid"] == stored and s["revision"] == catalog["revision"] for s in snapshots)
     expected = projection(stored)
     if preview:
@@ -182,14 +174,14 @@ def change_other_area(peer, area, previous, expected_revision):
     grid = previous["widgetGrid"]
     item, = grid["items"]
     assert item["hidden"] and previous["widgetRevision"] < expected_revision - 1
-    row = {key: item[key] for key in ("id", "version", "generation")}
-    row.update(name="Other only", hidden=False, size="small", row=0, column=1)
-    result = call(peer, "widgetLayout", area=area, revision=previous["revision"], layoutVersion=2,
+    row = {key: item[key] for key in ("id", "binding", "version", "generation", "size")}
+    row.update(hidden=False, row=0, column=0)
+    result = call(peer, "widgetLayout", area=area, revision=previous["revision"], layoutVersion=3,
                   widgetRevision=previous["widgetRevision"], areaRevision=grid["areaRevision"],
                   requestID=uid(), workspaceID=peer.workspace, columns=2, items=[row])
     assert result["areaRevision"] == result["widgetRevision"] == expected_revision
     latest = call(peer, "catalog", area=area)
-    assert projection(latest["widgetGrid"]) == {row["id"]: ("small", "Other only", False, 0, 1)}
+    assert projection(latest["widgetGrid"]) == {row["id"]: (item["size"], "", False, 0, 0)}
 
 
 def exercise(server, peers, area, other, ids):
@@ -198,7 +190,7 @@ def exercise(server, peers, area, other, ids):
     initial = prepare(peers, area)
     other_snapshot = call(c, "catalog", area=other)
     rev = initial["widgetRevision"]
-    check(peers, area, rev, "three hidden")
+    check(peers, area, rev, "one source, no placements")
     placements = [dict(action="place", id=key, size=size) for key, size in zip(ids, FOOTPRINT)]
     preview = submit(b, placements[0], *placements, expected=[True, False, True, True])
     assert set(preview["pending"]) == set(ids)
@@ -207,8 +199,11 @@ def exercise(server, peers, area, other, ids):
     assert len(b.probe.writes) == 3
     assert not a.probe.writes and not c.probe.writes
     assert [projection(preview)[key][3:] for key in ids] == [(0, 0), (0, 1), (1, 0)]
-    legacy = [{key: row[key] for key in ("id", "version", "size", "hidden", "name")}
-              for row in first["widgetGrid"]["items"]]
+    entry = first["widgetGrid"]["items"][0]
+    legacy = [dict(id=entry["binding"], version=entry["version"], size="large", hidden=False, name="edit")]
+    assert pairs["denied"](b, "widgetLayout", area=area, revision=initial["revision"], columns=4,
+                           requestID=uid(), workspaceID=b.workspace, areaRevision=rev, layoutVersion=2,
+                           widgetRevision=rev, items=legacy) == 409
     assert pairs["denied"](b, "widgetLayout", area=area, revision=initial["revision"],
                            widgetRevision=rev, items=legacy) == 409
     # The two-column peer must reflow the medium card without writing it.
@@ -225,12 +220,6 @@ def exercise(server, peers, area, other, ids):
     assert all(projection(moved)[k] != projection(preview)[k] for k in ids)
     rev += 1
     check(peers, area, rev, "host displaced two neighbours", moved)
-    assert inspect(a)["canUndo"] and not inspect(b)["canUndo"]
-    restored = submit(a, dict(action="undo"))
-    assert projection(restored) == projection(first["widgetGrid"])
-    rev += 1
-    check(peers, area, rev, "host undo restored every coordinate", restored)
-
     b.probe.drop_next = True
     offset = len(b.probe.results)
     moved = move(b, x, 0, 3)
@@ -239,7 +228,7 @@ def exercise(server, peers, area, other, ids):
     request = b.probe.writes[-1]
     request_id = request["requestID"]
     assert b.probe.results[offset:] == [("widgetLayout", 200, request_id), ("widgetLayoutReceipt", 200, request_id)]
-    assert inspect(b)["canUndo"] and not inspect(b)["warning"]
+    assert not inspect(b)["warning"]
     lookup = dict(workspaceID=b.workspace, area=area, requestID=request_id)
     assert pairs["denied"](a, "widgetLayoutReceipt", **lookup) == 409
     assert pairs["denied"](b, "widgetLayoutReceipt", **dict(lookup, area=other)) == 409
@@ -247,12 +236,11 @@ def exercise(server, peers, area, other, ids):
     assert saved["areaRevision"] == rev and saved["widgetRevision"] == rev
     # Replay is an explicit test of the API, not a retry from the native queue.
     assert call(b, "widgetLayout", **{k: v for k, v in request.items() if k != "action"}) == saved
-    renamed = submit(a, dict(action="rename", id=y, name="计划"))
-    rev += 1
-    check(peers, area, rev, "rename invalidates paired undo", renamed)
-    old_count = len(b.probe.writes)
-    submit(b, dict(action="undo"), expected=[False])
-    assert len(b.probe.writes) == old_count
+    # A stale editor cannot add an alias via the layout writer.
+    rejected = dict(request, requestID=uid(), areaRevision=rev, widgetRevision=rev)
+    rejected.pop("action")
+    rejected["items"] = [dict(row, name="edit") for row in request["items"]]
+    assert pairs["denied"](a, "widgetLayout", **rejected) == 400
     # Freeze both writes before forwarding either to force a common base.
     with a.probe.delay(), b.probe.delay():
         attempts = [move(a, x, 2, 3), move(b, x, 3, 3)]
@@ -265,13 +253,12 @@ def exercise(server, peers, area, other, ids):
         status, = [status for op, status, key in peer.probe.results if op == "widgetLayout"
                    and key == peer.probe.writes[-1]["requestID"]]
         assert status == (200 if i == winner else 409)
-        assert inspect(peer)["canUndo"] == (i == winner)
         assert inspect(peer)["warning"] == (i != winner)
 
     rev += 1
     change_other_area(c, other, other_snapshot, rev)
     unchanged = check(peers, area, rev, "other Area accepts unrelated global drift", attempts[winner])
-    assert unchanged["widgetGrid"] == conflicted["widgetGrid"] and inspect(peers[winner])["canUndo"]
+    assert unchanged["widgetGrid"] == conflicted["widgetGrid"]
 
     # A disconnected observer should recover the latest committed positions.
     c.link.offline = True
@@ -285,9 +272,9 @@ def exercise(server, peers, area, other, ids):
     narrow = submit(c, dict(action="place", id=y, size="medium"))
     rev += 1
     check(peers, area, rev, "narrow edit sets the new shared column count", narrow)
-    resized = submit(a, dict(action="resize", id=x, size="medium"))
+    wide = move(a, z, 4, 0)
     rev += 1
-    last = check(peers, area, rev, "host resized in wide window", resized)
+    last = check(peers, area, rev, "large placement in wide window", wide)
     for field in ("revision", "datasets", "rules"):
         assert last[field] == initial[field], field
     assert binding(last, "connector") == binding(initial, "connector")
@@ -303,25 +290,22 @@ def exercise(server, peers, area, other, ids):
     assert c.send("manage", operation="catalog", body=dict(area=area)) == {"http": 401}
     assert ("widgetLayout", 401, c.probe.writes[-1]["requestID"]) in c.probe.results
     assert "grid" not in c.ask("windows", grid={})
-    check([a, b], area, rev, "revoked in-flight write rejected", resized)
+    check([a, b], area, rev, "revoked in-flight write rejected", wide)
     assert all(p.link.changes > 0 for p in peers)
 
     server.stop()
     server.start()
     assert call(b, "widgetLayoutReceipt", **lookup) == saved
-    check([a, b], area, rev, "restarted server and recovered receipt", resized)
+    check([a, b], area, rev, "restarted server and recovered receipt", wide)
 
-    # Removing one binding invalidates the pending full-grid update and
-    # its recovery ledger. The two unaffected anchors must survive.
+    # Removing the single underlying source retires all of its sizes and receipts.
     with b.probe.delay():
         move(b, y, 6, 0)
         assert b.probe.held.wait(6)
-        edit(a, "remove", binding=y)
-    pairs["wait_windows"]([a, b], time.monotonic(), "detach", widgets=2, revision=a.revision())
+        edit(a, "remove", binding=y.split(":")[0])
+    pairs["wait_windows"]([a, b], time.monotonic(), "detach", widgets=0, revision=a.revision())
     final = check([a, b], area, rev, "stale binding rejected")
-    expected = projection(resized)
-    del expected[y]
-    assert projection(final["widgetGrid"]) == expected
+    assert projection(final["widgetGrid"]) == {}
     assert ("widgetLayout", 409, b.probe.writes[-1]["requestID"]) in b.probe.results
     assert b.send("manage", operation="widgetLayoutReceipt", body=lookup) == {"http": 404}
 
@@ -335,7 +319,7 @@ def exercise(server, peers, area, other, ids):
     pairs["wait_windows"]([b], time.monotonic(), "other area", widgets=1)
     assert projection(await_grid(b, rev, 2)) == projection(call(b, "catalog", area=other)["widgetGrid"])
     b.ask("windows", area=area)
-    pairs["wait_windows"]([b], time.monotonic(), "reopen", widgets=2)
+    pairs["wait_windows"]([b], time.monotonic(), "reopen", widgets=0)
     check([a, b], area, rev, "reopened Dashboard")
     assert projection(inspect(b)) == projection(narrow) and len(b.probe.writes) == writes
 

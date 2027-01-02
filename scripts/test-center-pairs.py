@@ -70,9 +70,10 @@ class Link(http.server.BaseHTTPRequestHandler):
             grid_probe.sending(op)
         if op.get("action") in ("areaEnabled", "componentEnabled"):
             self.server.retired_writes.append((op["action"], op.get("enabled")))
-        if op.get("action") == "updates" and op.get("fresh"):
+        if op.get("action") == "index" and not self.server.release.is_set():
             self.server.checking.set()
-            self.server.release.wait(timeout=15)
+            if not self.server.release.wait(timeout=20):
+                self.server.checking.clear()
         if self.server.offline or op.get("action") in ("index", "center") or (
                 op.get("action") == "updates" and not op.get("cachedOnly")):
             self.send_error(503)
@@ -238,20 +239,22 @@ def calendar(peers, view):
 
 
 def install_during_scan(writer, editor, archive):
-    # Simulate only the failed index check. Do not release it until the Area
+    # An empty Center cannot check official updates. Hold its real index load
+    # instead. Do not release the failed index request until the Area
     # has the new revision from its *real* subscription on the same desktop.
     wait_windows([editor], time.monotonic(), "before scan", installed=0, checking=False, loading=False)
     editor.link.checking.clear()
     editor.link.release.clear()
     try:
-        editor.ask("windows", check=True)
+        editor.ask("windows", loadIndex=True)
         assert editor.link.checking.wait(timeout=5)
         start = time.monotonic()
         receipt = edit(writer, "install", zip=base64.b64encode(archive).decode())
-        wait_windows([editor], start, "scan held", checking=True, installed=0, revision=writer.revision())
+        wait_windows([editor], start, "scan held", revision=writer.revision())
+        assert editor.link.checking.is_set() and not editor.link.release.is_set()
     finally:
         editor.link.release.set()
-    wait_windows([editor], start, "scan failed", checking=False, checkFailed=True, installed=1)
+    wait_windows([editor], start, "scan failed", loading=False, indexUnavailable=True, installed=1)
     return start, receipt
 
 
@@ -339,9 +342,10 @@ def round_trip(peers, archive, area, other, legacy):
              operations=["list", "commit", "agenda"], timeZone="UTC"))
         source = binding(call(writer, "catalog", area=area), "connector")
         edit(writer, "bind", binding=dict(scope, kind="widget", entry="agenda", connector=source["id"]))
-        catalog = observe(peers, start, "incomplete", area, pages=0, widgets=1, repair=1, members=1)
+        catalog = observe(peers, start, "incomplete", area, pages=0, widgets=0, repair=0, members=1)
         assert not catalog["datasets"]
         old = binding(catalog, "widget")
+        assert old["widgetLayout"]["hidden"]
     review = dict(member, version="1.3.0", activationVersion=1, revision=catalog["revision"],
                   intent={"repair": True} if legacy else {})
     preview = call(writer, "activationPreview", **review)
@@ -353,21 +357,31 @@ def round_trip(peers, archive, area, other, legacy):
     assert call(writer, "activationReceipt", **commit) == result
     assert denied(editor, "activationReceipt", **commit) == 409
     catalog = observe(peers, start, "repair" if legacy else "activate", area,
-                      pages=1, widgets=int(legacy), repair=0, members=1, joined=1)
+                      pages=1, widgets=0, repair=0, members=1, joined=1)
     assert len(catalog["datasets"]) == 1 and catalog["revision"] == review["revision"] + 1
     dataset = catalog["datasets"][0]["id"]
     card = binding(catalog, "widget")
     connector = binding(catalog, "connector")
     if legacy:
         assert card["id"] == old["id"] and source["id"] == connector["id"]
-        assert "schedule" not in connector["operations"] and not card.get("widgetLayout")
+        assert "schedule" not in connector["operations"]
     else:
         assert set(connector["operations"]) == {"list", "agenda", "commit", "schedule"}
-        assert card["widgetLayout"]["hidden"]
-    for hidden, actor in ((legacy, editor), (not legacy, writer)):
+    assert card["widgetLayout"]["hidden"]
+    # Both activation and explicit bindings start off the dashboard. Leave
+    # the repaired case visible to check that independent edits preserve it.
+    changes = [(False, editor), (True, writer)]
+    if legacy:
+        changes.append((False, editor))
+    for hidden, actor in changes:
         start = time.monotonic()
+        grid = catalog["widgetGrid"]
+        entry, = grid["items"]
+        assert entry["binding"] == card["id"]
+        row = {key: entry[key] for key in ("id", "binding", "version", "generation", "size")}
         layout = dict(area=area, revision=catalog["revision"], widgetRevision=catalog["widgetRevision"],
-                      items=[dict(id=card["id"], version=card["version"], hidden=hidden, size="medium", name="")])
+                      requestID=uid(), workspaceID=actor.workspace, layoutVersion=3, columns=4,
+                      areaRevision=grid["areaRevision"], items=[dict(row, hidden=hidden, row=0, column=0)])
         call(actor, "widgetLayout", **layout)
         assert denied(observer, "widgetLayout", **layout) == 409
         catalog = observe([actor, *(p for p in peers if p != actor)], start, f"hidden={hidden}", area,

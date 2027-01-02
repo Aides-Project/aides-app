@@ -24,6 +24,7 @@ final class PairedOAuthPeer: XCTestCase {
         defer { session.invalidateAndCancel() }
         let peer = try Peer(port: port)
         try await ServerClient.$testSession.withValue(session) {
+            defer { peer.closeWindows() }
             var data = Data()
             while true {
                 // The long polls and any open windows must keep receiving changes
@@ -82,6 +83,11 @@ final class PeerTrust: NSObject, URLSessionTaskDelegate {
 
     init(port: Int) throws {
         server = try ServerClient(endpoint: ServerEndpoint("https://127.0.0.1:\(port)"))
+    }
+
+    func closeWindows() {
+        windows?.close()
+        windows = nil
     }
 
     func run(_ message: ComponentJSON) async throws -> ComponentJSON {

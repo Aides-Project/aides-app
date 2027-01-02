@@ -30,6 +30,17 @@ final class PairedCenterWindows {
         present(Reader(owner: self))
     }
 
+    func close() {
+        // A pending observation can outlive the test's ephemeral TLS session.
+        // Tear down both area windows and their subscriptions before invalidation.
+        workspace.stopTestPeer()
+        for panel in panels {
+            panel.contentView = nil
+            panel.close()
+        }
+        panels.removeAll()
+    }
+
     private func present(_ content: some View) {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 990, height: 710),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -54,7 +65,7 @@ final class PairedCenterWindows {
                         AreaComponentsSection(workspace: workspace, area: area, client: lease.client) { _ in }
                         AreaDashboard(workspace: workspace, area: area, session: lease,
                                       selection: owner.navigation.page, show: { owner.navigation.show($0) },
-                                      openChat: { _ in }, openSettings: {})
+                                      openSettings: {})
                             .frame(width: owner.dashboardWidth)
                     }
                 } else { ProgressView() }
@@ -65,9 +76,9 @@ final class PairedCenterWindows {
     }
 
     func observe(_ message: ComponentJSON) throws -> ComponentJSON {
-        if message.flag("check") {
+        if message.flag("loadIndex") {
             guard !center.loading, !center.checking else { throw ServerError.invalidResponse }
-            Task { await center.checkUpdates() }
+            Task { await center.load(force: true) }
         }
         if let id = UUID(uuidString: message.text("area")) {
             guard workspace.state.areas.contains(where: { $0.id == id }) else { throw ServerError.invalidResponse }
@@ -130,16 +141,14 @@ final class PairedCenterWindows {
             let id = operation.text("id")
             let result: Bool
             switch operation.text("action") {
-            case "place", "resize":
+            case "place":
                 guard let size = WidgetGridSize(rawValue: operation.text("size")) else { throw ServerError.invalidResponse }
-                result = operation.text("action") == "place" ? queue.place(id, size: size) : queue.resize(id, to: size)
+                result = queue.place(id, size: size)
             case "move":
                 guard let row = operation["row"]?.intValue, let column = operation["column"]?.intValue,
                       let token = UUID(uuidString: operation.text("token")) else { throw ServerError.invalidResponse }
                 result = queue.move(id, to: .init(row: row, column: column), token: token)
-            case "undo": result = queue.undo()
             case "hide": result = queue.hide(id)
-            case "rename": result = queue.rename(id, to: operation.text("name"))
             default: throw ServerError.invalidResponse
             }
             accepted.append(.bool(result))
@@ -158,7 +167,7 @@ final class PairedCenterWindows {
         return .object([
             "columns": .number(Double(queue.grid?.columns ?? 0)), "items": .array(rows),
             "accepted": .array(accepted), "pending": .array(queue.pending.sorted().map(ComponentJSON.string)),
-            "canUndo": .bool(queue.canUndo), "canEdit": .bool(queue.canEdit), "busy": .bool(queue.busy),
+            "canEdit": .bool(queue.canEdit), "busy": .bool(queue.busy),
             "warning": .bool(queue.message != nil), "token": .string(queue.token.uuidString)
         ])
     }
