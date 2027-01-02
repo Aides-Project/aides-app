@@ -191,9 +191,8 @@ private struct WidgetGridLift: View {
                 .frame(width: drag.source.width, height: drag.source.height, alignment: .topLeading)
                 .foregroundStyle(palette.text.color)
                 .background(palette.shade.color.opacity(0.88), in: .rect(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.focus) }
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.focus, lineWidth: 2) }
                 .shadow(color: .black.opacity(reduceMotion ? 0 : 0.18), radius: 10, y: 4)
-                .scaleEffect(reduceMotion ? 1 : 1.015)
                 .offset(x: motion.origin.x, y: motion.origin.y)
                 .transition(reduceMotion ? .opacity : .asymmetric(
                     insertion: .opacity,

@@ -125,7 +125,7 @@ final class WidgetLayoutQueue {
         guard let client else { return }
         let latest = WidgetLayoutSnapshot(client)
         if let latest, let snapshot {
-            if latest.sameLayout(as: snapshot) {
+            if latest.sameLayout(as: snapshot) || (!busy && latest.sameDragSurface(as: snapshot)) {
                 self.snapshot = latest
                 return
             }

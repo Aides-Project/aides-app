@@ -20,6 +20,7 @@ struct WidgetLayoutSnapshot: Equatable {
     }
 
     let scope: Scope
+    private let activeGrants: [String: UUID]?
     let widgetRevision: Int
     let areaRevision: Int
     let columns: Int?
@@ -60,6 +61,12 @@ struct WidgetLayoutSnapshot: Equatable {
                                position: position, hidden: hidden))
         }
         scope = Scope(format: format, epoch: client.epoch, workspace: workspace, area: area, revision: revision, members: members)
+        let visible = Set(cards.filter { !$0.hidden }.map(\.bindingID))
+        let grants = Dictionary(uniqueKeysWithValues: visible.compactMap { key in
+            client.widgetValues.access(key).map { (key, $0) }
+        })
+        activeGrants = format == 3 && !visible.isEmpty && grants.count == visible.count &&
+            client.widgetValues.publication?.revision == revision ? grants : nil
         areaRevision = local
         widgetRevision = global
         columns = layout["columns"]?.intValue.flatMap { WidgetGrid.columnRange.contains($0) ? $0 : nil }
@@ -70,6 +77,16 @@ struct WidgetLayoutSnapshot: Equatable {
     static func validName(_ name: String) -> Bool {
         name.utf8.count <= 512 && name.count <= 80 &&
             !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+
+    /// A published data change may advance the catalog during a drag.
+    /// Only the unsubmitted pointer gesture can follow it. The actual write
+    /// must use the new revision and still pass all host checks.
+    func sameDragSurface(as other: Self) -> Bool {
+        guard let activeGrants, activeGrants == other.activeGrants else { return false }
+        return scope.workspace == other.scope.workspace && scope.area == other.scope.area &&
+            scope.members == other.scope.members && areaRevision == other.areaRevision &&
+            columns == other.columns && names == other.names && items == other.items
     }
 
     /// A different Area may change widgetRevision without invalidating a drag.

@@ -12,7 +12,7 @@ struct WidgetLayoutQueueTests {
         let ids = ["small","medium","small","medium"].map { UUID().uuidString + ":" + $0 }
         var columns = 4
         var rows: [ComponentJSON] = []
-        var local = 1, global = 4
+        var local = 1, global = 4, revision = 5
         var writes: [ComponentClient.Payload] = []
         var lookups: [ComponentClient.Payload] = []
         var receipt: ComponentJSON?
@@ -41,7 +41,7 @@ struct WidgetLayoutQueueTests {
                     "columns": .number(Double(columns)), "items": .array(rows)
                 ])
                 return ComponentJSON.object([
-                    "workspaceID": .string(workspace.uuidString), "revision": .number(5),
+                    "workspaceID": .string(workspace.uuidString), "revision": .number(Double(revision)),
                     "widgetRevision": .number(Double(global)), "installations": .array([])
                 ]).updating("widgetGrid", legacy ? nil : layout)
             case "widgetLayoutReceipt":
@@ -85,6 +85,33 @@ struct WidgetLayoutQueueTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         Issue.record("Queue did not drain")
+    }
+
+    @Test func sameGrantCanKeepAnUnsubmittedDragButCannotReuseAnOldWrite() async throws {
+        let host = Host(), id = host.ids[0]
+        let binding = WidgetGridItem.bindingID(for: id)
+        let client = await host.open()
+        let layout = client.widgetLayout
+        #expect(layout.place(id, size: .small))
+        try await settled(layout)
+        func publish(_ grant: String) async {
+            host.revision += 1
+            let event = ComponentPublication(revision: host.revision, widgetRevision: host.global,
+                sources: [binding: .init(access: grant, content: UUID().uuidString, calendar: false, shareable: true)])
+            client.observe(event)
+            await client.refresh(publication: event)
+        }
+        await publish("A")
+        let initial = layout.token
+        await publish("A")
+        #expect(layout.token == initial && host.writes.count == 1)
+        #expect(layout.move(id, to: .init(row: 3, column: 2), token: initial))
+        try await settled(layout)
+        #expect(host.writes.last?["revision"]?.intValue == host.revision)
+        let active = layout.token
+        await publish("B")
+        #expect(layout.token != active && !layout.move(id, to: .init(row: 1, column: 1), token: active))
+        #expect(host.writes.count == 2)
     }
 
     @Test func reservesThreeSlotsInOrderAndSendsOnlyAuthorizedLayoutFields() async throws {
