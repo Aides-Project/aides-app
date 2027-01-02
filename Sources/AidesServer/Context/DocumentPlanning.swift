@@ -97,7 +97,23 @@ extension TurnSession {
             trace.omissions.append(note)
             if let marked = try? result.appendingInstructions(note), budget.accommodates(marked) { result = marked }
         }
-        if delivery.nonce != nil || !delivery.fragments.isEmpty || !folded.isEmpty { dependencies.document = delivery }
+        // The one-step planning notice is already consumed by the time
+        // the reply is built. Only report host-verified document changes.
+        if !lookup, !book.confirmations.isEmpty {
+            let updates = book.confirmations.map {
+                $0.handle + ($0.restored ? " original restored" : " summary saved")
+            }
+            let notice = "Chat context update confirmed for this request: " + updates.joined(separator: ", ") + "."
+            if let marked = try? result.appendingInstructions(notice), fitsPlanningWindow(marked, budget: budget) {
+                delivery.confirmations = book.confirmations
+                result = marked
+            } else {
+                trace.omissions.append("Chat context update receipt did not fit.")
+            }
+        }
+        if delivery.nonce != nil || !delivery.fragments.isEmpty || !folded.isEmpty || !delivery.confirmations.isEmpty {
+            dependencies.document = delivery
+        }
         return result
     }
 

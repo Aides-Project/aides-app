@@ -39,9 +39,19 @@ struct WorkingDocument: Sendable {
         var end: Int { start + bytes }
     }
 
+    /// A current task's committed document effects, never the summary text.
+    /// The same ordinal can name another pair after a visibility change.
+    struct Confirmation: Equatable, Sendable {
+        let source: Source
+        let call: UUID
+        let handle: String
+        let restored: Bool
+    }
+
     struct Delivery: Sendable {
         let revision: UUID
         var fragments = [String: Fragment]()
+        var confirmations = [Confirmation]()
         var nonce: String?
         var isolated = false
         var toolPage = false
@@ -60,6 +70,7 @@ struct WorkingDocument: Sendable {
     var pairs: [Pair]
     var active: [UUID: Change]
     var changes: [UUID: Change]
+    private(set) var confirmations = [Confirmation]()
 
     func text(_ fragment: Fragment) -> String? {
         guard let pair = pairs.first(where: { $0.source == fragment.source }) else { return nil }
@@ -146,14 +157,38 @@ struct WorkingDocument: Sendable {
         }
 
         let allowed = Dictionary(pairs.map { ($0.source, $0) }, uniquingKeysWith: { first, _ in first })
+        var committed = [UUID: Change]()
         for edit in all {
             // A withdrawn or unreadable revision must not revive its predecessor.
-            active[edit.source.reply] = nil
-            guard let pair = allowed[edit.source], let run = runs[edit.creator],
-                  Self.accepts(edit, for: pair, run: run, chat: chat, pin: pin, device: device, state: state)
-            else { continue }
-            active[edit.source.reply] = edit
-            changes[edit.call] = edit
+            let previous = active.removeValue(forKey: edit.source.reply)
+            committed.removeValue(forKey: edit.source.reply)
+            guard let pair = allowed[edit.source], let run = runs[edit.creator] else { continue }
+            if edit.summary != nil {
+                guard Self.accepts(edit, for: pair, run: run, chat: chat, pin: pin, device: device, state: state)
+                else { continue }
+                active[edit.source.reply] = edit
+                changes[edit.call] = edit
+            } else {
+                guard previous?.source == edit.source,
+                      edit.seal == Self.seal(edit.source, call: edit.call, origin: edit.origin, text: "")
+                else { continue }
+            }
+            // Don't present an earlier turn's summary, a proposal, a
+            // superseded edit or a temporary read as a new write.
+            guard edit.creator == pin.taskID, edit.origin == pin.origin,
+                  edit.updates == (try? pin.steering.editStamp()),
+                  let call = state.context.calls[edit.call], call.taskID == pin.taskID,
+                  call.attemptID == pin.attemptID, call.modelID == pin.modelID,
+                  call.purpose == .lookup, call.subagent == nil, call.documentFrame != nil,
+                  call.dispatchedAt != nil, call.receivedAt != nil else { continue }
+            committed[edit.source.reply] = edit
+        }
+        if !committed.isEmpty {
+            for (index, pair) in pairs.enumerated() {
+                guard let change = committed[pair.source.reply] else { continue }
+                confirmations.append(.init(source: pair.source, call: change.call, handle: "t\(index + 1)",
+                                           restored: change.summary == nil))
+            }
         }
     }
 

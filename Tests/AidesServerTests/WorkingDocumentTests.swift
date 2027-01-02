@@ -98,6 +98,8 @@ struct WorkingDocumentTests {
             #expect(try !input.reviewableText().contains("old lighthouse"))
         }
         let service = try await AidesService(host: f.service.host)
+        #expect(frames.last?.applicationInstructions.contains("Chat context update confirmed for this request: t8 summary saved.") == true)
+        #expect(!frames[0].applicationInstructions.contains("Chat context update confirmed"))
         let before = await service.store.snapshot()
         let owner = try #require(before.context.requests[task])
         let edit = try #require(owner.documentChanges?.first)
@@ -117,6 +119,8 @@ struct WorkingDocumentTests {
         #expect(restore[0].blocks.contains { $0.text == "Pier 17" })
         #expect(restore[1].blocks.contains { $0.text.contains("old lighthouse") })
         #expect(try restore[2].reviewableText().contains("old lighthouse"))
+        #expect(restore[2].applicationInstructions.contains("Chat context update confirmed for this request: t8 original restored."))
+        #expect(!restore[2].applicationInstructions.contains("summary saved"))
         let after = await service.store.snapshot()
         #expect(after.context.requests[later]?.documentChanges?.count == 1)
         #expect(after.context.requests[later]?.documentChanges?.first?.summary == nil)
@@ -137,6 +141,7 @@ struct WorkingDocumentTests {
         for frame in frames.dropFirst() {
             #expect(try frame.reviewableText().contains("old lighthouse"))
         }
+        #expect(frames.allSatisfy { !$0.applicationInstructions.contains("Chat context update confirmed") })
         let state = await service.store.snapshot()
         #expect(state.context.requests[task]?.documentChanges == nil)
         for device in [f.peer, f.owner] {
@@ -144,6 +149,37 @@ struct WorkingDocumentTests {
             #expect(view.sections.contains { $0.loaded && !$0.summarized && $0.text?.contains("old lighthouse") == true })
             #expect(view.sections.contains { $0.loaded && $0.summarized && $0.text == "Pier 17" })
         }
+    }
+
+    @Test func onlyTheSurvivingDocumentChangeIsConfirmed() async throws {
+        let f = try await OperationFixture()
+        defer { f.cleanup() }
+        _ = try await seed(f)
+        let (task, frames) = try await run(f, service: f.service, text: "Organize, then restore.",
+            script: [read, compress, #"{"context":{"version":"$V","restore":"t8"}}"#, answer, "Restored."])
+        let state = await f.service.store.snapshot()
+        let pin = try #require(state.context.requests[task])
+        let edits = try #require(pin.documentChanges)
+        #expect(edits.map(\.summary) == ["Pier 17", nil])
+        let final = try #require(frames.last)
+        #expect(final.applicationInstructions.contains("Chat context update confirmed for this request: t8 original restored."))
+        #expect(!final.applicationInstructions.contains("summary saved"))
+        #expect(!final.blocks.contains { $0.text == "Pier 17" })
+        let chat = try #require(state.app.chats.first { $0.id == pin.scope.chatID })
+        let index = try #require(chat.messages.firstIndex { $0.id == pin.origin })
+        let work = try #require(state.runs.first { $0.id == task })
+        func book(_ snapshot: ServerState) -> WorkingDocument {
+            let history = ChatHistory(snapshot, chat: chat, before: index, work: work, local: true)
+            return WorkingDocument(pin, state: snapshot, history: history, device: pin.deviceID)
+        }
+        let restored = try #require(edits.last)
+        #expect(book(state).confirmations.map(\.call) == [restored.call])
+        var missing = state
+        missing.context.calls[restored.call] = nil
+        #expect(book(missing).confirmations.isEmpty)
+        var hidden = state
+        hidden.contextVisibility = [restored.source.user: 0]
+        #expect(book(hidden).confirmations.isEmpty)
     }
 
     @Test func correctionAfterAStoredSummaryCanBeRecheckedAfterRestart() async throws {
@@ -270,6 +306,7 @@ struct WorkingDocumentTests {
                 read, compress.replacingOccurrences(of: "t8", with: "t1"),
                 #"{"context":{"version":"$V","resume":true}}"#, answer, "No changes."])
         #expect(frames[5].applicationInstructions.contains("Check current handles"))
+        #expect(frames.allSatisfy { !$0.applicationInstructions.contains("Chat context update confirmed") })
         let after = await f.service.store.snapshot()
         #expect(after.context.requests[task]?.documentChanges == nil)
     }

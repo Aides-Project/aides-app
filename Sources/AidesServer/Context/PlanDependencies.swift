@@ -279,6 +279,9 @@ struct PlanDependencies: Sendable {
             guard document == nil || live.revision == document?.revision,
                   toolDocumentSources.values.allSatisfy({ $0.allSatisfy { current($0) != nil } })
             else { throw changed }
+            if let document, !document.confirmations.isEmpty, document.confirmations != live.confirmations {
+                throw changed
+            }
             if let document, !document.fragments.isEmpty {
                 // A valid locator alone does not authenticate a substituted
                 // block. Rebind every retained byte range at dispatch.
